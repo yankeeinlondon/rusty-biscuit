@@ -77,8 +77,12 @@ are errors. `Classification::all()`, `Classification::types()`, and
 does not imply that a command already produces the code.
 
 `Classification::as_schema()` generates the committed classification partial
-used by the shipped schema resolver. Its three named types, `code`, `type`,
-and `prefix`, describe raisable codes, first segments, and matchable nodes.
+used by the shipped schema resolver. Its five named types, `code`, `type`,
+`subtype`, `kind`, and `prefix`, describe the codes a producer can report
+today, each of their segments, and every matchable node. A planned code, such
+as `condition/always-false`, is only a `prefix` node until a producer reports
+it: a property typed `user_event@darkmatter:user-event` neither accepts nor
+completes it.
 
 ## Capture and finish a record
 

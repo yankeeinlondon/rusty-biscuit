@@ -13,6 +13,12 @@
 //! baseline view. Event names come from the registry's descriptors, never
 //! from a list kept here.
 //!
+//! A host's grammar can also put stacks inside other values (a sequence
+//! task's `failure:`). [`LifecycleHost::for_document`] finds those through
+//! the document's own schema: an event key deeper in the document holds a
+//! stack only where its type admits lifecycle actions, so a user's own key of
+//! the same name stays data.
+//!
 //! Passive: views are built from descriptors, catalogs, and artifacts only;
 //! DMLS never runs host code and does not depend on any host.
 
@@ -22,7 +28,7 @@ use std::sync::Arc;
 use darkmatter::lifecycle::host_profile::HostLifecycleProfile;
 use darkmatter::lifecycle::md_host;
 use darkmatter::lifecycle::registry::{EventId, EventRegistry, KeyResolution, Role};
-use darkmatter::lifecycle::LifecycleConfig;
+use darkmatter::lifecycle::{AuthoredSegment, LifecycleConfig};
 use darkmatter::lifecycle::error::LifecycleError;
 use darkmatter::markdown::compose::expression::{
     Availability, BindingView, ParseError, SpannedExpr, is_reserved_namespace,
@@ -40,33 +46,82 @@ pub struct LifecycleHost {
     registry: Arc<EventRegistry>,
     profile: Option<Arc<HostLifecycleProfile>>,
     error_codes: Arc<KnownCodes>,
+    /// The paths of the document's stacks that are not at a root key, each
+    /// ending in its event key.
+    nested: Arc<[Vec<AuthoredSegment>]>,
+}
+
+/// The stack a frontmatter path lies in, and where in the path.
+#[derive(Debug, Clone)]
+pub struct StackSite {
+    /// The event whose stack it is.
+    pub event: StackEvent,
+    /// How many leading segments name the stack: its event key is the last.
+    pub depth: usize,
 }
 
 impl LifecycleHost {
     /// The `md` host.
     pub fn md() -> Self {
-        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::builtin("md") }
+        Self { registry: md_host::registry().clone(), profile: None, error_codes: KnownCodes::builtin("md"), nested: Arc::default() }
     }
 
     /// The lifecycle host of the document's selected host view
     /// ([`HostView`](crate::overlay::hosts::HostView)): a registered host's
-    /// profile, or the `md` host. Reads nothing: the view was selected when
-    /// the document's schema was prepared.
+    /// profile, or the `md` host, with the document's nested stacks. Reads no
+    /// file: the view was selected when the document's schema was prepared.
     pub fn for_document(ctx: &crate::providers::DocumentContext) -> Self {
-        ctx.host_view().lifecycle().clone()
+        let mut host = ctx.host_view().lifecycle().clone();
+        host.nested = host.nested_stacks(ctx).into();
+        host
     }
 
-    /// Applies typed detail from the manifest to the host's lifecycle codes.
+    fn nested_stacks(&self, ctx: &crate::providers::DocumentContext) -> Vec<Vec<AuthoredSegment>> {
+        let Some(ast) = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<Vec<AuthoredSegment>> = Vec::new();
+        let mut memo = None;
+        for (index, entry) in ast.entries().iter().enumerate() {
+            if self.event_of_key(&entry.key).is_none() {
+                continue;
+            }
+            let path = ast.path_at(index);
+            // A sequence item has no key of its own, and whatever lies inside
+            // a stack (the `success` verb, for one) belongs to that stack.
+            if path.len() < 2
+                || !matches!(path.last(), Some(FmPathSegment::Key(_)))
+                || matches!(path[0], FmPathSegment::Key(root) if self.event_of_key(root).is_some())
+                || found.iter().any(|stack| starts_with(&path, stack))
+            {
+                continue;
+            }
+            let memo = memo.get_or_insert_with(|| crate::providers::frontmatter::lifecycle_shapes(ctx));
+            if memo.holds_lifecycle_actions(&path) {
+                found.push(path.iter().map(authored_segment).collect());
+            }
+        }
+        found
+    }
+
+    /// The paths of the document's stacks below its root keys, in document
+    /// order, each ending in its event key.
+    pub fn nested(&self) -> &[Vec<AuthoredSegment>] {
+        &self.nested
+    }
+
+    /// `profile`'s host, with the typed detail its sequence `states` declare
+    /// for an external host's codes. A built-in host's contracts are its own.
     pub(crate) fn of_with_states(
         profile: Arc<HostLifecycleProfile>,
         states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
     ) -> Self {
         let error_codes = if matches!(profile.registry().host(), "md" | "claudine") {
-            KnownCodes::builtin_with_states(profile.registry().host(), states)
+            KnownCodes::builtin(profile.registry().host())
         } else {
             KnownCodes::for_host_with_states(profile.error_codes(), states)
         };
-        Self { registry: profile.registry().clone(), profile: Some(profile), error_codes }
+        Self { registry: profile.registry().clone(), profile: Some(profile), error_codes, nested: Arc::default() }
     }
 
     /// The host's event registry.
@@ -101,10 +156,49 @@ impl LifecycleHost {
 
     /// The event whose stack `path` (rooted at the frontmatter) lies in.
     pub fn stack_event(&self, path: &[FmPathSegment<'_>]) -> Option<StackEvent> {
-        match path.first()? {
-            FmPathSegment::Key(key) => self.event_of_key(key),
-            FmPathSegment::Index(_) => None,
+        self.stack_site(path).map(|site| site.event)
+    }
+
+    /// The stack `path` lies in, at a root key or nested.
+    pub fn stack_site(&self, path: &[FmPathSegment<'_>]) -> Option<StackSite> {
+        let FmPathSegment::Key(root) = path.first()? else {
+            return None;
+        };
+        if let Some(event) = self.event_of_key(root) {
+            return Some(StackSite { event, depth: 1 });
         }
+        let stack = self.nested.iter().find(|stack| starts_with(path, stack))?;
+        let AuthoredSegment::Key(key) = stack.last()? else {
+            return None;
+        };
+        Some(StackSite { event: self.event_of_key(key)?, depth: stack.len() })
+    }
+
+    /// Whether the value at `path` is a predicate of the stack it lies in.
+    pub fn is_predicate(&self, path: &[FmPathSegment<'_>]) -> bool {
+        use crate::diagnostics::nested_span::lifecycle;
+        match self.stack_site(path) {
+            Some(site) if site.depth > 1 => site.holds_predicate(path),
+            _ => lifecycle::is_predicate(path),
+        }
+    }
+
+    /// [`stack_event`](Self::stack_event) for a path known only by its keys,
+    /// as a buffer that does not parse leaves it.
+    pub fn stack_event_of_keys(&self, keys: &[&str]) -> Option<StackEvent> {
+        if let Some(event) = self.event_of_key(keys.first()?) {
+            return Some(event);
+        }
+        self.nested.iter().find_map(|stack| {
+            let names: Vec<&str> = stack
+                .iter()
+                .filter_map(|segment| match segment {
+                    AuthoredSegment::Key(key) => Some(key.as_str()),
+                    AuthoredSegment::Index(_) => None,
+                })
+                .collect();
+            keys.starts_with(&names).then(|| self.event_of_key(names.last()?)).flatten()
+        })
     }
 
     /// The event a root frontmatter key holds the stack of.
@@ -118,6 +212,38 @@ impl LifecycleHost {
             KeyResolution::Renamed { .. } | KeyResolution::Data => None,
         }
     }
+}
+
+impl StackSite {
+    /// Whether `path`, the one this site was found for, is a guard of its
+    /// stack or a predicate of the loop block.
+    fn holds_predicate(&self, path: &[FmPathSegment<'_>]) -> bool {
+        use crate::diagnostics::nested_span::lifecycle;
+        // The iteration gate's key holds the loop block, whose `while`,
+        // `until`, and `gate` item guards are its predicates.
+        if self.event.is_iteration_gate() {
+            lifecycle::is_loop_predicate(&path[self.depth..])
+        } else {
+            lifecycle::is_stack_predicate(&path[self.depth..])
+        }
+    }
+}
+
+/// `segment` as a lifecycle location spells it.
+pub(crate) fn authored_segment(segment: &FmPathSegment<'_>) -> AuthoredSegment {
+    match segment {
+        FmPathSegment::Key(key) => AuthoredSegment::Key((*key).to_string()),
+        FmPathSegment::Index(index) => AuthoredSegment::Index(*index),
+    }
+}
+
+fn starts_with(path: &[FmPathSegment<'_>], stack: &[AuthoredSegment]) -> bool {
+    path.len() >= stack.len()
+        && stack.iter().zip(path).all(|(stack, path)| match (stack, path) {
+            (AuthoredSegment::Key(stack), FmPathSegment::Key(path)) => stack == path,
+            (AuthoredSegment::Index(stack), FmPathSegment::Index(path)) => stack == path,
+            _ => false,
+        })
 }
 
 /// One event of a [`LifecycleHost`], with the registry it belongs to.
@@ -317,9 +443,11 @@ pub fn scalar_stack_expressions<'a>(
         return Vec::new();
     };
     let path = ast.path_at(index);
-    let Some(event) = host.stack_event(&path) else {
+    let Some(site) = host.stack_site(&path) else {
         return Vec::new();
     };
+    let predicate = site.holds_predicate(&path);
+    let event = site.event;
     let spans: Vec<StackExpression<'a>> = expressions::scalar_interpolations(document, entry, index)
         .into_iter()
         .map(|interpolation| StackExpression {
@@ -332,13 +460,6 @@ pub fn scalar_stack_expressions<'a>(
             text: interpolation.text,
         })
         .collect();
-    // The iteration gate's root key holds the loop block, whose `while`,
-    // `until`, and `gate` item guards are its predicates.
-    let predicate = if event.is_iteration_gate() {
-        crate::diagnostics::nested_span::lifecycle::is_loop_predicate(&path[1..])
-    } else {
-        crate::diagnostics::nested_span::lifecycle::is_stack_predicate(&path[1..])
-    };
     if !spans.is_empty() || !predicate {
         return spans;
     }

@@ -43,16 +43,16 @@ $schema:
         property: string -> the property or setting that holds the path
         reference: string -> the path or reference as written
         validator_message: string -> the schema validator's own wording, when the resolver gives no class of failure
-        failure: string -> the resolver's class of failure
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote, invalid_syntax, missing_context, no_match, unsupported_remote, permission_io) -> the resolver's class of failure
         resolver: enum(missing_environment_variable) -> the resolver rule that refused a command-line argument, where the failure class alone does not name the repair
         variable: string -> the environment variable the reference reads
-        via: string -> where the value came from
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
         supplier_key: string -> the `with:` key that supplied the value
         supplier_event: string -> the lifecycle event whose stack set the value
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
-        consequence: string -> what the run did with the value instead of failing
+        consequence: enum(dropped, replaced) -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
         pointer: string -> for a discarded optional value, the JSON pointer of the member that names the file
         value: any -> the value as given
@@ -73,12 +73,12 @@ $schema:
             column: number(integer)
             byte_offset: number(integer)
         validation_problems: >-
-            { code: string(required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
-            property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
+            { code: enum(parameters/invalid-type, parameters/invalid-value, parameters/malformed-path, parameters/missing-file, parameters/missing, parameters/removed, parameters/unknown, schema/malformed, system/file/not-readable; required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
+            property: string(required), via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config), origin: enum(author, caller, provider, environment, internal),
             schema_path: string, location: { file: string(required), line: number(integer), column: number(integer), section: string },
             arm_index: number(integer), description: string, validator_message: string, replacement: string,
-            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property, error_record), allowed: string[], expected: string[], found: string, name: string, arm: number(integer), actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number(integer), limit: number, position: string },
-            offending_properties: string[], suggestions: string[], reference: string, failure: string,
+            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property, error_record), allowed: string[], expected: string[], found: string, name: string, arm: number(integer), actual_type: string, grammar: enum(unexpected, unclosed, missing, argument_count, no_arguments, missing_arguments, unknown_option, option_not_valid, option_order, invalid_argument, duplicate, conflict, required_after_optional, not_last, optional_not_allowed, union_not_allowed, not_allowed, nesting_limit, invalid_value, slot_position, removed, built_in_type, invalid_expression, wrong_shape, narrows_returns, narrows_unknown_parameter, narrows_rest_parameter, narrows_family, narrows_missing_overload, narrows_differing_overloads), construct: enum(type_expression, type_name, union, group, list, tuple, tuple_spread, function, parameters, rest_parameter, returns, narrows, category, operands, example, inline_example, inline_object, composition, extends, pattern_key, description, constraint_list, alphanumeric_options, enum_members, literal, default, argument_list, import, slot, property_declaration, suggest, quoted_string, name, root, root_union, property_union, property_value, property_map, property_name, types_table, object_description, removed_declaration, advise_unknown_keys, key_advice_scope, constraints_block, schema_object, overload, pattern), inner: enum(type_expression, type_name, union, group, list, tuple, tuple_spread, function, parameters, rest_parameter, returns, narrows, category, operands, example, inline_example, inline_object, composition, extends, pattern_key, description, constraint_list, alphanumeric_options, enum_members, literal, default, argument_list, import, slot, property_declaration, suggest, quoted_string, name, root, root_union, property_union, property_value, property_map, property_name, types_table, object_description, removed_declaration, advise_unknown_keys, key_advice_scope, constraints_block, schema_object, overload, pattern), type_name: string, option: string, other: string, count: number(integer), limit: number(integer), position: enum(property_type, tuple_element, tuple_spread, function_parameter, function_return, function_narrows, property_declaration, root, root_union_arm, property_key, pattern_key, import_path, type_name) },
+            offending_properties: string[], suggestions: string[], reference: string, failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote),
             minimum_items: number(integer), minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
             union_rules: { arm: number(integer; required), kind: enum(type, minimum, pattern; required),
             expected_type: string, minimum: number, pattern: string }[],

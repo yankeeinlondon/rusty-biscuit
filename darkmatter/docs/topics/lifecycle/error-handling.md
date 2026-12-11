@@ -307,19 +307,23 @@ finalize:
 consume. Its fields have the same meaning under `md` and a host such as Claudine.
 Darkmatter names the event `failed`; Claudine uses `failure`.
 
-| Field | Meaning |
-| --- | --- |
-| `code` | exact raisable slash-separated classification |
-| `type`, `subtype`, `kind` | derived segments; `kind` is omitted for two-segment codes |
-| `title`, `message` | prepared title and Markdown explanation, written by the code's template; `message` is prose only and never contains a source excerpt |
-| `severity` | `error`, `warn`, `info` or `debug`, independent of whether policy stops the run |
-| `app` | the tool reporting the event: `md` under `md`, `claudine` under Claudine |
-| `origin`, `disposition` | who can act and how the problem can resolve |
-| `at`, `retry_at` | UTC observation time and optional advised retry bound |
-| `location` | proven file and optional one-based line, column and section |
-| `trail`, `related` | lists, always present even when empty |
-| `detail` | typed facts, checked against the selected embedded template; `detail.reason`, where present, is a token to compare, never a sentence |
-| `cause` | optional immediate classified event, with no nested cause |
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `code` | one of the host's active codes | exact slash-separated classification, such as `shell/failed` |
+| `type`, `subtype`, `kind` | the code's segments | `kind` is omitted for two-segment codes |
+| `title`, `message` | text | prepared title and Markdown explanation, written by the code's template; `message` is prose only and never contains a source excerpt |
+| `severity` | `error`, `warn`, `info`, `debug` | how serious it is, independent of whether policy stops the run |
+| `app` | `md`, `claudine`, `dmls` | the tool reporting the event |
+| `origin` | `author`, `caller`, `provider`, `environment`, `internal` | who can act on it |
+| `disposition` | `transient`, `throttled`, `correctable`, `needs_input`, `unrecoverable` | how it can resolve; present whenever `origin` is |
+| `at`, `retry_at` | date and time | UTC observation time and optional advised retry bound |
+| `location` | `file`, optional `line`, `column`, `section` | where it happened; lines and columns start at 1 |
+| `trail`, `related` | lists | always present, even when empty |
+| `detail` | depends on `code` | typed facts; `detail.reason`, where present, is a token to compare, never a sentence |
+| `cause` | another error, or absent | the immediate underlying error, with the same fields but no cause of its own |
+
+Comparing a field with a value it can never have, such as
+`err.severity == 'fatal'`, matches nothing; DMLS marks it as you type.
 
 Unknown optional fields are omitted in data and read as `null` in expressions.
 There are no old category, message or boolean convenience aliases. A cause
@@ -334,6 +338,74 @@ failed:
     - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
       warn: "Command failed: {{ err.cause.message }}"
 ```
+
+#### Guard `detail` before you read it
+
+Each code has its own `detail` fields, so Darkmatter knows their types only
+after a condition says which code it is. That condition is a **guard**:
+
+```yaml
+failed:
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
+      then:
+          - warn: "The command exited with {{ err.cause.detail.exit_code }}."
+```
+
+When a lifecycle `shell` action fails, the run's error is `lifecycle/failed`
+and the command's own error is its cause. So this handler guards twice: the
+first comparison identifies the error, the second its cause. The last one
+skips a command that never reported an exit status, because `exit_code` is
+optional.
+
+```mermaid
+flowchart LR
+    R["read err.detail.x"] --> Q{"guarded by"}
+    Q -->|"err.code == 'a/b'"| E["that code's fields,<br/>typed and checked"]
+    Q -->|"err.type or err.subtype"| F["only fields every<br/>matching code shares"]
+    Q -->|nothing| O["any field,<br/>not checked"]
+```
+
+- **Guard each error you read.** `err.code == …` says nothing about
+  `err.cause.detail`, and `err.cause.code == …` nothing about `err.detail`.
+- **A family guard proves less.** Under `err.type == 'agent'`, a field that
+  only some agent errors have, such as `provider_message`, is flagged by
+  DMLS. Guard on the exact code to read it.
+- **Only `==` proves a code**, for what follows it in an `&&` chain, in a
+  ternary's true branch, and in the item's `then:`. `!=`, `||`, and `else:`
+  prove nothing. In the `then:`, every condition of the chain holds, so their
+  order makes no difference there.
+- **A misused field stops the run before it starts.** Under the guard above,
+  `{{ keys(err.cause.detail.exit_code) }}` asks for the keys of a whole
+  number. `md` and Claudine refuse the document before its first action, and
+  DMLS shows the same error. Claudine checks the handlers of every sequence
+  and group in the run too, including those in referenced files.
+- **Commands cannot read `err`.** A `shell:` command or a `set` value's
+  `$( … )` that contains `{{ err.message }}` is refused before the run, and
+  DMLS flags it. Commands are approved before any error exists. Use `err` in
+  a message action instead.
+
+Two kinds of error are looser or different:
+
+- **A Claudine group leg that was stopped** because another leg failed
+  has `err.code == 'composition.cancelled'`. It has no `type`, `title`, or
+  `at`, its severity is `warning`, and the error that began it is
+  `err.detail.cause`:
+
+  ```yaml
+  cancelled:
+      - when: "err.code == 'composition.cancelled'"
+        then:
+            - warn: "{{ err.detail.group }} stopped by {{ err.detail.leg }}: {{ err.detail.cause.message }}"
+  ```
+
+- **Another program that embeds Darkmatter** may publish its error codes with
+  only the names of their fields, or not at all. Its field names complete, but
+  their types are unknown, so reads of them are not checked.
+
+[Error codes in a handler](./host-artifact.md#error-codes-in-a-handler) has the
+editor's full rules.
+
+#### Match refused actions
 
 A refused lifecycle action is `lifecycle/not-allowed`, with a `detail.reason`
 token such as `before_preflight` for a `shell` reached before shells unlock.

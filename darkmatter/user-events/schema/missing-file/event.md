@@ -18,11 +18,11 @@ $schema:
         certain: boolean -> whether the failure is proven rather than inferred
         resolution:
             $constraints: {closed: true}
-            kind: string -> how the reference was read
-            effective_kind: string -> how it was resolved after any fallback
+            kind: enum(explicit_relative, implicit_relative, absolute, magic, repository_root, repository_scoped, home, vault, url) -> how the reference was read
+            effective_kind: enum(explicit_relative, implicit_relative, absolute, magic, repository_root, repository_scoped, home, vault, url) -> how it was resolved after any fallback
             base_dir: string -> the directory a relative reference is resolved from
             repository_root: string -> the repository root, when one was found
-            candidates: "{ path: string(required), provenance: string(required), disposition: string(required) }[]"
+            candidates: "{ path: string(required), provenance: enum(repository, source, package_root, package_area, home, magic, vault, absolute, local_root; required), disposition: enum(missing, non_file, matched, io, search_root; required) }[]"
             resolved: string -> the path the reference resolved to
 example:
     code: schema/missing-file

@@ -9,8 +9,8 @@ $schema:
         reason: enum(arity, invalid_arguments; required) -> which check refused the call, as a token a lifecycle handler can match
         name: string -> the function called
         argument_count: number(integer) -> how many arguments the call supplied
-        minimum: number -> the fewest arguments any signature takes
-        maximum: number -> the most arguments any signature takes; absent when a signature takes any number
+        minimum: number(integer) -> the fewest arguments any signature takes
+        maximum: number(integer) -> the most arguments any signature takes; absent when a signature takes any number
         signatures: string[] -> each signature the function declares, as written
         property: string -> the authored path that holds the call
         expression: string -> the expression as authored

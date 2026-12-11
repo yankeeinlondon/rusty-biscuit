@@ -10,7 +10,7 @@ $schema:
         option: string -> the directive option involved, such as `set` or `lines`
         value: string -> the option's value as written
         file: string -> the included file that cannot be used this way
-        construct: string -> the frontmatter key that names the file, `prologue:` or `epilogue:`; absent for a body directive
+        construct: enum(prologue:, epilogue:) -> the frontmatter key that names the file, `prologue:` or `epilogue:`; absent for a body directive
         binary: boolean -> whether the file is not UTF-8 text, so `::code` cannot show it either
         parser_message: string -> the JSON5 or JSON parser's own words, quoted
         certain: boolean -> whether the failure is proven rather than inferred

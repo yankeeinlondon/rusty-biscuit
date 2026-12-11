@@ -1151,7 +1151,7 @@ fn expression_diagnostics(
     let mut unreported_errors = std::collections::HashMap::new();
     let stale = ctx.overlay.is_some_and(|overlay| overlay.stale);
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
 
     for value in expression_values {
         let expression = value.expression();
@@ -1166,7 +1166,7 @@ fn expression_diagnostics(
             // it is not yet a final expression to parse or resolve. Only a
             // pending value can hold a nested span, which a predicate never
             // re-interpolates.
-            if !stale && nested_span::lifecycle::is_predicate(&path) {
+            if !stale && lifecycle.is_predicate(&path) {
                 nested_span::predicate_diagnostic(ctx, value, out);
             }
             continue;
@@ -1298,7 +1298,7 @@ fn expression_diagnostics(
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                         let diagnostic = crate::providers::dsl::undeclared_property_diagnostic(
                             ctx, range, source::FRONTMATTER, &finding,
-                            if nested_span::lifecycle::is_predicate(&path) { ValueSite::Condition } else { ValueSite::Interpolation },
+                            if lifecycle.is_predicate(&path) { ValueSite::Condition } else { ValueSite::Interpolation },
                         );
                         // On an alias token every finding shares one range, so
                         // a repeated identifier would repeat the diagnostic. Only
@@ -1344,13 +1344,14 @@ fn stack_expression_diagnostics<'a>(
         .iter()
         .filter(|expression| !typed.contains(&expression.index));
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
     let mut checked_entries = std::collections::HashSet::new();
     let mut views = std::collections::HashMap::new();
     for expression in stacks {
         let Ok(parsed) = expression.parse() else {
             continue;
         };
+        let refused = guarded.refused_shell_reads(ast, expression.index, &parsed);
         match guarded.surface(ast, expression.index) {
             // The library checked the whole scalar at its site; report it once.
             Some(surface) => {
@@ -1371,6 +1372,8 @@ fn stack_expression_diagnostics<'a>(
                     calls.push(ctx, doc_span, found, out);
                 }
             }
+            // A refused shell text never runs, so its calls have no verdict.
+            None if !refused.is_empty() => {}
             None => {
                 let proofs = crate::overlay::error_codes::guard_codes(ast, expression.index);
                 for found in calls.check_stack(&parsed, &expression.text, &expression.event, &proofs) {
@@ -1387,7 +1390,13 @@ fn stack_expression_diagnostics<'a>(
                 out.push(document_events::unknown_function(ctx, found, &name));
             }
         }
-        for (span, message) in crate::overlay::expressions::unavailable_global_findings(&parsed, view) {
+        let mut unavailable = crate::overlay::expressions::unavailable_global_findings(&parsed, view);
+        for (span, read) in refused {
+            if !unavailable.iter().any(|(found, _)| *found == span) {
+                unavailable.push((span, read));
+            }
+        }
+        for (span, message) in unavailable {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
                 let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
                 out.push(document_events::unavailable_global(ctx, found, message));
@@ -1412,7 +1421,7 @@ fn stack_expression_diagnostics<'a>(
             if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                 out.push(crate::providers::dsl::undeclared_property_diagnostic(
                     ctx, range, source::FRONTMATTER, &finding,
-                    if nested_span::lifecycle::is_predicate(&ast.path_at(expression.index)) { ValueSite::Condition } else { ValueSite::Interpolation },
+                    if lifecycle.is_predicate(&ast.path_at(expression.index)) { ValueSite::Condition } else { ValueSite::Interpolation },
                 ));
             }
         }
@@ -1515,10 +1524,13 @@ fn error_code_diagnostics<'a>(
 /// it.
 ///
 /// Empty when the lifecycle does not parse under the host; a stack scalar
-/// the library does not check (a `set` shell value) keeps the unguarded
-/// per-expression check.
+/// the library does not check (a `set` shell value) keeps the per-expression
+/// check under the codes its `when` items prove, unless preflight refuses it.
 struct GuardedStackCalls {
     surfaces: std::collections::HashMap<Vec<darkmatter::lifecycle::AuthoredSegment>, darkmatter::lifecycle::LifecycleSurfaceCalls>,
+    /// The shell texts preflight fixes before any event fires
+    /// ([`darkmatter::lifecycle::preflight_shell_locations`]).
+    preflight_shells: std::collections::HashSet<Vec<darkmatter::lifecycle::AuthoredSegment>>,
     /// The parser's refusal of a recovery delay literal. The schema types a
     /// delay as any string, so only the parser's duration grammar sees it;
     /// the parser's other refusals repeat what schema validation reports.
@@ -1528,6 +1540,7 @@ struct GuardedStackCalls {
 impl GuardedStackCalls {
     fn for_document(ctx: &DocumentContext, host: &crate::overlay::event_views::LifecycleHost) -> Self {
         let mut surfaces = std::collections::HashMap::new();
+        let mut preflight_shells = std::collections::HashSet::new();
         let parsed = ctx.overlay.and_then(|overlay| overlay.bundle())
             .map(|bundle| (bundle, host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)));
         if let Some((bundle, parsed)) = parsed {
@@ -1536,7 +1549,7 @@ impl GuardedStackCalls {
                 Err(error) => {
                     let refused_delay = matches!(error, darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration { .. })
                         .then_some(error);
-                    return Self { surfaces, refused_delay };
+                    return Self { surfaces, preflight_shells, refused_delay };
                 }
             };
             let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
@@ -1549,22 +1562,89 @@ impl GuardedStackCalls {
             for surface in found {
                 surfaces.insert(surface.location.clone(), surface);
             }
+            preflight_shells.extend(darkmatter::lifecycle::preflight_shell_locations(
+                &bundle.frontmatter_json,
+                &lifecycle,
+                host.registry(),
+            ));
+            for (container, events, lifecycle) in nested_lifecycles(&bundle.frontmatter_json, host, ctx.path) {
+                let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
+                    &events,
+                    &lifecycle,
+                    host.registry(),
+                    Some(&bundle.effective),
+                    Some(host.template_types()),
+                );
+                for surface in found {
+                    let location = container.iter().chain(&surface.location).cloned().collect();
+                    surfaces.insert(location, surface);
+                }
+                let shells = darkmatter::lifecycle::preflight_shell_locations(&events, &lifecycle, host.registry());
+                preflight_shells.extend(
+                    shells.iter().map(|shell| container.iter().chain(shell).cloned().collect()),
+                );
+            }
         }
-        Self { surfaces, refused_delay: None }
+        Self { surfaces, preflight_shells, refused_delay: None }
     }
 
     /// The library's surface at the frontmatter entry `index`.
     fn surface(&self, ast: &FrontmatterAst, index: usize) -> Option<&darkmatter::lifecycle::LifecycleSurfaceCalls> {
-        let location: Vec<darkmatter::lifecycle::AuthoredSegment> = ast
-            .path_at(index)
-            .into_iter()
-            .map(|segment| match segment {
-                crate::overlay::FmPathSegment::Key(key) => darkmatter::lifecycle::AuthoredSegment::Key(key.to_string()),
-                crate::overlay::FmPathSegment::Index(index) => darkmatter::lifecycle::AuthoredSegment::Index(index),
-            })
-            .collect();
-        self.surfaces.get(&location)
+        self.surfaces.get(&authored_location(ast, index))
     }
+
+    /// The reads of `parsed`, an expression of the entry `index`, that
+    /// preflight refuses because they sit in a shell text it fixes.
+    fn refused_shell_reads(
+        &self,
+        ast: &FrontmatterAst,
+        index: usize,
+        parsed: &darkmatter::markdown::compose::expression::SpannedExpr,
+    ) -> Vec<(darkmatter::markdown::span::SourceSpan, darkmatter::markdown::compose::expression::binding::UnavailableBinding)> {
+        if !self.preflight_shells.contains(&authored_location(ast, index)) {
+            return Vec::new();
+        }
+        let view = darkmatter::lifecycle::md_host::MdShellAuditBindings::view();
+        crate::overlay::expressions::unavailable_global_findings(parsed, &view)
+    }
+}
+
+fn authored_location(ast: &FrontmatterAst, index: usize) -> Vec<darkmatter::lifecycle::AuthoredSegment> {
+    ast.path_at(index).iter().map(crate::overlay::event_views::authored_segment).collect()
+}
+
+/// Each mapping that holds nested stacks: its path, the stacks' keys alone as
+/// the mapping they were parsed from, and their lifecycle. One whose stacks
+/// do not parse is left out, as an unparsed root lifecycle is.
+fn nested_lifecycles(
+    frontmatter: &serde_json::Value,
+    host: &LifecycleHost,
+    path: &std::path::Path,
+) -> Vec<(Vec<darkmatter::lifecycle::AuthoredSegment>, serde_json::Value, darkmatter::lifecycle::LifecycleConfig)> {
+    use darkmatter::lifecycle::AuthoredSegment;
+    let mut containers: Vec<(Vec<AuthoredSegment>, serde_json::Map<String, serde_json::Value>)> = Vec::new();
+    for stack in host.nested() {
+        let Some((AuthoredSegment::Key(key), container)) = stack.split_last() else { continue };
+        let value = stack.iter().try_fold(frontmatter, |value, segment| match segment {
+            AuthoredSegment::Key(key) => value.get(key),
+            AuthoredSegment::Index(index) => value.get(*index),
+        });
+        let Some(value) = value else { continue };
+        match containers.iter_mut().find(|(path, _)| path == container) {
+            Some((_, events)) => {
+                events.insert(key.clone(), value.clone());
+            }
+            None => containers.push((container.to_vec(), serde_json::Map::from_iter([(key.clone(), value.clone())]))),
+        }
+    }
+    containers
+        .into_iter()
+        .filter_map(|(container, events)| {
+            let events = serde_json::Value::Object(events);
+            let lifecycle = host.parse_lifecycle(&events, path).ok()?;
+            Some((container, events, lifecycle))
+        })
+        .collect()
 }
 
 /// The design-time call and member checks over the `{{ … }}` spans of frontmatter values
@@ -1582,7 +1662,7 @@ fn interpolation_call_diagnostics(
         return;
     }
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
     for interpolation in crate::overlay::expressions::frontmatter_interpolations(ctx.text, ast) {
         let path = ast.path_at(interpolation.index);
         if matches!(path.first(), Some(crate::overlay::FmPathSegment::Key("$schema")))
@@ -1657,12 +1737,18 @@ fn shell_member_diagnostics(
 /// through [`GuardedStackCalls`]; this site serves the rest.
 struct FrontmatterCalls<'d> {
     site: darkmatter::markdown::compose::expression::TypeScope<'d>,
+    lifecycle: &'d LifecycleHost,
     strict: bool,
 }
 
 impl<'d> FrontmatterCalls<'d> {
-    fn new(ctx: &DocumentContext, declared: &'d darkmatter::markdown::compose::expression::DeclaredTypes<'d>) -> Self {
+    fn new(
+        ctx: &DocumentContext,
+        lifecycle: &'d LifecycleHost,
+        declared: &'d darkmatter::markdown::compose::expression::DeclaredTypes<'d>,
+    ) -> Self {
         Self {
+            lifecycle,
             site: darkmatter::markdown::compose::expression::TypeScope::unguarded(declared),
             strict: ctx.config.expressions.strict,
         }
@@ -1724,7 +1810,7 @@ impl<'d> FrontmatterCalls<'d> {
         let site = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()).and_then(|ast| {
             let entry = ast.entry_at_offset(doc_span.start)?;
             let index = ast.entries().iter().position(|candidate| std::ptr::eq(candidate, entry))?;
-            Some(if nested_span::lifecycle::is_predicate(&ast.path_at(index)) { ValueSite::Condition } else { ValueSite::Interpolation })
+            Some(if self.lifecycle.is_predicate(&ast.path_at(index)) { ValueSite::Condition } else { ValueSite::Interpolation })
         }).unwrap_or(ValueSite::Interpolation);
         if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
             out.push(crate::diagnostics::call_check::lsp_diagnostic(ctx, range, source::FRONTMATTER, found, site));

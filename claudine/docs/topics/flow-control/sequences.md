@@ -108,6 +108,28 @@ The same holds for the container declarations `$schema`, `$state`, and
 document declares its own (see
 [Each sequence owns its own declarations](#each-sequence-owns-its-own-declarations)).
 
+### Container handlers are checked first
+
+A handler that misuses an error's fields is found before any task runs, both in
+a dry run and in a real one. It makes no difference whether the handler is
+written inline or in a referenced sequence, group, or task file:
+
+```yaml
+# live.yaml, called by a task's `sequence: ./live.yaml`
+kind: sequence
+failure:
+    - when: "err.code == 'shell/failed' && err.detail.exit_code != null"
+      then:
+          - warn: "{{ keys(err.detail.exit_code) }}"   # refused: a number has no keys
+sequence:
+    - name: check
+      shell: just check
+```
+
+The error names the line in `live.yaml`. See
+[Guard `detail` before you read it](darkmatter/docs/topics/lifecycle/error-handling.md#guard-detail-before-you-read-it)
+for how to write the guard.
+
 A container's `loop:` goes in one of three places: on a group object beside
 `tasks:`, at a sequence document's root beside `sequence:`, or on an inline
 nested sequence's task entry beside `sequence: [ … ]`. The block uses the

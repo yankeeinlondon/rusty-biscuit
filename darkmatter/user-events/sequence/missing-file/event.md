@@ -24,14 +24,14 @@ $schema:
         executable: string -> the executable key whose reference names the file
         reference: string -> the reference as written
         event: string -> the lifecycle event holding the reference
-        failure: string -> the resolver's class of failure
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote, invalid_syntax, missing_context, no_match, unsupported_remote, permission_io) -> the resolver's class of failure
         resolved: string -> the file the reference was looked for at
         base: string -> the directory a relative reference resolves from
         searched: string[] -> every location the reference was looked for in, in order, when there was more than one
         suggestions: string[] -> files nearby with a similar name
         resolution: >-
-            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
-            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
+            { kind: enum(explicit_relative, implicit_relative, absolute, magic, repository_root, repository_scoped, home, vault, url), effective_kind: enum(explicit_relative, implicit_relative, absolute, magic, repository_root, repository_scoped, home, vault, url), base_dir: string, repository_root: string,
+            candidates: { path: string(required), provenance: enum(repository, source, package_root, package_area, home, magic, vault, absolute, local_root; required), disposition: enum(missing, non_file, matched, io, search_root; required) }[], resolved: string }
             -> the resolver's probe: where it looked, in order
         literal_glob: boolean -> the reference holds a glob character, which a file reference reads literally
         certain: boolean -> whether the problem is proven rather than inferred

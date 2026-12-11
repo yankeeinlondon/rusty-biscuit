@@ -55,6 +55,15 @@ impl AuthoredTask {
         self.order.pointer()
     }
 
+    /// The file (when it is not the enclosing document) and the pointer the
+    /// values are written at; `None` for a computed row, which no file holds.
+    pub(super) fn file_address(&self) -> Option<(Option<&Path>, &str)> {
+        match &self.row {
+            None => Some((None, self.pointer())),
+            Some(row) => row.selected().map(|selected| (Some(selected.path.as_path()), row.pointer.as_str())),
+        }
+    }
+
     pub(crate) fn child(&self, segment: &str) -> Self {
         let row = self.row.as_ref().map(|row| {
             let authored = match row.selected_at_root().and_then(|selected| selected.field_map.as_ref()) {

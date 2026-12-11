@@ -725,14 +725,13 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
     let fixture = healthy("doctor-retired-entry");
     let kept = format!("{}  - ~/.acme/manifest.yaml\n", darkmatter_config());
     common::write(&fixture.home().join(".darkmatter.yaml"), &format!("{kept}  - ~/.claudine/darkmatter-host.yaml\n"));
-    assert!(
-        darkmatter_diagnostics(&fixture).iter().any(|line| line.contains("darkmatter-host.yaml")),
-        "Darkmatter warns at the retired entry: {:#?}",
-        darkmatter_diagnostics(&fixture)
-    );
+    // Loading the registrations and an inspection both only read the home, so
+    // they share the wait; so do the load and the no-op repair below.
+    let inspection = start_doctor(&fixture, &["--json"], &[]);
+    let warned = darkmatter_diagnostics(&fixture);
+    let inspected = finish(inspection);
 
-    let inspected = doctor(&fixture, &["--json"]);
-
+    assert!(warned.iter().any(|line| line.contains("darkmatter-host.yaml")), "Darkmatter warns at the retired entry: {warned:#?}");
     assert_eq!(inspected.code, Some(0), "warnings alone: {}", inspected.stdout);
     let registration = row(&rows(&inspected), "registration").clone();
     assert_eq!((registration["severity"].as_str(), registration["fixable"].as_bool()), (Some("warn"), Some(true)), "{registration}");
@@ -744,12 +743,13 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
     assert_eq!(fixed.code, Some(0), "{}\n{}", fixed.stdout, fixed.stderr);
     assert_eq!(severity(&rows(&fixed), "registration"), "ok", "{}", fixed.stdout);
     assert_eq!(std::fs::read_to_string(fixture.home().join(".darkmatter.yaml")).unwrap(), kept);
-    let remaining = darkmatter_diagnostics(&fixture);
-    assert!(!remaining.iter().any(|line| line.contains("darkmatter-host.yaml")), "{remaining:#?}");
     let settled = tree(fixture.home());
 
-    let again = doctor(&fixture, &["--fix", "--json"]);
+    let repair = start_doctor(&fixture, &["--fix", "--json"], &[]);
+    let remaining = darkmatter_diagnostics(&fixture);
+    let again = finish(repair);
 
+    assert!(!remaining.iter().any(|line| line.contains("darkmatter-host.yaml")), "{remaining:#?}");
     assert_eq!(again.code, Some(0), "{}", again.stdout);
     assert!(!again.stdout.contains("Repaired: "), "{}", again.stdout);
     assert_eq!(tree(fixture.home()), settled, "a second repair is a no-op");

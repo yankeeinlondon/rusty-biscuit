@@ -79,7 +79,9 @@ fn the_lifecycle_producer_sends_the_duration_facts_and_never_the_parser_sentence
         expected.as_object_mut().unwrap().extend(facts.as_object().unwrap().clone());
         assert_eq!(occurrence.facts().detail(), &expected, "{source:?}");
         assert_eq!(occurrence.facts().location.as_ref().map(|location| location.file.as_str()), Some("doc.md"));
-        check_occurrence("darkmatter.lifecycle_error", &occurrence).unwrap_or_else(|mismatch| panic!("{source:?}: {mismatch}"));
+        for producer in ["darkmatter.lifecycle_error", "lifecycle.invalid_value_family"] {
+            check_occurrence(producer, &occurrence).unwrap_or_else(|mismatch| panic!("{source:?}: {mismatch}"));
+        }
         let event = occurrence.finished();
         assert_eq!(event.title(), "Invalid Delay: failure[0].resume.delay");
         assert!(event.message().contains(says), "{source:?}: {}", event.message());

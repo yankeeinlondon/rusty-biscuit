@@ -392,6 +392,26 @@ fn a_namespace_file_is_judged_as_registration_prepares_it() {
     assert!(diagnostic.message.contains("must not be null"), "{diagnostic:#?}");
 }
 
+/// A private type `$schema` never uses is checked too, at its declaration.
+#[test]
+fn an_unused_namespace_type_that_does_not_resolve_is_published_at_its_declaration() {
+    let probe = Probe::new();
+    write(&probe.path("library.yaml"), "kind: schema\ntypes:\n    x: string\n");
+    let text = |declaration: &str| {
+        format!("kind: namespace-schema\nnamespace: thing\n$schema:\n    item: string\ntypes:\n    unused: {declaration}\n")
+    };
+    for declaration in ["strng", "x@./absent.yaml"] {
+        let text = text(declaration);
+        let diagnostics = probe.schema_diagnostics("thing.yaml", &text);
+        let diagnostic = only(&diagnostics);
+        assert_eq!(code_of(diagnostic), "dm.schema.kind_check", "{declaration}: {diagnostic:#?}");
+        assert_eq!(start(diagnostic), position_of(&text, declaration), "{declaration}: {diagnostic:#?}");
+    }
+    for declaration in ["string", "x@./library.yaml"] {
+        assert_eq!(probe.schema_diagnostics("thing.yaml", &text(declaration)), Vec::new(), "{declaration}");
+    }
+}
+
 /// Darkmatter's own namespace files are namespace documents like any host's,
 /// though no host may declare their names.
 #[test]

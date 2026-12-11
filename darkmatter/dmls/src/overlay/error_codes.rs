@@ -51,27 +51,16 @@ impl KnownCodes {
         Self::for_host_with_states(&BTreeMap::new(), None)
     }
 
-    /// A built-in host's closed active event surface, shared by every
-    /// document whose sequence `states` declare no error of their own.
-    pub(crate) fn builtin_with_states(
-        host: &str,
-        states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
-    ) -> Arc<Self> {
+    /// A built-in host's closed active event surface, shared by every document.
+    /// A sequence state's own codes name findings, which a built-in host
+    /// reports under a classification, so no `err` of its carries one.
+    pub fn builtin(host: &str) -> Arc<Self> {
         static MD: OnceLock<Arc<KnownCodes>> = OnceLock::new();
         static CLAUDINE: OnceLock<Arc<KnownCodes>> = OnceLock::new();
         let Some(catalog) = EventTypeCatalog::builtin(host) else {
-            return Self::for_host_with_states(&BTreeMap::new(), states);
+            return Self::for_host_with_states(&BTreeMap::new(), None);
         };
-        let build = |states| Self::build(Cow::Borrowed(catalog), states);
-        if states.is_some_and(|states| !states.errors.is_empty()) {
-            return build(states);
-        }
-        Arc::clone(if host == "md" { &MD } else { &CLAUDINE }.get_or_init(|| build(None)))
-    }
-
-    /// A built-in host's closed active event surface, shared by every document.
-    pub fn builtin(host: &str) -> Arc<Self> {
-        Self::builtin_with_states(host, None)
+        Arc::clone(if host == "md" { &MD } else { &CLAUDINE }.get_or_init(|| Self::build(Cow::Borrowed(catalog), None)))
     }
 
     fn build(
@@ -772,55 +761,34 @@ mod tests {
     }
 
     #[test]
-    fn documents_without_state_errors_share_one_table_per_builtin_host() {
-        let empty = states(serde_json::json!({}));
+    fn a_built_in_host_has_one_table() {
         for host in ["md", "claudine"] {
-            let base = KnownCodes::builtin(host);
-            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin(host)), "{host}");
-            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin_with_states(host, None)), "{host}");
-            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin_with_states(host, Some(&empty))), "{host}");
+            assert!(Arc::ptr_eq(&KnownCodes::builtin(host), &KnownCodes::builtin(host)), "{host}");
         }
         assert!(!Arc::ptr_eq(&KnownCodes::builtin("md"), &KnownCodes::builtin("claudine")));
         assert!(Arc::ptr_eq(&KnownCodes::builtin("relay"), &KnownCodes::open()), "a host that is not built in has no inventory");
     }
 
     #[test]
-    fn a_documents_state_errors_override_a_code_in_that_documents_table_only() {
-        for host in ["md", "claudine"] {
-            let base = KnownCodes::builtin(host);
-            let code = "data/malformed";
-            let nested = |codes: &KnownCodes| under(codes, "err.code == 'data/malformed'", "err.detail.data_location");
-            let untouched = format!("{:?}", base.detail(code));
-            assert!(!nested(&base).fields.is_empty(), "{host}: the control: the template types this field");
+    fn an_external_documents_state_errors_join_that_documents_table_only() {
+        let published = BTreeMap::from([("relay/down".to_string(), vec!["own".to_string()])]);
+        let first = states(serde_json::json!({
+            "relay/down": {"step": {"type": "number", "optional": false}},
+            "relay/first-only": {"own": {"type": "string", "optional": true}},
+            "relay/bare": {},
+        }));
+        let second = states(serde_json::json!({"relay/second-only": {"own": {"type": "string", "optional": true}}}));
+        let first = KnownCodes::for_host_with_states(&published, Some(&first));
+        let second = KnownCodes::for_host_with_states(&published, Some(&second));
 
-            let first = states(serde_json::json!({
-                code: {"step": {"type": "number", "optional": false}},
-                "relay/first-only": {"own": {"type": "string", "optional": true}},
-                "relay/bare": {},
-            }));
-            let second = states(serde_json::json!({"relay/second-only": {"own": {"type": "string", "optional": true}}}));
-            let first = KnownCodes::builtin_with_states(host, Some(&first));
-            let second = KnownCodes::builtin_with_states(host, Some(&second));
-            assert!(!Arc::ptr_eq(&first, &base) && !Arc::ptr_eq(&second, &base) && !Arc::ptr_eq(&first, &second), "{host}");
-
-            let step = first.detail(code);
-            assert_eq!(names(&step), ["step"], "{host}");
-            assert_eq!(type_label(&step[0]).as_deref(), Some("number"), "{host}");
-            assert!(nested(&first).fields.is_empty(), "{host}: an overridden code loses its template's types");
-            assert_eq!(format!("{:?}", first.detail("expression/unknown")), format!("{:?}", base.detail("expression/unknown")), "{host}");
-            assert_eq!(names(&first.detail("relay/first-only")), ["own"], "{host}");
-            assert!(first.contains("relay/bare"), "{host}");
-            assert_eq!(names(&under(&first, "true", "err.detail").fields), ["step", "own"], "{host}");
-
-            assert_eq!(format!("{:?}", second.detail(code)), untouched, "{host}");
-            assert!(!second.contains("relay/first-only"), "{host}");
-
-            let after = KnownCodes::builtin(host);
-            assert!(Arc::ptr_eq(&base, &after), "{host}");
-            assert_eq!(format!("{:?}", after.detail(code)), untouched, "{host}");
-            assert!(!after.contains("relay/first-only"), "{host}");
-            assert!(under(&after, "true", "err.detail").fields.is_empty(), "{host}");
-        }
+        let step = first.detail("relay/down");
+        assert_eq!(names(&step), ["step"]);
+        assert_eq!(type_label(&step[0]).as_deref(), Some("number"));
+        assert!(first.contains("relay/bare") && !first.contains("relay/second-only"));
+        let unguarded = under(&first, "true", "err.detail").fields;
+        assert!(names(&unguarded).starts_with(&["step", "own"]), "{:?}", names(&unguarded));
+        assert_eq!(names(&second.detail("relay/down")), ["own"]);
+        assert!(!second.contains("relay/first-only"));
     }
 
     #[test]
@@ -836,6 +804,39 @@ mod tests {
         let nested = "err.code == 'composition.cancelled' && err.detail.cause.code == 'shell/failed'";
         assert!(names(&under(&codes, nested, "err.detail.cause.detail").fields).contains(&"exit_code"));
         assert!(under(&codes, "err.detail.cause.code == 'shell/failed'", "err.detail.cause.detail").open, "only a cancellation holds a record there");
+    }
+
+    /// No shipped family has two codes with an equally named object of
+    /// different members, so `md`, which reports no `agent` code, is given
+    /// two.
+    #[test]
+    fn a_family_guard_offers_and_types_only_the_nested_members_every_code_declares() {
+        let mut catalog = EventTypeCatalog::builtin("md").unwrap().clone();
+        for (code, evidence) in [
+            ("agent/exited", "{ shared: number(integer; required), first: number(required) }(required)"),
+            ("agent/plan-capped", "{ shared: number(integer; required), second: string(required) }(required)"),
+        ] {
+            let detail = serde_json::json!({"$schema": {"evidence": evidence}}).to_string();
+            catalog.insert(code.to_string(), SimplifiedSchema::try_from(detail.as_str()).unwrap());
+        }
+        let codes = KnownCodes::build(Cow::Owned(catalog), None);
+        let members = |guard: &str| under(&codes, guard, "err.detail.evidence");
+        assert_eq!(names(&members("err.code == 'agent/exited'").fields), ["first", "shared"]);
+        assert_eq!(names(&members("err.type == 'agent'").fields), ["shared"]);
+
+        use darkmatter::markdown::compose::expression::{DeclaredTypes, Polarity, TypeScope};
+        let baseline = DeclaredTypes::new(None);
+        let failed = crate::overlay::event_views::LifecycleHost::md().event_of_key("failed").unwrap();
+        let declared = baseline.with_event_types(codes.template_types()).with_binding_view(failed.globals());
+        let rejected = |guard: &str, call: &str| {
+            let scope = proven_codes(&parsed(guard)).iter().fold(TypeScope::unguarded(&declared), |scope, proof| {
+                scope.assume(&proof.guard(), Polarity::True)
+            });
+            !crate::diagnostics::call_check::call_diagnostics(&parsed(call), call, &scope, false).is_empty()
+        };
+        assert!(rejected("err.type == 'agent'", "keys(err.detail.evidence.shared)"));
+        assert!(rejected("err.code == 'agent/exited'", "keys(err.detail.evidence.first)"));
+        assert!(!rejected("err.type == 'agent'", "keys(err.detail.evidence.first)"));
     }
 
     #[test]

@@ -102,11 +102,12 @@ types:
         name: string(required)
 ```
 
-A global catalog such as Darkmatter's own
-[`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml) is a `kind: schema`
-document with a `$schema` mapping. It types the baseline only because the
-code registers it; a document whose `$schema` names it gets the catalog's
-entries as ordinary, optional document properties.
+A library caller can also write a **global catalog**: one `kind: schema`
+document whose `$schema` mapping declares every global at once. It types
+globals only where the code registers it; a document whose `$schema` names it
+gets the catalog's entries as ordinary, optional document properties.
+Darkmatter's own globals are not written this way; see
+[Where Darkmatter's own schemas live](#where-darkmatters-own-schemas-live).
 
 The full envelope grammar, including `types` and `categories`, is in
 [Standalone Schema Documents](../../../../simplified-schema/docs/topics/language/schema-documents.md#standalone-schema-documents).
@@ -404,10 +405,10 @@ let api = DarkmatterSchemas::new(context)
 ### The Built-in Baseline
 
 Darkmatter's own frontmatter properties (`title`, `last_updated`, `style`,
-`ctx`, and the rest) are typed by a built-in baseline: the `fm` declaration of
-the global catalog [`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml),
-authored in [`schemas/partials/fm.yaml`](../../../schemas/partials/fm.yaml) and described
-in [`docs/schemas/darkmatter-schema.md`](../../schemas/darkmatter-schema.md).
+`ctx`, and the rest) are typed by a built-in baseline: the `fm` namespace,
+declared in [`registration/fm.yaml`](darkmatter/registration/fm.yaml) from the
+type in [`registration/partials/fm.yaml`](darkmatter/registration/partials/fm.yaml)
+and described in [`docs/schemas/darkmatter-schema.md`](darkmatter/docs/schemas/darkmatter-schema.md).
 It also types `content_policy` by importing Content Policy's editor schema:
 
 ```yaml
@@ -426,8 +427,8 @@ installed `md` or `dmls` prepares it outside a checkout, with no schema files
 on disk:
 
 - the imports resolve from an internal table keyed by repository-relative
-  virtual paths (`darkmatter/schemas/darkmatter.yaml`, its partials under
-  `darkmatter/schemas/partials/`, and `content-policy/schemas/content-policy.yaml`). A reference is resolved
+  virtual paths (the namespace files `darkmatter/registration/<name>.yaml`, the
+  libraries under `darkmatter/registration/partials/`, and `content-policy/schemas/content-policy.yaml`). A reference is resolved
   lexically with `/` against the importing path; there is no disk or network
   fallback, so a reference to a path the table does not hold is an error;
 - an embedded document is never a file dependency, so DMLS never watches it
@@ -447,8 +448,43 @@ baseline with every acyclic type expanded at each use, for callers that read
 a `SchemaRoot` without a definition table. It accepts exactly what the
 lowered baseline accepts.
 
-Resolving the authored `darkmatter.yaml` from a checkout with the ordinary
-disk resolver gives the same JSON Schema.
+### Where Darkmatter's Own Schemas Live
+
+Two folders hold Darkmatter's YAML, and they have different jobs:
+
+| Folder | What goes there | Who reads it |
+| --- | --- | --- |
+| `darkmatter/registration/` | what Darkmatter **ships**: its globals, configuration and manifest formats, and type libraries | every installed `md` and `dmls`, from the copy compiled into the program |
+| `darkmatter/schemas/` | schemas for **this repository's** `darkmatter/` documents, such as the trigger for error-message templates | only documents under `darkmatter/` in a checkout, through the ordinary [schema roots](#schema-roots) |
+
+So to change what `ctx` holds everywhere, edit `darkmatter/registration/`; to
+check the Markdown files of this repository's Darkmatter area, add a trigger to
+`darkmatter/schemas/`. A file in `registration/` is never discovered as a
+schema root, and no configuration entry is needed to load it.
+
+Each global is one `kind: namespace-schema` file. This is all of
+[`ctx.yaml`](darkmatter/registration/ctx.yaml):
+
+```yaml
+kind: namespace-schema
+namespace: ctx
+description: context captured once at the start of the document's lifecycle
+$schema:
+    $extends: context@./partials/context-variables.yaml
+```
+
+```mermaid
+flowchart LR
+    P["registration/partials/<br/>type libraries"] --> N["registration/*.yaml<br/>fm, ctx, current, env, err, timing"]
+    N --> G["the built-in globals<br/>of md and DMLS"]
+    P -->|"Name@darkmatter:stem"| D["any document's schema"]
+    S["schemas/*.trigger.yaml"] --> R["documents under darkmatter/<br/>in this repository"]
+```
+
+`env.yaml` declares `$schema: {}`: any environment variable can be read, so it
+lists no members. The other five must name theirs. A host cannot declare one of
+these six names; it may only add members to `current`
+([Host Registration](darkmatter/docs/topics/host-registration.md)).
 
 ### The Shipped Artifact
 
@@ -461,9 +497,9 @@ of preparing the text. It holds:
 
 | Entry | Serves |
 | --- | --- |
-| the global catalog, `fm` included | `GlobalCatalog::darkmatter()` and the runtime baseline |
+| the six built-in globals, `fm` included | `GlobalCatalog::darkmatter()` and the runtime baseline |
 | the baseline lowered to JSON Schema with its [validator-cache digest](#validator-cache), and its definition-free form | `darkmatter_base_json_schema()`, `darkmatter_base_schema()`, and every `with_darkmatter_baseline_json_schema()` |
-| the named types of each schema partial under `schemas/partials/` (not the callable catalogs `functions.yaml` and `mutations.yaml`) | `Name@darkmatter:<stem>` references |
+| the named types of each schema partial under `registration/partials/` (not the callable catalogs `functions.yaml` and `mutations.yaml`) | `Name@darkmatter:<stem>` references |
 | the YAML document-kind definitions (Simplified Schema's `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), prepared with Darkmatter's shipped sources | `shipped_kind_registry()`, and the shipped definitions `kind_host()` seeds every kind registry with |
 | the expression-function catalog (`functions.yaml`, with its file-form examples) | `expression_function_catalog()` |
 | the side-effect catalog (`mutations.yaml`) | `effect_function_catalog()` |
@@ -485,7 +521,7 @@ damaged one are still used. The baseline check (the baseline must be a
 simple object schema) runs when the artifact is generated; a baseline from a
 refused artifact is checked again when it is attached.
 
-After editing a file under `darkmatter/schemas/`, Content Policy's editor
+After editing a file under `darkmatter/registration/`, Content Policy's editor
 schema, or the code that prepares them, regenerate from the repository root:
 
 ```sh
@@ -934,9 +970,9 @@ flowchart TD
   above, a `$schema: ./other.yaml` line in a roster is reported as an unknown
   key and the file it names is never read.
 - **This is how Darkmatter's own files are judged.**
-  [`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml) says
-  `kind: schema`, so it is validated as a schema document against the shipped
-  `schema` definition, never against the global variables it declares. A
+  [`registration/ctx.yaml`](darkmatter/registration/ctx.yaml) says
+  `kind: namespace-schema`, so it is validated against the shipped
+  `namespace-schema` definition, never against the `ctx` members it declares. A
   `kind: schema-trigger` file is validated against the trigger definition,
   never against its own `$schema` payload, which describes the Markdown
   documents it matches.
@@ -945,7 +981,7 @@ flowchart TD
   against its shipped definition and then by Darkmatter's catalog reader:
   every callable needs a declared category, names may not collide without
   regard to ASCII case, a mutation may not use `narrows(...)`, and an
-  expression catalog other than `schemas/partials/functions.yaml` may not
+  expression catalog other than `registration/partials/functions.yaml` may not
   reuse a built-in function's name. A failure is reported with code
   `schema/invalid-type` at the failing declaration, plus the other
   declaration when two conflict. The check never runs an example or resolves
@@ -1421,7 +1457,7 @@ The `layers` object says which schema layers judged the document, so a consumer 
 
 The terminal output names the same layers; see [Behavior Without `$schema`](#behavior-without-schema).
 
-A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has its native per-file `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has native `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and native `detail` (including `source` for the list file). The native problem's `path` is the finding's pointer, such as `/list` for a missing value. Its `line` and `column` point at the mapping that lacks it. A classified `load_data` failure reports the evidence under `err.detail.data_location`.
+A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has its native per-file `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has native `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/registration/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and native `detail` (including `source` for the list file). The native problem's `path` is the finding's pointer, such as `/list` for a missing value. Its `line` and `column` point at the mapping that lacks it. A classified `load_data` failure reports the evidence under `err.detail.data_location`.
 
 ### Problem Locations
 
@@ -1747,7 +1783,7 @@ From `darkmatter::markdown::schemas`:
 
 Detection is passive: it derives the supplied context to each document and never discovers a repository. A reference that does not resolve is a `string`, and so is every value when that derivation is invalid, so pass a context that admits the document: the request's for a document inside its tree, otherwise the one prepared for that document (in another repository, in none, or opened through another spelling of its path). `md schema detect` passes each argument's document context.
 - `schema_to_yaml(&SchemaRoot)` — serialize a schema back to SimplifiedSchema YAML (used by `md schema detect --output yaml`).
-- `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the global catalog's `fm`, authored in `schemas/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
+- `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the `fm` namespace, authored in `registration/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
 - `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each structured type it reaches stored once under its root `$defs`.
 - `GlobalCatalog::baseline()` — a catalog's `fm` as a `SchemaRoot` with the definition table its references point into; lower the pair with `to_json_schema_with_definitions`.
 - `darkmatter_base_json_schema_ref()` — a read-only borrow of the process-cached JSON Schema, avoiding a deep clone.

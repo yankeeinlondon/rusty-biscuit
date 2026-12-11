@@ -13,7 +13,7 @@ $schema:
         level: number(integer) -> the heading's level, 1 for H1
         root_level: number(integer) -> the level of the document's first heading
         previous_level: number(integer) -> the level of the heading before it
-        target: number -> the level normalization was asked to start from
+        target: number(integer) -> the level normalization was asked to start from
         count: number(integer) -> how many headings re-leveling would push past H6
         would_become: number(integer) -> the level the deepest heading would reach
         certain: boolean -> whether the failure is proven rather than inferred

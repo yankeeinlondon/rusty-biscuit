@@ -19,7 +19,7 @@ $schema:
             id: string -> that row's identifier
         property: string -> the authored path that holds the expression, such as a frontmatter key
         directive: string -> the directive that names the target, such as `file`
-        failure: string -> the resolver's class of failure, such as `invalid-reference`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, such as `invalid-reference`
         targets: string[] -> every alternative the directive tried, in order
         scheme: string -> the unsupported scheme the reference names
         supplier: enum(caller, setter, directive_set, with, lifecycle_action, lifecycle_set, parent, state, default, data) -> the operation that supplied the value, when the document did not write it

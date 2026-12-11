@@ -55,6 +55,9 @@ fn ac6_an_ungranted_ping_warns_once_and_sends_nothing() {
     let icmp: Vec<_> = report.warnings.iter().filter(|w| w.stage == "icmp").collect();
     assert_eq!(icmp.len(), 1, "{:?}", report.warnings);
     assert!(icmp[0].message.contains("10.9.9.9"), "{}", icmp[0].message);
+    let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(icmp[0]);
+    crate::user_events::producer_contracts::check_occurrence("darkmatter.icmp_refusal", record.event.occurrence().unwrap())
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
 }
 
 /// With no grant at all, the call never reaches the transport, renders its

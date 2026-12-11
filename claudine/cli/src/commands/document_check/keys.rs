@@ -503,6 +503,7 @@ mod key_owner_tests {
             sequence_document: None,
             seq: None,
             failures: Vec::new(),
+            warnings: Vec::new(),
             admission_failure: None,
             children_reached: false,
             loaded: loaded

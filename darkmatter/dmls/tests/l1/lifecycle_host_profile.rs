@@ -42,7 +42,14 @@ enum Artifact {
     Stale,
     /// The artifact without its `success` event.
     LackingEvent,
+    /// [`Self::Shipped`] in a format 4 manifest with [`SEQUENCE_STATES`].
+    SequenceStates,
 }
+
+/// Sequence states that type one code no built-in host reports and one it
+/// reports with other fields.
+const SEQUENCE_STATES: &str = r#"markdown-sequence-states: {"action-keys": ["prompt"], "task-option-keys": ["when"], "errors": {"composition.list_not_runnable": {"row": {"type": "number", "optional": false}}, "sequence/not-allowed": {"row": {"type": "number", "optional": false}}}}
+"#;
 
 /// The host a row's documents are opened under.
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +165,13 @@ rows! {
         &["min(timing.document_ms, 7)"],
     )];
 
+    /// A built-in host's `err` is typed by its own contracts, never by the
+    /// codes its manifest's sequence states declare.
+    sequence_state_codes_do_not_type_a_built_in_hosts_error: Host::Claudine(Artifact::SequenceStates) => vec![case(
+        "---\nfailure:\n  - when: err.code == 'composition.list_not_runnable'\n    then:\n      - stdout: \"{{ min(err.detail.row, 4) }}\"\n  - when: err.code == 'sequence/not-allowed'\n    then:\n      - stdout: \"{{ min(err.detail.row, 5) }}\"\n---\nBody\n".to_string(),
+        &["min(err.detail.row, 4)", "min(err.detail.row, 5)"],
+    )];
+
     /// R1-F1.3: Claudine's `loop` gate, beside a valid `until`.
     loop_gate_narrows_until_a_write: Host::Claudine(Artifact::Shipped) => vec![case(
         format!("{HEAD}loop:\n  max: 3\n  until: loop.count > 2\n  gate:\n    - when: count\n      then:\n        - stdout: \"{{{{ min(count, 5) }}}}\"\n        - set:\n            count: 7\n        - stdout: \"{{{{ min(count, 6) }}}}\"\n---\nBody\n"),
@@ -224,6 +238,7 @@ fn bundle_for(artifact: Artifact) -> crate::host_fixtures::Bundle {
     let bundle = claudine_host::bundle();
     match artifact {
         Artifact::Shipped => bundle,
+        Artifact::SequenceStates => bundle.with_format(4),
         Artifact::Absent => {
             let mut bundle = bundle;
             bundle.members.remove(&bundle.lifecycle.clone());
@@ -243,7 +258,14 @@ fn check(host: Host, cases: Vec<Case>) {
     let workspace = LspWorkspace::new();
     let root = workspace.path();
     match host {
-        Host::Claudine(artifact) => claudine_host::install(root, &bundle_for(artifact)),
+        Host::Claudine(artifact) => {
+            claudine_host::install(root, &bundle_for(artifact));
+            if let Artifact::SequenceStates = artifact {
+                let manifest = root.join("home/.claudine/darkmatter-host.yaml");
+                let text = std::fs::read_to_string(&manifest).unwrap();
+                write(&manifest, &format!("{text}{SEQUENCE_STATES}"));
+            }
+        }
         Host::Md => crate::registered_host_views::repository(root, &[]),
     }
     write(&root.join(".dmls.toml"), STRICT);

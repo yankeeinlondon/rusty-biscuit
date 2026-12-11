@@ -598,6 +598,17 @@ fn an_unused_unlisted_example_refuses_the_host_at_the_reference() {
     }
 }
 
+#[test]
+fn an_unused_mistyped_declaration_refuses_the_host_at_it_in_every_member_kind() {
+    for (case, path, field, text) in with_unused("    review-note: strng\n") {
+        let fixture = Fixture::new();
+        fixture.install_bundle("host", &republished(path, &text));
+        let diagnostic = refused(&fixture.load());
+        let expected = Some(declaration_of(&text, "strng"));
+        assert_eq!(site(&diagnostic), (fixture.path(&format!("host/{path}")).as_path(), Some(field), expected), "{case}: {diagnostic:#?}");
+    }
+}
+
 /// The control: the same unused import of a listed member loads.
 #[test]
 fn an_unused_import_of_a_listed_member_loads() {

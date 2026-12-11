@@ -11,9 +11,9 @@ $schema:
         $constraints: {closed: true}
         reason: enum(missing_local_target, invalid_reference, unresolved, broken_path; required) -> the failure, as a token a lifecycle handler can match
         reference: string -> the link's destination as written
-        construct: string -> the construct that wrote the link, such as `hyperlink` or `wiki link`
+        construct: enum(hyperlink, image, <video>, <audio>, <source>, <iframe>, ::file, ::code, ::url, ::toc-linking, ::file-links, prologue:, epilogue:, <link>, <script>, <style>, CSS @import, CSS @font-face, <meta>, wiki link, wiki path) -> the construct that wrote the link, such as `hyperlink` or `wiki link`
         anchor: string -> the heading the wiki link names
-        failure: string -> the resolver's class of failure, `no-match`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, `no-match`
         literal_glob: boolean -> the destination holds a glob character, which a link reads literally
         base: string -> the directory the destination was resolved from
         resolved: string -> the path the destination resolved to

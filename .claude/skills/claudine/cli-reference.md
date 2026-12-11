@@ -645,7 +645,7 @@ Displays the expression-language overview followed by the complete typed functio
 
 The overview covers operator precedence, truthiness rules, unary/comparison/arithmetic operators, variable access syntax (`ctx.today`, `env.HOME`, dot and bracket forms), the two parser modes (interpolation vs. condition), and null propagation behavior.
 
-The function catalog comes from Darkmatter's library API (`expression_function_catalog()`, loaded from the embedded `darkmatter/schemas/partials/functions.yaml`). Categories appear in the catalog's `categories:` list order and functions alphabetically within each; each canonical appears once (one row per overload), never under an alias. Columns:
+The function catalog comes from Darkmatter's library API (`expression_function_catalog()`, loaded from the embedded `darkmatter/registration/partials/functions.yaml`). Categories appear in the catalog's `categories:` list order and functions alphabetically within each; each canonical appears once (one row per overload), never under an alias. Columns:
 
 | Column | Content |
 |--------|---------|

@@ -24,7 +24,7 @@ Each host function has three parts, kept in two places:
 | Handler | Rust registration | the code that computes the result |
 
 The function catalog uses the same format as Darkmatter's own
-`darkmatter/schemas/partials/functions.yaml`: a `kind: expression-schema`
+`darkmatter/registration/partials/functions.yaml`: a `kind: expression-schema`
 document with a `categories:` list and `function(...)` entries under
 `types:`. Other `types:` entries are helper types local to the catalog. A
 catalog is not a schema: a document cannot name it as its `$schema`, and a
@@ -62,7 +62,7 @@ A host catalog cannot use file-form examples (`example(./x.yaml)`); inline
 allowed actions remain in the host's [lifecycle artifact](./lifecycle/host-artifact.md).
 
 Darkmatter itself also uses `kind: mutation-schema` for its built-in
-signature-backed lifecycle actions (`darkmatter/schemas/partials/mutations.yaml`),
+signature-backed lifecycle actions (`darkmatter/registration/partials/mutations.yaml`),
 which share the same envelope and catalog checks (except `narrows(...)` is
 refused on mutations):
 

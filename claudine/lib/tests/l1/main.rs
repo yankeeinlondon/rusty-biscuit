@@ -27,6 +27,7 @@ mod darkmatter_setup;
 mod context_construction_guard;
 mod deprecated_compatibility;
 mod diagnostic_detail_conformance;
+mod error_contract_domains;
 mod host_catalog;
 mod host_publication;
 mod installed_registration;

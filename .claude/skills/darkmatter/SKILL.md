@@ -345,7 +345,7 @@ Important contracts:
   bundle can carry prepared payloads (`EmbeddedSchemaBundle::with_prepared`,
   `simplified_schema::triggers::prepared`): served after filename selection, only when the
   bundle's name and every file's text match, skipping the payload
-  merge/compile checks (`Work::PayloadMergeCheck`/`PayloadCompileCheck`). After editing `darkmatter/schemas/`
+  merge/compile checks (`Work::PayloadMergeCheck`/`PayloadCompileCheck`). After editing `darkmatter/registration/`
   or the code that prepares it, run `just shipped-schemas` from the root
   (bump `shipped::PREPARATION_REVISION` for code-only changes). That runs
   `scripts/shipped_schemas.py`, which regenerates Simplified Schema's,
@@ -372,8 +372,10 @@ Read [schema.md](schema.md) for imports, recursive named types (`$defs`,
 `TypeExpr::Ref`), unions, pattern dictionaries, suggestions, triggers, and
 DMLS schema behavior.
 
-The global catalog `darkmatter/schemas/darkmatter.yaml` declares every
-global's shape; the built-in baseline is its resolved `fm`. A catalog acts
+Darkmatter's six globals are one `kind: namespace-schema` file each in
+`darkmatter/registration/` (what Darkmatter ships, compiled in);
+`darkmatter/schemas/` holds only this repository's own triggers. The built-in
+baseline is the resolved `fm`. A hand-written aggregate catalog acts
 as globals only when registered explicitly; a document `$schema` naming one
 just gets its entries as optional properties; see
 [schema.md](schema.md#authored-global-catalog).

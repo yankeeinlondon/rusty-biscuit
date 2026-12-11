@@ -82,10 +82,13 @@ full preparation. Its null rules mirror the full admission (a null
 refused), and `tests/l1/member_envelope.rs::the_closed_key_sets_are_the_definitions_keys`
 pins `MemberKind::keys` to the definition files; edit both together.
 A namespace file's whole check is `resolve::prepare_namespace_document`
-(admission + `resolve_namespace_payload` + one-object), shared by
-registration (`namespaces::prepare_one`) and the `namespace-schema` kind
-check (`yaml_documents/semantic.rs`), which is why `md schema validate` and
-DMLS skip resolving it as a schema target.
+(admission + `resolve_namespace_payload` + one-object +
+`check_declared_types`, unused `types` included), run by the
+`namespace-schema` kind check (`yaml_documents/semantic.rs`), which is why
+`md schema validate` and DMLS skip resolving it as a schema target.
+Registration (`namespaces::prepare_one`) runs the same steps apart:
+`resolve_namespace_document` (all but the last), then
+`registration::declared_types`, which an embedded load defers.
 
 Null carriers are absent: a null `description`/`categories`/`types` is
 omitted (except in a callable catalog, which refuses it; see below), a tagged `$schema: null` beside a usable `types` table is a

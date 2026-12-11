@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use simplified_schema::completion::PathStep;
 use simplified_schema::simplified::query::{flattened_alternatives, resolved_alternatives};
 use simplified_schema::simplified::{DefinitionTable, PropertyAtom, PropertyDef, SimplifiedType, TypeExpr};
-use simplified_schema::{Constraint, SchemaShape, SimplifiedSchema, is_definition_subtype_with_definitions};
+use simplified_schema::{Constraint, SchemaShape, SimplifiedSchema, is_definition_subtype_with_definitions, is_subtype};
 
 use super::Classification;
 use super::catalog::{embedded_detail, host_classifications};
@@ -314,12 +314,9 @@ fn shared_definition(definitions: &[&PropertyDef]) -> Option<PropertyDef> {
     } else if let Some(object) = shared_object(definitions) {
         object
     } else {
-        definitions.iter()
-            .filter(|candidate| definitions.iter().all(|other| is_definition_subtype_with_definitions(other, candidate, &DefinitionTable::default())))
-            // Type identity ignores value rules, so a rule only some of them
-            // state is not proven.
-            .min_by_key(|candidate| flattened_alternatives(candidate).iter().map(|leaf| leaf.atom.constraints.len()).sum::<usize>())
-            .map(|definition| (*definition).clone())?
+        let widest = definitions.iter()
+            .find(|candidate| definitions.iter().all(|other| is_definition_subtype_with_definitions(other, candidate, &DefinitionTable::default())))?;
+        with_shared_rules(widest, definitions)?
     };
     let required = definitions.iter().all(|definition| definition.is_required());
     if !required {
@@ -331,27 +328,67 @@ fn shared_definition(definitions: &[&PropertyDef]) -> Option<PropertyDef> {
     Some(shared)
 }
 
+/// `widest`, a type admitting every value of `definitions`, with only the
+/// value rules all of them state: type comparison ignores value rules, so one
+/// that only some state is not proven. `None` when an object alternative
+/// differs between them.
+fn with_shared_rules(widest: &PropertyDef, definitions: &[&PropertyDef]) -> Option<PropertyDef> {
+    let leaves = |definition: &PropertyDef| -> Vec<PropertyAtom> {
+        flattened_alternatives(definition).into_iter().map(|alternative| {
+            PropertyAtom { is_array: alternative.is_array, ..alternative.atom.clone() }
+        }).collect()
+    };
+    let others: Vec<PropertyAtom> = definitions.iter().flat_map(|definition| leaves(definition)).collect();
+    let mut arms = Vec::new();
+    for mut arm in leaves(widest) {
+        let covered: Vec<&PropertyAtom> = others.iter().filter(|other| is_subtype(other, &arm)).collect();
+        if !matches!(arm.ty, TypeExpr::Primitive(_)) && covered.iter().any(|other| **other != arm) {
+            return None;
+        }
+        arm.constraints.retain(|rule| names_type(rule) || covered.iter().all(|other| other.constraints.contains(rule)));
+        arm.array_constraints.retain(|rule| names_type(rule) || covered.iter().all(|other| other.array_constraints.contains(rule)));
+        arms.push(arm);
+    }
+    Some(match <[PropertyAtom; 1]>::try_from(arms) {
+        Ok([arm]) => PropertyDef::Single(arm),
+        Err(arms) => PropertyDef::Union(arms),
+    })
+}
+
+/// Whether a constraint is part of which type an atom is, or of whether the
+/// member is present, rather than a rule on its values.
+fn names_type(constraint: &Constraint) -> bool {
+    matches!(constraint, Constraint::Members(_) | Constraint::LiteralValue(_) | Constraint::Options(_) | Constraint::Required)
+}
+
+/// The rules every one of `lists` states.
+fn shared_rules<'a>(mut lists: impl Iterator<Item = &'a Vec<Constraint>>) -> Vec<Constraint> {
+    let mut shared = lists.next().cloned().unwrap_or_default();
+    for rules in lists { shared.retain(|rule| rules.contains(rule)); }
+    shared
+}
+
 /// The shared members of definitions that are each one object, or one array
 /// of objects, possibly nullable.
 fn shared_object(definitions: &[&PropertyDef]) -> Option<PropertyDef> {
     let mut objects: Vec<(&PropertyAtom, &SchemaShape, bool)> = Vec::new();
-    let mut nullable = None;
+    let mut nullable = false;
     let mut required = true;
     for definition in definitions {
         let mut object = None;
         for alternative in flattened_alternatives(definition) {
             match &alternative.atom.ty {
                 TypeExpr::InlineObject(shape) if object.is_none() => object = Some((alternative.atom, shape, alternative.is_array)),
-                TypeExpr::Primitive(SimplifiedType::Null) if !alternative.is_array => nullable = Some(alternative.atom),
+                TypeExpr::Primitive(SimplifiedType::Null) if !alternative.is_array => nullable = true,
                 _ => return None,
             }
         }
         objects.push(object?);
         required &= definition.is_required();
     }
-    let (atom, first, is_array) = *objects.first()?;
+    let (_, first, is_array) = *objects.first()?;
     if objects.iter().any(|(_, _, other)| *other != is_array) { return None; }
-    let mut shape = SchemaShape { constraints: first.constraints.clone(), ..SchemaShape::default() };
+    let mut shape = SchemaShape { constraints: shared_rules(objects.iter().map(|(_, shape, _)| &shape.constraints)), ..SchemaShape::default() };
     if objects.iter().all(|(_, other, _)| other.pattern_keys == first.pattern_keys) {
         shape.pattern_keys.clone_from(&first.pattern_keys);
     }
@@ -361,14 +398,21 @@ fn shared_object(definitions: &[&PropertyDef]) -> Option<PropertyDef> {
             shape.properties.insert(name.clone(), shared);
         }
     }
-    let mut object = PropertyAtom { ty: TypeExpr::InlineObject(shape), is_array, ..atom.clone() };
+    let mut object = PropertyAtom {
+        ty: TypeExpr::InlineObject(shape),
+        is_array,
+        constraints: shared_rules(objects.iter().map(|(atom, ..)| &atom.constraints)),
+        array_constraints: shared_rules(objects.iter().map(|(atom, ..)| &atom.array_constraints)),
+        ..PropertyAtom::bare(SimplifiedType::Object)
+    };
     make_optional(&mut object);
     if required {
         if is_array { &mut object.array_constraints } else { &mut object.constraints }.push(Constraint::Required);
     }
-    Some(match nullable {
-        Some(null) => PropertyDef::Union(vec![object, null.clone()]),
-        None => PropertyDef::Single(object),
+    Some(if nullable {
+        PropertyDef::Union(vec![object, PropertyAtom::bare(SimplifiedType::Null)])
+    } else {
+        PropertyDef::Single(object)
     })
 }
 
@@ -531,5 +575,67 @@ pub fn schema_members(
             field
         }).collect(),
         open,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simplified_schema::SchemaRoot;
+    use simplified_schema::embedded::ShippedSources;
+
+    /// What several codes declaring `declarations` for one member prove of it.
+    fn shared(declarations: &[&str]) -> Option<PropertyDef> {
+        let definitions: Vec<PropertyDef> = declarations.iter().map(|declaration| property(declaration)).collect();
+        shared_definition(&definitions.iter().collect::<Vec<_>>())
+    }
+
+    fn property(declaration: &str) -> PropertyDef {
+        let dir = std::env::temp_dir();
+        let context = biscuit_file::FileResolutionContext::new(&dir);
+        let yaml = serde_yaml_ng::from_str(&serde_json::json!({ "member": declaration }).to_string()).unwrap();
+        let resolved = simplified_schema::resolve::resolve_yaml_schema(&yaml, &dir, &context, ShippedSources::NONE).unwrap();
+        let Some(SchemaRoot::Single(shape)) = resolved.simplified else { panic!("{declaration}") };
+        shape.properties["member"].clone()
+    }
+
+    #[test]
+    fn a_member_shared_by_several_codes_keeps_only_the_rules_all_of_them_state() {
+        for (declarations, proven) in [
+            (vec!["number(min(0))", "number(max(5))"], "number"),
+            (vec!["number(max(5))", "number(min(0))"], "number"),
+            (vec!["number(min(0);max(5))", "number(min(0))"], "number(min(0))"),
+            (vec!["number(min(0);required)", "number(max(5);required)"], "number(required)"),
+            (vec!["number(min(0);required)", "number(max(5))"], "number"),
+            (vec!["string(not-empty) | null", "string | null"], "string | null"),
+            (vec!["string(min(1)) | number(min(0))", "string(max(9)) | number(min(0))"], "string | number(min(0))"),
+            (vec!["string[](unique)", "string[](min(1))"], "string[]"),
+            (vec!["string(not-empty)[]", "string[]"], "string[]"),
+            (vec!["enum(a, b)", "enum(a)"], "enum(a, b)"),
+            (vec!["enum(a)", "string(not-empty)"], "string"),
+        ] {
+            assert_eq!(shared(&declarations), Some(property(proven)), "{declarations:?}");
+        }
+        assert_eq!(shared(&["number", "string"]), None);
+    }
+
+    #[test]
+    fn a_shared_object_keeps_only_the_rules_and_members_all_of_them_state() {
+        for (declarations, proven) in [
+            (vec!["{ a: string, b: number }(min-keys(1))", "{ a: string }"], "{ a: string }"),
+            (vec!["{ a: string }", "{ a: string }(min-keys(1))"], "{ a: string }"),
+            (vec!["{ a: number(min(0)) }", "{ a: number(max(5)) }"], "{ a: number }"),
+            (vec!["{ a: string, b: number }[](min(1))", "{ a: string }[]"], "{ a: string }[]"),
+        ] {
+            assert_eq!(shared(&declarations), Some(property(proven)), "{declarations:?}");
+        }
+        let nullable = shared(&["{ a: string, b: number }(required) | null", "{ a: string }(required)"]).unwrap();
+        let PropertyDef::Union(arms) = &nullable else { panic!("{nullable:?}") };
+        assert!(arms[1] == PropertyAtom::bare(SimplifiedType::Null) && nullable.is_required(), "{nullable:?}");
+    }
+
+    #[test]
+    fn an_object_alternative_the_codes_state_differently_is_not_shared() {
+        assert_eq!(shared(&["{ a: number(min(0)) } | string", "{ a: number(max(5)) } | string"]), None);
     }
 }

@@ -1520,12 +1520,12 @@ Function names are **case-insensitive**: `has_key`, `HasKey`, and `haskey` all
 resolve to the same function.
 
 The authored source for this table is the function catalog
-[`schemas/partials/functions.yaml`](../../schemas/partials/functions.yaml),
+[`registration/partials/functions.yaml`](darkmatter/registration/partials/functions.yaml),
 read through `expression_function_catalog()`. Categories appear in the order of
 the catalog's `categories:` list and functions alphabetically within each
 category, one row per overload. The `Example` column shows every example: inline
 ones as `call ⇒ result` (a display-only one marked with its reason) and
-file-form ones from `schemas/partials/function-examples/`. Do not edit the
+file-form ones from `registration/partials/function-examples/`. Do not edit the
 generated table directly; run `just darkmatter regen-expr-doc` from the
 repository root to refresh it after changing the catalog.
 
@@ -1539,7 +1539,7 @@ to the catalog's, so the variable and the return of `recent_commits(count)` stay
 the same `string[]`:
 
 ```yaml
-# darkmatter/schemas/partials/context-variables.yaml
+# darkmatter/registration/partials/context-variables.yaml
 kind: schema
 types:
     recent-commits: "string[] -> …"
@@ -2723,7 +2723,7 @@ function's declared overloads, and only then enters the handler.
 To add a function:
 
 1. Add its `function(...)` type to the catalog
-   [`schemas/partials/functions.yaml`](../../schemas/partials/functions.yaml):
+   [`registration/partials/functions.yaml`](darkmatter/registration/partials/functions.yaml):
    parameters, return type, `category(...)` (one listed in `categories:`),
    description, and examples. Overloads are a list of `function(...)` types.
 2. In the owning domain module, implement the handler and add one runtime binding

@@ -19,7 +19,7 @@
 //! | `schema` | the library's parse of the accepted document without envelope admission (category entries, undeclared categories, duplicate overloads) and its named-type imports |
 //! | `schema-trigger` | the `match` grammar: `$path` globs, empty or vacuous `match`, `min-match` count bounds, match-safe conditions |
 //! | `yaml-schema` | the same parse; its export prepares and claims a finite set of kinds |
-//! | `namespace-schema` | the preparation a host's registration runs ([`crate::resolve::prepare_namespace_document`]): its labels' exact forms (an explicit `null` `description` or `types` is refused), a `$schema` written as one mapping, and its resolution with the file's private `types` |
+//! | `namespace-schema` | the preparation a host's registration runs ([`crate::resolve::prepare_namespace_document`]): its labels' exact forms (an explicit `null` `description` or `types` is refused), a `$schema` written as one mapping, its resolution with the file's private `types`, and the resolution of every `types` declaration, used or not |
 //! | `expression-schema`, `mutation-schema` | syntax only: the same parse without envelope admission (labels' exact forms, null entries, category entries, undeclared categories, each type string's grammar, duplicate overloads); nothing is resolved or imported, and the callable rules belong to the host's catalog reader |
 //!
 //! A namespace file is the one exception to the rule above: its check is
@@ -142,7 +142,8 @@ impl Finding {
             return self;
         };
         let here = match &site.source {
-            crate::SchemaSourceId::File(source) => source == path,
+            // The resolver records the canonical spelling of a file it resolved for.
+            crate::SchemaSourceId::File(source) => source == path || *source == crate::resolve::canonical_path(path),
             crate::SchemaSourceId::InlineDocument => true,
             crate::SchemaSourceId::Embedded(_) => false,
         };
@@ -262,7 +263,8 @@ fn namespace_checks(body: &str, path: &Path, context: &FileResolutionContext, so
         NamespaceDocumentError::NotOneObject => Finding { segments: Vec::new(), span: None, message: String::new(), site: None },
     };
     if finding.segments.is_empty() && finding.span.is_none() {
-        finding.segments = vec!["$schema".to_string()];
+        let carrier = if matches!(error, NamespaceDocumentError::UnresolvedTypes(_)) { "types" } else { "$schema" };
+        finding.segments = vec![carrier.to_string()];
     }
     finding.message = error.to_string();
     vec![finding]

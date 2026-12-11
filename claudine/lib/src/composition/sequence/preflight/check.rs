@@ -280,6 +280,9 @@ pub struct CheckedTask {
     /// Refusals established at this occurrence, including checks that did
     /// not stop the walk.
     pub failures: Vec<CheckFailure>,
+    /// The call warnings of the task's own sequence or group events
+    /// ([`crate::composition::lifecycle::reject_incompatible_calls`]).
+    pub warnings: Vec<darkmatter::markdown::compose::ComposeWarning>,
     /// Index in `failures` of the refusal that stopped task admission.
     pub admission_failure: Option<usize>,
     /// The walk reached this container's child list, even if it was empty
@@ -450,6 +453,9 @@ pub(super) struct CheckState {
     /// candidates have been judged against the built-in blacklist and
     /// attributed to a task or the root ([`Loader::judge_blacklist`]).
     shell_judged: (usize, usize),
+    /// The files and pointers of the container events whose warnings are
+    /// recorded: a container reached twice reports them once.
+    warned_containers: HashSet<(PathBuf, String)>,
 }
 
 /// Where a task sits relative to the walk's innermost frame.
@@ -526,6 +532,7 @@ impl CheckState {
             defective_with: Vec::new(),
             turn: None,
             shell_judged: (0, 0),
+            warned_containers: HashSet::new(),
         }
     }
 
@@ -557,6 +564,17 @@ impl CheckState {
             self.tasks[slot].failures.extend(local.root_failures);
         }
         plan.map(|(plan, ordinals, failures)| (plan, (ordinals, failures)))
+    }
+
+    pub(super) fn note_container_warnings(
+        &mut self, path: &Path, pointer: &str, warnings: Vec<darkmatter::markdown::compose::ComposeWarning>,
+    ) {
+        if !warnings.is_empty()
+            && let Some(&slot) = self.open.last()
+            && self.warned_containers.insert((path.to_path_buf(), pointer.to_string()))
+        {
+            self.tasks[slot].warnings.extend(crate::diagnostics::user_events::attributed_warnings(warnings));
+        }
     }
 
     fn note_file(&mut self, path: &Path) {
@@ -701,6 +719,7 @@ impl CheckState {
             sequence_document: None,
             seq: seed.seq,
             failures: Vec::new(),
+            warnings: Vec::new(),
             admission_failure: None,
             children_reached: false,
             loaded: Vec::new(),

@@ -1088,6 +1088,8 @@ mod set_validation {
             .unwrap_or_else(|| panic!("{report:#}"));
         assert_eq!(record["detail"]["edit_path"], "count", "{record:#}");
         assert_eq!(record["detail"]["property"], "/count", "{record:#}");
+        let producers = ["darkmatter.validation_detail", "darkmatter_cli.frontmatter_edit_refusal"];
+        darkmatter::user_events::producer_contracts::check_record(&producers, record).unwrap_or_else(|mismatch| panic!("{mismatch}"));
     }
 
     #[test]

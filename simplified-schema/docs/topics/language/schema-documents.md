@@ -1,6 +1,6 @@
 # Schema Resolution and Standalone Documents
 
-How a schema reference finds its file, how a standalone YAML file declares that it holds a SimplifiedSchema (or defines a YAML document kind, or declares a host namespace), and how the library checks that file before reading it.
+How a schema reference finds its file, how a standalone YAML file declares that it holds a SimplifiedSchema (or defines a YAML document kind, or declares a namespace), and how the library checks that file before reading it.
 
 ## Schema Resolution
 
@@ -274,10 +274,11 @@ types:
   libraries that declare one (see [A label is unique within its schema
   root](#a-label-is-unique-within-its-schema-root)).
 
-A host's global catalog (such as Darkmatter's `darkmatter.yaml`) is an
-ordinary `kind: schema` envelope with `$schema` declarations. The host
-registers it through its own loader; named by a document's `$schema`, it is
-read like any other schema document.
+A global catalog kept in one file is an ordinary `kind: schema` envelope with
+one `$schema` declaration per global. A program registers it through its own
+loader; named by a document's `$schema`, it is read like any other schema
+document. Darkmatter and Claudine instead declare each global in its own
+[`kind: namespace-schema`](#kind-namespace-schema) file.
 
 ### `kind: yaml-schema`
 
@@ -511,9 +512,9 @@ that reads the catalog, such as Darkmatter.
 
 ### `kind: namespace-schema`
 
-A namespace schema declares one host namespace: the global a host's
-expressions read, such as `seq` or `loop`. It is an input to a host's global
-catalog and nothing else:
+A namespace schema declares one namespace: a global that expressions read,
+such as Claudine's `seq` or Darkmatter's own `ctx`. It is an input to a
+program's global catalog and nothing else:
 
 ```yaml
 kind: namespace-schema
@@ -576,20 +577,47 @@ unknown top-level key and is refused like one.
 Opened as a whole YAML document (`md schema validate loop.yaml`, or the file
 open in the editor), a namespace file is first judged by
 `namespace-schema.yaml`, which reads a `null` optional field as absent and
-admits a reference `$schema`. Its `namespace-schema` kind check then runs the
-same preparation a host's registration runs
-([`prepare_namespace_document`](#resolving-a-namespaces-payload)), so the
-file is reported exactly as registering it would refuse it:
+admits a reference `$schema`. Its `namespace-schema` kind check then makes the
+checks a host's registration makes of the file alone
+([`prepare_namespace_document`](#resolving-a-namespaces-payload)): its labels,
+its `$schema`, and every entry of `types`, including one `$schema` never uses.
+It stops at the first problem and reports it at the authored entry. Each of
+these files has one:
 
-```text
+```yaml
 kind: namespace-schema
 namespace: thing
-description:           # kind check: `description`: must not be null; omit it instead
-$schema:
-    item: Missing      # kind check: unknown named type `Missing` in the inline `$schema`
+description:            # must not be null; omit it instead
+$schema: {}
 ```
 
-This checks the file itself; naming it from another document is still
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: Missing       # unknown named type `Missing`
+```
+
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: string
+types:
+    entry: strng        # unknown named type `strng`, though `item` never uses `entry`
+```
+
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: string
+types:
+    owner: person@./absent.yaml  # the file does not exist
+```
+
+Rules about the host, such as a name it may not declare, are checked only when
+the file is registered. Naming the file from another document is still
 refused (see below).
 
 Read one with `parse_namespace_schema_document(text, path)`, which admits it
@@ -632,12 +660,21 @@ let Some(SchemaRoot::Single(members)) = resolved.simplified else { unreachable!(
 
 Envelope admission is the caller's step (`parse_namespace_schema_document`);
 `resolve_namespace_payload` reads only `$schema` and `types`, and refuses a
-`$schema` that is not a mapping. `resolve::prepare_namespace_document(text,
-path, &context, shipped)` is the two steps together, plus the check that the
-result is one object: it returns the `NamespaceSchemaDocument`, the resolved
-object, and its `ResolvedSchema`, or a `NamespaceDocumentError` saying which
-step refused the file. Every reader that judges a namespace file calls it, so
-they all accept and refuse the same files. An empty `$schema: {}` resolves to an object
+`$schema` that is not a mapping. Two functions do more in one call, and each
+returns the `NamespaceSchemaDocument`, the resolved object, and its
+`ResolvedSchema`, or a `NamespaceDocumentError` saying which step refused the
+file:
+
+| Function | Checks |
+| --- | --- |
+| `resolve::prepare_namespace_document(text, path, &context, shipped)` | the envelope, that `$schema` resolves to one object, and every `types` declaration, used or not |
+| `resolve::resolve_namespace_document(text, path, &context, shipped)` | the same, except `types` declarations `$schema` never uses |
+
+Call `prepare_namespace_document` unless you check the declarations yourself.
+Host registration does: it runs `resolve::check_declared_types` over every
+kind of bundled file, so it refuses the same namespace files.
+
+An empty `$schema: {}` resolves to an object
 with no members. A host that loads the namespace from a checked bundle runs
 this inside the bundle's scope, so its imports follow
 [path-based imports](#path-based-imports-inside-a-bundle).
@@ -839,7 +876,7 @@ A host prepares all six for its registry with its own `ShippedSources`
 form in its own shipped artifact; Darkmatter does. A host that ships kind
 definitions of its own appends them to the six and prepares the whole table
 with `yaml_documents::prepare_shipped_definitions_from` (Darkmatter ships
-`darkmatter/schemas/list.yaml` this way). This is the definition
+`darkmatter/registration/list.yaml` this way). This is the definition
 of a `yaml-schema`:
 
 ```yaml

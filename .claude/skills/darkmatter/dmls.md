@@ -901,7 +901,14 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `BindingView`; `diagnostics/frontmatter.rs::GuardedStackCalls` parses with
   the host's parse options and calls the library's one walk,
   `lifecycle_call_checks`, with the host's registry, for stack spans and
-  expression-typed stack values alike. An unusable artifact refuses the
+  expression-typed stack values alike. `LifecycleHost::nested` adds the
+  stacks of nested sequence/group containers: an event-named key deeper in the
+  document counts only when its schema type holds lifecycle actions
+  (`ShapeMemo::holds_lifecycle_actions`), so a user key named `failure` is
+  data; `stack_site` gives a path's event and stack depth, and no
+  consumer matches a root key itself. `refused_shell_reads` reports a read the
+  runtime refuses in preflight shell text (`preflight_shell_locations`) as
+  `expression/not-allowed` instead of call-checking it. An unusable artifact refuses the
   registration, so the stacks are md's. A combined diagnostics pass
   (`ProviderRegistry::diagnostics`) reads the host once, in its own panic
   boundary, for the frontmatter provider (the DSL provider no longer reads
@@ -918,8 +925,11 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   (`providers/dsl.rs::expression_member_definition`: `current_member_definition`
   or `host_global_definition`) lands an extension or host-global member on
   its key via `RegisteredHostProfile::namespace` (`NamespaceMember::members`,
-  key positions from the parsed YAML, block or flow) and a built-in one on
-  `CURRENT_BASE_PATH` only when the document's repository holds that file.
+  key positions from the parsed YAML, block or flow). A member of any of the
+  six built-in globals (`built_in_global_definition`) lands where
+  `GlobalDeclaration::provenance` says it is authored, only when the
+  document's repository holds that file and its LF-normalized bytes equal the
+  compiled source.
   Body interpolations and every frontmatter expression site
   (`providers/frontmatter.rs::cursor_expression`: expression-typed values,
   lifecycle stack spans and `when` guards, any string `{{ … }}`) share it.
@@ -939,9 +949,8 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `KnownCodes::members`/`values` over `record_members`. A code's contract is
   read when a proof first selects it.
   `builtin_error_codes` lends a process-lifetime map per built-in host, and
-  `KnownCodes` keeps one `Arc` per host: `builtin_with_states` reuses it
-  unless the document's sequence states declare `errors`, which get their own
-  table. Opening, editing, and completing without publishing an event prepare
+  `KnownCodes` keeps one `Arc` per host. A manifest's sequence-state `errors`
+  type an external host's codes only. Opening, editing, and completing without publishing an event prepare
   no template, and neither does preparing a host's presentation
   (`registered_error_codes::cold_sessions` counts it; take the work snapshot
   before building the fixture, and wait for the presentation before the
@@ -953,7 +962,10 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   cancellation's `detail.cause` (a `Subject` is that record's path). Equality on `code` selects
   precisely that code; equality on `type`, `subtype`, and `kind` intersects
   reachable active codes. Only true conjunctions, ternary then branches, and
-  enclosing `when` guards establish proofs. A partial guard offers the
+  enclosing `when` guards establish proofs; a fact is retyped when a later
+  conjunct proves its record, so conjunct order does not matter in the then
+  branch. A shared member keeps only the rules every definition states
+  (`inspection.rs::shared_definition`). A partial guard offers the
   compatible fields common to every reachable template; each record narrows
   independently. Bracket keys and parenthesized chains select like dotted
   members. `event_value_completions` offers the values of any compared member

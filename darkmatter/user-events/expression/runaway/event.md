@@ -8,9 +8,9 @@ $schema:
         $constraints: {closed: true}
         reason: enum(iteration_limit, transclusion_depth; required) -> which allowance ran out, as a token a lifecycle handler can match
         limit_kind: enum(visits, expansion_bytes) -> which collection allowance ran out
-        limit: number(required) -> the configured allowance
-        used: number -> how much was consumed before the failing step
-        requested: number -> how much the failing step needed
+        limit: number(integer; required) -> the configured allowance
+        used: number(integer) -> how much was consumed before the failing step
+        requested: number(integer) -> how much the failing step needed
         expression: string -> the expression as authored
         property: string -> the frontmatter key that holds the expression
         via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition

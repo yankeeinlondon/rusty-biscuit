@@ -15,7 +15,7 @@ $schema:
         subject: string -> the key, verb, branch, or operand path the rule is about
         parameters: string[] -> the parameter names the rule lists
         count: number(integer) -> how many verbs or nesting levels were written
-        maximum: number -> the most the rule admits
+        maximum: number(integer) -> the most the rule admits
         accepted: string -> the forms the action accepts, as the grammar displays them
         value: string -> the frontmatter command the rule refuses
         certain: boolean -> whether the problem is proven rather than inferred

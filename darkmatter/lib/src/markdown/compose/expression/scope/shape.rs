@@ -184,6 +184,13 @@ impl ScopedType {
         Some(refined)
     }
 
+    /// This fact about an unknown type, for a subject since known to hold
+    /// `shape`.
+    pub(super) fn typed_as(&self, shape: &Shape) -> Self {
+        let shape = if self.shape.admits_null() { shape.clone() } else { shape.without_null() };
+        if shape.is_empty() { self.clone() } else { Self { shape, ..self.clone() } }
+    }
+
     /// What is known on either of two routes to one site.
     pub(super) fn join(&self, other: &Self) -> Self {
         let shape = self.shape.join(&other.shape);

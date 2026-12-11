@@ -23,7 +23,7 @@ $schema:
             row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
         directive: string -> the directive that names the target, such as `file-links`
-        failure: string -> the resolver's class of failure, `missing-context`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, `missing-context`
         targets: string[] -> every alternative the directive tried, in order
         variable: string -> the unset environment variable the reference names
         certain: boolean -> whether the failure is proven rather than inferred

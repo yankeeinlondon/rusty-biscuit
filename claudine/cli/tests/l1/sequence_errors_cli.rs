@@ -783,3 +783,31 @@ fn a_rename_error_precedes_dynamic_sequence_source_effects() {
     assert!(stderr.contains("not checked: tasks"), "the source command is never run; stderr:\n{stderr}");
     assert!(!stderr.contains("command not found"), "{stderr}");
 }
+
+/// A container's handler gets the same check before anything runs as a root
+/// document's does, whichever file wrote it.
+#[test]
+fn a_referenced_containers_impossible_handler_is_refused_before_any_task_runs() {
+    let workspace = CliProcessFixture::named("container-handler");
+    let nested = |read: &str| format!(
+        "kind: sequence\nsequence:\n  - name: inner\n    side_effect: {{ append_line: [ran.log, inner] }}\n\
+         failure:\n  - when: \"err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null\"\n    then:\n      - warn: \"{{{{ {read} }}}}\"\n"
+    );
+    let nested_path = write(&workspace, "live.yaml", &nested("keys(err.cause.detail.exit_code)"));
+    let root = write(&workspace, "root.yaml",
+        "kind: sequence\nsequence:\n  - name: first\n    side_effect: { append_line: [ran.log, first] }\n  - name: second\n    sequence: ./live.yaml\n");
+    let live = run_live_and_flatten(&workspace, &root, &[]);
+    assert!(live.contains("(expression/arguments/invalid-type)"), "{live}");
+    let dry = workspace.command().args(["sequence", "--dry-run", "--json", root.to_str().unwrap()]).assert().failure();
+    let report: serde_json::Value = serde_json::from_slice(&dry.get_output().stdout).unwrap();
+    let rejected = report["diagnostics"].as_array().unwrap().iter()
+        .find(|row| row["code"] == "expression/arguments/invalid-type")
+        .unwrap_or_else(|| panic!("{report:#}"));
+    assert!(rejected["location"]["file"].as_str().is_some_and(|file| file.ends_with("live.yaml")), "{rejected:#}");
+    assert_eq!(rejected["location"]["line"], 8, "{rejected:#}");
+    assert!(!workspace.cwd().join("ran.log").exists(), "nothing runs");
+
+    std::fs::write(&nested_path, nested("err.cause.detail.exit_code + 1")).unwrap();
+    workspace.command().args(["sequence", root.to_str().unwrap()]).assert().success();
+    assert_eq!(std::fs::read_to_string(workspace.cwd().join("ran.log")).unwrap().lines().count(), 2);
+}

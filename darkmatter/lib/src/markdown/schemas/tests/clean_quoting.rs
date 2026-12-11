@@ -262,7 +262,7 @@ fn test_null_value_is_never_quoted() {
 
 #[test]
 fn test_default_baseline_keys_are_constrained() {
-    // The real shipped baseline (the catalog's `fm`, `schemas/partials/fm.yaml`) constrains
+    // The real shipped baseline (the catalog's `fm`, `registration/partials/fm.yaml`) constrains
     // `title` to a string through the normal config-resolution path.
     let analysis = analyze_with(
         &CleanSchemaConfig::new(sourceless_context()),

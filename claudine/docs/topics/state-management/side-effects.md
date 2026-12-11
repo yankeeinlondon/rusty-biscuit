@@ -174,7 +174,7 @@ It uses Darkmatter's optional `effects-instrumentation` feature, which counts en
 1. Add an `EffectEngine` method in `verbs.rs`, honoring the applicable filesystem, network, and hash rules.
 2. Add an `EffectDescriptor` to `EFFECT_DESCRIPTORS`, including an example.
 3. Add an entry to the test-only `EFFECT_VERBS` table that calls the real method.
-4. Type the operation's parameters in `darkmatter/schemas/partials/mutations.yaml`, written in the expression-function catalog grammar (one `function(...)` per overload). These types are the operation's argument contract: a lifecycle action's arguments are bound to them when the event runs, before the engine is called, and the generated lifecycle schema projects them (`just -f darkmatter/justfile regen-lifecycle-schema`).
+4. Type the operation's parameters in `darkmatter/registration/partials/mutations.yaml`, written in the expression-function catalog grammar (one `function(...)` per overload). These types are the operation's argument contract: a lifecycle action's arguments are bound to them when the event runs, before the engine is called, and the generated lifecycle schema projects them (`just -f darkmatter/justfile regen-lifecycle-schema`).
 
 Two tests in `effects/catalog.rs` check the result:
 

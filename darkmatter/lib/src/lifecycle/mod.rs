@@ -132,10 +132,10 @@ pub(crate) use parse::{ActionMapPosition, AuthoredSource, placement_rule};
 pub use source_map::{AuthoredValue, LifecycleSourceMap};
 pub use source_map::AuthoredSegment;
 #[doc(hidden)]
-pub use validate::{Surface, event_surfaces, walk_stack, walk_stack_scoped};
+pub use validate::{Surface, event_surfaces, preflight_shell_locations, walk_stack, walk_stack_scoped};
 pub use validate::{
     LifecycleSurfaceCalls, collect_lifecycle_shell_commands, collect_lifecycle_shell_commands_for,
-    lifecycle_call_checks, lifecycle_call_checks_with_event_types, reject_incompatible_calls, validate_no_nested_spans_in_literals,
+    lifecycle_call_checks, lifecycle_call_checks_with_event_types, reject_incompatible_calls, reject_incompatible_calls_at, LifecycleCallSite, validate_no_nested_spans_in_literals,
     validate_no_nested_spans_in_literals_in,
 };
 

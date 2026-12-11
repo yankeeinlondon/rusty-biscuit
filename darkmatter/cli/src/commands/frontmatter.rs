@@ -669,6 +669,23 @@ mod tests {
     }
 
     #[test]
+    fn a_path_that_cannot_be_edited_sends_typed_facts() {
+        use simplified_schema::PathEditError;
+        let document = Markdown::from("---\ntitle: T\n---\n");
+        for error in [
+            PathEditError::IndexOutOfRange { path: "items.3".into(), len: 2 },
+            PathEditError::Missing { path: "a.b".into() },
+            PathEditError::RemovalConflict { first: "a".into(), second: "a.b".into() },
+        ] {
+            let report = path_edit_failure(error, &document);
+            let records = crate::output::report::failure_diagnostics(&report);
+            let occurrence = records[0].event.occurrence().expect("a classified refusal");
+            darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.frontmatter_arguments", occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        }
+    }
+
+    #[test]
     fn an_explicit_width_reflows_only_the_body() {
         let text = "---\ntitle: a long title that must stay as it is\n---\none two\nthree four\n".to_string();
         let joined = at_width(text.clone(), Some(Width::Unlimited));

@@ -442,10 +442,9 @@ pub enum NamespaceDocumentError {
     Invalid(SchemaError),
     /// `$schema` does not resolve.
     Unresolved(SchemaError),
-    /// A private `types` declaration does not resolve, whether or not
-    /// `$schema` uses it. Only [`prepare_embedded_namespace_document`]
-    /// checks the whole table; a file's host checks it with
-    /// [`check_declared_types`].
+    /// A private `types` declaration does not resolve, though `$schema`
+    /// (which does) never uses it. [`resolve_namespace_document`] leaves
+    /// this unchecked.
     UnresolvedTypes(SchemaError),
     /// `$schema` resolved to something other than one object.
     NotOneObject,
@@ -462,17 +461,38 @@ impl std::fmt::Display for NamespaceDocumentError {
     }
 }
 
-/// Admits the `kind: namespace-schema` file at `path` (text `text`) and
-/// resolves its value: the one check every reader of a namespace file runs,
-/// so a host's registration and a direct check of the file (`md schema
-/// validate`, the editor) refuse the same files. Reserved-name checks on
-/// the namespace are the host's. `Ok(None)` when `text` does not claim
+/// The whole check of the `kind: namespace-schema` file at `path` (text
+/// `text`): [`resolve_namespace_document`], then [`check_declared_types`],
+/// so a direct check of the file (`md schema validate`, the editor) refuses
+/// what a host's registration does. Reserved-name checks on the namespace
+/// are the host's. `Ok(None)` when `text` does not claim
 /// `kind: namespace-schema`.
 ///
 /// ## Errors
 ///
 /// [`NamespaceDocumentError`].
 pub fn prepare_namespace_document(
+    text: &str,
+    path: &Path,
+    request_context: &biscuit_file::FileResolutionContext,
+    shipped: ShippedSources,
+) -> Result<Option<PreparedNamespaceDocument>, NamespaceDocumentError> {
+    let prepared = resolve_namespace_document(text, path, request_context, shipped)?;
+    if prepared.as_ref().is_some_and(|prepared| prepared.document.local_types.is_some()) {
+        check_declared_types(text, path, request_context, shipped).map_err(NamespaceDocumentError::UnresolvedTypes)?;
+    }
+    Ok(prepared)
+}
+
+/// [`prepare_namespace_document`] without its check of unused `types`
+/// declarations, for a host that runs [`check_declared_types`] on every
+/// kind of member itself, at a time of its own choosing.
+///
+/// ## Errors
+///
+/// [`NamespaceDocumentError`], never
+/// [`UnresolvedTypes`](NamespaceDocumentError::UnresolvedTypes).
+pub fn resolve_namespace_document(
     text: &str,
     path: &Path,
     request_context: &biscuit_file::FileResolutionContext,
@@ -6667,7 +6687,7 @@ mod tests {
     /// End-to-end: a baseline that models `ctx` as a nested object with a
     /// `generated; required` inner `today` property merges cleanly, and an
     /// authored document omitting `ctx` entirely validates. This mirrors the
-    /// motivating `darkmatter.yaml` baseline shape.
+    /// motivating shape: Darkmatter's `ctx` context variables.
     #[test]
     fn baseline_nested_ctx_generated_validates_when_ctx_absent() {
         use crate::validate::build_structural_validator;

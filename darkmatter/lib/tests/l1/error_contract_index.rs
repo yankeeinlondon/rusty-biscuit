@@ -92,6 +92,9 @@ fn a_code_is_matched_exactly_and_each_child_has_its_own_contract() {
     assert!(!listed(&detail("lifecycle/not-allowed")).iter().any(|member| member.starts_with("changed")));
     assert!(!listed(&detail("lifecycle/not-allowed/shell")).iter().any(|member| member.starts_with("changed")));
     assert!(has(&detail("lifecycle/not-allowed/resume"), "changed: object[]"));
+    let setting = listed(&detail("lifecycle/not-allowed/resume-setting"));
+    assert!(!setting.iter().any(|member| member.starts_with("changed")), "{setting:?}");
+    assert!(setting.contains(&"settings: string[]".to_string()) && !has(&detail("lifecycle/not-allowed/resume"), "settings: string[]"), "{setting:?}");
 
     let changed = members(claudine(), "detail.changed.0", &[("", "code", "lifecycle/not-allowed/resume")]);
     assert_eq!(changed.fields.iter().map(|field| (field.name.as_str(), field.kind())).collect::<Vec<_>>(),

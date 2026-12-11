@@ -26,7 +26,7 @@ $schema:
         command: string -> the command that produced the output
         trip: enum(lines, bytes) -> which capture limit the command passed
         observed: number(integer) -> how much output the command had produced
-        limit: number -> the capture limit it passed
+        limit: number(integer) -> the capture limit it passed
         certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: session/runaway/repeating

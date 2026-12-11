@@ -58,6 +58,8 @@ fn a_function_glob_refusal_selects_a_typed_reason_for_every_native_variant() {
         let error = ExpressionError::GlobReference { function: "find_files", source: std::sync::Arc::new(source) };
         let records = classified(&error, code);
         assert_eq!(records.len(), 1, "{reason}");
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.expression_glob", records[0].event.occurrence().unwrap())
+            .unwrap_or_else(|mismatch| panic!("{reason}: {mismatch}"));
         let event = records[0].user_event().unwrap();
         let detail = event.facts().detail();
         assert_eq!(detail["reason"], reason);

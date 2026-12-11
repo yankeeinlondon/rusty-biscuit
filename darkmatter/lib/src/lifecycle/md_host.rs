@@ -193,7 +193,9 @@ pub fn parse_lifecycle(
 pub struct MdShellAuditBindings;
 
 impl MdShellAuditBindings {
-    fn view() -> Arc<BindingView> {
+    /// The globals no lifecycle shell text can read under any host, because
+    /// its bytes are fixed before an event supplies them.
+    pub fn view() -> Arc<BindingView> {
         static VIEW: OnceLock<Arc<BindingView>> = OnceLock::new();
         VIEW.get_or_init(|| {
             Arc::new(

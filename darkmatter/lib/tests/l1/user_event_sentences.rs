@@ -72,22 +72,6 @@ const AUTHORED_OR_TOKEN: &[(&str, &str, &str)] = &[
     ("lifecycle/removed", "replacement", "the name that replaces a renamed event or a retired name"),
     ("integration/malformed", "cause", "the reason token of the schema refusal behind it"),
     ("directive/malformed", "text", "the directive line as written"),
-    ("image/malformed-url", "failure", "the resolver's failure class token"),
-    ("image/missing-file", "failure", "the resolver's failure class token"),
-    ("image/unsupported", "failure", "the resolver's failure class token"),
-    ("link/malformed", "failure", "the resolver's failure class token"),
-    ("link/malformed-url", "failure", "the resolver's failure class token"),
-    ("link/missing-file", "failure", "the resolver's failure class token"),
-    ("parameters/malformed-path", "failure", "the resolver's failure class token"),
-    ("parameters/missing-file", "failure", "the resolver's failure class token"),
-    ("sequence/missing-file", "failure", "the resolver's failure class token"),
-    ("system/file/not-readable", "failure", "the resolver's failure class token"),
-    ("transclude/malformed-path", "failure", "the resolver's failure class token"),
-    ("transclude/malformed-url", "failure", "the resolver's failure class token"),
-    ("transclude/missing-file", "failure", "the resolver's failure class token"),
-    ("transclude/not-approved", "failure", "the resolver's failure class token"),
-    ("transclude/not-readable", "failure", "the resolver's failure class token"),
-    ("transclude/not-ready", "failure", "the resolver's failure class token"),
 ];
 
 /// Fields a Darkmatter producer still fills with a sentence it wrote. Each
@@ -137,7 +121,7 @@ fn declared_sentence_fields() -> Vec<(&'static str, String)> {
 #[test]
 fn no_shipped_detail_declares_an_unowned_sentence_field() {
     let declared = declared_sentence_fields();
-    assert!(declared.len() > 100, "the scan found only {} fields", declared.len());
+    assert!(declared.len() > 80, "the scan found only {} fields", declared.len());
     let exact: Vec<(&str, &str)> = AUTHORED_OR_TOKEN.iter().chain(PENDING_DARKMATTER).chain(PENDING_CLAUDINE)
         .map(|(template, field, _)| (*template, *field)).collect();
     let unowned: Vec<_> = declared.iter()

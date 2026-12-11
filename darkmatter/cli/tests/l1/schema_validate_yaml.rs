@@ -246,6 +246,35 @@ fn a_namespace_with_a_null_description_or_an_undeclared_type_exits_1_at_the_fiel
     }
 }
 
+/// A private type `$schema` never uses is checked too, at its declaration.
+#[test]
+fn a_namespace_with_an_unused_type_that_does_not_resolve_exits_1_at_its_declaration() {
+    let text = |declaration: &str| {
+        format!("kind: namespace-schema\nnamespace: thing\n$schema:\n    item: string\ntypes:\n    unused: {declaration}\n")
+    };
+    let process = CliProcessFixture::new();
+    write(&process, "library.yaml", "kind: schema\ntypes:\n    x: string\n");
+    let validate = |declaration: &str| {
+        let doc = write(&process, "thing.yaml", &text(declaration));
+        process.command().args(["schema", "validate", "--output", "json"]).arg(&doc).output().unwrap()
+    };
+    for declaration in ["strng", "x@./absent.yaml"] {
+        let output = validate(declaration);
+        assert_eq!(output.status.code(), Some(1), "{declaration}: {}", stdout_of(&output));
+        let record = json_record(&output);
+        let problems = record["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{record}");
+        assert_eq!(problems[0]["kind"], "kind_check", "{record}");
+        assert_eq!(problems[0]["path"], "/types/unused", "{record}");
+        assert_eq!(problems[0]["line"], 6, "{record}");
+        assert_eq!(problems[0]["column"], 13, "{record}");
+    }
+    for declaration in ["string", "x@./library.yaml"] {
+        let output = validate(declaration);
+        assert_eq!(output.status.code(), Some(0), "{declaration}: {}", stdout_of(&output));
+    }
+}
+
 /// A declaration that fails inside a union arm is reported at that arm,
 /// not at the carrier or a valid sibling: an unresolved type in a
 /// namespace's second property arm (kind check), and a constraint typo in a

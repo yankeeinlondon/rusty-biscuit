@@ -123,7 +123,7 @@ Structural and type errors short-circuit the parse via `StyleParseError`:
 The schema is a sparse tree of `Option` fields keyed by component. All buckets are `Option` so a sparse user input (e.g. only `page.margin-left`) does not materialize default values across the tree.
 
 Two definitions describe the same surface: the embedded schema
-[`schemas/partials/style.yaml`](../../schemas/partials/style.yaml), which
+[`registration/partials/style.yaml`](darkmatter/registration/partials/style.yaml), which
 decides which keys a document, `--style` file, or setter may hold (and drives
 completion and DMLS), and the runtime descriptor plus the typed structs below,
 which decide what renders. A test

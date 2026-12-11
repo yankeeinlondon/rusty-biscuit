@@ -17,7 +17,7 @@ fn write(dir: &Path, name: &str, text: &str) {
     fs::write(dir.join(name), text).unwrap();
 }
 
-fn check(dir: &Path, root: &str) -> SequenceCheck {
+pub(super) fn check(dir: &Path, root: &str) -> SequenceCheck {
     let path = dir.join(root);
     let source = load_sequence_fixture(&path.display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir).unwrap();

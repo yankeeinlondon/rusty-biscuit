@@ -136,8 +136,8 @@ fn schema_completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem
     match cursor {
         Some((key, value_partial)) => {
             let ancestors = enclosing_path(ctx, offset, line_start, indent);
-            let root = ancestors.first().map_or(key.as_str(), String::as_str);
-            let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).event_of_key(root);
+            let keys: Vec<&str> = ancestors.iter().map(String::as_str).chain([key.as_str()]).collect();
+            let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).stack_event_of_keys(&keys);
             if let Some(event) = &event
                 && let Some(items) = stack_completions(ctx, offset, &key, &value_partial, event)
             {
@@ -1600,11 +1600,9 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
     let (line_start, prefix) = line_prefix(ctx.text, offset);
     let indent = prefix.len() - prefix.trim_start().len();
     let ancestors = enclosing_path(ctx, offset, line_start, indent);
-    let root = match ancestors.first() {
-        Some(root) => Some(root.clone()),
-        None => value_cursor(ctx, offset, line_start, prefix.trim_start()).map(|(key, _)| key),
-    };
-    let event = root.and_then(|root| crate::overlay::event_views::LifecycleHost::for_document(ctx).event_of_key(&root));
+    let key = value_cursor(ctx, offset, line_start, prefix.trim_start()).map(|(key, _)| key);
+    let keys: Vec<&str> = ancestors.iter().chain(&key).map(String::as_str).collect();
+    let event = crate::overlay::event_views::LifecycleHost::for_document(ctx).stack_event_of_keys(&keys);
     Some(expression_candidates(ctx, (token_start, offset, token), event.as_ref(), (&ctx.text[body_start..offset], offset - body_start)))
 }
 
@@ -3433,6 +3431,33 @@ impl<'c, 'p> ShapeMemo<'c, 'p> {
                 .item_definition(def, || array_item_atoms(def, self.definitions), array_item_def),
             _ => None,
         }
+    }
+}
+
+/// The resolver [`LifecycleHost::for_document`] finds nested stacks with.
+///
+/// [`LifecycleHost::for_document`]: crate::overlay::event_views::LifecycleHost::for_document
+pub(crate) fn lifecycle_shapes<'c, 'p>(ctx: &DocumentContext<'c>) -> ShapeMemo<'c, 'p> {
+    ShapeMemo::new(ctx, ArrayCrossing::Explicit)
+}
+
+impl<'p> ShapeMemo<'_, 'p> {
+    /// Whether the value at `path` is typed as lifecycle actions: an object
+    /// with a key whose type carries the `operands(…)` every action's does.
+    pub(crate) fn holds_lifecycle_actions(&mut self, path: &[FmPathSegment<'p>]) -> bool {
+        let Some(def) = self.def_at(path) else {
+            return false;
+        };
+        resolved_alternatives(def, self.definitions).iter().any(|alternative| {
+            let TypeExpr::InlineObject(shape) = &alternative.atom.ty else {
+                return false;
+            };
+            shape.properties.values().any(|verb| {
+                resolved_alternatives(verb, self.definitions)
+                    .iter()
+                    .any(|form| form.atom.constraints.iter().any(|rule| matches!(rule, Constraint::Operands(_))))
+            })
+        })
     }
 }
 

@@ -8,8 +8,8 @@ $schema:
         $constraints: {closed: true}
         reason: enum(invalid_url, unsupported_scheme, invalid_reference, broken_path; required) -> what was wrong with the URL, as a token a lifecycle handler can match
         reference: string -> the link's destination as written
-        construct: string -> the construct that wrote the link, such as `hyperlink` or `<iframe>`
-        failure: string -> the resolver's class of failure, such as `unsupported-remote`
+        construct: enum(hyperlink, image, <video>, <audio>, <source>, <iframe>, ::file, ::code, ::url, ::toc-linking, ::file-links, prologue:, epilogue:, <link>, <script>, <style>, CSS @import, CSS @font-face, <meta>, wiki link, wiki path) -> the construct that wrote the link, such as `hyperlink` or `<iframe>`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, such as `unsupported-remote`
         parser_message: string -> the URL parser's own words, quoted
         certain: boolean -> whether the finding is proven rather than inferred
 example:

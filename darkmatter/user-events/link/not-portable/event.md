@@ -8,7 +8,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(filename_suffix, no_portable_anchor, no_faithful_spelling, no_strategy_matched, unresolvable_input, normalization_unsupported, unrenderable_target; required) -> why no portable destination was written, as a token a lifecycle handler can match
         reference: string(required) -> the destination as written
-        consequence: string -> what composition did with the link, `preserved`
+        consequence: enum(preserved) -> what composition did with the link, `preserved`
         certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: link/not-portable

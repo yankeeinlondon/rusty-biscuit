@@ -43,7 +43,7 @@ $schema:
         name: string -> the frontmatter key the command depends on
         dependency: string -> the call the command depends on that is not evaluated before the run
         property: string -> the frontmatter key or lifecycle action that holds the command
-        via: string -> where the command was written, such as `frontmatter`
+        via: enum(body, frontmatter, condition) -> where the command was written, such as `frontmatter`
         provider: string -> the provider whose tool refused the command
         provider_message: string -> the provider's own account of the refusal, quoted
         certain: boolean -> whether the problem is proven rather than inferred

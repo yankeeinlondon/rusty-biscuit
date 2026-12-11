@@ -171,6 +171,13 @@ fn block_pairing_failures_name_the_directive_as_written() {
 }
 
 #[test]
+fn an_unclosed_shell_block_names_its_opening_line() {
+    let error = compose_error(&[("doc.md", b"# Doc\n\n::shell-block\necho hi\n")]);
+    let (occurrence, _, _) = proven("darkmatter.execution.directives", &error, "directive/unclosed", "unterminated_block");
+    assert_eq!(occurrence.facts().detail()["opening"], "::shell-block");
+}
+
+#[test]
 fn directive_option_and_parse_failures_send_tokens_and_quote_only_parsers() {
     let error = compose_error(&[("doc.md", b"# Doc\n\n::file-links --dir ./ --depth deep\n")]);
     let (occurrence, _, _) = proven("darkmatter.document_events.directives", &error, "directive/invalid-option", "invalid_depth");

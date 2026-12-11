@@ -883,6 +883,15 @@ mod tests {
         assert_eq!((detail["property"].as_str(), detail["via"].as_str()), (Some("style..x"), Some("caller")));
     }
 
+    #[test]
+    fn a_refused_style_argument_sends_typed_facts() {
+        let error = classify_style_argument(OsStr::new("page@-")).expect_err("stdin is the Markdown input");
+        let records = crate::output::report::failure_diagnostics(&error);
+        let occurrence = records[0].event.occurrence().expect("a classified refusal");
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.command_inputs", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
+
     /// A style file that exists and cannot be read as a file sends the path
     /// and the operating system's message, not the refusal sentence.
     #[cfg(unix)]

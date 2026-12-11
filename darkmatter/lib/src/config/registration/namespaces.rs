@@ -318,10 +318,12 @@ fn prepare_one(
         extend: document.extend,
         members: document.schema.properties.keys().map(|key| (key.clone(), member_position(key))).collect(),
     };
-    // The one namespace check `md schema validate` and DMLS run too; only
-    // the reserved-name rules below are this host's.
+    // `md schema validate` and DMLS run `prepare_namespace_document`: this
+    // resolution and the check of unused `types`, which registration makes
+    // of every member kind at once (`declared_types`) and an embedded host
+    // may defer. The reserved-name rules below are this host's.
     let (prepared, reads) = bundle::with(sources, || {
-        simplified_schema::resolve::prepare_namespace_document(
+        simplified_schema::resolve::resolve_namespace_document(
             text,
             location,
             context,

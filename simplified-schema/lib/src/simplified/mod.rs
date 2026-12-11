@@ -1520,7 +1520,7 @@ mod tests {
     }
 
     /// The motivating example: a nested mapping that uses `generated` on
-    /// its leaf values. This is the form `darkmatter.yaml` uses for `ctx.*`.
+    /// its leaf values. This is the form Darkmatter's `ctx.*` variables take.
     #[test]
     fn nested_mapping_supports_generated_constraint() {
         let v = yaml("ctx:\n  today: \"date(generated; required) -> today's date\"");

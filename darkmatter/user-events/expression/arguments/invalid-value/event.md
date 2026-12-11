@@ -15,8 +15,8 @@ $schema:
         value: string -> the authored literal the rule refuses
         actual_type: string -> the type that was written
         count: number(integer) -> how many arguments were written
-        minimum: number -> the fewest arguments the action takes
-        maximum: number -> the most arguments the action takes; absent when there is no upper bound
+        minimum: number(integer) -> the fewest arguments the action takes
+        maximum: number(integer) -> the most arguments the action takes; absent when there is no upper bound
         accepted: string -> the forms the action accepts, as the grammar displays them
         fault: enum(internal_defect, context_required, host_runtime_required, host_failed, pure_only, effect_in_list_template, compose_only, nested_failed, remote_url, url_needs_label, not_portable, invalid_url, markdown_parse, scan_failed, invalid_skill_name, schema_unusable, out_of_range, wrong_type, empty_value, unknown_option, unsupported_combination, invalid_identifier, invalid_query, no_remote, invalid_date, invalid_duration, overflow, not_numeric, not_finite, division_by_zero, remainder_by_zero, invalid_address, probe_failed, git_failed, template_failed) -> which rule of the function the call broke, or which step of its work failed
         parameter: string -> the parameter the rule is about

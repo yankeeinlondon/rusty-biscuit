@@ -52,7 +52,7 @@ Each `register` entry names a host manifest (`kind: darkmatter-host`); see
 [Host Registration](./host-registration.md) for its format and loading.
 
 The shape and every default come from one shipped schema,
-`darkmatter/schemas/darkmatter-config.yaml`. Darkmatter, DMLS, and Claudine
+`darkmatter/registration/darkmatter-config.yaml`. Darkmatter, DMLS, and Claudine
 read defaults from it; none of them hard-codes a default. Other schemas import
 the permissions block as `permissions@darkmatter:config` (or
 `user-permissions@darkmatter:config` / `repository-permissions@darkmatter:config`

@@ -121,7 +121,7 @@ pages with the behavior.
 - `edit` is a lifecycle-only verb, never a catalog entry: schema projection
   (`hand_owner`) fails generation when a catalog function or effect is named
   `edit`. Its schema types (`edit-short`/`edit-long` in
-  `darkmatter/schemas/partials/lifecycle.yaml`, flags
+  `darkmatter/registration/partials/lifecycle.yaml`, flags
   `boolean(default(false))` / `gui: boolean`) are backed by the parser's own
   rules: `markdown/schemas/bound_operands.rs::report_refused_targets` applies
   `action_shape.rs::{edit_target_problem, edit_flag_problem}` (which the

@@ -9,7 +9,7 @@ $schema:
         reason: enum(blacklisted, denied, approval_required, skipped_in_dry_run, approval_changed; required) -> why the command did not run, as a token a lifecycle handler can match
         command: string -> the command as authored, never with filled values
         property: string -> the frontmatter key or lifecycle action that holds the command
-        via: string -> where the command was written, such as `frontmatter`
+        via: enum(body, frontmatter, condition) -> where the command was written, such as `frontmatter`
         suggested_rules: "{ rules: string[](required) }[] -> the `shell-commands` rules that would approve the command; each item is one alternative"
         save_target: string -> the configuration file an approving rule goes in
         approved: string -> the command text that was approved before the run
@@ -18,7 +18,7 @@ $schema:
         exclusion:
             $constraints: {closed: true}
             file: string(required) -> the configuration file that holds the `!` entry
-            revision: string(required) -> which observation of that file holds it
+            revision: enum(user configuration, repository configuration at HEAD, repository configuration; required) -> which observation of that file holds it
             entry: string(required) -> the `!` entry that removed the command's approval
         provider: string -> the provider whose tool asked to run the command
         provider_message: string -> the provider's own account of the refusal, quoted

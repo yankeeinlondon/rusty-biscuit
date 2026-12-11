@@ -27,7 +27,7 @@
     "hover": {
       "contents": {
         "kind": "markdown",
-        "value": "**Expression**\n\n`err.kind == \"timeout\"`\n\n**`err`** — The failure the run is handling.\n\nIn `initialize`: unavailable (claudine.event-has-no-error)\n\n**`err.kind`** — `enum(5-hour,ambiguous,critical,duration,error-response,exit-pattern,failed,forbidden,full,high,invalid-key,invalid-type,invalid-value,launch-failed,logged-out,low,malformed,missing,missing-file,missing-key,non-interactive,not-allowed,not-readable,not-writable,rejected,repeating,resume,resume-setting,shell,silence,slow,too-many,too-much-output,unreachable,unstable,wall-clock,weekly;generated)`\n\nDeclared in `darkmatter/registration/partials/error.yaml`."
+        "value": "**Expression**\n\n`err.kind == \"timeout\"`\n\n**`err`** — The failure the run is handling.\n\nIn `initialize`: unavailable (claudine.event-has-no-error)\n\n**`err.kind`** — `enum(5-hour,ambiguous,duration,error-response,exit-pattern,failed,forbidden,invalid-key,invalid-type,invalid-value,launch-failed,logged-out,low,malformed,missing,missing-key,non-interactive,not-allowed,not-readable,not-writable,rejected,repeating,resume,resume-setting,shell,silence,slow,too-many,too-much-output,unreachable,wall-clock,weekly;generated)`\n\nDeclared in `darkmatter/registration/partials/error.yaml`."
       },
       "range": {
         "start": {

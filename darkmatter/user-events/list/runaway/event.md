@@ -17,7 +17,7 @@ $schema:
         file: string -> the list document
         key: string -> the key involved
         trail: string[] -> the lists being read, outermost first
-        limit: number -> the nesting limit
+        limit: number(integer) -> the nesting limit
         certain: boolean -> whether the failure is proven rather than inferred
         data_location:
             $constraints: {closed: true}

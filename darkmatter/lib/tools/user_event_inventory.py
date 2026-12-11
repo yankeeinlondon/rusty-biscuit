@@ -35,6 +35,20 @@ def inventory(tree: Path) -> str:
     return "\n".join(lines)
 
 
+def unexercised(library: Path) -> list[str]:
+    """Producer IDs that no Rust source outside their own index quotes."""
+    index = library / "src/user_events/producer_contracts.rs"
+    missing = set(re.findall(r'\bid: "([^"]+)"', index.read_text(encoding="utf-8")))
+    area = library.parent
+    for package in (library, area / "cli", area / "dmls", area.parent / "claudine/lib", area.parent / "claudine/cli"):
+        for tree in (package / "src", package / "tests"):
+            for source in tree.rglob("*.rs"):
+                if source != index:
+                    text = source.read_text(encoding="utf-8")
+                    missing -= {producer for producer in missing if f'"{producer}"' in text}
+    return sorted(missing)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -48,6 +62,8 @@ def main() -> int:
                 raise ValueError("stale user-event inventory; run `just user-event-catalog --write`")
         elif not destination.exists() or destination.read_text(encoding="utf-8") != generated:
             destination.write_text(generated, encoding="utf-8", newline="\n")
+        if missing := unexercised(library):
+            raise ValueError(f"no test proves these event producers with check_occurrence: {', '.join(missing)}")
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

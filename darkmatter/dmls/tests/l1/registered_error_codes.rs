@@ -189,6 +189,31 @@ fn reserved_task_input_code_and_key_are_available_to_lifecycle_handlers() {
     assert_eq!(ranges(&invalid, UNDECLARED), [range_of(&malformed, "ky")], "{invalid:#?}");
 }
 
+/// A property holding a record completes only what a producer reports:
+/// validation rejects the others.
+#[test]
+fn a_record_property_completes_no_planned_classification() {
+    use crate::union_item_editor;
+    let workspace = LspWorkspace::new();
+    let mut lsp = LspFixture::start(&workspace);
+    lsp.initialize(union_item_editor::initialize_params(workspace.path()));
+    let mut failures = Vec::new();
+    for (index, (ty, active)) in [
+        ("user_event@darkmatter:user-event", "agent/missing"), ("user_event_cause@darkmatter:user-event", "agent/missing"),
+        ("err@darkmatter:error", "agent/missing"),
+    ].into_iter().enumerate() {
+        for (member, active, planned) in [("code", active, "condition/always-false"), ("subtype", "missing", "always-false"), ("kind", "weekly", "critical")] {
+            let text = format!("---\n$schema:\n  event: {ty}\nevent:\n  {member}: \n---\nBody\n");
+            let (document, _) = union_item_editor::open_text(&mut lsp, &workspace, &format!("record-{index}-{member}.md"), &text);
+            let labels: Vec<String> = union_item_editor::completion(&mut lsp, &document, &format!("\n  {member}: ")).into_iter().map(|(label, _, _)| label).collect();
+            let offers = |value: &str| labels.iter().any(|label| label == value);
+            if !offers(active) || offers(planned) { failures.push(format!("{ty} {member}: {labels:?}")); }
+        }
+    }
+    lsp.shutdown();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A compared string that is no registered code is flagged on its text.
 #[test]
 fn a_misspelled_code_is_flagged() {
@@ -1071,4 +1096,173 @@ mod record_types {
         lsp.shutdown();
         assert_eq!(ranges(&unknown, UNKNOWN_CODE), [range_of(&text, "quota.spen")], "{unknown:#?}");
     }
+}
+
+/// A container inside a sequence has events of its own, and a handler in one
+/// is read like the document's: completion, hover, member and call verdicts.
+mod container_events {
+    use super::*;
+
+    const GUARD: &str = "err.code == 'shell/failed' && err.detail.exit_code != null";
+    const READ: &str = "err.detail.exit_code";
+
+    /// `text` with `{STACK}` replaced by a `failure` stack at that column.
+    fn written(text: &str, guard: &str, read: &str) -> String {
+        let column = text.find("{STACK}").map(|at| at - text[..at].rfind('\n').unwrap() - 1).unwrap();
+        let pad = " ".repeat(column);
+        let stack = format!("failure:\n{pad}  - when: \"{guard}\"\n{pad}    then:\n{pad}      - warn: \"{{{{ {read} }}}}\"");
+        text.replace("{STACK}", &stack)
+    }
+
+    fn calls(diagnostics: &[Value]) -> Vec<Value> {
+        let call = |row: &&Value| row["data"]["user_event"]["code"] == "expression/arguments/invalid-type";
+        diagnostics.iter().filter(call).map(|row| row["range"].clone()).collect()
+    }
+
+    fn undeclared_roots(diagnostics: &[Value]) -> Vec<&Value> {
+        diagnostics.iter().filter(|row| row["message"].as_str().is_some_and(|text| text.contains("`err`"))).collect()
+    }
+
+    fn reads_the_error_like_a_root_one(name: &str, place: &str) {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::presented(&workspace);
+        let valid = written(place, GUARD, READ);
+        let (document, clean) = session.open(name, &valid);
+        assert!(undeclared_roots(&clean).is_empty() && calls(&clean).is_empty(), "{clean:#?}");
+        assert!(ranges(&clean, UNKNOWN_CODE).is_empty() && ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+        let at = valid.rfind(READ).unwrap() + READ.len() - 1;
+        let hover = request(&mut session.lsp, "textDocument/hover", &document, at);
+        assert!(hover["contents"]["value"].as_str().unwrap_or_default().contains("number(integer)"), "{hover:#?}");
+        let labels = session.labels(&format!("complete-{name}"), &valid, "{{ err.detail.");
+        assert!(labels.iter().any(|label| label == READ), "{labels:?}");
+        let labels = session.labels(&format!("code-{name}"), &valid, "err.code == 'shell/f");
+        assert!(labels.iter().any(|label| label == "shell/failed"), "{labels:?}");
+        session.lsp.shutdown();
+    }
+
+    fn is_judged_like_a_root_one(name: &str, place: &str) {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let wrong = written(place, GUARD, &format!("keys({READ})"));
+        let (_, flagged) = session.open(name, &wrong);
+        let start = wrong.find("keys(").unwrap() + "keys(".len();
+        assert_eq!(calls(&flagged), [json!({"start": position(&wrong, start), "end": position(&wrong, start + READ.len())})], "{flagged:#?}");
+        let typo = written(place, "err.code == 'shell/faild'", "err.message");
+        let (_, flagged) = session.open(&format!("typo-{name}"), &typo);
+        assert_eq!(ranges(&flagged, UNKNOWN_CODE), [range_of(&typo, "shell/faild")], "{flagged:#?}");
+        session.lsp.shutdown();
+    }
+
+    /// One test of each kind per place the grammar lets a container write an
+    /// event.
+    macro_rules! container_places {
+        ($($place:ident: $name:literal, $text:literal;)*) => {
+            mod reads {
+                $(#[test] fn $place() { super::reads_the_error_like_a_root_one($name, $text); })*
+            }
+            mod judged {
+                $(#[test] fn $place() { super::is_judged_like_a_root_one($name, $text); })*
+            }
+        };
+    }
+
+    container_places! {
+        inline_group: "group.yaml", "kind: sequence\nsequence:\n  - name: one\n    group:\n      tasks: [{ name: leg, prompt: ./a.md }]\n      {STACK}\n";
+        inline_sequence: "inline.yaml", "kind: sequence\nsequence:\n  - name: one\n    sequence: [{ prompt: ./a.md }]\n    {STACK}\n";
+        group_file: "leg.yaml", "kind: group\nname: one\ntasks:\n  - name: leg\n    sequence: [{ prompt: ./a.md }]\n    {STACK}\n";
+        task_file: "task.yaml", "kind: task\nname: one\ngroup:\n  tasks: [{ name: leg, prompt: ./a.md }]\n  {STACK}\n";
+        catalog_file: "catalog.yaml", "kind: group-catalog\ngroups:\n  - name: one\n    tasks: [{ name: leg, prompt: ./a.md }]\n    {STACK}\n";
+        catalog_document: "catalog.md", "---\nkind: group-catalog\ngroups:\n  - name: one\n    tasks: [{ name: leg, prompt: ./a.md }]\n    {STACK}\n---\n\nBody\n";
+    }
+
+    /// A key that only shares an event's name is the author's own data.
+    #[test]
+    fn a_key_named_like_an_event_is_no_stack() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        for (name, text) in [
+            ("with.yaml", "kind: sequence\nsequence:\n  - name: one\n    prompt: ./a.md\n    with:\n      failure:\n        - when: \"err.code == 'shell/faild'\"\n"),
+            ("variables.yaml", "kind: sequence\nsequence:\n  - name: one\n    group:\n      tasks: [{ name: leg, prompt: ./a.md }]\n      variables:\n        failure:\n          - when: \"err.code == 'shell/faild'\"\n"),
+            // A Markdown sequence's rows are data, not tasks.
+            ("rows.md", "---\nagent: claude\nsequence:\n  - name: one\n    group:\n      failure:\n        - when: \"err.code == 'shell/faild'\"\n---\n\nBody\n"),
+            ("data.md", "---\nagent: claude\nmine:\n  failure:\n    - when: \"err.code == 'shell/faild'\"\n---\n\nBody\n"),
+        ] {
+            let (_, diagnostics) = session.open(name, text);
+            assert!(ranges(&diagnostics, UNKNOWN_CODE).is_empty(), "{name}: {diagnostics:#?}");
+        }
+        session.lsp.shutdown();
+    }
+}
+
+/// A shell text's bytes are fixed before any event fires, so `err` cannot be
+/// read in one: the editor refuses it as preflight does, and says no more.
+#[test]
+fn an_error_read_in_a_preflight_shell_text_is_refused() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let guard = "err.code == 'shell/failed' && err.detail.exit_code != null";
+    let read = "keys(err.detail.exit_code)";
+    let expressions = |diagnostics: &[Value]| -> Vec<(String, Value)> {
+        diagnostics.iter()
+            .filter_map(|row| Some((row["data"]["user_event"]["code"].as_str()?.to_string(), row["severity"].clone())))
+            .filter(|(code, _)| code.starts_with("expression/"))
+            .collect()
+    };
+    let handler = |action: &str| {
+        format!("---\nagent: claude\nfailure:\n  - when: \"{guard}\"\n    then:\n      - {action}\n---\n\nBody\n")
+    };
+    let set = handler(&format!("set: {{ k: \"$(echo {{{{ {read} }}}})\" }}"));
+    let (_, found) = session.open("set.md", &set);
+    assert_eq!(expressions(&found), [("expression/not-allowed".to_string(), json!(1))], "{found:#?}");
+    let shell = handler("shell: \"echo {{ err.message }}\"");
+    let (_, found) = session.open("shell.md", &shell);
+    assert_eq!(expressions(&found), [("expression/not-allowed".to_string(), json!(1))], "{found:#?}");
+    // An event's other values, and a shell's early ones, stay readable.
+    for (name, action) in [
+        ("message.md", "warn: \"{{ err.message }}\""),
+        ("data.md", "set: { k: \"{{ err.message }}\" }"),
+        ("early.md", "set: { k: \"$(echo {{ ctx.today }})\" }"),
+    ] {
+        let (_, found) = session.open(name, &handler(action));
+        assert!(expressions(&found).is_empty(), "{name}: {found:#?}");
+    }
+    session.lsp.shutdown();
+}
+
+/// A registered host that publishes no error inventory leaves every code and
+/// detail member open.
+#[test]
+fn a_host_without_an_inventory_judges_no_code_or_member() {
+    use crate::claudine_host::{self, ARTIFACT, artifact_for, namespace, namespaces};
+
+    let mut root: Value = serde_json::from_str(ARTIFACT).unwrap();
+    root["host"] = json!("acme");
+    root.as_object_mut().unwrap().remove("errors");
+    let mut bundle = claudine_host::bundle()
+        .with_member("schemas/globals.lifecycle.json", &artifact_for(&root.to_string(), &namespaces(&namespace("seq"))));
+    bundle.host = "acme".to_string();
+    let workspace = LspWorkspace::new();
+    claudine_host::install(workspace.path(), &bundle);
+    let mut lsp = LspFixture::start(&workspace);
+    lsp.initialize(initialize_params(workspace.path()));
+    let mut show = |name: &str, guard: &str, read: &str| {
+        let text = claudine_host::marked(&handler(guard, read));
+        let uri = uri_of(&workspace.path().join(name));
+        open(&lsp, &uri, &text);
+        let diagnostics = lsp.wait_for_diagnostics(&uri);
+        let at = text.rfind(read).unwrap() + "err.".len();
+        let result = request(&mut lsp, "textDocument/completion", &Document { uri, text: text.clone() }, at);
+        (text, diagnostics, result)
+    };
+    let (_, open_code, labels) = show("open.md", "err.code == 'acme.anything'", "err.detail.anything.below");
+    assert!(labels.to_string().contains("err.code"), "{labels:#?}");
+    let (_, called, _) = show("called.md", "err.code == 'shell/failed' && err.detail.exit_code != null", "keys(err.detail.exit_code)");
+    for found in [&open_code, &called] {
+        let judged = found.iter().any(|row| row["data"]["user_event"]["code"] == "expression/arguments/invalid-type");
+        assert!(ranges(found, UNKNOWN_CODE).is_empty() && ranges(found, UNDECLARED).is_empty() && !judged, "{found:#?}");
+    }
+    // Darkmatter's own list codes are known under every host.
+    let (text, list, _) = show("list.md", "err.code == 'dm.list.requirment'", "err.message");
+    lsp.shutdown();
+    assert_eq!(ranges(&list, UNKNOWN_CODE), [range_of(&text, "dm.list.requirment")], "{list:#?}");
 }

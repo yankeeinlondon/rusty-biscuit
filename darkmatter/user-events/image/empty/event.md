@@ -8,7 +8,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(empty_target; required) -> what is empty, as a token a lifecycle handler can match
-        construct: string -> the construct that wrote the image, such as `image` or `<video>`
+        construct: enum(hyperlink, image, <video>, <audio>, <source>, <iframe>, ::file, ::code, ::url, ::toc-linking, ::file-links, prologue:, epilogue:, <link>, <script>, <style>, CSS @import, CSS @font-face, <meta>, wiki link, wiki path) -> the construct that wrote the image, such as `image` or `<video>`
         reference: string -> the source as written
         certain: boolean -> whether the finding is proven rather than inferred
 example:

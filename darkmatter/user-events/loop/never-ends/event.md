@@ -7,7 +7,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(loop_limit_exceeded; required) -> why the loop stopped, as a token a lifecycle handler can match
-        limit: number(required) -> the most passes the loop may run
+        limit: number(integer; required) -> the most passes the loop may run
         iteration: number(integer; required) -> the pass at which the loop still wanted another one
         certain: boolean -> whether the limit is proven rather than inferred
 example:

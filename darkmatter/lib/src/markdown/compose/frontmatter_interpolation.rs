@@ -671,15 +671,27 @@ impl FrontmatterExpressionLocation {
     /// loading (a schema coercion, a shell expansion) or is authored in a form
     /// the shared decoder does not model (a plain flow-collection member).
     pub(crate) fn project(&self, loaded: &str) -> Option<Range<usize>> {
+        let block = crate::markdown::extract_frontmatter_block(loaded).ok()??;
+        // The frontmatter parser reads the YAML lines joined without the last
+        // line's terminator, so a clipped or kept block scalar ending the
+        // frontmatter has no final newline there; decode the same extent.
+        let end = block.yaml_span.end;
+        let end = end
+            - [&b"\r\n"[..], b"\n", b"\r"]
+                .into_iter()
+                .find(|terminator| loaded.as_bytes()[..end].ends_with(terminator))
+                .map_or(0, <[u8]>::len);
+        self.project_in(loaded, block.yaml, block.yaml_span.start, end)
+    }
+
+    /// [`Self::project`] for a YAML mapping `yaml` at byte `start` of
+    /// `loaded`, whose scalars are read up to byte `end`.
+    fn project_in(&self, loaded: &str, yaml: &str, start: usize, end: usize) -> Option<Range<usize>> {
         use simplified_schema::SchemaValueKind;
         use simplified_schema::decode_scalar_node;
         use simplified_schema::simplified::yaml_scalar::alias_token;
 
-        let block = crate::markdown::extract_frontmatter_block(loaded).ok()??;
-        let root = simplified_schema::simplified::locate_frontmatter_value(
-            block.yaml,
-            block.yaml_span.start,
-        )?;
+        let root = simplified_schema::simplified::locate_frontmatter_value(yaml, start)?;
         let mut node = &root;
         // The column of the key or `-` holding the node, which fixes a block
         // scalar's explicit indentation and a plain scalar's continuations.
@@ -701,16 +713,7 @@ impl FrontmatterExpressionLocation {
         if !matches!(node.kind, SchemaValueKind::Scalar) {
             return None;
         }
-        // The frontmatter parser reads the YAML lines joined without the last
-        // line's terminator, so a clipped or kept block scalar ending the
-        // frontmatter has no final newline there; decode the same extent.
-        let yaml_end = block.yaml_span.end;
-        let yaml_end = yaml_end
-            - [&b"\r\n"[..], b"\n", b"\r"]
-                .into_iter()
-                .find(|terminator| loaded.as_bytes()[..yaml_end].ends_with(terminator))
-                .map_or(0, <[u8]>::len);
-        let yaml = &loaded[..yaml_end];
+        let yaml = &loaded[..end];
         match decode_scalar_node(yaml, node.span.start, parent_indent)
             .filter(|(scalar, _)| scalar.decoded() == self.scanned)
         {
@@ -730,6 +733,18 @@ pub(crate) fn locate_frontmatter_span(
     span: Range<usize>,
 ) -> Option<Range<usize>> {
     FrontmatterExpressionLocation { path, scanned: scanned.to_string(), span }.project(loaded)
+}
+
+/// [`locate_frontmatter_span`] in a whole YAML document.
+pub(crate) fn locate_yaml_span(
+    loaded: &str,
+    path: Vec<ValuePathSegment>,
+    scanned: &str,
+    span: Range<usize>,
+) -> Option<Range<usize>> {
+    let start = ["---\n", "---\r\n"].into_iter().find(|marker| loaded.starts_with(marker)).map_or(0, str::len);
+    FrontmatterExpressionLocation { path, scanned: scanned.to_string(), span }
+        .project_in(loaded, &loaded[start..], start, loaded.len())
 }
 
 /// The character column of byte `offset` on its line of `text`.

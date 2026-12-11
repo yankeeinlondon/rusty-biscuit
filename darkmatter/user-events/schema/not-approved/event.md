@@ -15,7 +15,7 @@ $schema:
         key: string -> the list key that declares this schema
         remedy: enum(per_run_host, setting) -> what the composing program lets a reader do when `permissions.network` is `deny`
         certain: boolean -> whether the failure is proven rather than inferred
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
+        grants_needed: "{ kind: enum(file, dir, url, url-any-query, site; required), target: string(required), scope: enum(once, persisted; required) }[]"
 example:
     code: schema/not-approved/non-interactive
     origin: author

@@ -12,7 +12,7 @@ $schema:
         key: string -> the key written twice in the setter's value
         property: string -> the property the setter writes
         value: string -> the setter as written
-        via: string -> how the value was supplied
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> how the value was supplied
         file: string -> the document the setter applies to
         option: string -> the command-line option whose value could not be read
         parser_message: string -> the JSON5 parser's own message, quoted

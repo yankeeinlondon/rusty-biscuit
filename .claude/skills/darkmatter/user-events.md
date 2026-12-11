@@ -131,7 +131,12 @@ guide's "Author and verify a template"; internals:
   through `observed_paths`/`check_occurrence`
   (`lib/tests/l1/user_event_lifecycle_refusals.rs`; Claudine's
   `composition::error::execution_user_events::lifecycle_refusals`). A
-  catalog example never proves supply. Update the entry and its test when a
+  catalog example never proves supply. `check_occurrence` also validates the
+  finished record as `user_event` and as `user_event_cause`;
+  `check_record` judges the `code` and `detail` of a command's JSON row.
+  `just user-event-catalog` fails when no Rust source quotes an indexed ID,
+  and `tests/l1/error_contract_domains.rs` (Darkmatter and Claudine) pins a
+  template's enum to the Rust tokens that fill it. Update the entry and its test when a
   producer's detail changes. A reason whose causes have different
   corrections sends a second typed fact that tells them apart, never a
   coarser token: `failure` (`config::load::error::{GlobFailure,

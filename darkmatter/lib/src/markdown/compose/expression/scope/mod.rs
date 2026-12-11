@@ -239,6 +239,14 @@ impl<'d> TypeScope<'d> {
     pub fn type_of(&self, subject: &Subject) -> ScopedType {
         let (fact, written) = self.fact(subject);
         if let Some(fact) = fact {
+            // A guard on a record member may come before the one that proves
+            // which record it is: what it proved holds of the member's type
+            // all the same.
+            if matches!(fact.shape(), Shape::Unknown { .. })
+                && let Some(shape) = self.event_member_shape(subject, fact.declared())
+            {
+                return fact.typed_as(&shape);
+            }
             return fact.clone();
         }
         let (declared, shape) = self.projected(subject);

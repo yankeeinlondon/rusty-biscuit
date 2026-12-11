@@ -226,6 +226,8 @@ fn detail_follows_the_codes_own_declaration() {
     assert_accepted("user_event", &shell_failure(), &[("/detail/exit_code", Remove)]);
     assert_refused("user_event", &resume_refusal(), &[
         ("/detail/changed/1", Set(json!("model")), "/detail/changed/1"),
+        ("/detail/changed", Set(json!(["model", 2])), "/detail/changed/0"),
+        ("/detail/changed", Set(json!(["model", 2])), "/detail/changed/1"),
         ("/detail/changed/1/property", Remove, "/detail/changed/1/property"),
         ("/detail/changed/0/before", Set(json!(3)), "/detail/changed/0/before"),
         ("/detail/changed/0/before", Set(Value::Null), "/detail/changed/0/before"),
@@ -315,6 +317,8 @@ fn a_cancellation_record_wraps_the_failure_that_began_it() {
         ("/detail/group", Set(Value::Null), "/detail/group"),
         ("/detail/leg", Remove, "/detail/leg"),
         ("/detail/leg", Set(Value::Null), "/detail/leg"),
+        ("/detail/group", Set(json!([])), "/detail/group"),
+        ("/detail/leg", Set(json!([])), "/detail/leg"),
         ("/detail/cause", Remove, "/detail/cause"),
         ("/detail/cause", Set(Value::Null), "/detail/cause"),
         ("/detail/cause", Set(json!("shell/failed")), "/detail/cause"),
@@ -331,6 +335,9 @@ fn a_cancellation_record_wraps_the_failure_that_began_it() {
     assert_accepted("cancellation_error", &control, &[
         ("/detail/group", Set(json!(""))),
         ("/detail/leg", Set(json!(""))),
+        // Converted to text, as every declared string is.
+        ("/detail/group", Set(json!(3))),
+        ("/detail/leg", Set(json!(3))),
         ("/detail/cause", Set(caused)),
         ("/detail/cause", Set(sibling_failure(cancelled).to_value())),
     ]);

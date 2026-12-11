@@ -345,7 +345,7 @@ document's values:
 | a declared property (`size`, `fm.size`) | its declared type, plus `null` when it is optional |
 | a path into a typed object (`meta.count`) | the member's declared type, plus `null` when it, or any object on the path, is optional |
 | a constant index (`list[0]`, `pair[1]`) | the item's type, plus `null` unless a tuple position guarantees it |
-| `ctx.*`, `env`, `err`, `timing` | the shape `darkmatter.yaml` declares |
+| `ctx.*`, `env`, `err`, `timing` | the shape Darkmatter declares for that built-in global, one file each: [`ctx.yaml`](darkmatter/registration/ctx.yaml), [`env.yaml`](darkmatter/registration/env.yaml), [`err.yaml`](darkmatter/registration/err.yaml), [`timing.yaml`](darkmatter/registration/timing.yaml) |
 | a host global (Claudine's `loop.count`, `seq.index`) | the shape the host's catalog declares; nothing when the event declares the global unavailable |
 | a call (`length(count)`) | the function's declared `returns` type; for overloads, the union over every overload the argument count can select |
 | `x \|\| y` | `x`'s type without `null`, joined with `y`'s |

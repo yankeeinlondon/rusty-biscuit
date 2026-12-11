@@ -47,7 +47,7 @@ behavior.
   callers that know it). Test seams: `config::write::test_hooks` under
   `effects-instrumentation`. User docs: `docs/topics/config-writes.md`.
 - `config::schema` holds the shipped configuration schema
-  (`darkmatter/schemas/darkmatter-config.yaml`, in `embedded::SHIPPED`,
+  (`darkmatter/registration/darkmatter-config.yaml`, in `embedded::SHIPPED`,
   served as `Name@darkmatter:config` through `SHIPPED_ALIASES`; the alias
   pairs are the artifact's preparation `configuration`). A host program
   prepares its own compiled-in config schema (Claudine's
@@ -79,10 +79,10 @@ behavior.
 - Expression descriptors are typed catalogs used by both library callers and
   CLI documentation. Add a function once in the registry and keep parsing,
   evaluation, descriptors, and completion aligned.
-- Author functions in `schemas/partials/functions.yaml` (a `kind: expression-schema`
+- Author functions in `registration/partials/functions.yaml` (a `kind: expression-schema`
   callable catalog: `categories:` plus one `function(...)` type, or a list of them for
   overloads, per `types:` entry) and `ctx.*` in the `context` type of
-  `schemas/partials/context-variables.yaml`. The loader in
+  `registration/partials/context-variables.yaml`. The loader in
   `expression/catalog/mod.rs` embeds the file and its
   `function-examples/*.yaml` files with `include_str!`; a new file-form
   example must be added to its `EXAMPLE_FILES` table. The function registry
@@ -91,9 +91,9 @@ behavior.
 - A new catalog function also reaches these hand-kept or generated copies,
   and each fails a test until updated: `just regen-expr-doc` (the function
   table in `docs/topics/darkmatter-expressions.md`), `just
-  regen-lifecycle-schema` (verb types in `schemas/partials/lifecycle.yaml`,
+  regen-lifecycle-schema` (verb types in `registration/partials/lifecycle.yaml`,
   plus the verb count in `lifecycle_schema_generation.rs`), the two verb
-  pattern lists in `schemas/partials/md-lifecycle.yaml`, Claudine's mirrored
+  pattern lists in `registration/partials/md-lifecycle.yaml`, Claudine's mirrored
   `expression` category in `claudine/registration/{action,lifecycle-events}.yaml`, a row
   in `tests/l1/function_binding_registry.rs`, an alias row in
   `function_catalog_parity.rs`, the recursive-schema goldens

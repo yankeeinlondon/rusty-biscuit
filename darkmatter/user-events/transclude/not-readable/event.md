@@ -21,7 +21,7 @@ $schema:
         directive: string -> the directive that reads the content, such as `file-links`
         option: string -> the directive option involved, such as `glob`
         file: string -> the file or directory that could not be read
-        failure: string -> the resolver's class of failure, `io`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, `io`
         targets: string[] -> every alternative the directive tried, in order
         os_error: string -> the operating system's own words, quoted
         provider_message: string -> the HTTP client's own words, quoted

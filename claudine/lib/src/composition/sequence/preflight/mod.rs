@@ -1756,7 +1756,7 @@ impl<'a> Loader<'a> {
                 Err(_) if self.checking() => crate::composition::LifecycleConfig::default(),
                 Err(error) => return Err(error),
             };
-            let events = self.prepare_container_events(&mut lifecycle, &source_path, "root sequence", &state,
+            let events = self.prepare_container_events(&mut lifecycle, None, &source_path, "root sequence", &state,
                 Placement { position: TaskPosition::First, in_group: false });
             self.recover_root(events)?;
             // The root's `start` fires after preflight and before task one.
@@ -2559,6 +2559,9 @@ impl<'a> Loader<'a> {
                 lifecycle.stacks.loop_gate = block.gate;
                 PreflightLoop { config: block.config, location: loop_location }
             });
+        // An inline list's events sit on its task; a whole document's at its
+        // root.
+        let events_authored = if entered { AuthoredTask::default() } else { authored.clone() };
         let parent_layers = self.caller_layers.clone();
         if let Some(layers) = &called {
             self.caller_layers = Some(layers.clone());
@@ -2618,7 +2621,7 @@ impl<'a> Loader<'a> {
         // rows selected as data stay under the enclosing declaration.
         let parent_shell_owner = frontmatter.is_some().then(|| self.shell_schema_owner.replace(child_key.clone()));
         let result = self.load_sequence_children(
-            &plan, &mut lifecycle, &child_origin, &child_authored, label, property, entered,
+            &plan, &mut lifecycle, containers::ContainerOwner { values: &events, authored: &events_authored }, &child_origin, &child_authored, label, property, entered,
             state, enclosing.is_some(), placement, recovered_items, false,
         );
         if let Some(parent_shell_owner) = parent_shell_owner {
@@ -2765,7 +2768,7 @@ impl<'a> Loader<'a> {
         let parent_isolation = self.owner_isolation.replace(Arc::clone(&own_isolation));
         self.filter_agent_evidence(&isolated_call_keys);
         let steps = self.load_sequence_children(
-            &plan, &mut lifecycle, path, &child_authored, label, property, true, state, true, placement, recovered, markdown_action.is_some(),
+            &plan, &mut lifecycle, containers::ContainerOwner { values: events, authored: &AuthoredTask::default() }, path, &child_authored, label, property, true, state, true, placement, recovered, markdown_action.is_some(),
         );
         self.step_frontmatter = parent_values;
         self.owner = parent_owner;
@@ -2788,7 +2791,8 @@ impl<'a> Loader<'a> {
     /// the enclosing scope's `state`.
     #[allow(clippy::too_many_arguments)]
     fn load_sequence_children(
-        &mut self, plan: &SequencePlan, lifecycle: &mut crate::composition::LifecycleConfig, child_origin: &Path,
+        &mut self, plan: &SequencePlan, lifecycle: &mut crate::composition::LifecycleConfig,
+        events: containers::ContainerOwner<'_>, child_origin: &Path,
         child_authored: &AuthoredTask, label: &str, property: &str, entered: bool,
         state: &EffectiveState, own_state: bool, placement: Placement,
         recovered_items: Option<RecoveredItems>, called_body: bool,
@@ -2803,7 +2807,7 @@ impl<'a> Loader<'a> {
         self.runtime_agent = providers::initializer_agent(
             &lifecycle.stacks.initialize, self.runtime_agent.take(), child_origin,
         );
-        let events = self.prepare_container_events(lifecycle, child_origin, label, state, placement);
+        let events = self.prepare_container_events(lifecycle, Some(events), child_origin, label, state, placement);
         self.recover_container_events(events)?;
         self.note_container_entry_writes(lifecycle, &check::CONTAINER_ENTRY, child_origin);
         self.note_container_children();
@@ -3104,7 +3108,10 @@ impl<'a> Loader<'a> {
         if let Some(initialize) = map.get("initialize") {
             providers::collect_written_keys(initialize, &mut self.target_writes);
         }
-        let events = self.prepare_container_events(&mut lifecycle, origin, label, state, Placement { position, in_group: true });
+        let events = self.prepare_container_events(
+            &mut lifecycle, Some(containers::ContainerOwner { values: map, authored }), origin, label, state,
+            Placement { position, in_group: true },
+        );
         self.recover_container_events(events)?;
         self.note_container_entry_writes(&lifecycle, &check::CONTAINER_ENTRY, origin);
         let source_owner;
@@ -5354,3 +5361,7 @@ mod check_tree_tests;
 #[cfg(test)]
 #[path = "tests/declaration_shapes.rs"]
 mod declaration_shapes_tests;
+
+#[cfg(test)]
+#[path = "tests/container_calls.rs"]
+mod container_calls_tests;

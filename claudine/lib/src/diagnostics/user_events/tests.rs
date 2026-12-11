@@ -895,6 +895,13 @@ mod agent_session_proofs {
         assert_eq!(occurrence.facts().detail(), &json!({"reason":"agent_failure"}));
     }
 
+    #[test]
+    fn a_fraction_where_an_integer_is_declared_is_dropped() {
+        let occurrence = from_runtime_kind("agent_failure", json!({"provider":"codex", "exit_code":1.5}), at()).unwrap();
+        proven("claudine.runtime_kinds", &occurrence, "agent/exited", "agent_failure");
+        assert_eq!(occurrence.facts().detail(), &json!({"reason":"agent_failure", "provider":"codex"}));
+    }
+
     fn snapshot(code: &str, detail: Value) -> DiagnosticSnapshot {
         let mut snapshot = <DiagnosticSnapshot as DiagnosticSnapshotExt>::from_code(code, "prose rendered for the terminal".into()).unwrap();
         snapshot.detail = detail;

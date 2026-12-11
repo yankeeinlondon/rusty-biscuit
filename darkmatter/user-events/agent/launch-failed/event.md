@@ -17,7 +17,7 @@ $schema:
         exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         operation: string -> what Claudine was doing to the provider overlay when it failed
-        activation: string -> why the provider overlay was being built
+        activation: enum(repo_resources, repo_prompt, mcp) -> why the provider overlay was being built
         os_error: string -> the operating system's own error, quoted
         task: string -> the sequence task whose prompt could not be launched
         target: string -> the prompt document that task names

@@ -480,6 +480,7 @@ mod user_event_runtime_producers;
 
 mod user_event_migration;
 
+mod error_contract_domains;
 mod error_contract_guards;
 mod error_contract_handlers;
 mod error_contract_index;

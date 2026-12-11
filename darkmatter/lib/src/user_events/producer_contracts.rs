@@ -337,13 +337,13 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "darkmatter.icmp_refusal",
         owner: "darkmatter/lib/src/markdown/compose/icmp.rs::IcmpAuthority::run",
         codes: &["expression/not-allowed"],
-        supplies: &["reason", "name", "reference", "permission", "consequence"],
+        supplies: &["reason", "name", "reference", "permission", "consequence", "certain"],
     },
     ProducerContract {
         id: "darkmatter.expression_glob",
         owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::glob_placement",
         codes: &["expression/arguments/invalid-value", "expression/not-allowed"],
-        supplies: &["reason", "name", "reference", "parser_message", "base_dir", "value"],
+        supplies: &["reason", "name", "reference", "parser_message", "base_dir", "value", "certain"],
     },
     ProducerContract {
         id: "darkmatter.slot_admission",
@@ -1001,10 +1001,22 @@ pub enum ContractMismatch {
         #[allow(missing_docs)]
         path: String,
     },
+    /// The occurrence's record, or that record as an immediate cause, breaks
+    /// the contract its code selects.
+    #[error("producer `{producer}` raised an invalid `{code}` record: {problem}")]
+    InvalidRecord {
+        #[allow(missing_docs)]
+        producer: String,
+        #[allow(missing_docs)]
+        code: String,
+        #[allow(missing_docs)]
+        problem: String,
+    },
 }
 
-/// Validate a real producer's occurrence against its claim and return the
-/// observed leaf paths, so a test can also assert which claims it proved.
+/// Validate a real producer's occurrence against its claim and against the
+/// contract its code selects, as an error and as an immediate cause. Returns
+/// the observed leaf paths, so a test can also assert which claims it proved.
 pub fn check_occurrence(producer: &str, occurrence: &EventOccurrence) -> Result<Vec<String>, ContractMismatch> {
     let contract = PRODUCER_CONTRACTS.iter().find(|contract| contract.id == producer)
         .ok_or_else(|| ContractMismatch::UnknownProducer(producer.into()))?;
@@ -1015,6 +1027,34 @@ pub fn check_occurrence(producer: &str, occurrence: &EventOccurrence) -> Result<
     let observed = observed_paths(occurrence.facts().detail());
     if let Some(path) = observed.iter().find(|path| !contract.supplies.contains(&path.as_str())) {
         return Err(ContractMismatch::UnclaimedPath { producer: producer.into(), path: path.clone() });
+    }
+    if let Some(problem) = super::contracts::occurrence_problem(occurrence) {
+        return Err(ContractMismatch::InvalidRecord { producer: producer.into(), code: code.into(), problem });
+    }
+    Ok(observed)
+}
+
+/// [`check_occurrence`] for a record read back from a command's JSON output,
+/// which has only its `code` and `detail` left to judge. `producers` are the
+/// claims the record combines; each must claim its code.
+pub fn check_record(producers: &[&str], record: &Value) -> Result<Vec<String>, ContractMismatch> {
+    let code = record["code"].as_str().unwrap_or_default();
+    let producer = producers.join(" + ");
+    let mut supplied = Vec::new();
+    for id in producers {
+        let contract = PRODUCER_CONTRACTS.iter().find(|contract| contract.id == *id)
+            .ok_or_else(|| ContractMismatch::UnknownProducer((*id).into()))?;
+        if !contract.codes.contains(&code) {
+            return Err(ContractMismatch::UnclaimedCode { producer: (*id).into(), code: code.into() });
+        }
+        supplied.extend_from_slice(contract.supplies);
+    }
+    let observed = observed_paths(&record["detail"]);
+    if let Some(path) = observed.iter().find(|path| !supplied.contains(&path.as_str())) {
+        return Err(ContractMismatch::UnclaimedPath { producer, path: path.clone() });
+    }
+    if let Some(problem) = super::contracts::code_detail_problem(code, &record["detail"]) {
+        return Err(ContractMismatch::InvalidRecord { producer, code: code.into(), problem });
     }
     Ok(observed)
 }

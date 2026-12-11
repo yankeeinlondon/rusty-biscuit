@@ -234,7 +234,7 @@ An expression passes through three stages:
 
 Function metadata—typed signatures, categories, descriptions, and examples—is
 authored as `function(...)` types in the catalog
-[functions.yaml](../../../../darkmatter/schemas/partials/functions.yaml); its
+[functions.yaml](darkmatter/registration/partials/functions.yaml); its
 `categories:` list fixes the order categories are shown in.
 Executable implementations live in domain modules under
 [functions/](../../../../darkmatter/lib/src/markdown/compose/expression/functions/).
@@ -292,7 +292,7 @@ sentence of explanatory prose. See [Drift Control](drift.md) for broader limits.
 ### How to add an expression function
 
 1. Add its `function(...)` type—parameters, return type, category,
-   description, and examples—to `darkmatter/schemas/partials/functions.yaml`.
+   description, and examples—to `darkmatter/registration/partials/functions.yaml`.
 2. Add its handler and runtime binding to the appropriate domain module under
    `expression/functions/`.
 3. Regenerate the written function table and run the relevant catalog and

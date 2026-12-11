@@ -232,8 +232,8 @@ repository root DMLS captured for the document, are configuration files:
 
 | Path | Contract |
 |---|---|
-| `~/.darkmatter.yaml` | `user-config` in `darkmatter/schemas/darkmatter-config.yaml` |
-| `<repo-root>/.darkmatter.yaml` | `repository-config` in `darkmatter/schemas/darkmatter-config.yaml` |
+| `~/.darkmatter.yaml` | `user-config` in `darkmatter/registration/darkmatter-config.yaml` |
+| `<repo-root>/.darkmatter.yaml` | `repository-config` in `darkmatter/registration/darkmatter-config.yaml` |
 | `~/.claudine/config.yaml` | `user-config` in `claudine/registration/claudine-config.yaml` |
 | `<repo-root>/.claudine/config.yaml` | `repository-config` in `claudine/registration/claudine-config.yaml` |
 
@@ -472,6 +472,7 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | `expression/malformed` / `expression/unknown`   | expression-typed frontmatter values that do not parse or call an unknown function (errors)            |
 | `interpolate/undefined-untyped` or `condition/undefined-untyped`                            | an expression reads an undeclared document property (advisory warning; the property is valid)         |
 | `interpolate/undefined-untyped` or `condition/undefined-untyped`                              | an expression reads a member its value's known object type does not declare (advisory warning)        |
+| `expression/not-allowed`                     | a lifecycle `shell:` command or `set` value's `$( … )` reads a value that does not exist when commands are approved, such as `err` (error; see [Guard `detail` before you read it](../lifecycle/error-handling.md#guard-detail-before-you-read-it)) |
 | `expression/unknown`                         | a dotted `current` read names a member the document's host does not have (error)                      |
 
 The severity policy follows one guiding principle: *diagnose edit-time problems, not compose-time ones*. A document is a template; values arrive at compose time via CLI `--set`, seeds, `$(...)` expansion, or an interactive prompt. So:

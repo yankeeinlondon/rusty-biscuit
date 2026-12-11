@@ -1,7 +1,7 @@
 # The context type shared by the `ctx` and `current` globals: every runtime
 # context variable, in display order. `ctx` captures these once at the start
 # of the document's lifecycle; `current` observes the same keys when an event
-# reads them. Declared once in `darkmatter.yaml` for both roots.
+# reads them. `ctx.yaml` and `current.yaml`, in the folder above, extend it.
 kind: schema
 types:
     # The same type as the expression catalog's `recent-commits` helper (the

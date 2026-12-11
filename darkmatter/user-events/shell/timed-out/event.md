@@ -12,7 +12,7 @@ $schema:
         timeout_ms: number(integer) -> the time limit, in milliseconds
         recovery: enum(empty_string) -> what the run used in place of the output when the timeout was tolerated
         property: string -> the frontmatter key or lifecycle action that holds the command
-        via: string -> where the command was written, such as `frontmatter`
+        via: enum(body, frontmatter, condition) -> where the command was written, such as `frontmatter`
         provider: string -> the provider whose tool ran the command
         provider_message: string -> the provider's own account of the timeout, quoted
         certain: boolean -> whether the timeout is proven rather than inferred

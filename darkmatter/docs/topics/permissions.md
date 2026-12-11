@@ -166,7 +166,7 @@ failure:
 ## Defaults and overrides
 
 An absent setting takes its scope's default, read from the shipped schema
-(`darkmatter/schemas/darkmatter-config.yaml`):
+(`darkmatter/registration/darkmatter-config.yaml`):
 
 | Setting | User default | Repository default |
 | --- | --- | --- |

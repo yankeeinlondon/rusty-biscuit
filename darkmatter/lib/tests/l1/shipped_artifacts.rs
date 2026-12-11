@@ -510,6 +510,14 @@ fn a_recorded_position_is_served_and_a_null_one_is_none() {
     assert_eq!(served(Value::Null), None);
 }
 
+/// The compiled sources supply the same catalog, positions included, when an
+/// artifact's record of them cannot be read.
+#[test]
+fn an_unreadable_provenance_falls_back() {
+    let bytes = edited(|value| remove(value, "/payload/catalog/globals/1/provenance"));
+    assert_falls_back(Some(&bytes), current_lower(), FallbackReason::MalformedArtifact, "/payload/catalog/globals/1");
+}
+
 refused! {
     // A payload member: required, of its type.
     an_absent_payload_member: |value| remove(value, "/payload/effects") => UnusableRecord at "/payload/effects";

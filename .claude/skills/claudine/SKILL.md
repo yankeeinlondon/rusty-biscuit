@@ -368,8 +368,8 @@ by `composition/schema/globals.rs` (`prepare_namespace_catalog` over the
 embedded inventory, `claudine_globals()`/`host_global()`; never a trigger or
 document schema), and
 `bindings.rs` and the registry take their names from it; Darkmatter's own
-globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`) are declared in
-`darkmatter/schemas/darkmatter.yaml`, whose resolved `fm` is the built-in
+globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`) are declared one
+file each in `darkmatter/registration/`, whose resolved `fm` is the built-in
 baseline. `claudine/registration/current.yaml` (`extend: true`) adds
 `claudine_pid`/`agent_pid` to Darkmatter's `current`. That is no global:
 `GlobalCatalog::current_extension()` holds it, `current_member()` reads it
@@ -2506,9 +2506,15 @@ the stacks' category 3 and always-false warnings, located in
 by every schema layer (`DeclaredTypes::for_schema`), and Claudine's globals
 by its host catalog, which `claudine_registry()` registers
 (`register_global_catalog`); sequence preflight sites add
-`with_global_catalog(claudine_globals())`. A shipped prompt or fixture
+`with_global_catalog(claudine_globals())`. A container's stacks (inline or
+referenced sequence, group, task, catalog, called Markdown sequence) are
+checked during sequence preflight through
+`lifecycle::reject_incompatible_container_calls` (Darkmatter's
+`reject_incompatible_calls_at` with the owner's `LifecycleCallSite`), so a
+rejection is located in the file that wrote the handler; a new container
+loader must pass its owner. A shipped prompt or fixture
 that trips it holds a real bug, so fix the call; never work around the check.
-The function catalog (`darkmatter/schemas/partials/functions.yaml`, read
+The function catalog (`darkmatter/registration/partials/functions.yaml`, read
 through `expression_function_catalog()`) and the argument categories are
 Darkmatter's library; `claudine context --expressions` renders that catalog
 and states no conversion rule. DMLS shows the same verdict while editing

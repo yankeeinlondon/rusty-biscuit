@@ -563,6 +563,15 @@ pub fn darkmatter_diagnostics_as(
         Some(CompositionError::LifecycleEditFailed { .. }) => return None,
         _ => error_diagnostics_as(error, refused),
     };
+    // The check that rejected the call located it; its verdict names no file.
+    if let Some(CompositionError::LifecycleCallRejected { source_path, diagnostic, .. }) = error.downcast_ref::<CompositionError>() {
+        for record in &mut records {
+            record.source = diagnostic.source.clone()
+                .or_else(|| Some(DiagnosticSource::file_only(Some(source_path.clone()))));
+            record.display.excerpt.clone_from(&diagnostic.display.excerpt);
+            darkmatter::user_events::document::refresh(record);
+        }
+    }
     with_document_fallback(&mut records, document);
     let unclassified = matches!(records.as_slice(), [only] if only.code == COMPOSE_FAILURE_CODE);
     (!records.is_empty() && !unclassified).then_some(records)

@@ -92,6 +92,23 @@ fn inequality_and_else_prove_no_record() {
 }
 
 #[test]
+fn the_order_of_true_conditions_does_not_matter() {
+    const COLUMN: &str = "err.detail.data_location.column";
+    let code = "err.code == 'data/malformed'";
+    let present = format!("{COLUMN} != null");
+    let typed = read("md", &[&format!("{code} && {present}")], COLUMN);
+    assert!(typed != UNKNOWN && !typed.contains("null"), "{typed}");
+    assert_eq!(read("md", &[&format!("{present} && {code}")], COLUMN), typed);
+    assert_eq!(read("md", &[&present, code], COLUMN), typed, "in nested guards");
+    assert_eq!(read("md", &[&format!("{COLUMN} && {code}")], COLUMN), typed, "a truthy read");
+    assert_eq!(read("md", &[&format!("{EXIT_CODE} != 3 && err.code == 'shell/failed'")], EXIT_CODE), "number(integer) | null", "presence was not proven");
+    for guard in [format!("{present} || {code}"), format!("{present} && err.code != 'data/malformed'")] {
+        assert_eq!(read("md", &[&guard], COLUMN), UNKNOWN, "{guard}");
+    }
+    assert_eq!(read_else(&format!("{present} && {code}"), COLUMN), UNKNOWN);
+}
+
+#[test]
 fn a_cancellation_opens_the_failure_that_began_it_one_record_at_a_time() {
     const CANCELLED: &str = "err.code == 'composition.cancelled'";
     let began = "err.detail.cause.code == 'shell/failed'";

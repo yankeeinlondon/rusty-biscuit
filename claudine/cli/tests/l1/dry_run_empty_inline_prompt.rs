@@ -54,6 +54,7 @@ fn empty_row(report: &Value) -> &Value {
         .filter(|row| row["severity"] == "error").collect();
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "body/empty", "{report:#}");
+    darkmatter::user_events::producer_contracts::check_record(&["claudine_cli.document_check_body"], rows[0]).unwrap_or_else(|mismatch| panic!("{mismatch}"));
     rows[0]
 }
 

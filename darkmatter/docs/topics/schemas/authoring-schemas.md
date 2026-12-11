@@ -505,10 +505,12 @@ the library's entry point is
 ### Schemas for Global Variables
 
 Every global variable has a schema, including `fm`, `ctx`, `current`, `env`,
-`err`, and `timing`. Darkmatter's built-in definitions start in
-[`darkmatter.yaml`](../../../schemas/darkmatter.yaml), which imports reusable
-named types from its `partials` directory. `ctx` and `current` share the same
-context type, so both expose properties such as `cwd` directly.
+`err`, and `timing`. Darkmatter declares each in its own file under
+`darkmatter/registration/`: `ctx` is
+[`ctx.yaml`](darkmatter/registration/ctx.yaml), whose type comes from a library
+in `registration/partials/`. `ctx` and `current` share the same
+context type, so both expose properties such as `cwd` directly. See
+[Where Darkmatter's own schemas live](./definition.md#where-darkmatters-own-schemas-live).
 
 Frontmatter is the value of `fm`. Most expressions can omit that namespace:
 `title` and `fm.title` refer to the same property. This shorthand does not change

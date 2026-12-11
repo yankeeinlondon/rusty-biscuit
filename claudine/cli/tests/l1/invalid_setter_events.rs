@@ -74,6 +74,7 @@ macro_rules! admitted_set_overrides {
             assert_eq!(codes, ["command/invalid-value", "dm.check.not_checked"], "{data}");
             assert_eq!(data["diagnostics"][0]["detail"]["reason"], "flag_setter_conflict", "{data}");
             assert_eq!(data["diagnostics"][0]["detail"]["option"], "--model", "{data}");
+            darkmatter::user_events::producer_contracts::check_record(&["claudine_cli.document_check_arguments"], &data["diagnostics"][0]).unwrap_or_else(|mismatch| panic!("{mismatch}"));
         }
     )+};
 }

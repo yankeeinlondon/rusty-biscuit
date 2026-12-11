@@ -287,6 +287,26 @@ fn shared_nested_reads_and_child_inheritance_preserve_field_contracts() {
 }
 
 #[test]
+fn a_child_keeps_every_inherited_value_constraint() {
+    let parent = PreparedTemplate::parse("lifecycle/invalid-value", include_str!("../../../user-events/lifecycle/invalid-value/event.md")).unwrap();
+    let source = include_str!("../../../user-events/lifecycle/invalid-value/duration/event.md");
+    let child = |text: &str| PreparedTemplate::parse("lifecycle/invalid-value/duration", text).unwrap();
+    child(source).check_inherits(&parent).unwrap();
+    for (field, from, to) in [
+        ("iteration", "iteration: number(integer)", "iteration: number"),
+        ("iteration", "iteration: number(integer)", "iteration: number(integer; min(1))"),
+        ("reason", "reason: enum(invalid_property,", "reason: enum("),
+        ("reason", "reason: enum(invalid_property,", "reason: enum(invalid_property, another_reason,"),
+    ] {
+        let changed = source.replacen(from, to, 1);
+        assert_ne!(changed, source, "{from}");
+        let error = child(&changed).check_inherits(&parent).unwrap_err();
+        assert_eq!(error.path, format!("$schema.detail.{field}"), "{to}");
+        assert_eq!(serde_json::to_value(error.problem.unwrap()).unwrap()["reason"], "inherited_contract_changed", "{to}");
+    }
+}
+
+#[test]
 fn nested_optional_nulls_and_action_pair_are_checked() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap();

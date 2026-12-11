@@ -108,6 +108,8 @@ user-event-catalog mode="--check":
     elif [[ "{{ mode }}" != "--check" ]]; then
         echo "usage: just user-event-catalog [--check | --write]" >&2
         exit 2
+    else
+        python3 lib/tools/user_event_inventory.py --check
     fi
     cargo run --quiet -p darkmatter --example user_event_catalog -- --check
     if [[ "{{ mode }}" == "--write" ]]; then

@@ -22,7 +22,7 @@ $schema:
             id: string -> that row's identifier
         property: string -> the authored path that holds the expression, such as a frontmatter key
         directive: string -> the directive that names the target, such as `toc-linking`
-        failure: string -> the resolver's class of failure, `no-match`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, `no-match`
         targets: string[] -> every alternative the directive tried, in order
         variable: string -> the unset environment variable the reference names
         os_error: string -> the operating system's own words, quoted

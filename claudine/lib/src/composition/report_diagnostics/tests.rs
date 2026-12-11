@@ -462,6 +462,8 @@ fn a_provider_advisory_keeps_its_code_and_authored_task_address() {
         assert_eq!(record.message, advisory.message());
         assert_eq!(record.hint.as_deref(), Some("Supply an agent in the caller or target document."));
         assert_eq!(record.detail.as_ref().unwrap()["property"], "sequence[0]");
+        darkmatter::user_events::producer_contracts::check_occurrence("claudine.agent_advisory", record.event.occurrence().unwrap())
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
         assert!(record.source.is_none(), "the preflight task address does not prove a source position");
         let event = record.user_event().unwrap();
         assert_eq!(event.facts().classification.as_str(), "agent/missing");

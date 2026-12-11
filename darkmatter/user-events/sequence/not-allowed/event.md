@@ -22,7 +22,7 @@ $schema:
         expected_count: number(integer) -> how many arguments the operator takes
         argument_count: number(integer) -> how many arguments were given
         target: string -> the file the reference names
-        format: string -> the line-delimited format of the file
+        format: enum(JSONL, NDJSON) -> the line-delimited format of the file
         rule: enum(loop_on_inline_group, loop_on_group_reference, loop_on_sequence_reference, loop_on_prompt, loop_on_task_reference, loop_on_leaf_task, loop_on_body_step, when_on_body_step, option_on_body_step, option_on_task_reference, option_not_read, option_on_sequence_call, declaration_root_not_list, declaration_on_sequence_reference, declaration_on_group, declaration_on_task_reference, declaration_on_leaf_task, declaration_on_body_step, declaration_on_group_object, declaration_from_setter, target_not_string, target_type, shell_type, shell_entry_type, kind_mismatch, kind_type, kind_missing, catalog_groups_type, task_without_executable, task_many_executables, root_type, document_without_folder, direct_group, direct_task, container_recovery, proxy_target_unapproved, no_prompt_runner) -> the sequence rule that refuses it, sent with the reasons that cover several rules
         subject: string -> the name the rule is about
         other: string -> the document kind the file was read as

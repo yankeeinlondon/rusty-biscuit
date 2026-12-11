@@ -123,6 +123,9 @@ DMLS checks everything in this layer without running any of it.
     completion offers them, and a sentence is never a valid value. No code
     has `err.detail.hint` or `err.detail.notes`; reading one under a code
     guard is flagged.
+  - The handlers of a sequence or group nested in a Claudine document get the
+    same help. A shell command that reads `err`, including a `set` value's
+    `$( … )`, is an error.
   - Hovering a classified diagnostic shows the same entry `md` prints: the
     title, the message its code's template writes (explanation and remedy),
     and, where that template places one, the authored lines of the problem.

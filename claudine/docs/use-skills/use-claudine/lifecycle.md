@@ -206,8 +206,8 @@ its own, and it requests the provider's bypass only, never shell approval.
 
 Plus everything a document can read: frontmatter, `fm.*`, `ctx.*`, and
 `env.*`. Reading `err` in `initialize`, `start`, or `success` is rejected
-when the document is parsed. Shell commands can't read `err`, `timing`, or
-`current`.
+when the document is parsed. Shell commands, including a `set` value's
+`$( … )`, can't read `err`, `timing`, or `current`.
 
 ### Process IDs: `current.claudine_pid` and `current.agent_pid`
 
@@ -312,6 +312,18 @@ failure:
     warn: "{{ err.detail.provider }} needs a model."
   - when: "err.code == 'agent/exited' && err.detail.provider_message"
     warn: "The provider said: {{ err.detail.provider_message }}"
+```
+
+A guard on `err.code` gives that code's detail fields their types, and a call
+that misuses one is refused before the document's first action (before any
+task of a sequence, including handlers in referenced sequence and group
+files). A failed
+`shell` action is the cause of a `lifecycle/failed` error, so guard both:
+
+```yaml
+failure:
+  - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
+    warn: "The command exited with {{ err.cause.detail.exit_code }}."
 ```
 
 ### Refused actions: `lifecycle/not-allowed`

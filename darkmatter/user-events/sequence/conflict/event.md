@@ -15,7 +15,7 @@ $schema:
         target: string -> the file both tasks write back to, or the document a hand-off would re-enter
         tasks: string[] -> the two tasks that write back to the same file
         chain: string[] -> the documents on the cycle, in order
-        limit: number -> the most hops a chain of hand-offs may take
+        limit: number(integer) -> the most hops a chain of hand-offs may take
         catalog: string -> the group catalog that defines the group twice
         certain: boolean -> whether the conflict is proven rather than inferred
 example:

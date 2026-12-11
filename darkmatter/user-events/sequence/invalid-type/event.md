@@ -11,7 +11,7 @@ $schema:
         executable: string -> the executable key the task declares
         reference: string -> the target reference as written
         target: string -> the file the reference resolved to
-        class: string -> the class of the target document
+        class: enum(compose, inline-compose, compose-sequence, inline-sequence, data-sequence) -> the class of the target document
         actual_type: string -> the type the value has
         step: number(integer) -> the one-based position of the step
         offset: string -> the `->` offset path as written

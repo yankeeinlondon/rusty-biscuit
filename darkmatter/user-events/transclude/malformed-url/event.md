@@ -19,7 +19,7 @@ $schema:
             id: string -> that row's identifier
         property: string -> the authored path that holds the expression, such as a frontmatter key
         directive: string -> the directive that names the target, such as `toc-linking`
-        failure: string -> the resolver's class of failure, such as `unsupported-remote`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, such as `unsupported-remote`
         targets: string[] -> every alternative the directive tried, in order
         parser_message: string -> the URL parser's own words, quoted
         provider_message: string -> the HTTP client's own words, quoted

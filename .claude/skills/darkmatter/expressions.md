@@ -107,7 +107,9 @@ and DMLS both read it.
   on `code`/`type`/`subtype`/`kind` selects a record
   (`ScopedType::equal_text`), a member proven present proves its record, and a
   site without such a guard prepares no contract
-  (`Work::EventContractPreparation`). On success
+  (`Work::EventContractPreparation`). A nested or referenced container goes
+  through `reject_incompatible_calls_at` with a `LifecycleCallSite` (the owner
+  file and property), which locates the finding there. On success
   it returns the surfaces' located warnings (pass the loaded text,
   `Markdown::loaded_text()`), which md and Claudine report first among the
   composition's warnings; error
@@ -202,7 +204,7 @@ through the shared coercion engine before their handler runs; handlers are
 `PureFn = fn(&BoundCall) -> Result<Value, String>` and
 `ContextFn = fn(&BoundCall, &ResolutionContext)`, and read only `BoundArgs`
 accessors and `overload()`. Never re-check types, parse, or convert inside a
-handler: the catalog signature in `schemas/partials/functions.yaml` is the
+handler: the catalog signature in `registration/partials/functions.yaml` is the
 whole contract, and a handler that needs the caller's original form declares
 `numberlike`/`boolish`/`any` instead. A binding failure is
 `ExpressionError::Call(CallBindingError)`; only `ImplementationContract` (a
@@ -536,7 +538,7 @@ arrays/objects kept, `null` → `[]`, any other scalar → a one-element array,
 and a `null` `as` are the same call (empty contract key in the bind memo) and
 return the value unconverted, so CSV cells stay text until the destination
 schema converts them. A partial value is never returned. `options` is a closed inline object in the
-catalog (`schemas/partials/functions.yaml`): `format` is an `enum` of the
+catalog (`registration/partials/functions.yaml`): `format` is an `enum` of the
 seven names plus the aliases `yml`/`ndjson` (normalized to `yaml`/`jsonl` in
 `options.rs::format_from_name`, so they share memo entries and messages name
 the canonical format); `delimiter` is one ASCII byte other than `"`, CR, LF

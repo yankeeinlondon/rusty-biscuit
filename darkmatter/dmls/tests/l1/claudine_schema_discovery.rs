@@ -1155,7 +1155,7 @@ fn markdown_states_types_lifecycle_detail_and_leaves_computed_rows_unavailable()
         && d["data"]["user_event"]["detail"]["reason"] != "unknown_error_code"));
     let items = editor_items(&mut session, &uri, content, "err.detail.");
     let row = items.iter().find(|item| item["label"] == "err.detail.row").expect("typed row detail");
-    assert!(row["detail"].as_str().unwrap().starts_with("number | null"), "{row}");
+    assert!(row["detail"].as_str().unwrap().starts_with("number(integer) | null"), "{row}");
     let items = editor_items(&mut session, &uri, content, "'sequence/not-");
     assert!(items.iter().any(|item| item["label"] == "sequence/not-allowed"), "{items:?}");
     session.shutdown();

@@ -700,6 +700,16 @@ the originating failure remains the group's primary error. Ctrl-C retains
 `session/interrupted`. Cancellation cleanup exposes this cause through `err`,
 and cleanup failures do not replace it.
 
+`err.detail.cause` is a complete error: an ordinary one, or another
+`composition.cancelled` when groups nest. Guard on its code to read its detail:
+
+```yaml
+cancelled:
+    - when: "err.code == 'composition.cancelled' && err.detail.cause.code == 'shell/failed'"
+      then:
+          - warn: "{{ err.detail.leg }} failed: exit {{ err.detail.cause.detail.exit_code }}"
+```
+
 Public file-reference wrappers use `detail.reference` for the authored value
 and, when available, `detail.resolution.candidates` for the ordered paths and
 their provenance and disposition. The native compatibility snapshots keep

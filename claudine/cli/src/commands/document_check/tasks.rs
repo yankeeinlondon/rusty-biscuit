@@ -1170,6 +1170,9 @@ impl Check {
             ).with_trail(trail.clone());
             self.sink.push(subject, finding);
         }
+        for warning in claudine::composition::report_diagnostics::composition_warning_diagnostics(&task.warnings) {
+            self.sink.push(subject, warning.with_trail(trail.clone()));
+        }
         // A verdict on an object this task's file authors names its key in
         // the trail; one on a file the task's reference read names the task.
         let (inside, read): (Vec<&KeyVerdict>, Vec<&KeyVerdict>) =

@@ -19,10 +19,10 @@ $schema:
             id: string -> that row's identifier
         property: string -> the authored path that holds the expression, such as a frontmatter key
         directive: string -> the directive that names the target, such as `toc-linking`
-        failure: string -> the resolver's class of failure, `unsupported-remote`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, `unsupported-remote`
         targets: string[] -> every alternative the directive tried, in order
         host: string -> the host the read would contact
-        permission: string -> the permission that governs the read, `network`
+        permission: enum(network) -> the permission that governs the read, `network`
         operation: string -> the operation that was refused, such as `post`
         provider_message: string -> the HTTP client's own words, quoted
         remote_failure: enum(invalid_utf8, denied, approval_required, invalid_configuration, invalid_url, not_registered, runtime_unavailable) -> the verdict Darkmatter's remote runtime reached itself, when no provider reported the failure

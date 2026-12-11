@@ -119,7 +119,7 @@ flowchart LR
 `ctx` keys include `today`, `now`, `year`, `month_name`, `time`,
 `timezone`, `repo_root`, `branch`, `recent_commits`, `packages`,
 `current_package`, `dirty_files`, `os`, `hostname`, `cpu_cores`, and `agent`.
-The full list is in `darkmatter/schemas/partials/context-variables.yaml`. An
+The full list is in `darkmatter/registration/partials/context-variables.yaml`. An
 unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
 
 ### Namespaces
@@ -465,6 +465,20 @@ finalize:
   `before_preflight`) or its child `lifecycle/not-allowed/shell` (a shell in
   `initialize`, refused before any event runs). Match the family with
   `when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"`.
+- **Guard `err.detail` on its code.** An `err.code == '…'` guard gives that
+  code's detail fields their types; a call that misuses one is refused before
+  the document's first action. A `shell` action's failure is the run error's
+  cause, which needs a guard of its own:
+
+  ```yaml
+  failed:
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
+      then:
+        - warn: "The command exited with {{ err.cause.detail.exit_code }}."
+  ```
+
+  A family guard (`err.type == 'system'`) proves only the fields every
+  matching code has; `!=`, `||`, and `else:` prove nothing.
 
 ## Style (rendering)
 

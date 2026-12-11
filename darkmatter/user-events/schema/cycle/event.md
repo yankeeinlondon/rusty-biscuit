@@ -14,7 +14,7 @@ $schema:
         key: string -> the list key that declares this schema
         expression: string -> the slot expression as written
         chain: string -> the files or references in visit order
-        limit: number -> the depth limit that was reached
+        limit: number(integer) -> the depth limit that was reached
         certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: schema/cycle

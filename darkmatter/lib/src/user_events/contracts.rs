@@ -86,6 +86,27 @@ fn is_at_or_below(path: &str, ancestor: &str) -> bool {
     path.strip_prefix(ancestor).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Why a document could not hold `occurrence`'s record as an error, or as
+/// another error's immediate cause.
+pub(super) fn occurrence_problem(occurrence: &super::catalog::EventOccurrence) -> Option<String> {
+    let Some(records) = public_records() else { return Some("the record types are unavailable".to_string()) };
+    let mut record = serde_json::to_value(&*occurrence.finished()).ok()?;
+    let refused = |name, record: &Value| records.problems(name, record).first()
+        .map(|problem| format!("{name}{}: {}", problem.path, problem.message));
+    refused("user_event", &record).or_else(|| {
+        record.as_object_mut()?.remove("cause");
+        refused("user_event_cause", &record)
+    })
+}
+
+/// Why `detail` breaks the contract `code` selects.
+pub(super) fn code_detail_problem(code: &str, detail: &Value) -> Option<String> {
+    let Some(Ok(Some(declaration))) = code.parse().ok().map(embedded_detail) else {
+        return Some(format!("`{code}` selects no detail contract"));
+    };
+    detail_problems(detail, declaration.schema()).first().map(|problem| format!("{}: {}", problem.path, problem.message))
+}
+
 /// Refuse a code without a readable detail contract, naming the code.
 pub(crate) fn verify_detail_contracts(codes: &[&str]) -> Result<(), String> {
     for code in codes {

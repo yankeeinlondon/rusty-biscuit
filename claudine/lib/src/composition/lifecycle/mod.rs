@@ -126,6 +126,23 @@ pub fn reject_incompatible_calls(
     .map_err(CompositionError::from)
 }
 
+/// [`reject_incompatible_calls`] for the events of a sequence or group
+/// written at `site`; `events` is the mapping holding them.
+///
+/// ## Errors
+///
+/// As [`reject_incompatible_calls`], naming the property as `site`'s file
+/// writes it.
+pub(crate) fn reject_incompatible_container_calls(
+    events: &serde_json::Value,
+    site: darkmatter::lifecycle::LifecycleCallSite<'_>,
+    schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
+) -> Result<Vec<darkmatter::markdown::compose::ComposeWarning>, CompositionError> {
+    let lifecycle = parse_lifecycle_config(events, site.source_path)?;
+    darkmatter::lifecycle::reject_incompatible_calls_at(events, &lifecycle, site, registry::claudine_registry(), schema)
+        .map_err(CompositionError::from)
+}
+
 /// Check the shape every `with:` shares and return its mapping; see
 /// [`darkmatter::lifecycle::with_mapping_shape`].
 ///

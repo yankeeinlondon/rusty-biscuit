@@ -268,7 +268,23 @@ guarded branch.
   `say: "{{ err.type == 'agent' && err.subtype == 'plan-capped' ? err.detail.reset_at : '' }}"`
   gives Claudine's editor integration the narrow agent family and completes
   its optional `reset_at` field. Use `err.retry_at` to read the computed retry
-  bound.
+  bound. A sequence or group written inside a Claudine document has handlers
+  of its own, and they get the same completion, hover, and checks:
+
+  ```yaml
+  sequence:
+    - name: checks
+      group:
+        tasks:
+          - name: test
+            shell: just test
+        failure:                                  # the group's own handler
+          - when: "err.code == 'shell/failed'"
+            warn: "exit {{ err.detail.exit_code }}"   # checked like a root handler
+  ```
+
+  A property of your own that happens to be named `failure`, such as one under
+  `with:`, is not a handler.
 - **The cause.** `err.cause` is the next registered diagnostic below the
   selected one, taken from the same catalog, so its code is a registered
   code too. `err.cause.code` comparisons are completed and checked like

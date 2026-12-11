@@ -410,7 +410,7 @@ Darkmatter owns the lifecycle grammar (see
 it also owns the schema shape of every lifecycle verb, including verbs only
 Claudine runs, such as `say`, `retry`, `proxy`, and `break`. Those shapes live
 in Darkmatter's partial
-[`lifecycle.yaml`](../../../darkmatter/schemas/partials/lifecycle.yaml), as
+[`lifecycle.yaml`](darkmatter/registration/partials/lifecycle.yaml), as
 `<verb>-short` and `<verb>-long` types. Claudine's `action.yaml` and
 `lifecycle-events.yaml` choose which verbs each action type and event admits, and
 name each shape instead of copying it:
@@ -427,16 +427,16 @@ communicate:
 compiled into Darkmatter, never from disk. It therefore resolves the same way
 whether the referring file is in the monorepo checkout, embedded in the
 `claudine` binary, or published under `~/.claudine/registrations/darkmatter/` without Darkmatter's files, where a relative path to
-`darkmatter/schemas/` would not exist. An unknown stem is a schema error
+`darkmatter/registration/` would not exist. An unknown stem is a schema error
 naming the reference.
 
 #### Who owns what
 
 | Piece | Owner | Where |
 |---|---|---|
-| every verb's short and long shape | Darkmatter | `darkmatter/schemas/partials/lifecycle.yaml` |
-| expression-function signatures | Darkmatter | `darkmatter/schemas/partials/functions.yaml` |
-| side-effect parameter types | Darkmatter | `darkmatter/schemas/partials/mutations.yaml` |
+| every verb's short and long shape | Darkmatter | `darkmatter/registration/partials/lifecycle.yaml` |
+| expression-function signatures | Darkmatter | `darkmatter/registration/partials/functions.yaml` |
+| side-effect parameter types | Darkmatter | `darkmatter/registration/partials/mutations.yaml` |
 | the generated verb types, projected from those two catalogs | Darkmatter | the generated regions of `lifecycle.yaml`, written by `darkmatter::lifecycle::schema_projection` |
 | which verbs each event and action type admits | Claudine | `claudine/registration/action.yaml` and `claudine/registration/lifecycle-events.yaml` |
 
@@ -2076,12 +2076,12 @@ parser still enforces the execution rules.
 - [CLI Schema Detection](../../../darkmatter/docs/topics/schemas/definition.md#cli-md-schema-detect)
 - [DMLS Support for Schemas](../../../darkmatter/docs/topics/schemas/dmls-schema-support.md)
 - Schemas
-    - Darkmatter ([all global namespaces](^darkmatter/schemas/darkmatter.yaml))
-        - [Frontmatter Base Schema (`fm` namespace)](^darkmatter/schemas/partials/fm.yaml)
-            - [Style Schema (for the `style` property in `fm` namespace)](^darkmatter/schemas/partials/style.yaml)
-        - [Context Variables Schema (`ctx` and `current` namespaces)](^darkmatter/schemas/partials/context-variables.yaml)
-        - [Error Schema (`err` namespace)](^darkmatter/schemas/partials/error.yaml)
-        - [Timing Schema (`timing` namespace)](^darkmatter/schemas/partials/timing.yaml)
+    - Darkmatter (its built-in globals, in `darkmatter/registration/`)
+        - [Frontmatter Base Schema (`fm` namespace)](^darkmatter/registration/partials/fm.yaml)
+            - [Style Schema (for the `style` property in `fm` namespace)](^darkmatter/registration/partials/style.yaml)
+        - [Context Variables Schema (`ctx` and `current` namespaces)](^darkmatter/registration/partials/context-variables.yaml)
+        - [Error Schema (`err` namespace)](^darkmatter/registration/partials/error.yaml)
+        - [Timing Schema (`timing` namespace)](^darkmatter/registration/partials/timing.yaml)
     - Claudine ([overview of the registration folder](#the-registration-folder))
         - [Composition trigger](../../registration/composition.yaml)
         - [Inline-compose trigger](../../registration/inline-composition.yaml)

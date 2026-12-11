@@ -643,13 +643,14 @@ boundary before building the child request.
 
 ## Runtime baseline
 
-The runtime baseline is the resolved `fm` declaration of the global catalog
-`darkmatter/schemas/darkmatter.yaml` (`schemas::catalog::GlobalCatalog::darkmatter()`),
-authored in `darkmatter/schemas/partials/fm.yaml`. That partial declares
+The runtime baseline is the resolved `fm` of the built-in catalog
+(`schemas::catalog::GlobalCatalog::darkmatter()`), declared in
+`darkmatter/registration/fm.yaml` and
+authored in `darkmatter/registration/partials/fm.yaml`. That partial declares
 `content_policy: "policy[](min(1))@../../../content-policy/schemas/content-policy.yaml"`
 (optional, no default) and imports `style@./style.yaml` and
 `context@./context-variables.yaml`. `schemas/embedded.rs::SHIPPED` holds the
-compiled-in bundle (catalog, its schema partials, `content_policy::EDITOR_SCHEMA`;
+compiled-in bundle (the six namespace files, their schema partials, `content_policy::EDITOR_SCHEMA`;
 never the callable catalogs `functions.yaml`/`mutations.yaml`)
 keyed by repo-relative virtual paths. Embedded imports resolve
 lexically with `/` (no `~ & ^ $ % @`, URLs, globs, or climbing above the
@@ -810,7 +811,7 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
 ## Imports and dictionaries
 
 - `Name@darkmatter:<stem>` is reserved: it names type `Name` in the shipped
-  partial `darkmatter/schemas/partials/<stem>.yaml` from `SHIPPED`, whatever
+  partial `darkmatter/registration/partials/<stem>.yaml` from `SHIPPED`, whatever
   the importer is (disk file, embedded document, host bundle), never reading
   the disk (`DefNamespace::Shipped`; relative imports inside it stay in
   `SHIPPED`). `named_type_reference_path` returns `None` for it, as for
@@ -1610,7 +1611,7 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   only after filename selection, only when bundle name and every file's
   bytes match; served entries reparse the envelope and skip payload
   resolution and the merge/compile checks. After editing
-  `darkmatter/schemas/`, Content Policy's editor schema, or preparation
+  `darkmatter/registration/`, Content Policy's editor schema, or preparation
   code, run the root `just shipped-schemas` (regenerates Simplified
   Schema's, Darkmatter's, and Claudine's artifacts; replaces none unless all
   generate); a code-only change to what Darkmatter prepares bumps
@@ -1657,11 +1658,16 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
 
 ## Authored global catalog
 
-`darkmatter/schemas/darkmatter.yaml` is the one declaration of every global's
-shape: `kind: schema`, `description`, and a `$schema` mapping of `fm`, `ctx`,
-`current`, `env`, `err`, `timing`, mostly named imports from the types-only
-`partials/`. `schemas/catalog.rs` loads it strictly (`GlobalCatalog`,
-`CatalogError { field, reason }`; `DARKMATTER_GLOBALS`): every global
+`darkmatter/registration/{fm,ctx,current,env,err,timing}.yaml` declare the
+built-in globals, one `kind: namespace-schema` file each, importing from the
+types-only `partials/`. `schemas/builtin_namespaces.rs` assembles them
+(`GlobalCatalog::from_namespace_sources`, identity `darkmatter:globals`), each
+declaration keeping its authored position (`GlobalDeclaration::provenance`,
+which DMLS links to). `env` alone may be `$schema: {}`. Darkmatter declares
+these names; host registration refuses them, apart from `current` with
+`extend: true`. `schemas/catalog.rs` also reads a caller's aggregate catalog
+file (`kind: schema`, a `$schema` mapping of the six names). Both are strict
+(`CatalogError { catalog, field, position, reason }`; `DARKMATTER_GLOBALS`): every global
 required, null/empty/wrong kinds rejected, the base `current` must equal
 `ctx` (a host's additions live only in its extension, below, so `current`
 is `ctx` plus those members and `ctx` is never extended),

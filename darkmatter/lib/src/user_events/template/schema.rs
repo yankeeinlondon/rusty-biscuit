@@ -133,6 +133,24 @@ pub(super) fn facts_schema(detail: &Value) -> Result<(SimplifiedSchema, SchemaSh
         }
     }
 
+    // The shipped types list what a producer can report; a planned code's
+    // template is written, and its example checked, before any producer is.
+    let all = Classification::all();
+    for (key, registered) in [
+        ("code", Classification::segments(all, |code| Some(code.as_str()))),
+        ("type", Classification::types().to_vec()),
+        ("subtype", Classification::segments(all, |code| Some(code.subtype()))),
+        ("kind", Classification::segments(all, Classification::kind)),
+    ] {
+        if let Some(simplified_schema::PropertyDef::Single(atom)) = shape.properties.get_mut(key) {
+            for constraint in &mut atom.constraints {
+                if let simplified_schema::Constraint::Members(members) = constraint {
+                    *members = registered.iter().map(|value| (*value).to_string()).collect();
+                }
+            }
+        }
+    }
+
     let mut declaration = Map::new();
     declaration.insert("$constraints".into(), json!({"closed":true}));
     for (key, definition) in &shape.properties {

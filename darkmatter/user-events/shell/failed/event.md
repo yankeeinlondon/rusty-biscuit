@@ -12,7 +12,7 @@ $schema:
         stderr: string -> what the command wrote to stderr, quoted
         os_error: string -> the operating system's own message for a command that could not start or be waited for, quoted
         property: string -> the frontmatter key or lifecycle action that holds the command
-        via: string -> where the command was written, such as `frontmatter`
+        via: enum(body, frontmatter, condition) -> where the command was written, such as `frontmatter`
         provider: string -> the provider whose tool ran the command
         provider_message: string -> the provider's own account of the failure, quoted
         certain: boolean -> whether the failure is proven rather than inferred

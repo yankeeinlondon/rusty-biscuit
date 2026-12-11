@@ -9,7 +9,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(missing_fragment_target, heading_missing, missing_anchor; required) -> the failure, as a token a lifecycle handler can match
         reference: string -> the link's destination as written
-        construct: string -> the construct that wrote the link, such as `hyperlink` or `wiki link`
+        construct: enum(hyperlink, image, <video>, <audio>, <source>, <iframe>, ::file, ::code, ::url, ::toc-linking, ::file-links, prologue:, epilogue:, <link>, <script>, <style>, CSS @import, CSS @font-face, <meta>, wiki link, wiki path) -> the construct that wrote the link, such as `hyperlink` or `wiki link`
         anchor: string -> the heading the link names
         certain: boolean -> whether the finding is proven rather than inferred
 example:

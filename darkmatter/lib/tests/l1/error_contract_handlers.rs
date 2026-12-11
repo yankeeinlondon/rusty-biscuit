@@ -10,7 +10,7 @@ use darkmatter::user_events::inspection::{EventTypeCatalog, RecordFacts, TypedEv
 use darkmatter::user_events::template::UsageConsumer;
 use serde_json::{Value, json};
 use simplified_schema::completion::PathStep;
-use simplified_schema::{SimplifiedType, TypeExpr};
+use simplified_schema::{Constraint, SimplifiedType, TypeExpr};
 
 const HOSTS: [&str; 2] = ["md", "claudine"];
 
@@ -136,31 +136,51 @@ fn every_fact_kept_for_handlers_has_a_type() {
     }
 }
 
-/// Nothing a template declares is untyped, apart from the caller's own value.
+/// The only facts a handler reads without a precise type, and why.
+const IMPRECISE: [(&str, &str); 9] = [
+    ("parameters detail.value", "the caller's own value"),
+    ("parameters detail.minimum", MINIMUM),
+    ("output detail.problems[].minimum", MINIMUM),
+    ("parameters detail.validation_problems[].minimum", MINIMUM),
+    ("parameters detail.validation_problems[].union_rules[].minimum", MINIMUM),
+    ("schema detail.validation_problems[].minimum", MINIMUM),
+    ("schema detail.validation_problems[].union_rules[].minimum", MINIMUM),
+    ("system detail.validation_problems[].minimum", MINIMUM),
+    ("system detail.validation_problems[].union_rules[].minimum", MINIMUM),
+];
+const MINIMUM: &str = "a schema's `min(...)`, which may be a fraction";
+
+/// Nothing a template declares is untyped, or a number that may be a
+/// fraction, apart from [`IMPRECISE`].
 #[test]
-fn only_a_callers_own_value_is_declared_without_a_type() {
-    fn walk(host: &str, code: &str, path: &str, untyped_paths: &mut Vec<String>) {
+fn every_declared_fact_has_a_precise_type() {
+    fn walk(host: &str, code: &str, path: &str, imprecise: &mut std::collections::BTreeSet<String>) {
         let view = members(host, &steps(path), &[("", "code", code.to_string())]);
         assert!(!view.open, "{host} {code} {path}: any member may be read");
         for field in view.fields {
             let at = format!("{path}.{}", field.name);
-            if untyped(&field) { untyped_paths.push(at); continue; }
+            let fractional = field.arms.iter().any(|arm| {
+                matches!(arm.ty, TypeExpr::Primitive(SimplifiedType::Number)) && !arm.constraints.contains(&Constraint::Integer)
+            });
+            if untyped(&field) || fractional {
+                imprecise.insert(format!("{} {at}", code.split('/').next().unwrap()));
+                continue;
+            }
             for arm in &field.arms {
                 if matches!(arm.ty, TypeExpr::InlineObject(_)) {
-                    walk(host, code, &if arm.is_array { format!("{at}[]") } else { at.clone() }, untyped_paths);
+                    walk(host, code, &if arm.is_array { format!("{at}[]") } else { at.clone() }, imprecise);
                 }
             }
         }
     }
+    let mut found = std::collections::BTreeSet::new();
     for host in HOSTS {
-        let mut found = std::collections::BTreeSet::new();
-        for (code, _) in codes(host) {
-            let mut untyped_paths = Vec::new();
-            walk(host, code, "detail", &mut untyped_paths);
-            found.extend(untyped_paths.into_iter().map(|path| format!("{} {path}", code.split('/').next().unwrap())));
-        }
-        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["parameters detail.value"], "{host}");
+        for (code, _) in codes(host) { walk(host, code, "detail", &mut found); }
     }
+    let named: std::collections::BTreeSet<String> = IMPRECISE.iter().map(|(path, _)| (*path).to_string()).collect();
+    let unnamed: Vec<_> = found.difference(&named).collect();
+    let unused: Vec<_> = named.difference(&found).collect();
+    assert!(unnamed.is_empty() && unused.is_empty(), "imprecise: {unnamed:?}; named but precise: {unused:?}");
 }
 
 /// The selectors and the detail paths one documented handler names.
@@ -177,9 +197,12 @@ fn documented(item: &str) -> (Vec<(&'static str, &'static str, String)>, Vec<Str
 /// The handlers the documentation teaches read only facts that exist.
 #[test]
 fn every_documented_handler_reads_typed_facts() {
-    let docs = include_str!("../../../docs/errors/user-events.md");
+    let docs = [
+        include_str!("../../../docs/errors/user-events.md"),
+        include_str!("../../../docs/topics/lifecycle/error-handling.md"),
+    ];
     let (mut wrong, mut checked) = (Vec::new(), 0);
-    for block in docs.split("\n```").filter(|block| block.starts_with("yaml") || block.starts_with("md")) {
+    for block in docs.iter().flat_map(|doc| doc.split("\n```")).filter(|block| block.starts_with("yaml") || block.starts_with("md")) {
         for item in block.split("- when:").skip(1) {
             let (proven, reads) = documented(item);
             for read in reads {

@@ -134,13 +134,19 @@ fn a_frontmatter_agent_reading_a_written_key_is_unchecked() {
     assert_eq!(code, Some(0), "{envelope:#}");
 }
 
+fn selection_record(envelope: &serde_json::Value, code: &str) {
+    let record = envelope["diagnostics"].as_array().and_then(|rows| rows.iter().find(|row| row["code"] == code))
+        .unwrap_or_else(|| panic!("{envelope:#}"));
+    darkmatter::user_events::producer_contracts::check_record(&["claudine_cli.document_check_selection"], record).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+}
+
 /// R1-F4.4: an unrelated write leaves `nosuch` static; the dry run and the
 /// real non-interactive run both refuse it before any task starts.
 #[test]
 fn a_frontmatter_agent_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-frontmatter-control", &frontmatter_agent_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"agent/unknown".to_string()), "{envelope:#}");
+    selection_record(&envelope, "agent/unknown");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");
@@ -184,7 +190,7 @@ fn the_real_run_of_the_chain_launches_the_written_provider() {
 fn a_with_agent_chain_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-chain-control", &chained_with_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"agent/not-installed".to_string()), "{envelope:#}");
+    selection_record(&envelope, "agent/not-installed");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");

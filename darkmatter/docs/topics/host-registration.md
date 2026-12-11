@@ -220,7 +220,7 @@ digests:
 ```
 
 The schema of the envelope ships with Darkmatter
-(`darkmatter/schemas/darkmatter-host.yaml`) and is importable as
+(`darkmatter/registration/darkmatter-host.yaml`) and is importable as
 `darkmatter-host@darkmatter:host`.
 
 **A manifest of another format is refused, not guessed at.** Darkmatter
@@ -728,6 +728,10 @@ $schema:
 types: {}
 ```
 
+Darkmatter declares its own globals in the same format, one file each under
+`darkmatter/registration/`. Those are compiled into `md` and DMLS and are never
+registered; a host's files add globals beside them.
+
 The namespace files together are the host's **global catalog**: one global
 per file, with its description, its members typed by `$schema` (which may
 import bundled libraries or name the file's own private `types`), and its
@@ -844,7 +848,7 @@ A host global's member
 (`seq.index`) lands on its key in that global's namespace file, and a bare
 global (`seq`) on the file's `namespace` value. Hover on a built-in member
 such as `current.branch` names
-`darkmatter/schemas/partials/context-variables.yaml`, and go-to-definition
+`darkmatter/registration/partials/context-variables.yaml`, and go-to-definition
 opens that file only when the document's repository contains it (a checkout
 of this repository). None of this observes a value or starts the host.
 

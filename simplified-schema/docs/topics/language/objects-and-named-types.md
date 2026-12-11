@@ -281,7 +281,7 @@ import-expansion machinery.
 #### Reserved Darkmatter References (`Name@darkmatter:<stem>`)
 
 `Name@darkmatter:<stem>` names the type `Name` in the schema partial
-`darkmatter/schemas/partials/<stem>.yaml` that Darkmatter ships. Like `this`,
+`darkmatter/registration/partials/<stem>.yaml` that Darkmatter ships. Like `this`,
 `darkmatter:<stem>` is a reserved word, not a file reference, so it means the
 same thing whoever writes it and wherever the schema lives:
 
@@ -1042,7 +1042,7 @@ What else a block may hold depends on where it sits:
 
 | Block on | Accepted keys | Anything else |
 |---|---|---|
-| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `isolated`, `closed` (a no-op: the object is already closed) | schema error ("`$constraints` key `…` is not valid on an inline object") |
+| an object-typed property | `min-keys`, `max-keys`, `uncounted-keys`, `required`, `not-empty`, `generated`, `isolated`, `closed` (a no-op: the object is already closed), `error-record` (below) | schema error ("`$constraints` key `…` is not valid on an inline object") |
 | the root schema, or one arm of a root union | `min-keys`, `max-keys`, `uncounted-keys`, [`closed`](#closed-roots-closed) | schema error ("… is not valid on the root object") |
 
 On a property's object, `required: true`, `not-empty: true`, `generated: true`, and `isolated: true` mean exactly the same as the postfix spelling: they apply to the property, so this `author` is required:
@@ -1053,6 +1053,19 @@ $schema:
         name: string
         $constraints:
             required: true
+```
+
+`error-record` is reserved for Darkmatter's own declarations of the error
+values a lifecycle handler reads. Its value is `classified` or `public`, and
+it only marks the object: the program that validates the document supplies the
+check, and one that supplies none ignores the mark
+([Keywords That Assert](../custom-vocabulary.md#keywords-that-assert)). Your
+own schemas have no use for it; to accept an error record, import the type
+instead:
+
+```yaml
+$schema:
+    failure: user_event@darkmatter:user-event
 ```
 
 ### Closed Roots (`closed`)

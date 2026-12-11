@@ -245,6 +245,55 @@ pub fn reject_incompatible_calls(
     registry: &super::registry::EventRegistry,
     schema: Option<&crate::markdown::schemas::EffectiveSchema>,
 ) -> Result<Vec<ComposeWarning>, LifecycleError> {
+    let site = LifecycleCallSite { source_path, authored, owner: &[] };
+    reject_incompatible_calls_at(frontmatter, lifecycle, site, registry, schema)
+}
+
+/// Where the events a call check reads are written.
+#[derive(Debug, Clone, Copy)]
+pub struct LifecycleCallSite<'a> {
+    /// The file that wrote them.
+    pub source_path: &'a Path,
+    /// That file's text, which locates a finding.
+    pub authored: Option<&'a str>,
+    /// The mapping in that file holding the event keys; empty for the
+    /// document's root.
+    pub owner: &'a [AuthoredSegment],
+}
+
+impl LifecycleCallSite<'_> {
+    /// `property`, an event-rooted path, as the file writes it
+    /// (`sequence[0].group.failure[0].warn.text`).
+    fn property(&self, property: &LifecyclePath) -> String {
+        let Some((first, rest)) = self.owner.split_first() else { return property.to_string() };
+        let root = match first {
+            AuthoredSegment::Key(key) => LifecyclePath::root(key.clone()),
+            AuthoredSegment::Index(index) => LifecyclePath::root("").index(*index),
+        };
+        let owner = rest.iter().fold(root, |path, segment| match segment {
+            AuthoredSegment::Key(key) => path.map_key(key.clone()),
+            AuthoredSegment::Index(index) => path.index(*index),
+        });
+        format!("{owner}.{property}")
+    }
+}
+
+/// [`reject_incompatible_calls`] for the events a container inside a
+/// document writes: `frontmatter` is the mapping holding its event keys, and
+/// `site` says where that mapping is written, so a finding names the property
+/// as authored there.
+///
+/// ## Errors
+///
+/// As [`reject_incompatible_calls`].
+pub fn reject_incompatible_calls_at(
+    frontmatter: &serde_json::Value,
+    lifecycle: &LifecycleConfig,
+    site: LifecycleCallSite<'_>,
+    registry: &super::registry::EventRegistry,
+    schema: Option<&crate::markdown::schemas::EffectiveSchema>,
+) -> Result<Vec<ComposeWarning>, LifecycleError> {
+    let LifecycleCallSite { source_path, authored, .. } = site;
     let surfaces = lifecycle_call_checks(frontmatter, lifecycle, registry, schema);
     let mut warnings = Vec::new();
     // `authored` is borrowed, so the text a site retains is copied once for
@@ -263,14 +312,14 @@ pub fn reject_incompatible_calls(
             .filter_map(|found| found.check.rejection_diagnostic().map(|finding| (found, finding)))
             .min_by_key(|(_, finding)| finding.span.start);
         let Some((found, finding)) = rejected else {
-            warnings.extend(surface_warnings(surface, source_path, authored, usize::MAX, &excerpt));
+            warnings.extend(surface_warnings(surface, site, usize::MAX, &excerpt));
             continue;
         };
-        warnings.extend(surface_warnings(surface, source_path, authored, finding.span.start, &excerpt));
-        let position = surface.position(&finding, authored);
+        warnings.extend(surface_warnings(surface, site, finding.span.start, &excerpt));
+        let position = surface.position(&finding, site);
         return Err(LifecycleError::LifecycleCallRejected {
             source_path: source_path.to_path_buf(),
-            property: surface.property.to_string(),
+            property: site.property(&surface.property),
             expression: found.expression.clone(),
             diagnostic: Box::new(finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position))),
             earlier: warnings,
@@ -285,11 +334,11 @@ pub fn reject_incompatible_calls(
 /// [`reject_incompatible_calls`].
 fn surface_warnings(
     surface: &LifecycleSurfaceCalls,
-    source_path: &Path,
-    authored: Option<&str>,
+    site: LifecycleCallSite<'_>,
     before: usize,
     excerpt: &dyn Fn(Option<(usize, usize)>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt>,
 ) -> Vec<ComposeWarning> {
+    let source_path = site.source_path;
     let mut findings: Vec<_> = surface
         .checks
         .iter()
@@ -300,7 +349,7 @@ fn surface_warnings(
     findings
         .into_iter()
         .map(|(found, finding)| {
-            let position = surface.position(&finding, authored);
+            let position = surface.position(&finding, site);
             let function = &found.check.function;
             let detail = finding.message.strip_prefix(&format!("{function}: ")).unwrap_or(&finding.message);
             let location = match position {
@@ -315,7 +364,7 @@ fn surface_warnings(
                 diagnostic: Some(Box::new(finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position)))),
                 ..ComposeWarning::new(
                     "lifecycle",
-                    format!("`{function}(…)` in lifecycle `{}`{location}: {detail}", surface.property),
+                    format!("`{function}(…)` in lifecycle `{}`{location}: {detail}", site.property(&surface.property)),
                 )
             };
             use crate::markdown::compose::expression::{ALWAYS_FALSE_CALL_CODE, UNCERTAIN_CALL_CODE};
@@ -328,26 +377,35 @@ fn surface_warnings(
 }
 
 impl LifecycleSurfaceCalls {
-    /// The one-based position of `finding`'s start in `authored`, the loaded
-    /// document text; `None` without it, or when the scalar no longer decodes
-    /// to this surface's text.
+    /// The one-based position of `finding`'s start in `site`'s file; `None`
+    /// without its text, or when the scalar no longer decodes to this
+    /// surface's text.
     fn position(
         &self,
         finding: &crate::markdown::compose::expression::ExpressionDiagnostic,
-        authored: Option<&str>,
+        site: LifecycleCallSite<'_>,
     ) -> Option<(usize, usize)> {
         use crate::markdown::compose::value_origin::ValuePathSegment;
 
-        let loaded = authored?;
-        let path = self
-            .location
+        let loaded = site.authored?;
+        let path = site
+            .owner
             .iter()
+            .chain(&self.location)
             .map(|segment| match segment {
                 AuthoredSegment::Key(key) => ValuePathSegment::Key(key.clone()),
                 AuthoredSegment::Index(index) => ValuePathSegment::Index(*index),
             })
             .collect();
-        let range = crate::markdown::compose::locate_frontmatter_span(
+        let whole_yaml = site.source_path.extension().is_some_and(|extension| {
+            ["yaml", "yml", "json"].iter().any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        let locate = if whole_yaml {
+            crate::markdown::compose::locate_yaml_span
+        } else {
+            crate::markdown::compose::locate_frontmatter_span
+        };
+        let range = locate(
             loaded,
             path,
             &self.text,
@@ -633,6 +691,48 @@ pub fn collect_lifecycle_shell_commands_for(
         });
     }
     commands
+}
+
+/// Where `frontmatter` writes each shell text with a `{{ … }}` span that
+/// preflight fixes before any event fires: a `shell` command, its `on_error`
+/// text, and a `set` value's `$( … )`. A command written as one whole-value
+/// span is not here, because the event evaluates it.
+///
+/// A value only an event knows, such as `err`, is refused in each of them.
+pub fn preflight_shell_locations(
+    frontmatter: &serde_json::Value,
+    lifecycle: &LifecycleConfig,
+    registry: &super::registry::EventRegistry,
+) -> Vec<Vec<AuthoredSegment>> {
+    let sources = LifecycleSourceMap::from_frontmatter_in(frontmatter, registry);
+    let mut found = Vec::new();
+    let mut note = |text: &str, path: super::LifecyclePath| {
+        if text.contains("{{")
+            && let Some(location) = sources.location(&path)
+        {
+            found.push(location.to_vec());
+        }
+    };
+    for signal in LifecycleSignal::ALL {
+        for_each_action(lifecycle.stack(signal), &mut |action| match &action.kind {
+            LifecycleActionKind::Shell(shell) => {
+                let fields = std::iter::once(("command", &shell.command))
+                    .chain(shell.on_error.as_ref().map(|on_error| ("on_error", on_error)));
+                for (field, expr) in fields {
+                    if let Expr::StringLiteral(text) = expr {
+                        note(text, action.path.field(field));
+                    }
+                }
+            }
+            LifecycleActionKind::RuntimeSet(set) => {
+                for (key, shell) in set.shell_values() {
+                    note(&shell.authored, action.path.map_key(key.as_str()));
+                }
+            }
+            _ => {}
+        });
+    }
+    found
 }
 
 /// Render an [`Expr`] to its literal string value when it is a string

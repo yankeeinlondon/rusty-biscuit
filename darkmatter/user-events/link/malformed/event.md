@@ -8,12 +8,12 @@ $schema:
         $constraints: {closed: true}
         reason: enum(invalid_reference, malformed_title, non_portable_link, relative_target, foreign_absolute_target, broken_path, ambiguous, unsupported, invalid_percent_escape, confusing_extension, heading_spelling_conflict, portability_collision, malformed_html_tag, malformed_meta_tag; required) -> what is malformed, as a token a lifecycle handler can match
         reference: string -> the link's destination as written
-        construct: string -> the construct that wrote the link, such as `hyperlink` or `wiki link`
-        failure: string -> the resolver's class of failure, such as `invalid-reference`
+        construct: enum(hyperlink, image, <video>, <audio>, <source>, <iframe>, ::file, ::code, ::url, ::toc-linking, ::file-links, prologue:, epilogue:, <link>, <script>, <style>, CSS @import, CSS @font-face, <meta>, wiki link, wiki path) -> the construct that wrote the link, such as `hyperlink` or `wiki link`
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> the resolver's class of failure, such as `invalid-reference`
         anchor: string -> the heading the link names
         file: string -> the file the link resolved to
         ignored: string[] -> the title properties whose values were ignored, in title order
-        consequence: string -> what composition did with the link, `preserved`
+        consequence: enum(preserved) -> what composition did with the link, `preserved`
         certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: link/malformed

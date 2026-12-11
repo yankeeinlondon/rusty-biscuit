@@ -9,7 +9,7 @@ $schema:
         reason: enum(number_under_missing_parent, agent_hint_ambiguous, multiple_installed, file_choice_pending; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the property whose value is ambiguous
         value: any -> the value as written or passed
-        via: string -> where the value came from
+        via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
         reference: string -> the reference that matches more than one file
         suggestions: string[] -> the candidates it could mean, in order
         file: string -> the document a setter path could not be applied to
