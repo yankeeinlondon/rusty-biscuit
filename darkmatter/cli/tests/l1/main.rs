@@ -155,6 +155,7 @@ mod schema_validate_shipped_artifacts;
 mod schema_validate_phase;
 mod schema_validate_summary;
 mod schema_validate_yaml;
+mod skill_publication;
 mod spawn_site_guard;
 mod standalone_baseline;
 mod output_commands;

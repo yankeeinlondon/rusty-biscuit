@@ -243,7 +243,8 @@ Update alongside code changes:
     - their canonical source is `{package-area}/docs/use-skills/<skill>/`;
       `just publish-skills` in that area composes each Markdown file with this
       repository's `md` and installs the result in `~/.claude/skills/<skill>/`.
-      Never edit the installed copy
+      Never edit the installed copy. A link to a neighboring file of the same
+      skill is published relative to the installed skill
     - they may use any Darkmatter composition feature (`::file`, `::code`,
       `::block`, interpolation, …). Prefer transcluding a passage of the
       package's canonical `docs/` over restating it, so the skill cannot drift
