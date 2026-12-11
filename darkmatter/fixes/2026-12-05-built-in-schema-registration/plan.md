@@ -3,9 +3,18 @@ kind: plan
 total-phases: 6
 created: 2026-12-05
 status: planned
-phase: 1
-agent: "claude/sonnet"
-yolo: "true"
+phase: 2
+agent: claude/sonnet
+yolo: 'true'
+source_files_during_phase_1:
+    - darkmatter/lib/src/config/widening.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/registration_baseline.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+    - darkmatter
 ---
 
 # Plan: register Darkmatter's built-in schemas and type lifecycle errors
@@ -420,7 +429,7 @@ Docs never name a feature or fix.
 
 ### Wave 1
 
-- [ ] Dependency gate
+- [x] Dependency gate
     - Apply R1. Run both checks and record their output in
       `implementation-log.md`.
     - Confirm the dependency left a producer contract index in
@@ -429,7 +438,7 @@ Docs never name a feature or fix.
 
 ### Wave 2
 
-- [ ] Baseline goldens
+- [x] Baseline goldens
     - Prerequisite: Dependency gate. Complete before any source moves.
     - Add a test in `darkmatter/lib/tests/l1/` that writes deterministic JSON to
       compare against committed fixtures under
