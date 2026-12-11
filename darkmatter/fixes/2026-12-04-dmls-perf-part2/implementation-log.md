@@ -32,6 +32,9 @@ skills_files_updated_during_phase_1:
     - ".claude/skills/darkmatter/dmls.md"
 packages:
     - "darkmatter-lsp"
+    - "sniff"
+    - "simplified-schema"
+    - "biscuit-file"
 source_files_during_phase_2:
     - "darkmatter/dmls/src/inbox.rs"
     - "darkmatter/dmls/src/lib.rs"
@@ -147,6 +150,74 @@ decisions-for-review:
         schema library. It saves one refresh per no-op save of a schema file.
 
         To change it: `OverlayCache::record_schema_reads`.
+    - |-
+        Two small additions to the file and schema libraries, which the plan
+        did not expect.
+
+        A document can name its schema as "%service.schema.yaml", meaning
+        "search the folders for it". When a nearer match was created, the
+        editor kept using the old one. The plan expected existing records of
+        tried locations to notice this, but such a search tries no location by
+        name, so nothing was recorded. The old habit of throwing away every
+        cache on any file change had hidden it.
+
+        Decided: the libraries now report which folders a search covered, and
+        the server refreshes a document when a schema-like file (YAML, JSON, or
+        one with the same name as a file already read) changes below one.
+
+        Alternative: keep rebuilding everything when any YAML file is created.
+        No library change, but it gives back part of this phase's speedup.
+
+        To change it: `search_roots` in both libraries and `found_by_search`
+        in the server's `overlay/mod.rs`.
+    - |-
+        Seven assertions in existing tests were edited because they expected
+        work this phase removes.
+
+        Six waited for diagnostics to be published again after a change that
+        alters none of them: a file reported with the same bytes, an unrelated
+        YAML file, and a linked file's summary. One counted two rebuilds after
+        a package manifest change, where the folder above the repository no
+        longer rebuilds.
+        Decided: the unchanged-file and unrelated-file tests now assert that
+        nothing is published, the summary tests only drop the wait (they still
+        check the new hover), and the count is one.
+
+        Alternative: none that keeps the goal of this phase.
+    - |-
+        Hover text that waits for a host's names keeps its inputs in memory.
+
+        A host, such as Claudine, now has its hover wording prepared after
+        the diagnostics. When that wording is ready, each open document that
+        was read earlier has its own hover text worked out again, once, from
+        the file texts it was first read from.
+
+        Decided: keep those texts until that happens, and do the work at the document's next request, on the
+        server's main thread. Nothing is read from disk, so hover can never
+        describe different files than the diagnostics did.
+
+        Alternative: do it on the background thread. The first hover would
+        never pay for it, but it would need a second kind of background
+        result per document, with its own "has the document changed since"
+        check.
+
+        To change it: `CachedSchema::present` and `YamlContracts::present`.
+    - |-
+        The plan asked for one of the new tests to show a change in a document
+        that has no frontmatter. No such change is possible.
+
+        A registered host has to recognize a document by a frontmatter key,
+        so a document without frontmatter never belongs to one, and its hover
+        never shows a host's types.
+
+        Decided: the test shows that such a document's hover stays the same
+        and that it is not published again, and the server does no extra
+        bookkeeping for it.
+
+        Alternative: the plan's bookkeeping, which nothing could ever use.
+
+        To change it: the `unframed_host` function, if a host may one day
+        recognize a document by its path alone.
 source_files_during_phase_3:
     - "darkmatter/dmls/src/diagnostics/scheduler.rs"
     - "darkmatter/dmls/src/inbox.rs"
@@ -201,29 +272,21 @@ docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
     - ".claude/skills/darkmatter/dmls.md"
 message-to-agent: |-
-    Phase 5 is done. What Phase 6 needs:
+    Phase 7 is done. What Phase 8 needs:
 
-    1. `ServerState::state_changed()` retires every kept analysis. Every
-       notification, background result, timer, and `executeCommand` already
-       calls it in dispatch, so dropping a context or scanning discovery
-       inputs inside one of those needs nothing more. A new kind of timer or
-       message must call it, after committing edits.
-    2. A context rebuilt without any message is covered too: the context
-       generation is part of what a kept analysis is checked against.
-    3. Expected work after a barrier: a body edit is one overlay build and one
-       provider diagnostics run, and a request after it is none. A watched
-       Markdown update still advances the state counter, so the first request
-       after it builds the overlay again even when nothing is published.
-       Count overlay builds before sending such a request.
-    4. Still true from Phase 4: watched changes in the test workspaces drop
-       contexts and so refresh everything. Until that is narrowed, no test can
-       tell whether `changes_existence` works in `apply_watched_changes`.
-
-    For Phase 7: add the presentation revision to `InstalledStamp`
-    (`overlay/mod.rs`). The memo drops an entry's diagnostics whenever it
-    replaces the overlay, so reusing diagnostics across a presentation change
-    also needs `AnalysisMemo::keep_overlay` to carry them over.
-    `InstalledStamp` must stay `Copy`.
+    1. Phase 7 already wrote its part of "Editor docs" (the section "How a
+       host's types first appear" in `docs/lsp/architecture.md`) and of "Skill
+       updates" (the presentation view, the job lanes, the memo, and the
+       `cold_sessions` sentence in `dmls.md`). Not done:
+       `.claude/skills/darkmatter/testing.md` for the fixture methods.
+    2. `LspFixture::initialize` now also waits for startup's host
+       presentations, so a counter test that initializes starts from a settled
+       server. `host_presentations()` is a free function in `work_counters`.
+    3. A presentation result does not advance `state_epoch`. The
+       `dmls/docs/` pages that say every background result rebuilds an
+       analysis need that exception.
+    4. The operating-system checks were left to this final phase. Phase 7
+       added no OS-specific code.
 source_files_during_phase_5:
     - "darkmatter/dmls/src/overlay/mod.rs"
     - "darkmatter/dmls/src/overlay/registry.rs"
@@ -242,6 +305,63 @@ docs_updated_during_phase_5:
     - "darkmatter/docs/lsp/indexing.md"
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
+    - ".claude/skills/darkmatter/dmls.md"
+source_files_during_phase_6:
+    - "biscuit-file/lib/src/file_reference/mod.rs"
+    - "biscuit-file/lib/tests/l1/detailed_resolution.rs"
+    - "darkmatter/dmls/src/context.rs"
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/workspace/watch.rs"
+    - "darkmatter/dmls/tests/l1/generation_reads.rs"
+    - "darkmatter/dmls/tests/l1/referenced_targets.rs"
+    - "darkmatter/dmls/tests/l1/repository_contexts.rs"
+    - "darkmatter/dmls/tests/l1/workspace_file_list.rs"
+    - "simplified-schema/lib/src/resolve.rs"
+    - "simplified-schema/lib/src/resolve/buffers.rs"
+    - "simplified-schema/lib/src/resolve/searched_tests.rs"
+    - "simplified-schema/lib/src/resolve/select.rs"
+    - "sniff/lib/src/filesystem/repo/detection.rs"
+    - "sniff/lib/src/filesystem/repo/mod.rs"
+    - "sniff/lib/src/filesystem/repo/nested.rs"
+    - "sniff/lib/src/filesystem/repo/polyglot.rs"
+    - "sniff/lib/src/filesystem/repo/discovery_inputs.rs"
+docs_updated_during_phase_6:
+    - "biscuit-file/docs/topics/file-references.md"
+    - "darkmatter/docs/lsp/architecture.md"
+    - "darkmatter/docs/lsp/configuration.md"
+    - "darkmatter/docs/lsp/features.md"
+    - "darkmatter/docs/lsp/indexing.md"
+    - "simplified-schema/docs/topics/selecting-schema-files.md"
+    - "sniff/docs/sniff-library-architecture.md"
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - ".claude/skills/biscuit-file/references/file-references.md"
+    - ".claude/skills/darkmatter/dmls.md"
+    - ".claude/skills/sniff/remote-and-repository.md"
+source_files_during_phase_7:
+    - "darkmatter/dmls/src/overlay/analysis.rs"
+    - "darkmatter/dmls/src/overlay/event_views.rs"
+    - "darkmatter/dmls/src/overlay/hosts.rs"
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/schema.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/overlay/yaml_document.rs"
+    - "darkmatter/dmls/src/registry_jobs.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/router/analysis_memo.rs"
+    - "darkmatter/dmls/src/work_counters.rs"
+    - "darkmatter/dmls/tests/common/mod.rs"
+    - "darkmatter/dmls/tests/l1/host_presentations.rs"
+    - "darkmatter/dmls/tests/l1/main.rs"
+    - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+    - "darkmatter/dmls/tests/l1/registered_yaml_kinds.rs"
+docs_updated_during_phase_7:
+    - "darkmatter/docs/lsp/architecture.md"
+    - "darkmatter/docs/lsp/indexing.md"
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
     - ".claude/skills/darkmatter/dmls.md"
 ---
 
@@ -603,3 +723,148 @@ Bracket 1 was run as named slices of the new and edited tests, without
 `hug blast-radius`. Bracket 3 was skipped: no package depends on
 `darkmatter-lsp`. No cross-OS check was run: nothing here is OS-specific or
 changes paths, file access, or processes. That is left to the final phase.
+
+## Phase 6
+
+Adds `sniff`, `simplified-schema`, and `biscuit-file` to `packages`.
+
+### What changed
+
+- **Sniff discovery inputs** (`discovery_inputs.rs`): the names, globs, path
+  test, and walk for the files that decide a repository's packages.
+- **Context drop.** Only Git metadata and discovery inputs drop contexts, and
+  a drop refreshes everything. Ordinary files drop nothing.
+- **Outside repositories.** A repository root no workspace folder holds gets
+  its own watch, or a comparison on each save when the client cannot watch it
+  or rejects the watch.
+- **Search folders.** A recursive (`%`) schema reference now records the
+  folders it searched, from `biscuit-file` through `simplified-schema` to the
+  caches in DMLS.
+
+### Departures from the plan
+
+- **`%` references needed library changes.** R22 expected recorded probes to
+  catch a closer match. A recursive search records none, so `search_roots`
+  was added. See `decisions-for-review`.
+- **A created or deleted file outside the list re-resolves the graph** when
+  nothing dropped. An image or data file a document links to was refreshed
+  only by the old broad drop.
+
+### Known limit
+
+A trigger registry whose payload uses a `%` reference does not notice a closer
+match outside the folders it watches. That was so before: registries are
+marked stale by path, never by context generation.
+
+### Tests
+
+| Requirement | Test |
+| --- | --- |
+| R30, R31 | `repo::discovery_inputs::tests` (5) |
+| R32 drop rule | `context::tests` (5) |
+| R32 ordinary changes keep contexts | `repository_contexts::watched_ordinary_changes_keep_every_context` |
+| R32 unrelated change does nothing | `an_unrelated_watched_change_does_no_work_for_an_open_document` |
+| R32 `.git/HEAD`, `.git` | `a_watched_git_head_change_...`, `a_watched_git_entry_change_...` (new; only `.git/config` was covered) |
+| R32 unlisted link target | `a_created_then_deleted_unlisted_file_refreshes_the_document_linking_it` |
+| pnpm by watch and rescan | `a_watched_pnpm_...`, `a_rescanned_pnpm_membership_change_moves_the_package_scope` |
+| R33 `go.work` by watch (asserts the registration) and rescan | `a_watched_go_work_above_...`, `a_rescanned_go_work_above_...` |
+| R33 rejected watch, no relative patterns, unreported first scan | `a_client_that_rejects_...`, `a_client_without_relative_patterns_...` |
+| R33, R34 registration and scan | `workspace::watch::tests` |
+| Closer match created (Markdown, YAML) | `generation_reads::a_reported_closer_match_...` (2) |
+| Winning match deleted (Markdown, YAML) | `generation_reads::a_deleted_winning_match_...` (2) |
+| Search folders | `detailed_resolution::{probed_paths_omits_recursive_search_roots, search_roots_is_empty_...}`, `searched_tests::a_recursive_reference_records_the_folders_it_searched` |
+
+That a listed `pnpm-workspace.yaml` still updates disk facts has no test of
+its own. No parser or configuration reader changed.
+
+### Runs
+
+| Run | Result |
+| --- | --- |
+| `just test --no-fail-fast` in `sniff/` (Linux) | 3,980 passed, 38 skipped |
+| Same in `biscuit-file/` | 1,352 and 6 passed |
+| Same in `simplified-schema/` | 2,811 passed |
+| Same in `darkmatter/` | 20,467 passed, 5 failed, 10 skipped |
+| `just lint` in all four | pass |
+| `just check-tier-coverage` for `darkmatter` and `sniff` | pass |
+
+The five failures were the tests edited above. After the edits, a slice of
+their two modules passed (64 tests); the full suite was not repeated, because
+only those two test files changed after it.
+
+Bracket 1 was run as named slices of the new and edited tests. Bracket 2 is
+the four area suites. Bracket 3 was skipped: `hug blast-radius` shows only
+additions to exported items in the three libraries.
+
+### Cross-OS
+
+`just cross-check`, whole L1 suites, first attempt, no failures:
+
+| Package | Windows | WSL2 | macOS |
+| --- | --- | --- | --- |
+| `sniff` | 2,871 | 2,963 | 2,987 |
+| `biscuit-file` | 1,273 | 1,282 | 1,282 |
+| `simplified-schema` | 2,810 | 2,811 | 2,811 |
+| `darkmatter-lsp` | 2,582 | 2,587 | 2,588 |
+
+Counts are tests passed.
+
+**Slow tests.** On WSL2 only, 47 `darkmatter-lsp` tests took 5 s or more, up
+to 10.7 s: `claudine_editor_parity` (21), `current_member_diagnostics`
+(10), `registered_error_codes` (10), `edit_action_editor` (3),
+`lifecycle_host_profile::resume_pacing` (2), and
+`providers::frontmatter::sequence_tests` (1). None was added or edited here.
+The run overlapped the Windows checks; that this was the cause was not tested.
+No test was slow on Linux, macOS, or Windows.
+
+## Phase 7
+
+Deferred host presentation: the wording hover and completion use for a
+registered host's types is prepared after diagnostics, in the registry
+worker's lowest-priority lane, and its arrival changes those views alone.
+
+**Departures from the plan.**
+
+- R38 says each cache records the presentation revision. Each cache instead
+  holds an "awaited" record: the installed host version and the retained
+  inputs. The global revision is only in `InstalledStamp`, as R28 asks. A
+  cache whose host has not changed cannot be woken by another host's
+  revision.
+- The projection moved from `SchemaBundle` to `DocumentOverlay`. Replacing
+  the bundle would have replaced the analysis, and with it the occurrences
+  reused findings look up (R29a).
+- `Internal::PresentationPrepared` does not advance `state_epoch` (R27 says
+  every internal event does). It could not give zero diagnostic runs
+  otherwise.
+- The frontmatter-less cache records nothing: a registration whose trigger
+  would match a document without a key is refused
+  (`integration/always-true`), so no host view reaches that cache.
+- A job held at the gate cannot be overtaken by a reload, because one worker
+  runs both. "Supersede" is therefore tested in two parts: the session test
+  publishes a release while the first job is held, and a unit test refuses a
+  job whose version was replaced.
+
+**Requirements and their tests** (`tests/l1/host_presentations.rs` unless
+named):
+
+| Requirement | Test |
+| --- | --- |
+| R35, R36, R38: ordinary view first, then the projection, with no publish, diagnostic run, overlay build, contract preparation, schema read, or host load; Markdown, frontmatter-less, and whole-YAML | `an_installed_presentation_changes_hover_and_completion_alone` |
+| R29a: a kept warning still explains itself | the same test's `warning` view |
+| R37: newer release wins | `a_newer_release_replaces_the_presentation_of_the_last`; `overlay::hosts::tests::a_presentation_is_installed_for_the_registrations_it_presents_alone` |
+| R37: a failure is settled | `overlay::hosts::tests::a_failed_presentation_is_settled_and_changes_no_revision` |
+| R35: unchanged reload | `an_unchanged_reload_prepares_no_second_presentation` |
+| R36: priority, one per configuration, shutdown | `a_documents_job_runs_before_a_queued_presentation`; `registry_jobs::tests::{a_presentation_runs_after_every_other_job_whatever_was_queued_first, a_newer_presentation_replaces_the_one_queued_for_its_configuration_alone, presentations_are_counted_apart_and_shutdown_drops_them}` |
+| R18a | `registered_error_codes::cold_sessions` (both tests), `user_event_occurrences::authored_typo_keeps_legacy_range_and_prepares_passive_shipped_message` unchanged |
+| R39 | every test above; `initialize` and `wait_for_registry_jobs` wait for presentations |
+
+Not tested: the wording a whole YAML document keeps when preparing it a
+second time fails.
+
+**Checks.** Bracket 1: `just test-slice` over the new modules, repeated 5
+times without a failure. Bracket 2: `just test --no-fail-fast` from
+`darkmatter/`, 20,481 passed, 10 skipped (all pre-existing); `just lint` and
+`just check-tier-coverage darkmatter` pass. Bracket 3: nothing depends on
+`darkmatter-lsp`, so none. No test took 5 s or more. Other operating systems
+were left to the final phase: no OS-specific code, path handling, or process
+spawning changed.

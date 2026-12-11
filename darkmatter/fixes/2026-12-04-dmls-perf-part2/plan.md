@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-04
 status: planned
-phase: 6
+phase: 8
 agent: claude/sonnet
 yolo: 'true'
 source_files_during_phase_1:
@@ -35,6 +35,9 @@ skills_files_updated_during_phase_1:
     - .claude/skills/darkmatter/dmls.md
 packages:
     - darkmatter-lsp
+    - sniff
+    - simplified-schema
+    - biscuit-file
 source_files_during_phase_2:
     - darkmatter/dmls/src/inbox.rs
     - darkmatter/dmls/src/lib.rs
@@ -123,6 +126,63 @@ docs_updated_during_phase_5:
     - darkmatter/docs/lsp/indexing.md
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_6:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/tests/l1/detailed_resolution.rs
+    - darkmatter/dmls/src/context.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/yaml_contract.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/workspace/watch.rs
+    - darkmatter/dmls/tests/l1/generation_reads.rs
+    - darkmatter/dmls/tests/l1/referenced_targets.rs
+    - darkmatter/dmls/tests/l1/repository_contexts.rs
+    - darkmatter/dmls/tests/l1/workspace_file_list.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/buffers.rs
+    - simplified-schema/lib/src/resolve/searched_tests.rs
+    - simplified-schema/lib/src/resolve/select.rs
+    - sniff/lib/src/filesystem/repo/detection.rs
+    - sniff/lib/src/filesystem/repo/mod.rs
+    - sniff/lib/src/filesystem/repo/nested.rs
+    - sniff/lib/src/filesystem/repo/polyglot.rs
+    - sniff/lib/src/filesystem/repo/discovery_inputs.rs
+docs_updated_during_phase_6:
+    - biscuit-file/docs/topics/file-references.md
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/configuration.md
+    - darkmatter/docs/lsp/features.md
+    - darkmatter/docs/lsp/indexing.md
+    - simplified-schema/docs/topics/selecting-schema-files.md
+    - sniff/docs/sniff-library-architecture.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/biscuit-file/references/file-references.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/sniff/remote-and-repository.md
+source_files_during_phase_7:
+    - darkmatter/dmls/src/overlay/analysis.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/src/overlay/hosts.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/schema.rs
+    - darkmatter/dmls/src/overlay/yaml_contract.rs
+    - darkmatter/dmls/src/overlay/yaml_document.rs
+    - darkmatter/dmls/src/registry_jobs.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/analysis_memo.rs
+    - darkmatter/dmls/src/work_counters.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/host_presentations.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_yaml_kinds.rs
+docs_updated_during_phase_7:
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
     - .claude/skills/darkmatter/dmls.md
 ---
 
@@ -956,7 +1016,7 @@ Independent of one another.
 
 ### Wave 1
 
-- [ ] Sniff inputs
+- [x] Sniff inputs
     - Implement R30 and R31. Move `has_workspace_marker`'s list to a module
       constant.
     - Test that every name in `PACKAGE_MANIFEST_FILE_NAMES`, `NESTED_MARKERS`, the
@@ -968,12 +1028,12 @@ Independent of one another.
 
 ### Wave 2
 
-- [ ] Context drop
+- [x] Context drop
     - Depends on Sniff inputs. Implement R32 and R34 in `context.rs` and
       `apply_watched_changes`; `invalidate_contexts` relinks only when something
       dropped.
     - Risk: contexts outside any repository keep only the `.git` rule.
-- [ ] Watches and rescan
+- [x] Watches and rescan
     - Depends on Sniff inputs. Implement R33 in `workspace/watch.rs` and the
       router, including the watch-response bookkeeping used by
       `consume_watch_response` (a rejection of the new registration switches to
@@ -981,7 +1041,7 @@ Independent of one another.
 
 ### Wave 3
 
-- [ ] Context tests
+- [x] Context tests
     - Watched ordinary Markdown and schema updates leave `context_build_count`
       unchanged; the unrelated watched Markdown update gives no context builds,
       overlay builds, or publishes.
@@ -1003,27 +1063,27 @@ Independent of one another.
 
 ### Wave 1
 
-- [ ] Split preparation
+- [x] Split preparation
     - Implement R35 and R37 in `overlay/hosts.rs`, adding `host_presentations`.
-- [ ] Presentation lane
+- [x] Presentation lane
     - Implement R36 and R39 in `registry_jobs.rs`, `router.rs` (the hooks
       and events `lib.rs` re-exports), and the registry worker. `Drop`/`shut_down` clear the lane. Add queue-priority unit tests.
 
 ### Wave 2
 
-- [ ] Cached views
+- [x] Cached views
     - Depends on Wave 1. Implement R38 in `overlay/mod.rs`, `yaml_contract.rs`,
       `yaml_document.rs`, and the host view selectors; add the presentation
       revision to the overlay half of R28's stamp only.
     - Risk: a projection assembled from fresh disk reads could describe different
       bytes than diagnostics judged; use the retained reads only.
-- [ ] Fixture waits
+- [x] Fixture waits
     - Depends on Presentation lane. Add `start_with_presentation_gate` and R39's
       wait.
 
 ### Wave 3
 
-- [ ] Presentation tests
+- [x] Presentation tests
     - In `tests/l1/` beside the registered-host tests, for a Markdown schema
       document, a frontmatter-less document, and a whole-YAML kind: with the gate
       held, first diagnostics publish and hover shows the ordinary view; release;
