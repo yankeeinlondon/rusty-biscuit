@@ -1574,7 +1574,9 @@ needed the new text: the next request or notification, or else the
 When the document is itself a schema-trigger file being authored,
 `trigger_registry_ms` is timed directly under the overlay build. A stage that
 runs more than once for one event, such as a batch that refreshes every open
-document, reports the sum of its runs. In the hover sample above,
+document, reports the sum of its runs. A request that
+[reuses the document's analysis](./architecture.md#reusing-a-documents-analysis)
+has no `overlay_build_ms`, `schema_assembly_ms`, or `trigger_registry_ms`. In the hover sample above,
 almost all the time is outside every stage, and `trigger_registry_wait_ms=571`
 says it was spent waiting for the document's registry to be prepared; in the
 references sample, almost all of it is the wait for the index build.
@@ -1587,9 +1589,9 @@ or an index wait between two intervals is not included.
 
 ### Schema validation timing lines
 
-Each time DMLS publishes diagnostics for a document with frontmatter, it
-logs one event with the time its schema validation took, split into
-stages. The code is
+Each time DMLS validates the frontmatter of a document and publishes the
+result, it logs one event with the time the validation took, split into
+stages. Publishing again what was already validated logs nothing. The code is
 [`validation_timing.rs`](../../dmls/src/validation_timing.rs) and
 `refresh_diagnostics` in [`router.rs`](../../dmls/src/router.rs).
 
@@ -1601,6 +1603,8 @@ stages. The code is
 - A refresh that waits for its document's trigger registry logs nothing
   until the registry is prepared and the refresh runs; preparing the
   registry is logged by the registry worker, not here.
+- When a request validates the document before its diagnostics are
+  published, the event is logged when they are published.
 - A schema that fails to resolve still logs its event, with the stages
   that ran, beside its usual the typed cause classification diagnostic.
 

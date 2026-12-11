@@ -213,6 +213,37 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   message (`commit_edits_between_messages` for internals, timers, and
   responses). A new entry point into dispatch must commit first. Flush =
   `refresh_batches` counter + one `BatchEvent` log line.
+- Affected documents: `didOpen`, `didClose`, `didSave`, `commit_edits`, and
+  `apply_watched_changes` collect an `overlay::InputOwners` (URIs, paths,
+  `registries_stale`) and end with `ServerState::request_affected(&owners)`,
+  once the change is applied everywhere; `registries_stale` refreshes all.
+  It adds every document whose `graph::GraphFacts` differ from
+  `ServerState::graph_facts`, the facts its last refresh read. A path that
+  can leave a referenced document unparsed or stale (close, watched change)
+  calls `prepare_open_documents` first, or the facts compare against an
+  unread target. A new graph-derived finding must be covered by
+  `GraphFacts`; a new schema read outside `schema_for` is caught by the
+  `observed::collect` around the provider chain (`record_schema_reads`); a
+  new **existence probe** is covered only by the refresh-all for creations
+  and deletions (`changes_existence`, `is_unsaved_file`). A stale schema
+  entry is dropped and the document's `input_epoch` moves, which changes
+  `schema_for`'s `base_key` and so every cache (and slot demand) keyed on it.
+  Tests: `tests/l1/affected_refresh.rs` (write every document to disk before
+  opening it, or the open refreshes everything).
+- Analysis reuse (`router/analysis_memo.rs`, tests
+  `tests/l1/analysis_reuse.rs`): one entry per open document holds its
+  overlay and the provider diagnostics run over it.
+  `ServerState::with_document_over` reuses the overlay while
+  `AnalysisInputs` match: `state_epoch`, `OverlayState::installed_stamp`, and
+  the context generation. `ServerState::provider_diagnostics(ctx)` (never
+  `registry.diagnostics` from the router) also needs the same graph `Arc`,
+  and keeps nothing for a request graph. A new way into dispatch that can
+  change state must call `state_changed()` after committing edits; a new
+  kind of worker install that an overlay reads must join `InstalledStamp`.
+  The slot part of the stamp is taken after the build
+  (`OverlayState::after_build`), because the build's own slot demand
+  advances it. Only a refresh stores `graph_facts`: a request must not, or
+  its document would look already published.
 - Tests: **a response does not prove a publication or a slot/registry job
   demand.** Use `barrier()` (commits, flushes, acknowledges);
   `flush_server`, `wait_for_registry_jobs`, and `registry_jobs_until_idle`
@@ -614,8 +645,10 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   `schema::assemble` (DMLS extension merge and baseline setup timed as
   `Resolve`), and the diagnostics `validate_with_options`. `schema_for`
   calls `note_assembly`; a ready bundle served from the overlay cache is
-  reported as compile `hit`. One event per refresh that reached
-  `schema_for` (`slow schema validation` at `warn` when total >=
+  reported as compile `hit`. Work a request does is recorded by
+  `validation_timing::carry`, kept in the analysis memo, and absorbed by the
+  refresh that publishes it. One event per refresh that reached `schema_for`
+  or published such work (`slow schema validation` at `warn` when total >=
   `schema.slow_validation_ms`, default 200, else `schema validation
   complete` at `debug`). `schema_cache_key` excludes the threshold. Tests:
   `tests/l1/validation_timing_log.rs`.

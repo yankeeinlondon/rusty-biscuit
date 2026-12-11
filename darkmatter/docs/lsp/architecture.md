@@ -21,7 +21,8 @@ then dispatches every request and notification against one `ServerState`:
 For each request on an open document, the router assembles a
 `DocumentContext` (path, text, source map, graph snapshot, configuration,
 overlay, and file-resolution context) and runs the provider chain against
-it. The [DMLS README](../../dmls/README.md#architecture) covers the graph,
+it. The overlay is built once and [reused](#reusing-a-documents-analysis).
+The [DMLS README](../../dmls/README.md#architecture) covers the graph,
 source map, provider registry, and concurrency model in more detail.
 
 ## Reading messages ahead
@@ -87,6 +88,103 @@ oldest change has waited 500 ms.
 
 A request's answer therefore does not mean that the diagnostics of the edit
 before it have arrived.
+
+### Which documents are checked again
+
+A change to one file can change the findings of another open document. Say
+three documents are open:
+
+```text
+guide.md    [Setup](install.md#setup)
+install.md  # Setup
+notes.md    # Notes
+```
+
+Renaming the heading in `install.md` breaks the link in `guide.md`, so the
+server publishes `install.md` and `guide.md`. It does no work for `notes.md`.
+
+```mermaid
+flowchart TD
+    C["a document is opened, edited, or closed,<br/>or a file changes on disk"] --> A{"can the server tell<br/>whom it reaches?"}
+    A -- no --> ALL["check every open document"]
+    A -- yes --> S["check the documents it reaches"]
+    S --> S1["the document opened or edited"]
+    S --> S2["those whose links or inclusions<br/>now lead somewhere else"]
+    S --> S3["those that read the changed file"]
+```
+
+The server finds the documents a change reaches in three ways:
+
+| A document is reached when | Example | Decided by |
+| --- | --- | --- |
+| its **graph facts** changed: what its links, wiki links, and inclusions lead to | a heading it links to was renamed; a file it includes, directly or through another, changed; a second `note.md` made `[[note]]` ambiguous | comparing the facts of the new snapshot with those its diagnostics were last computed from ([`graph/facts.rs`](../../dmls/src/graph/facts.rs)) |
+| a **schema it read** changed | `$schema: ./shape.yaml`, and `shape.yaml` was edited | the files and searched locations recorded when the schema was assembled (`OverlayState::invalidate_trigger_inputs` and `set_schema_buffer`) |
+| a **schema slot or expression read** changed | `enum({{ load_data("./os.yaml") }})`, and `os.yaml` was edited | the reads the slot worker recorded ([What marks a resolution stale](#what-marks-a-resolution-stale)) |
+
+Some changes leave no record of whom they reach, so every open document is
+checked again:
+
+- **A file appears or disappears**: a created or deleted file on disk, or a
+  buffer opened or closed with no file behind it. The server does not record
+  which documents asked whether a file exists.
+- **A schema trigger, a document kind's definition, or a host registration
+  changes**, because any document may now be typed differently.
+- **The configuration, an ignore file, or a repository's context changes.**
+  Today any reported change to a file inside a repository counts as a change
+  to its context (see [Invalidation](#invalidation)).
+- **The server first lists the workspace's files**, or lists them again.
+- **You approve a slot's read or ask for a refresh.**
+
+## Reusing a document's analysis
+
+To answer a hover or publish diagnostics, the server first *analyzes* the
+document. An analysis has two parts:
+
+| Part | What it is | Used by |
+| --- | --- | --- |
+| the **overlay** | the parsed frontmatter and the schema it is judged by | nearly every request |
+| the **provider diagnostics** | every finding the providers report | publishing, hover, and code actions |
+
+The server keeps the last analysis of each open document
+([`router/analysis_memo.rs`](../../dmls/src/router/analysis_memo.rs)) and uses
+it again until something it came from may have changed. After an edit, an
+editor typically asks for semantic tokens, symbols, and a hover at once:
+
+```mermaid
+sequenceDiagram
+    participant E as editor
+    participant S as server
+    E->>S: edit
+    Note over S: analyze, then publish
+    E->>S: semantic tokens
+    Note over S: reuse
+    E->>S: hover
+    Note over S: reuse
+    E->>S: edit
+    Note over S: analyze, then publish
+```
+
+Either side can go first: when a request arrives before the diagnostics are
+published, the request analyzes the document and publishing reuses it.
+
+| What happens | Overlay | Provider diagnostics |
+| --- | --- | --- |
+| another request that only reads | reused | reused |
+| a request reads a file it points into, such as a hover on `[other](other.md)` | reused | computed again |
+| an edit, or any other notification | built again | computed again |
+| a command, a timer, or the result of background work | built again | computed again |
+| background work has installed a schema registry, but its result is still waiting its turn | built again | computed again |
+| the document is closed | dropped | dropped |
+
+The server does not work out whether a notification or a result touched this
+particular document; it counts them, and an analysis is good only for the
+count it was made at. Findings that publishing adds itself, such as a
+sequence's findings on another file, are never part of what is kept.
+
+**A file changed behind the server's back is not noticed at once.** If a
+schema file changes on disk and the editor does not report it, requests keep
+answering from the kept analysis until the next edit, save, or other
+notification.
 
 ## Graphs and the wiki universe
 
