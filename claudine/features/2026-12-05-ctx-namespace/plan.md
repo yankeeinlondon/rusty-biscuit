@@ -3,9 +3,14 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Derive context report categories from the namespace schema
@@ -394,7 +399,7 @@ validator at its public result.
   inherited case, and unchanged inputs. Exercise DMLS with the same
   inherited schema/namespace contents.
 
-- [ ] **Record Baseline**
+- [x] **Record Baseline**
   - Confirm the relocated sources, embedded namespace preparation, and
     built-in provenance from the prerequisite are in the implementation
     baseline. Capture the original 100 property rows from the current
