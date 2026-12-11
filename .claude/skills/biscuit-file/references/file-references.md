@@ -200,6 +200,8 @@ failures are `Err`.
 - `probed_paths()`: those attempts as absolute, lexically normalized paths
   (no canonicalization; recursive search roots omitted), for recording
   absent nearer candidates a cache must re-check;
+- `search_roots()`: the folders a recursive reference searched, for a cache
+  that must notice a file appearing below one;
 - `outcome()`, `error()`, and `matched_path()`.
 
 `resolve_detailed_admitted(ctx, admit)` asks `admit` about each location just

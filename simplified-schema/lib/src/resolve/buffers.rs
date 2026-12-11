@@ -150,8 +150,8 @@ pub(crate) struct SelectionKey {
 }
 
 /// One successful selection: the file found, every location the selection
-/// admitted (asked of its admission before probing), and every location it
-/// probed, in order. Serving it again admits the same locations and reports
+/// admitted (asked of its admission before probing), every location it
+/// probed, and every folder it searched, in order. Serving it again admits the same locations and reports
 /// the same probes, so a gate and the dependency observations see what the
 /// first selection made them see.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +161,7 @@ pub(crate) struct RecordedSelection {
     pub(crate) path: PathBuf,
     pub(crate) admitted: Arc<[PathBuf]>,
     pub(crate) attempted: Arc<[PathBuf]>,
+    pub(crate) search_roots: Arc<[PathBuf]>,
 }
 
 /// A local file's bytes as one open read them, with the modification time

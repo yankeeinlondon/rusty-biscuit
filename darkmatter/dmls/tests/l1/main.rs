@@ -79,6 +79,7 @@ mod object_spread_editor;
 mod option_arguments;
 mod packaging_contract;
 mod referenced_targets;
+mod host_presentations;
 mod host_registration_watches;
 mod registered_error_codes;
 mod registered_host_editor_agreement;

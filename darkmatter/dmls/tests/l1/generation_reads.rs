@@ -813,8 +813,10 @@ fn a_reported_closer_match_moves_validation_and_the_reference_facts_together() {
     assert_reference_uses(&mut fixture, &document, &diagnostics, &selected);
 
     let closer = workspace.path().join("service.schema.yaml");
+    let contexts = dmls::context::context_build_count();
     changed(&mut fixture, &closer);
     let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
     assert!(instance_paths(&diagnostics).contains(&"/width"), "the closer Boolean schema now judges: {diagnostics:#?}");
     let at = document.text.find("%service.schema.yaml").expect("the reference") + 2;
     assert!(hover_at(&mut fixture, &document, at).contains("The Boolean service."));
@@ -837,12 +839,62 @@ fn a_reported_closer_match_moves_a_yaml_contract_and_its_reference_facts_togethe
     assert_reference_uses(&mut fixture, &document, &diagnostics, &selected);
 
     let closer = workspace.path().join("service.schema.yaml");
+    let contexts = dmls::context::context_build_count();
     changed(&mut fixture, &closer);
     let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
     assert!(instance_paths(&diagnostics).contains(&"/width"), "the closer Boolean schema now judges: {diagnostics:#?}");
     let at = document.text.find("%service.schema.yaml").expect("the reference") + 2;
     assert!(hover_at(&mut fixture, &document, at).contains("The Boolean service."));
     assert!(names(&definition_paths(&mut fixture, &document, at), &closer));
 
+    fixture.shutdown();
+}
+
+/// Deletes the file validation selected, reports it, and asserts the
+/// document falls back to `selected` with no context rebuilt.
+fn assert_deletion_falls_back(
+    fixture: &mut LspFixture<'_>,
+    document: &Document,
+    diagnostics: &[Value],
+    closer: &Path,
+    selected: &Path,
+) {
+    assert!(instance_paths(diagnostics).contains(&"/width"), "the closer Boolean schema judges: {diagnostics:#?}");
+    let contexts = dmls::context::context_build_count();
+    std::fs::remove_file(closer).unwrap();
+    let uri = url::Url::from_file_path(closer).unwrap().to_string();
+    fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri, "type": 3 }] }));
+    let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_reference_uses(fixture, document, &diagnostics, selected);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
+}
+
+/// Both files from the start: the selected one is at the workspace root.
+fn both_services(workspace: &LspWorkspace) -> (PathBuf, PathBuf) {
+    let selected = nested_with_closer(workspace, "service.schema.yaml", NUMERIC_SERVICE, BOOLEAN_SERVICE, true);
+    let closer = workspace.path().join("service.schema.yaml");
+    std::fs::write(&closer, BOOLEAN_SERVICE).unwrap();
+    (closer, selected)
+}
+
+#[test]
+fn a_deleted_winning_match_moves_validation_and_the_reference_facts_back() {
+    let workspace = LspWorkspace::new();
+    let (closer, selected) = both_services(&workspace);
+    let mut fixture = watching_session(&workspace);
+    let text = format!("---\n{SCALAR_REFERENCE}---\n\nBody\n");
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", &text);
+    assert_deletion_falls_back(&mut fixture, &document, &diagnostics, &closer, &selected);
+    fixture.shutdown();
+}
+
+#[test]
+fn a_deleted_winning_match_moves_a_yaml_contract_and_its_reference_facts_back() {
+    let workspace = LspWorkspace::new();
+    let (closer, selected) = both_services(&workspace);
+    let mut fixture = watching_session(&workspace);
+    let (document, diagnostics) = open_yaml(&mut fixture, &workspace, "data.yaml", SCALAR_REFERENCE);
+    assert_deletion_falls_back(&mut fixture, &document, &diagnostics, &closer, &selected);
     fixture.shutdown();
 }

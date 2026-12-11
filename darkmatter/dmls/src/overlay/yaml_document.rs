@@ -20,8 +20,8 @@
 //! ([`crate::diagnostics::yaml_document`]); completion and hover read the
 //! bundle and tree through the shared [`FrontmatterAnalysis`], whose root
 //! shape is the selected schema's alone. Hover reads the bundle's
-//! compatibility projection ([`SchemaBundle::presentation`]), prepared with
-//! the contract, so a named type used once is presented inline.
+//! compatibility projection ([`DocumentOverlay::projection`](super::DocumentOverlay::projection)),
+//! prepared with the contract, so a named type used once is presented inline.
 //!
 //! The cached state is reused while the text, the buffer version, the
 //! document's context, and the prepared contract are unchanged. A contract
@@ -110,6 +110,9 @@ impl YamlDocumentOverlay {
 pub(super) struct CachedYaml {
     key: u64,
     state: YamlState,
+    /// The presentation of the document's registered hosts was not prepared
+    /// when the state was built.
+    awaits_presentation: bool,
 }
 
 /// The overlay parts of one YAML document.
@@ -123,6 +126,8 @@ pub(super) struct YamlState {
     pub(super) stale: bool,
     /// The selected schema alone, with the document as data.
     pub(super) bundle: Option<Arc<SchemaBundle>>,
+    /// [`DocumentOverlay::projection`](super::DocumentOverlay::projection).
+    pub(super) projection: Option<Arc<SchemaBundle>>,
     pub(super) analysis: Arc<FrontmatterAnalysis>,
     pub(super) schema_references: Arc<SchemaReferenceFacts>,
     pub(super) file_failures: FileFailures,
@@ -151,15 +156,15 @@ impl OverlayCache {
         resolution: &DocumentResolution,
         kinds: Option<InstalledKinds>,
     ) -> YamlState {
-        let prepared = resolution
-            .context()
-            .ok()
-            .and_then(|context| {
-                let hosts = self.hosts.lookup(context);
-                self.contracts.key(text, path, context, resolution.generation(), kinds.as_ref(), hosts.as_ref())
-            })
-            .and_then(|key| self.contracts.lookup(path, key))
-            .cloned();
+        let hosts = resolution.context().ok().and_then(|context| self.hosts.lookup(context));
+        let contract_key = resolution.context().ok().and_then(|context| {
+            self.contracts.key(text, path, context, resolution.generation(), kinds.as_ref(), hosts.as_ref())
+        });
+        if let (Some(key), Some(hosts)) = (contract_key, &hosts) {
+            self.contracts.present(path, key, hosts);
+        }
+        let prepared = contract_key.and_then(|key| self.contracts.lookup(path, key)).cloned();
+        let presentation = contract_key.and_then(|key| self.contracts.presentation(path, key)).cloned();
         let context_key = match resolution.context() {
             Ok(context) => file_resolution_context_identity(context),
             Err(_) => 0,
@@ -171,9 +176,18 @@ impl OverlayCache {
         bytes.extend_from_slice(&revision.unwrap_or(i32::MIN).to_le_bytes());
         bytes.extend_from_slice(&prepared.as_ref().map_or(0, |prepared| prepared.version).to_le_bytes());
         let key = xx_hash_bytes(&bytes);
-        if let Some(cached) = self.yaml_documents.get(uri_key)
+        if let Some(cached) = self.yaml_documents.get_mut(uri_key)
             && cached.key == key
         {
+            if cached.awaits_presentation
+                && let Some(hosts) = hosts.as_ref().filter(|hosts| !hosts.presentation.is_pending())
+            {
+                cached.awaits_presentation = false;
+                cached.state.host = cached.state.host.as_ref().map(|host| host.presented_by(hosts));
+                if let Some(validation) = cached.state.overlay.validation() {
+                    cached.state.projection = presentation.map(|effective| Arc::new(bundle(validation, &effective)));
+                }
+            }
             return cached.state.clone();
         }
         let last_good = self
@@ -181,16 +195,18 @@ impl OverlayCache {
             .get(uri_key)
             .map(|cached| cached.state.clone())
             .filter(|state| state.ast.is_some());
-        let mut state = build(text, path, revision, key, resolution, prepared.as_deref(), last_good, &self.shared_schema);
+        let mut state = build(text, path, revision, key, resolution, prepared.as_deref(), presentation.as_ref(), last_good, &self.shared_schema);
         if let Some(source) = prepared.as_ref()
             .and_then(|prepared| prepared.contract.as_ref().ok().and_then(Option::as_ref))
             .and_then(|contract| contract.registered())
-            && let Ok(context) = resolution.context()
-            && let Some(installed) = self.hosts.lookup(context)
+            && let Some(installed) = &hosts
         {
-            state.host = super::hosts::HostView::for_yaml_kind(&installed, source).map(Arc::new);
+            state.host = super::hosts::HostView::for_yaml_kind(installed, source).map(Arc::new);
         }
-        self.yaml_documents.insert(uri_key.to_owned(), CachedYaml { key, state: state.clone() });
+        let awaits_presentation =
+            hosts.is_some_and(|hosts| !hosts.hosts.is_empty() && hosts.presentation.is_pending());
+        self.yaml_documents
+            .insert(uri_key.to_owned(), CachedYaml { key, state: state.clone(), awaits_presentation });
         state
     }
 }
@@ -203,6 +219,7 @@ fn build(
     key: u64,
     resolution: &DocumentResolution,
     prepared: Option<&PreparedYaml>,
+    presentation: Option<&Arc<EffectiveSchema>>,
     last_good: Option<YamlState>,
     shared: &Arc<CrossSnapshotSchema>,
 ) -> YamlState {
@@ -237,16 +254,12 @@ fn build(
         (Ok(Some(_)), Some(validation)) => YamlDocumentOutcome::Validated(Arc::clone(validation)),
         (Ok(Some(contract)), None) => YamlDocumentOutcome::Validated(Arc::new(contract.validate(&loaded))),
     };
-    let bundle = match &outcome {
-        YamlDocumentOutcome::Validated(validation) => {
-            let mut ordinary = bundle(validation, validation.effective());
-            ordinary.presentation = prepared
-                .presentation
-                .as_ref()
-                .map(|presentation| Arc::new(bundle(validation, presentation.effective())));
-            Some(Arc::new(ordinary))
-        }
-        _ => None,
+    let (bundle, projection) = match &outcome {
+        YamlDocumentOutcome::Validated(validation) => (
+            Some(Arc::new(bundle(validation, validation.effective()))),
+            presentation.map(|effective| Arc::new(bundle(validation, effective))),
+        ),
+        _ => (None, None),
     };
     let failures = match &outcome {
         YamlDocumentOutcome::Failed(error) => file_failures(error),
@@ -258,6 +271,7 @@ fn build(
         sequence_findings: Arc::clone(&prepared.sequence_findings),
     };
     let mut state = parsed_state(overlay, bundle, revision, text, key, shared);
+    state.projection = projection;
     state.file_failures = failures;
     state.schema_references = Arc::clone(&prepared.schema_references);
     state.named_types = Arc::clone(&prepared.named_types);
@@ -322,8 +336,6 @@ fn bundle(validation: &YamlValidation, effective: &Arc<EffectiveSchema>) -> Sche
         extension_dependencies: Vec::new(),
         extension_definitions: Vec::new(),
         templated: false,
-        // Set by the caller on the ordinary view.
-        presentation: None,
     }
 }
 
@@ -346,6 +358,7 @@ fn parsed_state(
         ast,
         stale: false,
         bundle,
+        projection: None,
         analysis,
         schema_references: Arc::default(),
         file_failures: FileFailures::default(),
@@ -368,6 +381,7 @@ fn empty_state(
         ast: None,
         stale: false,
         bundle: None,
+        projection: None,
         analysis: analysis(revision, text, key, None, None, shared),
         schema_references: Arc::default(),
         file_failures: FileFailures::default(),

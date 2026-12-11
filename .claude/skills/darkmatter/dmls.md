@@ -154,10 +154,11 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   index build, then the registry), `refresh_diagnostics` holds the
   document's publish until it installs, and refreshes schedule a workspace
   pass (`ServerState::prepare_workspace_registries`). `RegistryQueue` has a
-  document lane, a startup-phase lane, and one workspace slot
-  (`Idle`/`Queued`/`Running`/`RequestedAgain`, changed under one lock by both
+  document lane, a startup-phase lane, a presentation lane, and one workspace
+  slot (`Idle`/`Queued`/`Running`/`RequestedAgain`, changed under one lock by both
   threads): documents always go first, then startup phases, then the
-  workspace pass; schedules merge into one queued pass or one follow-up, and
+  workspace pass, then host presentations (below; one per `HostsKey`, newest
+  wins, never counted in `outstanding`, nothing waits); schedules merge into one queued pass or one follow-up, and
   a running pass (`RegistryWorker::run_pass`, for both kinds) runs waiting
   document jobs before each probe. `outstanding` counts each queued document
   job, the queued/running pass and its follow-up, and startup (one). No two
@@ -240,6 +241,13 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   and keeps nothing for a request graph. A new way into dispatch that can
   change state must call `state_changed()` after committing edits; a new
   kind of worker install that an overlay reads must join `InstalledStamp`.
+  One exception: `Internal::PresentationPrepared` does not advance
+  `state_epoch`, because a host presentation changes hover text alone. It
+  moves only `InstalledStamp::presentations`; a stamp equal but for that
+  (`analyzes_like`) keeps the provider diagnostics and goes through
+  `OverlayState::present_again`, which swaps `DocumentOverlay::{projection,
+  host}` and keeps the same `FrontmatterAnalysis`, whose event occurrences
+  the kept findings still look up.
   The slot part of the stamp is taken after the build
   (`OverlayState::after_build`), because the build's own slot demand
   advances it. Only a refresh stores `graph_facts`: a request must not, or
@@ -264,6 +272,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   `wait_for_registry_prepared`/`next_registry_prepared` return the thread a
   job ran on. `flush_server` is a `workspace/symbol` round trip that also
   waits for every queued registry job (`RegistryJobsOutstanding` events) and
+  host presentation (`PresentationJobsOutstanding`; `initialize` waits for
+  those too, so a later hover is the projected one) and
   buffers what they published; `round_trip` does not wait for jobs. Since
   `workspace/symbol` runs the index build, a parse-counting test must not
   use either as a barrier, and its response lists a `File` symbol per
@@ -384,14 +394,33 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   two-root, nested-root sessions: `index_store_sessions.rs`; spawned binary:
   `index_store_stdio.rs`. A `../` link out of a workspace folder resolves only
   inside a repository (no store involved); give a cross-root fixture a `.git`.
-- Invalidation: every watched path calls `invalidate_contexts`, which drops
-  ancestor-keyed entries (plus folder keys inside the repository for a
-  `.git/` path), then `relink`s the graph. Package manifests and `.git/config`
-  are watched (`watch::context_input_globs`, from sniff's
-  `PACKAGE_MANIFEST_FILE_NAMES`) but never indexed (`is_context_input`).
-  Rescan mode diffs `scan_manifests` fingerprints; config reload clears all.
-  The workspace registration also watches `**/*.yaml|yml` and the discovery
-  inputs (`.gitignore`, `.ignore`, `.dmls.toml`: re-list). Schema-location
+- Invalidation: every watched path calls `invalidate_contexts`, which
+  `relink`s the graph only when an entry dropped. An ordinary path drops
+  none. A `.git` path drops ancestor-keyed entries and folder keys inside the
+  repository; a sniff discovery input (`sniff::filesystem::repo::is_discovery_input`)
+  drops the entry of every repository around it (an entry of a folder in no
+  repository has only the `.git` rule). `apply_watched_changes` refreshes all
+  when an entry dropped, and passes `apply_disk_changes` a `reresolve` flag
+  when a change created or deleted a file but dropped nothing (an unlisted
+  link target such as an image has no other trigger).
+  The workspace registration watches `**/*.yaml|yml`,
+  `watch::FILE_LIST_INPUT_NAMES` (`.gitignore`, `.ignore`, `.dmls.toml`:
+  re-list), sniff's `discovery_input_globs()`, and `**/.git/config`. Only
+  `is_git_metadata` paths are never indexed: `pnpm-workspace.yaml` is both a
+  discovery input and listed YAML. Repositories rooted outside every workspace
+  folder get `dmls-repository-discovery-watchers`
+  (`Router::sync_discovery_watches`, after every message); a client without
+  `relativePatternSupport`, or one that rejects it
+  (`discovery_watch_fallback`), gets `rescan_discovery_inputs` on `didSave`.
+  Rescan mode diffs `scan_discovery_inputs` per root in
+  `compared_discovery_roots`; a root's first scan is its baseline and reports
+  nothing. Config reload clears all.
+- A context generation is mixed into the schema and YAML contract keys, so a
+  broad context drop hides a missing dependency. A recursive (`%`) reference
+  probes no file by name; its folders are recorded as `search_roots`
+  (`simplified_schema::resolve::observed`), and `overlay::found_by_search`
+  decides whether a reported file below one may now be selected.
+- Schema-location
   watches (`schema_watch_registration` over `watch::WatchedFolder`s from
   `OverlayState::trigger_watch_folders` and `host_watch_folders`: `<parent>` + `<folder>/*` for a
   present folder; nearest existing ancestor + `<rel>` and `<rel>/*` for one
@@ -418,15 +447,29 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   (even one used once); hover keeps the pre-change display, where a type
   used at one authored site shows inline, through
   `simplified_schema::resolve::presentation::with_legacy_sharing`. Each
-  preparation seam builds the projection beside the ordinary result from
-  the same inputs: `InstalledRegistry::presentation` (a second
+  preparation seam but the registered hosts' builds the projection beside
+  the ordinary result from the same inputs: `InstalledRegistry::presentation` (a second
   `scan_with_source` over the filled root contents, only when a payload
-  stores a definition), `InstalledHosts::presentation` (a second
-  `RegisteredHosts::load` of the same snapshot), and
-  `SchemaBundle::presentation` (a second `schema::assemble` with those, in
-  the same open-buffer scope and cache entry, only when the bundle
-  `stores_definitions`). `FrontmatterAnalysis::presentation` is the
-  analysis over it, sharing the scalar typing store and inventory;
+  stores a definition) and `DocumentOverlay::projection` (a second
+  `schema::assemble` with those, in the same open-buffer scope and cache
+  entry, only when the bundle `stores_definitions`). It is not a field of
+  `SchemaBundle`: replacing that `Arc` would replace the analysis.
+  `InstalledHosts::presentation` (`HostPresentation::{Pending, Ready,
+  Failed}`) is prepared **after** the load installs, by a `PresentationJob`
+  over the load's verified snapshots (`LoadedRegistrations::reprepared`) in
+  the worker's last lane. `after_message` queues one per installed, nonempty,
+  pending version (`take_presentation_jobs`); a same-effect reload keeps it,
+  a replaced version refuses it, and `Failed` is not retried. A cache built
+  while it was pending holds what its projection was assembled from
+  (`CachedSchema::awaited`, the YAML contract entry's `awaited`) and the
+  first read after the install assembles it again over those retained texts
+  (`over_retained_reads`, whose guard refuses any other file). A document
+  without frontmatter never has a registered host (a trigger must require a
+  key), so its cache needs none of this. Test with
+  `start_with_presentation_gate` (`release_presentation`,
+  `open_presentation_gate`); the one worker blocks at that gate, so queue a
+  document's own job before it. Model: `tests/l1/host_presentations.rs`.
+  `FrontmatterAnalysis::presentation` is the analysis over it, sharing the scalar typing store and inventory;
   `DocumentOverlay::presentation` swaps both in, with the host view's
   projection (`HostView::presentation`: the selected profile's catalog
   from `InstalledHosts::presentation`, matched by manifest path), and
@@ -461,14 +504,14 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   a_single_use_stored_local_keeps_its_inline_completion_detail,
   stored_nested_types_keep_the_inline_member_order_of_two_alternatives}`.
   Whole YAML documents get theirs from the contract job
-  (`yaml_contract.rs::prepare`): `PreparedYaml::presentation` is a second
+  (`yaml_contract.rs::prepare`): the entry's `presentation` is a second
   `prepare_yaml_contract` under the projection, in the same
   `buffers::with_reads_retained` scope and observation, with
   `InstalledKinds::presentation` (a second `KindRegistry::build` in the
   registry job's retained-read scope, only when a schema-root definition
   stores one) and `InstalledHosts::presentation`; a configuration file uses
-  `ConfigurationFile::presented`. `yaml_document.rs` sets it as the
-  bundle's `presentation`. Shipped kind definitions come from the artifact
+  `ConfigurationFile::presented`. `yaml_document.rs` makes it
+  `YamlState::projection`. Shipped kind definitions come from the artifact
   and are not projected. A resolved template is projected without
   evaluating: `SlotSession` pins the slot values
   (`PendingSchema::resolve_recording`), and a resolution asked under the
@@ -890,8 +933,10 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   `KnownCodes` keeps one `Arc` per host: `builtin_with_states` reuses it
   unless the document's sequence states declare `errors`, which get their own
   table. Opening, editing, and completing without publishing an event prepare
-  no template (`registered_error_codes::cold_sessions` counts it; take the
-  work snapshot before building the fixture). External hosts keep their
+  no template, and neither does preparing a host's presentation
+  (`registered_error_codes::cold_sessions` counts it; take the work snapshot
+  before building the fixture, and wait for the presentation before the
+  final one). External hosts keep their
   published metadata; a host publishing none retains the open legacy list
   fallback. Never infer shared classification semantics for a foreign code.
   `overlay/error_codes.rs` keeps error and immediate cause as separate

@@ -16,9 +16,11 @@
 //! watches exactly the paths schema-slot resolutions read (plus a
 //! repository's `.git/index` and `HEAD`) and each repository `HEAD` and
 //! branch ref the host registrations depend on, so a change to one
-//! refreshes the documents that read it.
+//! refreshes the documents that read it. A repository whose root no workspace
+//! folder holds (the workspace is one package inside it) gets its discovery
+//! inputs watched by [`DISCOVERY_WATCH_REGISTRATION_ID`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use lsp_types::{
@@ -59,8 +61,8 @@ pub const YAML_GLOB: &str = "**/*.[yY][aA][mM][lL]";
 pub const YML_GLOB: &str = "**/*.[yY][mM][lL]";
 
 /// Builds the dynamic watcher registration for the workspace: the configured
-/// include globs, every YAML file, the discovery inputs, and the context
-/// inputs. An empty `include` drops only the Markdown globs.
+/// include globs, every YAML file, the file-list inputs, and the files a
+/// repository's context is built from. An empty `include` drops only the Markdown globs.
 ///
 /// ## Returns
 ///
@@ -76,20 +78,18 @@ pub fn watch_registration(config: &WorkspaceConfig) -> Option<Registration> {
         })
         .collect();
     // YAML is listed whatever `include` says, and schema-root files, which
-    // shape every document, are YAML; the discovery inputs (ignore files and
-    // the config file) rebuild the file list. A YAML extension routes in any
-    // letter case (`crate::overlay::is_yaml_path`), so its globs do too.
+    // shape every document, are YAML. A YAML extension routes in any letter
+    // case (`crate::overlay::is_yaml_path`), so its globs do too. Of the
+    // file-list inputs, the ignore files are discovery inputs too.
     let globs = [YAML_GLOB.to_string(), YML_GLOB.to_string()]
         .into_iter()
-        .chain(DISCOVERY_INPUT_NAMES.iter().map(|name| format!("**/{name}")));
+        .chain(FILE_LIST_INPUT_NAMES.iter().map(|name| format!("**/{name}")))
+        .chain(sniff::filesystem::repo::discovery_input_globs())
+        // Decides whether repository discovery succeeds.
+        .chain(std::iter::once("**/.git/config".to_string()))
+        .collect::<BTreeSet<_>>()
+        .into_iter();
     watchers.extend(globs.map(|pattern| FileSystemWatcher {
-        glob_pattern: GlobPattern::String(pattern),
-        kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-    }));
-    // Context inputs: a package manifest changes `^` resolution, and a
-    // repository's `.git/config` decides whether discovery succeeds. Neither
-    // is a workspace document; a change only drops cached contexts.
-    watchers.extend(context_input_globs().map(|pattern| FileSystemWatcher {
         glob_pattern: GlobPattern::String(pattern),
         kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
     }));
@@ -105,7 +105,7 @@ pub fn watch_registration(config: &WorkspaceConfig) -> Option<Registration> {
 /// files the walk honors and the DMLS config file. (`.git/info/exclude` sits
 /// inside `.git`, which is never watched as a document; a change to it takes
 /// effect on the next rescan or restart.)
-pub const DISCOVERY_INPUT_NAMES: &[&str] = &[".gitignore", ".ignore", crate::config::CONFIG_FILE_NAME];
+pub const FILE_LIST_INPUT_NAMES: &[&str] = &[".gitignore", ".ignore", crate::config::CONFIG_FILE_NAME];
 
 /// Whether `path` is an ignore file the walk honors.
 pub fn is_ignore_file(path: &Path) -> bool {
@@ -267,49 +267,65 @@ fn escape_glob(segment: &str) -> String {
     out
 }
 
-/// The watcher globs for context inputs: `**/<name>` for each package
-/// manifest name sniff detects packages by, then `**/.git/config`.
-pub fn context_input_globs() -> impl Iterator<Item = String> {
-    sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES
-        .iter()
-        .map(|name| format!("**/{name}"))
-        .chain(std::iter::once("**/.git/config".to_string()))
-}
+/// The registration id of the discovery-input watches of repositories rooted
+/// outside every workspace folder.
+pub const DISCOVERY_WATCH_REGISTRATION_ID: &str = "dmls-repository-discovery-watchers";
 
-/// Whether `path` is a context input rather than a workspace document: a
-/// package manifest or a file inside a `.git` directory.
-pub fn is_context_input(path: &Path) -> bool {
-    let is_manifest = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES.contains(&name));
-    is_manifest || path.components().any(|component| component.as_os_str() == ".git")
-}
-
-/// Content hashes of every package manifest under `roots`, for the
-/// server-rescan fallback to detect a manifest change no client reported.
+/// One watcher per repository in `roots`, for the files whose change can
+/// change its packages. Requires the client's `relativePatternSupport`.
 ///
-/// The walk honors `.gitignore` and skips hidden directories. Workspace
-/// discovery, unlike this walk, descends into hidden directories.
-pub fn scan_manifests(roots: &[PathBuf]) -> HashMap<PathBuf, u64> {
-    let mut manifests = HashMap::new();
-    for root in roots {
-        for entry in ignore::WalkBuilder::new(root).build().flatten() {
-            let path = entry.path();
-            let is_manifest = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-                sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES.contains(&name)
-            });
-            if is_manifest && let Ok(bytes) = crate::work_counters::read(path) {
-                manifests.insert(path.to_path_buf(), crate::work_counters::hash_bytes(&bytes));
-            }
-        }
+/// ## Returns
+///
+/// `None` when there is no repository to watch.
+pub fn discovery_watch_registration<'a>(roots: impl IntoIterator<Item = &'a PathBuf>) -> Option<Registration> {
+    let names = sniff::filesystem::repo::DISCOVERY_INPUT_FILE_NAMES.iter().map(|name| name.to_string());
+    let suffixes = sniff::filesystem::repo::DISCOVERY_INPUT_SUFFIXES.iter().map(|suffix| format!("*{suffix}"));
+    let pattern = format!("**/{{{}}}", names.chain(suffixes).collect::<Vec<_>>().join(","));
+    let watchers: Vec<FileSystemWatcher> = roots
+        .into_iter()
+        .filter_map(|root| {
+            Some(FileSystemWatcher {
+                glob_pattern: GlobPattern::Relative(RelativePattern {
+                    base_uri: OneOf::Right(crate::workspace::file_path_to_uri(root)?),
+                    pattern: pattern.clone(),
+                }),
+                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
+            })
+        })
+        .collect();
+    if watchers.is_empty() {
+        return None;
     }
-    manifests
+    let options = DidChangeWatchedFilesRegistrationOptions { watchers };
+    Some(Registration {
+        id: DISCOVERY_WATCH_REGISTRATION_ID.to_string(),
+        method: "workspace/didChangeWatchedFiles".to_string(),
+        register_options: Some(serde_json::to_value(options).ok()?),
+    })
 }
 
-/// The manifests that were created, changed, or deleted between two
-/// [`scan_manifests`] results.
-pub fn changed_manifests(
+/// Whether `path` is a `.git` entry or lies in one.
+pub fn is_git_metadata(path: &Path) -> bool {
+    path.components().any(|component| component.as_os_str() == ".git")
+}
+
+/// Content hashes of every file under `root` whose change can change its
+/// packages (sniff's discovery inputs), to detect a change no client
+/// reported.
+pub fn scan_discovery_inputs(root: &Path) -> HashMap<PathBuf, u64> {
+    sniff::filesystem::repo::discovery_inputs(root)
+        .into_iter()
+        .filter_map(|path| {
+            let bytes = crate::work_counters::read(&path).ok()?;
+            let hash = crate::work_counters::hash_bytes(&bytes);
+            Some((path, hash))
+        })
+        .collect()
+}
+
+/// The inputs that were created, changed, or deleted between two
+/// [`scan_discovery_inputs`] results.
+pub fn changed_discovery_inputs(
     before: &HashMap<PathBuf, u64>,
     after: &HashMap<PathBuf, u64>,
 ) -> Vec<PathBuf> {
@@ -425,9 +441,10 @@ mod tests {
         assert_eq!(registration.method, "workspace/didChangeWatchedFiles");
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
-        // Markdown (2), YAML (2), discovery inputs (3), four package
-        // manifests, `.git/config`.
-        assert_eq!(options.watchers.len(), 12);
+        // Markdown (2), YAML (2), the config file, `.git/config`, and sniff's
+        // discovery inputs, which include the ignore files.
+        let discovery = sniff::filesystem::repo::discovery_input_globs();
+        assert_eq!(options.watchers.len(), 6 + discovery.len());
         let globs: Vec<String> = options
             .watchers
             .iter()
@@ -436,8 +453,8 @@ mod tests {
                 GlobPattern::Relative(_) => String::new(),
             })
             .collect();
-        for name in sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES {
-            assert!(globs.contains(&format!("**/{name}")), "{name} watched: {globs:?}");
+        for glob in discovery {
+            assert!(globs.contains(&glob), "{glob} watched: {globs:?}");
         }
         assert!(globs.contains(&"**/.git/config".to_string()), "{globs:?}");
         for glob in [YAML_GLOB, YML_GLOB, "**/.gitignore", "**/.ignore", "**/.dmls.toml"] {
@@ -454,7 +471,7 @@ mod tests {
         let registration = watch_registration(&config).unwrap();
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
-        assert_eq!(options.watchers.len(), 10);
+        assert_eq!(options.watchers.len(), 4 + sniff::filesystem::repo::discovery_input_globs().len());
         assert!(options.watchers.iter().any(|watcher| {
             matches!(&watcher.glob_pattern, GlobPattern::String(glob) if glob == YAML_GLOB)
         }));
@@ -575,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn test_discovery_inputs_are_ignore_and_config_files() {
+    fn test_file_list_inputs_are_ignore_and_config_files() {
         assert!(is_ignore_file(Path::new("/w/.gitignore")));
         assert!(is_ignore_file(Path::new("/w/docs/.ignore")));
         assert!(!is_ignore_file(Path::new("/w/.gitignore.md")));
@@ -584,34 +601,51 @@ mod tests {
     }
 
     #[test]
-    fn test_context_inputs_are_manifests_and_git_files() {
-        assert!(is_context_input(Path::new("/w/pkg/Cargo.toml")));
-        assert!(is_context_input(Path::new("/w/web/package.json")));
-        assert!(is_context_input(Path::new("/w/.git/config")));
-        assert!(!is_context_input(Path::new("/w/docs/a.md")));
-        assert!(!is_context_input(Path::new("/w/schemas/s.yaml")));
+    fn git_metadata_is_a_git_entry_or_anything_in_one() {
+        assert!(is_git_metadata(Path::new("/w/.git/config")));
+        assert!(is_git_metadata(Path::new("/w/.git")));
+        assert!(!is_git_metadata(Path::new("/w/.gitignore")));
     }
 
     #[test]
-    fn test_manifest_scan_reports_created_changed_and_deleted() {
+    fn a_repository_outside_the_workspace_is_watched_by_one_pattern_for_every_discovery_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let registration = discovery_watch_registration(std::iter::once(&root)).unwrap();
+        assert_eq!(registration.id, DISCOVERY_WATCH_REGISTRATION_ID);
+        let options: DidChangeWatchedFilesRegistrationOptions =
+            serde_json::from_value(registration.register_options.unwrap()).unwrap();
+        let patterns = relative_patterns(&options);
+        let [(base, pattern)] = patterns.as_slice() else { panic!("{patterns:?}") };
+        assert_eq!(base, crate::workspace::file_path_to_uri(&root).unwrap().as_str());
+        let glob = globset::Glob::new(pattern).unwrap().compile_matcher();
+        for name in sniff::filesystem::repo::DISCOVERY_INPUT_FILE_NAMES.iter().chain(&["App.sln", "App.slnx"]) {
+            assert!(glob.is_match(name) && glob.is_match(Path::new("a").join(name)), "{name} against {pattern}");
+        }
+        assert!(!glob.is_match("a/notes.md"));
+        assert!(discovery_watch_registration(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn test_discovery_scan_reports_created_changed_and_deleted() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/Cargo.toml"), "[package]\n").unwrap();
         std::fs::write(root.join("a/notes.md"), "# notes\n").unwrap();
-        let before = scan_manifests(std::slice::from_ref(&root));
+        let before = scan_discovery_inputs(&root);
         assert_eq!(before.len(), 1);
 
         std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
         std::fs::create_dir_all(root.join("b")).unwrap();
         std::fs::write(root.join("b/package.json"), "{}").unwrap();
-        let after = scan_manifests(std::slice::from_ref(&root));
+        let after = scan_discovery_inputs(&root);
         assert_eq!(
-            changed_manifests(&before, &after),
+            changed_discovery_inputs(&before, &after),
             vec![root.join("a/Cargo.toml"), root.join("b/package.json")]
         );
-        assert_eq!(changed_manifests(&after, &before), changed_manifests(&before, &after));
-        assert!(changed_manifests(&after, &after).is_empty());
+        assert_eq!(changed_discovery_inputs(&after, &before), changed_discovery_inputs(&before, &after));
+        assert!(changed_discovery_inputs(&after, &after).is_empty());
     }
 
     #[test]

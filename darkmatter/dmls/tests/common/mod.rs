@@ -187,6 +187,10 @@ pub struct LspFixture<'workspace> {
     /// dropped, for a fixture started with
     /// [`LspFixture::start_with_slot_gate`].
     slot_gate: Option<crossbeam_channel::Sender<()>>,
+    /// Holds each host presentation until sent to (one per message) or
+    /// dropped, for a fixture started with
+    /// [`LspFixture::start_with_presentation_gate`].
+    presentation_gate: Option<crossbeam_channel::Sender<()>>,
     /// Blocks dispatch at each [`LspFixture::hold_inbox`] until sent to (one
     /// hold per message) or dropped, for a fixture started with
     /// [`LspFixture::start_with_inbox_gate`].
@@ -198,6 +202,9 @@ pub struct LspFixture<'workspace> {
     responses: Vec<Response>,
     /// The last [`dmls::StartupEvent::RegistryJobsOutstanding`] count seen.
     registry_jobs: usize,
+    /// The last [`dmls::StartupEvent::PresentationJobsOutstanding`] count
+    /// seen.
+    presentation_jobs: usize,
 }
 
 impl<'workspace> LspFixture<'workspace> {
@@ -616,6 +623,9 @@ impl<'workspace> LspFixture<'workspace> {
                         owed = owed.saturating_sub(1);
                         jobs.push(job);
                     }
+                    Ok(dmls::StartupEvent::PresentationJobsOutstanding(outstanding)) => {
+                        self.presentation_jobs = outstanding;
+                    }
                     Ok(event) => acknowledged |= event == dmls::StartupEvent::Barrier(token),
                     Err(error) => panic!(
                         "{} registry jobs still outstanding after {MESSAGE_BOUND:?}: {error}",
@@ -624,6 +634,7 @@ impl<'workspace> LspFixture<'workspace> {
                 }
             }
             if jobs.len() == finished {
+                self.wait_for_presentations();
                 self.buffer_received();
                 return jobs;
             }
@@ -699,24 +710,27 @@ impl<'workspace> LspFixture<'workspace> {
         }
     }
 
-    /// The next startup event, noting every registry job count it carries.
+    /// The next startup event, noting every job count it carries.
     fn next_event(&mut self) -> Result<dmls::StartupEvent, crossbeam_channel::RecvTimeoutError> {
         let event = self.startup_events.recv_timeout(MESSAGE_BOUND)?;
-        if let dmls::StartupEvent::RegistryJobsOutstanding(outstanding) = event {
-            self.registry_jobs = outstanding;
+        match event {
+            dmls::StartupEvent::RegistryJobsOutstanding(outstanding) => self.registry_jobs = outstanding,
+            dmls::StartupEvent::PresentationJobsOutstanding(outstanding) => self.presentation_jobs = outstanding,
+            _ => {}
         }
         Ok(event)
     }
 
     /// Waits until the server has handled every message sent so far and has
     /// no trigger-registry job queued or running, with every diagnostic and
-    /// answer those jobs held buffered.
+    /// answer those jobs held buffered. Waits for the host presentations
+    /// they queued too, unless the fixture holds the presentation gate.
     pub fn wait_for_registry_jobs(&mut self) {
         loop {
             // Publishing what a job released can queue another, whose count
             // the server reports before it acknowledges the barrier.
             self.barrier();
-            if self.registry_jobs == 0 {
+            if self.registry_jobs == 0 && !self.awaits_presentations() {
                 return;
             }
             while self.registry_jobs > 0 {
@@ -724,7 +738,81 @@ impl<'workspace> LspFixture<'workspace> {
                     panic!("{} registry jobs still outstanding after {MESSAGE_BOUND:?}: {error}", self.registry_jobs);
                 }
             }
+            self.wait_for_presentations();
         }
+    }
+
+    /// Whether a host presentation the server reported is unfinished and
+    /// this fixture does not hold it.
+    fn awaits_presentations(&self) -> bool {
+        self.presentation_gate.is_none() && self.presentation_jobs > 0
+    }
+
+    /// Waits for every host presentation the server has reported queued,
+    /// unless the fixture holds the presentation gate.
+    pub fn wait_for_presentations(&mut self) {
+        while self.awaits_presentations() {
+            if let Err(error) = self.next_event() {
+                panic!("{} presentations still outstanding after {MESSAGE_BOUND:?}: {error}", self.presentation_jobs);
+            }
+        }
+    }
+
+    /// Waits until the server reports a host presentation queued or running.
+    pub fn wait_for_queued_presentation(&mut self) {
+        while self.presentation_jobs == 0 {
+            if let Err(error) = self.next_event() {
+                panic!("no presentation queued within {MESSAGE_BOUND:?}: {error}");
+            }
+        }
+    }
+
+    /// Like [`LspFixture::start`], but the registry worker holds each host
+    /// presentation until [`LspFixture::release_presentation`] (or
+    /// [`LspFixture::open_presentation_gate`]), and runs no other job while
+    /// it holds one. Each startup probe is held too, as
+    /// [`LspFixture::start_with_startup_probe_gate`] holds it, so a test can
+    /// queue a document's job ahead of the first presentation.
+    pub fn start_with_presentation_gate(workspace: &'workspace LspWorkspace) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let (probe_tx, probe_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks {
+            presentation_gate: Some(gate_rx),
+            startup_probe_gate: Some(probe_rx),
+            ..dmls::StartupHooks::default()
+        };
+        let mut fixture = Self::spawn_with_all_hooks(workspace, Duration::ZERO, Self::fixture_snapshot(workspace), hooks);
+        fixture.presentation_gate = Some(gate_tx);
+        fixture.startup_probe_gate = Some(probe_tx);
+        fixture
+    }
+
+    /// [`LspFixture::start_with_registry_gate`], with each host presentation
+    /// held too.
+    pub fn start_with_registry_and_presentation_gates(workspace: &'workspace LspWorkspace) -> Self {
+        let (registry_tx, registry_rx) = crossbeam_channel::unbounded();
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks {
+            registry_gate: Some(registry_rx),
+            presentation_gate: Some(gate_rx),
+            ..dmls::StartupHooks::default()
+        };
+        let mut fixture = Self::spawn_with_all_hooks(workspace, Duration::ZERO, Self::fixture_snapshot(workspace), hooks);
+        fixture.registry_gate = Some(registry_tx);
+        fixture.presentation_gate = Some(gate_tx);
+        fixture
+    }
+
+    /// Lets one held host presentation run.
+    pub fn release_presentation(&self) {
+        if let Some(gate) = &self.presentation_gate {
+            gate.send(()).expect("presentation gate open");
+        }
+    }
+
+    /// Lets every current and later host presentation run.
+    pub fn open_presentation_gate(&mut self) {
+        self.presentation_gate = None;
     }
 
     /// Lets a gated file-list walk run.
@@ -832,10 +920,12 @@ impl<'workspace> LspFixture<'workspace> {
             registry_probe_gate: None,
             startup_probe_gate: None,
             slot_gate: None,
+            presentation_gate: None,
             inbox_gate: None,
             last_barrier: 0,
             responses: Vec::new(),
             registry_jobs: 0,
+            presentation_jobs: 0,
         }
     }
 
@@ -993,11 +1083,13 @@ impl<'workspace> LspFixture<'workspace> {
 
     /// Initializes the session and waits for the workspace file list and
     /// for startup's trigger registries, so every later diagnostic is
-    /// computed against both. The list installs first; the startup registry
-    /// line follows startup's last preparation phase.
+    /// computed against both, then for the host presentations startup
+    /// queued, so every later hover shows them. The list installs first; the
+    /// startup registry line follows startup's last preparation phase.
     pub fn initialize(&mut self, params: Value) -> Value {
         let result = self.initialize_unlisted(params);
         self.wait_for_startup_events();
+        self.wait_for_presentations();
         result
     }
 

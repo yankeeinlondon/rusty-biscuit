@@ -109,6 +109,11 @@ attempted: ["/team/schemas/person.yaml", "/repo/schemas/person.yaml"]
 frame, so a caller whose later resolution fails still learns which
 locations to watch: a file appearing at any of them can change the result.
 
+A recursive reference (`$schema: "%person.yaml"`) searches whole folders
+rather than trying named locations, so it adds nothing to `attempted`. The
+folders are recorded in that frame's `search_roots` instead: a
+`person.yaml` created anywhere below one can change the result.
+
 ### Unsaved editor buffers
 
 An editor can run a resolution over the texts it has not saved. Build a

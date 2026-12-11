@@ -441,6 +441,16 @@ impl DetailedResolution {
             .map(|probed| resolve::normalize_absolute(probed.candidate.path(), &self.cwd))
     }
 
+    /// The folders a recursive reference searched, in search order, spelled
+    /// as [`probed_paths`](Self::probed_paths) spells files. A file created
+    /// below one may become the match. Empty for any other reference.
+    pub fn search_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.candidates
+            .iter()
+            .filter(|probed| probed.disposition == ProbeDisposition::SearchRoot)
+            .map(|probed| resolve::normalize_absolute(probed.candidate.path(), &self.cwd))
+    }
+
     /// The terminal outcome.
     pub fn outcome(&self) -> &DetailedOutcome {
         &self.outcome

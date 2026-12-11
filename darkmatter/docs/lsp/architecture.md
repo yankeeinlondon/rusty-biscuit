@@ -174,6 +174,7 @@ published, the request analyzes the document and publishing reuses it.
 | an edit, or any other notification | built again | computed again |
 | a command, a timer, or the result of background work | built again | computed again |
 | background work has installed a schema registry, but its result is still waiting its turn | built again | computed again |
+| a [host presentation](#how-a-hosts-types-first-appear) is installed | reused, with the new hover text | reused |
 | the document is closed | dropped | dropped |
 
 The server does not work out whether a notification or a result touched this
@@ -185,6 +186,51 @@ sequence's findings on another file, are never part of what is kept.
 schema file changes on disk and the editor does not report it, requests keep
 answering from the kept analysis until the next edit, save, or other
 notification.
+
+### How a host's types first appear
+
+A [registered host](../topics/host-registration.md) gives its documents
+types, and a type can have a name. Hover and completion show the name only
+when the host uses it in two or more places; a type used once is shown as
+what it is. For this namespace file:
+
+```yaml
+kind: namespace-schema
+namespace: run
+types:
+    lap:
+        index: number
+$schema:
+    lap: lap -> The current lap.
+```
+
+hovering `run.lap` shows `object — The current lap.`, because `lap` is used
+once.
+
+Working out that wording means preparing the host's whole bundle a second
+time, so the server does it after everything else: this second preparation is
+the host's **presentation**. Until it is ready, hover shows the name, as in
+`lap — The current lap.` Diagnostics are the same either way, so they do not
+wait for it, and they are not published or computed again when it arrives.
+
+```mermaid
+sequenceDiagram
+    participant E as editor
+    participant S as server
+    participant W as registry worker
+    W->>S: host registered
+    S->>E: diagnostics
+    S->>W: prepare the presentation
+    E->>S: hover run.lap
+    S->>E: lap
+    W->>S: presentation ready
+    E->>S: hover run.lap
+    S->>E: object
+```
+
+The worker prepares a presentation only when it has nothing else to do, and
+again only when the host's registration changes. If preparing one fails,
+hover keeps the names.
 
 ## Graphs and the wiki universe
 
@@ -440,21 +486,34 @@ An entry is dropped, and rebuilt lazily on the next request, when:
 
 | Event | Entries dropped |
 |---|---|
-| `workspace/didChangeWatchedFiles` names a path | Every entry keyed at an ancestor of the path, and every entry keyed inside the path's owning directory (the parent of `.git` for a path inside `.git/`, otherwise the path's own directory) |
-| A save in server-rescan mode, where the rescan finds a Markdown file that joined or left the file list, a parsed document whose bytes changed, or a changed package manifest | The same entries, for each changed path |
+| A file that can change which packages a repository has is created, changed, or deleted: a manifest (`Cargo.toml`), a workspace file (`pnpm-workspace.yaml`, `go.work`, a `.sln`), or an ignore file (`.gitignore`) | The entry of every repository that contains the file, unless it is in a folder package detection skips (`node_modules/`, `target/`) |
+| A file inside `.git/`, or `.git` itself, changes | Every entry keyed at an ancestor of the path, and every entry keyed inside the folder that holds the `.git` |
 | `workspace/didChangeConfiguration` | Every entry, even when the effective configuration is unchanged |
+
+Any other file drops nothing. For example, in a repository `app/`:
+
+```text
+saved:  app/docs/guide.md          → no entry dropped
+saved:  app/node_modules/x/package.json → no entry dropped (a skipped folder)
+saved:  app/go.work                → app's entry dropped
+```
 
 When anything is dropped, the graph is relinked so every reference
 re-resolves, and diagnostics are re-published for every open document.
 
+The names in the first row come from Sniff, which detects packages (see
+[Knowing when to detect again](sniff/docs/sniff-library-architecture.md)),
+so DMLS watches exactly the files detection reads. Lockfiles are not among
+them: they never decide where a package is.
+
 Clients that watch files are asked to report, besides the configured
 document globs, every YAML file (`**/*.yaml`, `**/*.yml`, even when
-`workspace.include` is empty), the discovery inputs `.gitignore`, `.ignore`,
-and `.dmls.toml` (a change re-lists the workspace), every package manifest
-sniff detects packages by (`PACKAGE_MANIFEST_FILE_NAMES`: `Cargo.toml`,
-`package.json`, `pyproject.toml`, `go.mod`), and `**/.git/config`
-([`watch.rs`](../../dmls/src/workspace/watch.rs)). These context inputs
-only drop contexts; they are never indexed as documents. A client that
+`workspace.include` is empty), `.gitignore`, `.ignore`, and `.dmls.toml` (a
+change re-lists the workspace), every file that can change a repository's
+packages, and `**/.git/config`
+([`watch.rs`](../../dmls/src/workspace/watch.rs)). A file can play two
+parts: `pnpm-workspace.yaml` drops a context and is also listed like any
+other YAML file. A client that
 supports watchers rooted at a folder (`relativePatternSupport`) is also
 asked to watch each folder the trigger registries and the host
 registrations read, wherever it lives, including a schema root that does
@@ -465,11 +524,22 @@ registration is replaced whenever a preparation changes that set. A client
 without that
 support, or one that rejects the registration, gets the save fallback
 instead: every save marks the trigger registries stale. A client that
-rejects the workspace registration is switched to server-rescan mode. In server-rescan
+rejects the workspace registration is switched to server-rescan mode.
+
+Those globs cover only the workspace folders. When a folder is one package of
+a larger repository, the files deciding its packages are above it: open
+`shop/api/` and `shop/go.work` is outside. So DMLS also asks to watch the
+root of each repository a context was built for that no workspace folder
+contains. A client without `relativePatternSupport`, or one that rejects this
+registration, has those files compared with the previous scan on each save
+instead.
+
+In server-rescan
 mode (clients without a reliable watcher), each save lists the workspace
-again, re-reads the closed documents already parsed, and re-hashes every
-package manifest under the workspace roots and compares the result with the
-previous scan. The rescan does not read `.git/config`, so a repaired
+again, re-reads the closed documents already parsed, and re-hashes every file
+that can change a repository's packages, under the workspace folders and
+under each repository a context was built for, and compares the result with
+the previous scan. The rescan does not read `.git/config`, so a repaired
 `.git/config` is noticed there only through another change below the
 failing key, a configuration change, or a restart.
 

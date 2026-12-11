@@ -13,7 +13,7 @@
 //! decode positions until the encoding is negotiated (Helix) are safe by
 //! construction.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,7 @@ use crate::graph::{GraphFacts, WorkspaceGraph, WorkspaceIndex};
 use crate::inbox::{Inbox, cancelled_request};
 use crate::index_build::{Build, FactsPlan, IndexBuildState, PassTotals, Trigger, Waiter};
 use crate::index_store::{PassReport, WorkspaceFacts};
+use crate::overlay::hosts::PresentationJob;
 use crate::overlay::{InputOwners, OverlayState, ProbeOutcome, RegistryNeed, RegistrySummary};
 use crate::providers::{DocumentContext, ProviderRegistry};
 use crate::registry_jobs::{
@@ -80,8 +81,9 @@ use crate::graph::Listing;
 use crate::workspace::discover::{DiscoveryReport, ListedKind, ListedKinds};
 use crate::workspace::startup::{ProgressReporter, list_files};
 use crate::workspace::watch::{
-    CoalescedChange, WatchMode, changed_manifests, coalesce_changes, is_config_file, is_context_input,
-    is_ignore_file, scan_manifests, schema_watch_registration, watch_registration,
+    CoalescedChange, WatchMode, changed_discovery_inputs, coalesce_changes, discovery_watch_registration,
+    is_config_file, is_git_metadata, is_ignore_file, scan_discovery_inputs, schema_watch_registration,
+    watch_registration,
 };
 use crate::workspace::{DocumentStore, uri_to_file_path, workspace_identifier, workspace_roots};
 
@@ -167,6 +169,11 @@ pub struct StartupHooks {
     /// disconnects, so a test can hold a preparation while it talks to the
     /// server.
     pub registry_gate: Option<Receiver<()>>,
+    /// When set, the registry worker waits, after reporting
+    /// [`StartupEvent::PresentationPreparing`] and before preparing each host
+    /// presentation, until this receives a message or disconnects. While it
+    /// waits the worker runs no other job.
+    pub presentation_gate: Option<Receiver<()>>,
     /// When set, a workspace pass on the registry worker waits, after
     /// reporting [`StartupEvent::WorkspaceProbePreparing`] and before
     /// preparing each probe, until this receives a message or disconnects,
@@ -247,6 +254,18 @@ pub enum StartupEvent {
     /// has handled a finished one). Diagnostics a finished job released may
     /// still be pending, and publishing them may queue another job.
     RegistryJobsOutstanding(usize),
+    /// The registry worker took a host presentation (sent from the worker,
+    /// before the [`StartupHooks::presentation_gate`] wait).
+    PresentationPreparing,
+    /// The dispatch thread handled a finished host presentation:
+    /// `installed` when hover and completion now read it, `false` when the
+    /// registrations it presents were replaced meanwhile or it failed.
+    PresentationPrepared { installed: bool },
+    /// The number of host presentations queued or running changed to this.
+    /// They are never counted in
+    /// [`RegistryJobsOutstanding`](Self::RegistryJobsOutstanding). One that
+    /// a registry job caused is counted here before that job's end is.
+    PresentationJobsOutstanding(usize),
     /// The dispatch thread queued a schema-slot job on the slot worker.
     SlotJobQueued,
     /// The slot worker took a job (sent from the worker, before the
@@ -290,6 +309,8 @@ enum Internal {
         path: Option<PathBuf>,
         thread: std::thread::ThreadId,
     },
+    /// The registry worker finished a host presentation.
+    PresentationPrepared { installed: bool },
     /// An index build round's store pass finished.
     IndexRound {
         build: u64,
@@ -355,10 +376,12 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
     };
 
     let watch_mode = WatchMode::for_profile(&profile);
-    // The rescan fallback learns of a manifest change by comparing scans, so
-    // it needs a baseline from startup.
-    let manifests = match watch_mode {
-        WatchMode::ServerRescan => scan_manifests(&roots),
+    // The rescan fallback learns of a changed discovery input by comparing
+    // scans, so it needs a baseline from startup.
+    let discovery_baseline = match watch_mode {
+        WatchMode::ServerRescan => {
+            roots.iter().map(|root| (root.clone(), scan_discovery_inputs(root))).collect()
+        }
         WatchMode::ClientWatched => HashMap::new(),
     };
     let overlay = Arc::new(OverlayState::default());
@@ -370,6 +393,7 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         internal: internal_tx.clone(),
         observer: options.startup.observer.clone(),
         gate: options.startup.registry_gate,
+        presentation_gate: options.startup.presentation_gate,
         probe_gate: options.startup.registry_probe_gate,
         startup_probe_gate: options.startup.startup_probe_gate,
         roots: roots.clone(),
@@ -429,7 +453,10 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         overlay,
         watch_mode,
         contexts,
-        manifests,
+        repositories: BTreeSet::new(),
+        outside_repositories: BTreeSet::new(),
+        discovery_baseline,
+        discovery_watch_fallback: false,
         schema_watch_fallback: false,
         registries: std::cell::RefCell::new(registries),
         timings: RequestTimings::start(Arc::clone(&options.clock)),
@@ -515,6 +542,10 @@ struct WatchLedger {
     slot_paths: std::collections::BTreeSet<PathBuf>,
     /// Whether a schema-slot registration was ever sent.
     slot_registered: bool,
+    /// Outstanding repository discovery-input registration request ids.
+    discovery: HashSet<RequestId>,
+    /// The repositories the last discovery-input registration watches.
+    discovery_roots: std::collections::BTreeSet<PathBuf>,
     next: u64,
 }
 
@@ -564,6 +595,7 @@ struct RegistryWorker {
     internal: Sender<Internal>,
     observer: Option<Sender<StartupEvent>>,
     gate: Option<Receiver<()>>,
+    presentation_gate: Option<Receiver<()>>,
     probe_gate: Option<Receiver<()>>,
     startup_probe_gate: Option<Receiver<()>>,
     roots: Vec<PathBuf>,
@@ -593,12 +625,13 @@ struct RegistryPass {
 /// through the dispatch loop. One thread, one job at a time, so no two
 /// server preparations overlap.
 ///
-/// Document jobs come first, then startup phases, then a workspace pass. A
-/// pass (startup phase or workspace) builds its probe list when it starts,
-/// from the repositories and contexts current then, and before each probe
-/// (the first included) runs every document job waiting, reporting each as
-/// it finishes, so a request parked on its document waits for at most the
-/// probe in progress. A probe is never interrupted.
+/// Document jobs come first, then startup phases, then a workspace pass,
+/// then host presentations. A pass (startup phase or workspace) builds its
+/// probe list when it starts, from the repositories and contexts current
+/// then, and before each probe (the first included) runs every document job
+/// waiting, reporting each as it finishes, so a request parked on its
+/// document waits for at most the probe in progress. A probe is never
+/// interrupted.
 ///
 /// ## Returns
 ///
@@ -614,6 +647,7 @@ fn spawn_registry_worker(work: RegistryWorker) -> Arc<RegistryQueue> {
                 RegistryJob::Document(need) => work.run_document(*need),
                 RegistryJob::Workspace => work.run_workspace(&jobs),
                 RegistryJob::Startup(phase) => work.run_startup(phase, &jobs),
+                RegistryJob::Presentation(job) => work.run_presentation(*job),
             };
             if !listening {
                 return;
@@ -692,6 +726,22 @@ impl RegistryWorker {
         let summary = self.overlay.trigger_registry_summary();
         let thread = std::thread::current().id();
         self.internal.send(Internal::StartupPhase { phase, preparing, summary, thread }).is_ok()
+    }
+
+    /// Prepares and installs one host presentation and reports it.
+    ///
+    /// ## Returns
+    ///
+    /// Whether the dispatch loop still listens.
+    fn run_presentation(&self, job: PresentationJob) -> bool {
+        if let Some(observer) = &self.observer {
+            let _ = observer.send(StartupEvent::PresentationPreparing);
+        }
+        if let Some(gate) = &self.presentation_gate {
+            let _ = gate.recv();
+        }
+        let installed = self.overlay.prepare_presentation(job);
+        self.internal.send(Internal::PresentationPrepared { installed }).is_ok()
     }
 
     /// Prepares every workspace probe, running the document jobs waiting
@@ -803,8 +853,16 @@ pub struct ServerState {
     pub watch_mode: WatchMode,
     /// One file-resolution context per repository, shared with the graph.
     pub contexts: Arc<RepositoryContexts>,
-    /// Package-manifest hashes from the last scan, for [`WatchMode::ServerRescan`].
-    manifests: HashMap<PathBuf, u64>,
+    /// The repository roots [`Self::track_repositories`] has seen.
+    repositories: BTreeSet<PathBuf>,
+    /// Those no workspace folder holds, which the workspace watches miss.
+    outside_repositories: BTreeSet<PathBuf>,
+    /// Discovery-input hashes from the last scan of each
+    /// [compared root](Self::compared_discovery_roots).
+    discovery_baseline: HashMap<PathBuf, HashMap<PathBuf, u64>>,
+    /// The client rejected the watches of `outside_repositories`, so every
+    /// save compares their discovery inputs instead.
+    discovery_watch_fallback: bool,
     /// Schema inputs outside the workspace globs have no watcher (the client
     /// cannot root one at a folder, or rejected it), so every save marks the
     /// trigger registries stale.
@@ -1154,7 +1212,23 @@ impl ServerState {
             installed: self.overlay.installed_stamp(&path),
             context: resolution.generation(),
         };
-        let overlay = self.analyses.overlay(uri, &inputs).unwrap_or_else(|| {
+        let kept = self.analyses.overlay(uri, &inputs).or_else(|| {
+            let overlay = match self.analyses.outdated_presentation(uri, &inputs)? {
+                Some(overlay) => Some(self.overlay.present_again(
+                    uri,
+                    Some(open.version()),
+                    open.text(),
+                    &path,
+                    &self.roots,
+                    &resolution,
+                    &overlay,
+                )?),
+                None => None,
+            };
+            self.analyses.keep_presentation(uri, inputs, overlay.clone());
+            Some(overlay)
+        });
+        let overlay = kept.unwrap_or_else(|| {
             let (built, unlogged) = validation_timing::carry(|| {
                 self.timings.time(Stage::OverlayBuild, || {
                     self.overlay.for_document_timed(
@@ -1209,7 +1283,7 @@ impl ServerState {
             validation_timing::carry(|| observed::collect(|| self.registry.diagnostics(ctx)));
         // Here rather than where they are published: a refresh that reuses a
         // request's run observes nothing itself.
-        self.overlay.record_schema_reads(ctx.uri, observed.read.into_iter().chain(observed.searched));
+        self.overlay.record_schema_reads(ctx.uri, observed);
         let diagnostics: Rc<[_]> = diagnostics.into();
         if let Some(graph) = &live {
             self.analyses.keep_diagnostics(ctx.uri, graph, Rc::clone(&diagnostics), unlogged);
@@ -1245,6 +1319,56 @@ impl ServerState {
         let open = self.documents.get(uri)?;
         let (path, resolution) = self.document_resolution(uri)?;
         self.overlay.registry_demand(open.text(), &path, &self.roots, &resolution)
+    }
+
+    /// Takes note of the repositories contexts have been built for since the
+    /// last call, scanning those whose discovery inputs no watch reports. A
+    /// repository's first scan is its baseline, so it reports no change.
+    fn track_repositories(&mut self) {
+        let repositories = self.contexts.repository_roots();
+        if repositories != self.repositories {
+            let canonical =
+                |path: &PathBuf| biscuit_file::canonicalize_simplified(path).unwrap_or_else(|_| path.clone());
+            let folders: Vec<PathBuf> = self.roots.iter().map(canonical).collect();
+            self.outside_repositories = repositories
+                .iter()
+                .filter(|root| {
+                    let root = canonical(root);
+                    !folders.iter().any(|folder| root.starts_with(folder))
+                })
+                .cloned()
+                .collect();
+            self.repositories = repositories;
+        }
+        for root in self.compared_discovery_roots() {
+            self.discovery_baseline.entry(root).or_insert_with_key(|root| scan_discovery_inputs(root));
+        }
+    }
+
+    /// The roots whose discovery inputs no client watch reports, so a save
+    /// compares them with the last scan.
+    fn compared_discovery_roots(&self) -> BTreeSet<PathBuf> {
+        if self.watch_mode == WatchMode::ServerRescan {
+            self.roots.iter().chain(&self.repositories).cloned().collect()
+        } else if self.discovery_watch_fallback || !self.profile.supports_relative_watch_patterns {
+            self.outside_repositories.clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    /// The discovery inputs created, changed, or deleted since the last scan
+    /// of each [compared root](Self::compared_discovery_roots).
+    fn rescan_discovery_inputs(&mut self) -> Vec<PathBuf> {
+        let mut changed = BTreeSet::new();
+        for root in self.compared_discovery_roots() {
+            let found = scan_discovery_inputs(&root);
+            if let Some(before) = self.discovery_baseline.get(&root) {
+                changed.extend(changed_discovery_inputs(before, &found));
+            }
+            self.discovery_baseline.insert(root, found);
+        }
+        changed.into_iter().collect()
     }
 
     /// Drops the cached contexts `changed` can affect and, when any dropped,
@@ -1580,16 +1704,16 @@ impl ServerState {
     /// unparsed. Open buffers stay authoritative. It reads disk but never
     /// composes, executes, or fetches.
     ///
-    /// The scan also re-hashes every package manifest, and a document or
-    /// manifest it finds changed drops the cached contexts above it, as a
-    /// watched event would. Every trigger registry is marked stale, since the
+    /// The scan also re-hashes every discovery input, and one it finds
+    /// changed drops the cached contexts built from it, as a watched event
+    /// would. Every trigger registry is marked stale, since the
     /// scan cannot tell which schema-root files changed, and the workspace
     /// scopes' preparation is queued (see
     /// [`prepare_workspace_registries`](Self::prepare_workspace_registries)).
     ///
     /// ## Returns
     ///
-    /// The changed document and manifest paths.
+    /// The changed document and discovery-input paths.
     fn rescan_workspace(&mut self) -> Vec<PathBuf> {
         let mut changed = self.relist();
         let rechecked = {
@@ -1602,9 +1726,7 @@ impl ServerState {
         // not answer from stale rows for.
         self.facts_changed(rechecked.iter().cloned());
         changed.extend(rechecked);
-        let manifests = scan_manifests(&self.roots);
-        changed.extend(changed_manifests(&self.manifests, &manifests));
-        self.manifests = manifests;
+        changed.extend(self.rescan_discovery_inputs());
         self.invalidate_contexts(changed.iter().map(PathBuf::as_path));
         // The rescan cannot say which schema-root files changed.
         self.overlay.invalidate_all_trigger_registries();
@@ -1734,12 +1856,17 @@ impl ServerState {
     /// list. A path the walk would not list is marked stale when it is a
     /// parsed dependency, and a created one rebuilds the graph only when a
     /// reference failed to resolve to it (see
-    /// [`WorkspaceIndex::unlisted_changed`]).
-    fn apply_disk_changes(&self, changes: &[(&Path, FileChangeType)]) {
+    /// [`WorkspaceIndex::unlisted_changed`]). `reresolve` rebuilds it whatever
+    /// the changes, for a file in no list (an image, a data file) that a
+    /// reference gains or loses.
+    fn apply_disk_changes(&self, changes: &[(&Path, FileChangeType)], reresolve: bool) {
         let mut kinds = ListedKinds::new(&self.roots, &self.config.effective().workspace);
         let mut index = self.index.lock().expect("index lock poisoned");
         index.begin_batch();
-        let mut changed = false;
+        let mut changed = reresolve;
+        if reresolve {
+            index.reresolve();
+        }
         for &(path, kind) in changes {
             changed |= if kind == FileChangeType::DELETED {
                 index.yaml_changed(path, false);
@@ -2388,14 +2515,25 @@ impl Router {
         send_watch_registration(&self.connection.sender, registration, &id, replace);
     }
 
-    /// The work every handled message ends with: keeping the watches equal
-    /// to what the overlay and slot snapshots read, and handing the slot
-    /// jobs the message demanded to the slot worker.
+    /// The work every handled message ends with: queuing the presentation of
+    /// newly installed hosts, keeping the watches equal to what the overlay
+    /// and slot snapshots read, and handing the slot jobs the message
+    /// demanded to the slot worker.
     fn after_message(&mut self) {
+        self.queue_presentations();
         self.sync_schema_watches();
         self.dispatch_slot_jobs();
         self.sync_slot_watches();
+        self.sync_discovery_watches();
         self.show_config_notices();
+    }
+
+    /// Queues the presentation of every host registration installed without
+    /// one, behind everything else the registry worker has to do.
+    fn queue_presentations(&self) {
+        for job in self.state.overlay.take_presentation_jobs() {
+            self.state.registries.borrow_mut().queue_presentation(job);
+        }
     }
 
     /// Shows each session-level notice of the passive configuration loads
@@ -2482,10 +2620,33 @@ impl Router {
         send_watch_registration(&self.connection.sender, registration, &id, replace);
     }
 
+    /// Keeps watching the discovery inputs of every repository that has a
+    /// context and is rooted outside the workspace folders. A client that
+    /// cannot root a watcher at a folder (or rejected one) is served by a
+    /// comparison on each save instead.
+    fn sync_discovery_watches(&mut self) {
+        self.state.track_repositories();
+        if self.state.watch_mode != WatchMode::ClientWatched
+            || self.state.discovery_watch_fallback
+            || !self.state.profile.supports_relative_watch_patterns
+            || self.state.outside_repositories == self.watches.discovery_roots
+        {
+            return;
+        }
+        let Some(registration) = discovery_watch_registration(&self.state.outside_repositories) else {
+            return;
+        };
+        let replace = !self.watches.discovery_roots.is_empty();
+        let id = self.watches.issue("register-discovery-watchers");
+        self.watches.discovery.insert(RequestId::from(id.clone()));
+        self.watches.discovery_roots = self.state.outside_repositories.clone();
+        send_watch_registration(&self.connection.sender, registration, &id, replace);
+    }
+
     /// Retires a watcher-registration response. A rejected workspace
     /// registration switches the server to [`WatchMode::ServerRescan`]; a
-    /// rejected schema-location registration switches schema inputs to the
-    /// save-driven fallback.
+    /// rejected schema-location or repository registration switches those
+    /// inputs to the save-driven fallback.
     ///
     /// ## Returns
     ///
@@ -2496,7 +2657,6 @@ impl Router {
             if let Some(message) = rejected {
                 tracing::warn!(%message, "client rejected file watchers; rescanning on save instead");
                 self.state.watch_mode = WatchMode::ServerRescan;
-                self.state.manifests = scan_manifests(&self.state.roots);
             }
             return true;
         }
@@ -2514,6 +2674,13 @@ impl Router {
             }
             return true;
         }
+        if self.watches.discovery.remove(&response.id) {
+            if let Some(message) = rejected {
+                tracing::warn!(%message, "client rejected repository watchers; comparing package manifests on save instead");
+                self.state.discovery_watch_fallback = true;
+            }
+            return true;
+        }
         // An unregistration's answer carries no state.
         response.id.to_string().contains("/unregister")
     }
@@ -2522,7 +2689,11 @@ impl Router {
     /// client messages, like any notification.
     fn handle_internal(&mut self, event: Internal) {
         self.commit_edits_between_messages();
-        self.state.state_changed();
+        // A presentation changes what hover shows and nothing a diagnostic
+        // is computed from; the installed stamp tells an overlay about it.
+        if !matches!(event, Internal::PresentationPrepared { .. }) {
+            self.state.state_changed();
+        }
         self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
         if catch_unwind(AssertUnwindSafe(|| self.install_internal(event))).is_err() {
             tracing::error!("background result handler panicked");
@@ -2575,6 +2746,10 @@ impl Router {
                     self.finish_startup(ready);
                 }
             }
+            Internal::PresentationPrepared { installed } => {
+                self.state.registries.borrow_mut().presentation_finished();
+                self.notify_observer(StartupEvent::PresentationPrepared { installed });
+            }
             Internal::IndexRound { build, facts } => self.finish_index_round(build, facts),
             Internal::SlotPrepared(result) => {
                 let uri = result.uri.clone();
@@ -2597,6 +2772,7 @@ impl Router {
     fn finish_startup(&mut self, ready: StartupReady) {
         log_registry_ready(&ready.summary, ready.preparing.as_millis(), &self.state.workspace);
         self.state.request_refresh_all();
+        self.queue_presentations();
         self.state.registries.borrow_mut().finished();
         self.notify_observer(StartupEvent::RegistryReady);
         self.notify_observer(StartupEvent::RegistryPrepared { job: RegistryJobKind::Startup, thread: ready.thread });
@@ -2864,6 +3040,7 @@ impl Router {
         for waiter in pending.into_iter().flat_map(|pending| pending.waiters) {
             self.proceed(waiter);
         }
+        self.queue_presentations();
         self.state.registries.borrow_mut().finished();
     }
 
@@ -3516,6 +3693,14 @@ impl Router {
                     self.state.recheck_dependencies();
                     self.state.request_refresh_all();
                 }
+                if self.state.watch_mode == WatchMode::ClientWatched {
+                    let changed = self.state.rescan_discovery_inputs();
+                    if self.state.invalidate_contexts(changed.iter().map(PathBuf::as_path)) {
+                        self.state.overlay.invalidate_all_trigger_registries();
+                        self.state.prepare_workspace_registries();
+                        self.state.request_refresh_all();
+                    }
+                }
                 if self.state.watch_mode == WatchMode::ServerRescan {
                     // The relist reports what joined or left the list; the
                     // index store then re-reads those and the saved file.
@@ -3612,14 +3797,16 @@ impl Router {
 
     /// Applies coalesced `didChangeWatchedFiles` events to the workspace index.
     ///
-    /// Every event drops the cached contexts above its path and invalidates
-    /// the trigger registries it affects (every registry, for a context
-    /// input, which can move a schema root), then queues the preparation of
-    /// the workspace scopes' stale registries. A context input (a package manifest or
-    /// `.git` file) does nothing else. A config file or ignore
-    /// file change re-lists the workspace (the config file also reloads the
-    /// configuration). Any other change updates the file list unless the
-    /// document is open; see [`ServerState::apply_disk_changes`].
+    /// Every event drops the cached contexts built from its file, if any
+    /// (see [`RepositoryContexts::invalidate`]), and invalidates the trigger
+    /// registries it affects (every registry, when a context dropped or Git
+    /// metadata changed, which can move a schema root), then queues the
+    /// preparation of the workspace scopes' stale registries. Git metadata
+    /// does nothing else. A config file or ignore file change re-lists the
+    /// workspace (the config file also reloads the configuration). Any other
+    /// change, a workspace file such as `pnpm-workspace.yaml` included,
+    /// updates the file list unless the document is open; see
+    /// [`ServerState::apply_disk_changes`].
     ///
     /// Only a batch of changes to files' contents is narrowed to the
     /// documents it reaches. One that can create or remove a file, or that
@@ -3631,17 +3818,17 @@ impl Router {
             uri_to_file_path(&event.uri).map(|path| (path, event.typ))
         });
         let changes = coalesce_changes(events);
-        let mut all = self
+        let dropped = self
             .state
             .invalidate_contexts(changes.iter().map(|change| change.path.as_path()));
-        all |= changes.iter().any(|change| {
-            is_context_input(&change.path) || is_config_file(&change.path) || is_ignore_file(&change.path)
-        });
-        all |= self.state.changes_existence(&changes);
+        let unlisted =
+            |path: &Path| is_git_metadata(path) || is_config_file(path) || is_ignore_file(path);
+        let exists = self.state.changes_existence(&changes);
+        let all = dropped || exists || changes.iter().any(|change| unlisted(&change.path));
         let changed: Vec<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
         let mut owners = InputOwners::default();
         // A manifest can add, remove, or move a schema root of any document.
-        if changes.iter().any(|change| is_context_input(&change.path)) {
+        if dropped || changes.iter().any(|change| is_git_metadata(&change.path)) {
             self.state.overlay.invalidate_all_trigger_registries();
         } else {
             owners.extend(self.state.overlay.invalidate_trigger_inputs(&changed));
@@ -3651,8 +3838,8 @@ impl Router {
         }
         owners.paths.extend(self.state.overlay.slots().invalidate_paths(&changed));
         self.state.prepare_workspace_registries();
-        // A discovery input rebuilds the list (and, for the config file,
-        // everything the configuration shapes).
+        // These rebuild the list (and, for the config file, everything the
+        // configuration shapes).
         if changes.iter().any(|change| is_config_file(&change.path)) {
             let workspace = self.state.config.effective().workspace.clone();
             let refresh = self.state.reload_config_file();
@@ -3662,12 +3849,12 @@ impl Router {
         }
         let facts_paths: Vec<PathBuf> = changes
             .iter()
-            .filter(|change| !is_context_input(&change.path) && !is_config_file(&change.path) && !is_ignore_file(&change.path))
+            .filter(|change| !unlisted(&change.path))
             .map(|change| change.path.clone())
             .collect();
         let mut applied: Vec<(&Path, FileChangeType)> = Vec::with_capacity(changes.len());
         for change in &changes {
-            if is_context_input(&change.path) || is_config_file(&change.path) || is_ignore_file(&change.path) {
+            if unlisted(&change.path) {
                 continue;
             }
             // An open buffer is authoritative over disk; skip its watch events.
@@ -3679,7 +3866,8 @@ impl Router {
             tracing::debug!(path = %change.path.display(), "watched change");
             applied.push((&change.path, change.kind));
         }
-        self.state.apply_disk_changes(&applied);
+        // A dropped context has already re-resolved every reference.
+        self.state.apply_disk_changes(&applied, exists && !dropped);
         // After the index, so its parse of the new bytes serves the row. Rows
         // hold disk state, so an open document's disk change reaches the
         // store even though its buffer stays authoritative.

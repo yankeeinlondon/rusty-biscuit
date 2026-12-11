@@ -61,6 +61,7 @@ static WIKI_PATH_FACTS: AtomicUsize = AtomicUsize::new(0);
 static WIKI_PORTABILITY_KEYS: AtomicUsize = AtomicUsize::new(0);
 static DOCUMENT_TABLES: AtomicUsize = AtomicUsize::new(0);
 static HOST_LOADS: AtomicUsize = AtomicUsize::new(0);
+static HOST_PRESENTATIONS: AtomicUsize = AtomicUsize::new(0);
 /// Distinct threads, so the set stays as small as the thread count.
 static REGISTRY_SCAN_THREADS: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
 static REGISTRY_SCANS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -354,6 +355,17 @@ pub(crate) fn record_host_load() {
 /// load and the hashing of what it read.
 pub fn host_loads() -> usize {
     HOST_LOADS.load(Ordering::SeqCst)
+}
+
+/// Counts one preparation of a configuration's host presentation.
+pub(crate) fn record_host_presentation() {
+    HOST_PRESENTATIONS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Preparations of registered hosts' editor presentation run so far, each
+/// over one configuration's loaded registrations.
+pub fn host_presentations() -> usize {
+    HOST_PRESENTATIONS.load(Ordering::SeqCst)
 }
 
 /// The most trigger-registry scans ever in progress at once.

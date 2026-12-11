@@ -200,6 +200,8 @@ job on the **registry worker**, a background thread
   prepares, first runs every document job queued meanwhile. A request
   therefore waits for at most the one scope in progress, never for a whole
   pass.
+- Last of all come [host presentations](architecture.md#how-a-hosts-types-first-appear),
+  which no request or diagnostic waits for.
 - The worker is the only thread that prepares registries and runs one job
   at a time, so no two preparations ever overlap.
 
@@ -376,7 +378,7 @@ prepared and invalidated like the registry (see
 | a server rescan (see below) | every registry is marked stale; each file is re-hashed on next use and keeps its class if unchanged |
 | a configuration change, or a watched `.dmls.toml`, that changes the effective configuration | every registry is marked stale |
 | a configuration notification that leaves the effective configuration as it was | no registry is marked stale and no workspace pass runs; an open document whose file-resolution context rebuilds differently (a package declared with no manifest event) is prepared again when it next needs its registry |
-| a watched package manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`) or `.git/config` | every registry is marked stale, since a root can move |
+| a changed file that can move a repository's packages (`Cargo.toml`, `pnpm-workspace.yaml`, `go.work`, `.gitignore`, ...; see [Invalidation](./architecture.md#invalidation)) or `.git/config` | every registry is marked stale, since a root can move |
 
 After each of these, the registry worker works the workspace scopes out
 again from the current contexts and their package catalogs and prepares

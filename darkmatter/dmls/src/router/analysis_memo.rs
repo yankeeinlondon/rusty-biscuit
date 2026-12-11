@@ -26,6 +26,13 @@ pub(super) struct AnalysisInputs {
     pub context: u64,
 }
 
+impl AnalysisInputs {
+    /// Whether these differ from `other` in host presentations at most.
+    fn analyze_like(&self, other: &Self) -> bool {
+        self.installed.analyzes_like(other.installed) && *self == Self { installed: self.installed, ..*other }
+    }
+}
+
 struct Entry {
     inputs: AnalysisInputs,
     /// `None` for a document that has no overlay.
@@ -54,6 +61,22 @@ impl AnalysisMemo {
     pub fn overlay(&self, uri: &Uri, inputs: &AnalysisInputs) -> Option<Option<Arc<DocumentOverlay>>> {
         let entries = self.entries.borrow();
         entries.get(uri).filter(|entry| entry.inputs == *inputs).map(|entry| entry.overlay.clone())
+    }
+
+    /// The overlay kept for `uri`, when only a host presentation was
+    /// installed since it was built for the rest of `inputs`.
+    pub fn outdated_presentation(&self, uri: &Uri, inputs: &AnalysisInputs) -> Option<Option<Arc<DocumentOverlay>>> {
+        let entries = self.entries.borrow();
+        entries.get(uri).filter(|entry| entry.inputs.analyze_like(inputs)).map(|entry| entry.overlay.clone())
+    }
+
+    /// Keeps `overlay`, `uri`'s kept one presented again, with the
+    /// diagnostics computed over it: they read no presentation.
+    pub fn keep_presentation(&self, uri: &Uri, inputs: AnalysisInputs, overlay: Option<Arc<DocumentOverlay>>) {
+        if let Some(entry) = self.entries.borrow_mut().get_mut(uri) {
+            entry.inputs = inputs;
+            entry.overlay = overlay;
+        }
     }
 
     /// Keeps `uri`'s `overlay`, dropping the diagnostics computed over the

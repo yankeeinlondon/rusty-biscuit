@@ -281,9 +281,9 @@ pub struct FrontmatterAnalysis {
     scalars: Arc<ScalarStore>,
     /// The overlay state's schema work that outlives this snapshot.
     shared: Arc<CrossSnapshotSchema>,
-    /// The same snapshot over its bundle's compatibility projection, built
-    /// on first use (see [`Self::presentation`]).
-    presentation: OnceLock<Option<Arc<FrontmatterAnalysis>>>,
+    /// The same snapshot over the last projection asked for
+    /// ([`Self::presentation`]).
+    presentation: Mutex<Option<Arc<FrontmatterAnalysis>>>,
 }
 
 impl FrontmatterAnalysis {
@@ -305,7 +305,7 @@ impl FrontmatterAnalysis {
             items: SharedStore::default(),
             scalars: Arc::default(),
             shared,
-            presentation: OnceLock::new(),
+            presentation: Mutex::default(),
         }
     }
 
@@ -323,7 +323,7 @@ impl FrontmatterAnalysis {
             items: SharedStore::default(),
             scalars: Arc::default(),
             shared: Arc::default(),
-            presentation: OnceLock::new(),
+            presentation: Mutex::default(),
         }
     }
 
@@ -349,21 +349,24 @@ impl FrontmatterAnalysis {
         self.identity.as_ref().is_some_and(|own| own.matches(identity))
     }
 
-    /// This snapshot over its bundle's compatibility projection
-    /// ([`SchemaBundle::presentation`]): the same tree and inputs, with its
-    /// own node caches, built once and kept as long as this snapshot.
-    /// `None` when the bundle has no projection.
-    pub(crate) fn presentation(&self) -> Option<&Arc<FrontmatterAnalysis>> {
+    /// This snapshot over `projected`, its bundle's compatibility projection
+    /// ([`DocumentOverlay::projection`](super::DocumentOverlay::projection)):
+    /// the same tree and inputs, with its own node caches, kept until
+    /// another projection is asked for. `None` for a detached snapshot.
+    pub(crate) fn presentation(&self, projected: &Arc<SchemaBundle>) -> Option<Arc<FrontmatterAnalysis>> {
         let identity = self.identity.as_ref()?;
-        let projected = Arc::clone(identity.bundle.as_ref()?.presentation.as_ref()?);
-        self.presentation
-            .get_or_init(|| {
-                let identity = AnalysisIdentity { bundle: Some(projected), ..identity.clone() };
-                let mut projected = Self::new(identity, self.ast.clone(), Arc::clone(&self.shared));
-                projected.scalars = Arc::clone(&self.scalars);
-                Some(Arc::new(projected))
-            })
-            .as_ref()
+        let mut kept = self.presentation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = kept.as_ref()
+            && kept.identity.as_ref().and_then(|own| own.bundle.as_ref()).is_some_and(|own| Arc::ptr_eq(own, projected))
+        {
+            return Some(Arc::clone(kept));
+        }
+        let identity = AnalysisIdentity { bundle: Some(Arc::clone(projected)), ..identity.clone() };
+        let mut analysis = Self::new(identity, self.ast.clone(), Arc::clone(&self.shared));
+        analysis.scalars = Arc::clone(&self.scalars);
+        let analysis = Arc::new(analysis);
+        *kept = Some(Arc::clone(&analysis));
+        Some(analysis)
     }
 
     /// The cross-snapshot schema work this snapshot shares.

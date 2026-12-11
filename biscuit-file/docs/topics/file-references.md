@@ -1018,6 +1018,11 @@ retains:
   cache that must notice a nearer file appearing records these: for
   `shared/types.yaml` from `repo/schemas/` it yields
   `repo/schemas/shared/types.yaml` before `repo/shared/types.yaml`;
+- `search_roots()` — the folders a recursive (`%`) reference searched, in the
+  same spelling, and nothing for any other reference. Such a search tries no
+  path by name, so a cache watches these folders instead: for `%types.yaml`
+  from `repo/`, a `types.yaml` created anywhere below `repo/` may become the
+  match;
 - `error()` — the underlying `FileReferenceError` (present for failures other
   than `NoMatch`; absent on success);
 - `matched_path()` — the winning path.

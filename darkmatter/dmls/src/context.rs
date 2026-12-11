@@ -10,19 +10,23 @@
 //! context for its own folder.
 //!
 //! A failed build is cached like a success and reported as one diagnostic;
-//! nothing falls back to a lexical join. Entries are dropped on a watched or
-//! rescan-detected change below their key, or all at once on a configuration
-//! change, and rebuilt lazily on the next request. `HOME` and the
+//! nothing falls back to a lexical join. An entry is dropped on a watched or
+//! rescan-detected change to Git metadata or to a file that can change its
+//! repository's packages ([`RepositoryContexts::invalidate`]), or with every
+//! other entry on a configuration change, and rebuilt lazily on the next
+//! request. `HOME` and the
 //! environment come from the [`RequestSnapshot`] taken at startup and never
 //! change for the server's lifetime.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use biscuit_file::{CandidatePlanOrder, FileReference, FileResolutionContext, ResolutionFailure};
 use darkmatter::markdown::compose::{ContextBuildError, RequestSnapshot, build_resolution_context};
+
+use simplified_schema::resolve::buffers::SourceBuffers;
 
 use crate::graph::DocumentContexts;
 
@@ -126,11 +130,13 @@ impl DocumentResolution {
 #[derive(Debug, Clone)]
 struct Entry {
     generation: u64,
+    /// Whether the key is a repository's root, not a lone folder.
+    repository: bool,
     built: Result<Arc<FileResolutionContext>, Arc<ContextBuildError>>,
 }
 
 /// Where a folder's context is keyed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FolderKey {
     key: PathBuf,
     repository: bool,
@@ -148,6 +154,8 @@ struct State {
 pub struct RepositoryContexts {
     snapshot: RequestSnapshot,
     state: Mutex<State>,
+    /// Apart from `state`, whose lock is held through every build.
+    repository_roots: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl RepositoryContexts {
@@ -155,7 +163,7 @@ impl RepositoryContexts {
     /// from `snapshot`. The snapshot's own request directory is never used:
     /// each build is anchored at a repository root or document folder.
     pub fn new(snapshot: RequestSnapshot) -> Self {
-        Self { snapshot, state: Mutex::new(State::default()) }
+        Self { snapshot, state: Mutex::new(State::default()), repository_roots: Mutex::default() }
     }
 
     /// The home folder of the request snapshot every context is built from.
@@ -179,7 +187,7 @@ impl RepositoryContexts {
         } else {
             folder.ancestors().skip(1).find(|ancestor| ancestor.is_dir()).unwrap_or(folder)
         };
-        let key = self.folder_key(&mut state, anchor).key;
+        let key = self.folder_key(&mut state, anchor);
         let entry = self.entry(&mut state, &key);
         DocumentResolution {
             generation: entry.generation,
@@ -199,11 +207,10 @@ impl RepositoryContexts {
     /// Otherwise the buffer gets [`ContextFailure::UntitledWorkspace`].
     pub fn for_untitled(&self, workspace_folders: &[PathBuf]) -> DocumentResolution {
         let mut state = self.state.lock().expect("context cache lock poisoned");
-        let repositories: HashSet<PathBuf> = workspace_folders
+        let repositories: HashSet<FolderKey> = workspace_folders
             .iter()
             .map(|folder| self.folder_key(&mut state, folder))
             .filter(|folder| folder.repository)
-            .map(|folder| folder.key)
             .collect();
         if repositories.len() != 1 {
             return DocumentResolution::from_failure(ContextFailure::UntitledWorkspace {
@@ -222,31 +229,43 @@ impl RepositoryContexts {
         }
     }
 
-    /// Drops every entry a change at `changed` can affect.
+    /// Drops every entry a change at `changed` can affect; for an ordinary
+    /// file, none.
     ///
-    /// That is every entry keyed at an ancestor of `changed` (a manifest or
-    /// file inside a repository), and every entry keyed inside the directory
-    /// that owns it, so a repaired `.git/config` also drops the failures
-    /// cached for folders of that repository.
+    /// Git metadata affects every entry keyed at an ancestor, and every entry
+    /// keyed inside the directory that owns the `.git`, so a repaired
+    /// `.git/config` also drops the failures cached for folders of that
+    /// repository. A file that can change a repository's packages
+    /// ([`is_discovery_input`]) affects that repository's entry and those of
+    /// the repositories around it, whose catalogs it was also read for.
     ///
     /// ## Returns
     ///
     /// `true` when an entry was dropped.
+    ///
+    /// [`is_discovery_input`]: sniff::filesystem::repo::is_discovery_input
     pub fn invalidate(&self, changed: &Path) -> bool {
-        let owner = owning_directory(changed);
+        let git_owner = git_owner(changed);
         let mut state = self.state.lock().expect("context cache lock poisoned");
         let before = state.entries.len();
-        state.entries.retain(|key, _| {
-            !(changed.starts_with(key) || owner.as_deref().is_some_and(|owner| key.starts_with(owner)))
-        });
-        let dropped = state.entries.len() != before;
-        if dropped || changed.components().any(|component| component.as_os_str() == ".git") {
+        if let Some(owner) = &git_owner {
+            state.entries.retain(|key, _| !(changed.starts_with(key) || key.starts_with(owner)));
             state.folders.clear();
+        } else {
+            state.entries.retain(|key, entry| !(entry.repository && changes_packages(key, changed)));
         }
+        let dropped = state.entries.len() != before;
         if dropped {
             tracing::debug!(path = %changed.display(), "dropped file-resolution contexts");
         }
         dropped
+    }
+
+    /// The root of every repository a context was ever built for. A root
+    /// outlives its entry: the repository is still consulted, and will be
+    /// built again.
+    pub fn repository_roots(&self) -> BTreeSet<PathBuf> {
+        self.repository_roots.lock().expect("repository roots lock poisoned").clone()
     }
 
     /// Drops every entry (a configuration change).
@@ -276,7 +295,8 @@ impl RepositoryContexts {
         found
     }
 
-    fn entry(&self, state: &mut State, key: &Path) -> Entry {
+    fn entry(&self, state: &mut State, folder: &FolderKey) -> Entry {
+        let key = folder.key.as_path();
         if let Some(entry) = state.entries.get(key) {
             return entry.clone();
         }
@@ -293,8 +313,11 @@ impl RepositoryContexts {
                 Err(Arc::new(error))
             }
         };
-        let entry = Entry { generation: state.next_generation, built };
+        let entry = Entry { generation: state.next_generation, repository: folder.repository, built };
         state.entries.insert(key.to_path_buf(), entry.clone());
+        if folder.repository {
+            self.repository_roots.lock().expect("repository roots lock poisoned").insert(key.to_path_buf());
+        }
         entry
     }
 }
@@ -317,9 +340,8 @@ impl DocumentContexts for FixedContext {
     }
 }
 
-/// The directory whose contexts a change at `path` can affect: the parent of
-/// a `.git` directory the path lies in, else the path's own directory.
-fn owning_directory(path: &Path) -> Option<PathBuf> {
+/// The directory holding the `.git` that `path` names or lies in.
+fn git_owner(path: &Path) -> Option<PathBuf> {
     let mut owner = PathBuf::new();
     for component in path.components() {
         if component == Component::Normal(".git".as_ref()) {
@@ -327,7 +349,17 @@ fn owning_directory(path: &Path) -> Option<PathBuf> {
         }
         owner.push(component);
     }
-    path.parent().map(Path::to_path_buf)
+    None
+}
+
+/// Whether a change at `changed` can change the packages of the repository
+/// at `root`. Also compared canonically: an editor may name through a
+/// symbolic link a file Git discovery found through its target.
+fn changes_packages(root: &Path, changed: &Path) -> bool {
+    use sniff::filesystem::repo::is_discovery_input;
+    is_discovery_input(root, changed)
+        || biscuit_file::canonicalize_simplified(root)
+            .is_ok_and(|root| is_discovery_input(&root, &SourceBuffers::key(changed)))
 }
 
 /// The outcome of resolving one authored reference against a document's
@@ -535,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidation_drops_ancestor_and_owned_entries_only() {
+    fn a_discovery_input_drops_only_the_repositories_around_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
         let other = dir.path().join("other");
@@ -548,16 +580,71 @@ mod tests {
         assert!(contexts.invalidate(&root.join("pkg/Cargo.toml")));
         assert_ne!(contexts.for_document(&root.join("a.md")).generation(), in_root);
         assert_eq!(contexts.for_document(&other.join("b.md")).generation(), in_other);
-        assert!(!contexts.invalidate(&dir.path().join("elsewhere/x.md")));
+        assert!(!contexts.invalidate(&dir.path().join("Cargo.toml")), "above both repositories");
     }
 
     #[test]
-    fn a_git_config_change_drops_the_folder_entries_of_its_repository() {
-        assert_eq!(
-            owning_directory(Path::new("/w/repo/.git/config")),
-            Some(PathBuf::from("/w/repo"))
-        );
-        assert_eq!(owning_directory(Path::new("/w/repo/pkg/Cargo.toml")), Some(PathBuf::from("/w/repo/pkg")));
+    fn ordinary_files_and_skipped_directories_drop_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let plain = dir.path().join("plain");
+        init_repository(&root);
+        std::fs::create_dir_all(&plain).unwrap();
+        let contexts = RepositoryContexts::new(snapshot());
+        let built = contexts.for_document(&root.join("a.md")).generation();
+        let lone = contexts.for_document(&plain.join("b.md")).generation();
+
+        for changed in ["a.md", "schemas/s.yaml", "Cargo.lock", "node_modules/x/package.json"] {
+            assert!(!contexts.invalidate(&root.join(changed)), "{changed}");
+        }
+        // A folder in no repository has no packages for a manifest to change.
+        assert!(!contexts.invalidate(&plain.join("Cargo.toml")));
+        assert_eq!(contexts.for_document(&root.join("a.md")).generation(), built);
+        assert_eq!(contexts.for_document(&plain.join("b.md")).generation(), lone);
+    }
+
+    #[test]
+    fn a_nested_repositorys_manifest_also_drops_the_repository_around_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("repo");
+        let inner = outer.join("vendored");
+        init_repository(&outer);
+        init_repository(&inner);
+        let contexts = RepositoryContexts::new(snapshot());
+        let outer_built = contexts.for_document(&outer.join("a.md")).generation();
+        let inner_built = contexts.for_document(&inner.join("b.md")).generation();
+
+        assert!(contexts.invalidate(&inner.join("go.work")));
+        assert_ne!(contexts.for_document(&outer.join("a.md")).generation(), outer_built);
+        assert_ne!(contexts.for_document(&inner.join("b.md")).generation(), inner_built);
+        assert_eq!(contexts.repository_roots(), BTreeSet::from([outer, inner]));
+    }
+
+    /// A report that spells the folder through a symbolic link still reaches
+    /// the repository, and so does one that resolves the link a repository
+    /// was found through.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_through_another_spelling_of_the_repository_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let real = dir.join("real");
+        let link = dir.join("link");
+        init_repository(&real);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for (opened, reported) in [(&real, &link), (&link, &real)] {
+            let contexts = RepositoryContexts::new(snapshot());
+            contexts.for_document(&opened.join("a.md"));
+            assert!(contexts.invalidate(&reported.join("Cargo.toml")), "{opened:?} as {reported:?}");
+        }
+    }
+
+    #[test]
+    fn git_metadata_belongs_to_the_directory_holding_its_git_entry() {
+        for metadata in ["/w/repo/.git/config", "/w/repo/.git"] {
+            assert_eq!(git_owner(Path::new(metadata)), Some(PathBuf::from("/w/repo")));
+        }
+        assert_eq!(git_owner(Path::new("/w/repo/pkg/Cargo.toml")), None);
     }
 
     #[test]

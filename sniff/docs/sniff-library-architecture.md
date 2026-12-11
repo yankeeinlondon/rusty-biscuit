@@ -261,8 +261,9 @@ corresponding `RepoDetailRequest` instead of relying on accidentally enriched st
 
 A directory is a package boundary when it holds one of the file names in
 `sniff::filesystem::repo::PACKAGE_MANIFEST_FILE_NAMES` (`Cargo.toml`, `package.json`,
-`pyproject.toml`, `go.mod`). Code that watches for package changes should read that constant
-instead of copying the names.
+`pyproject.toml`, `go.mod`). Code that lists package manifests should read that constant instead
+of copying the names. Code that needs to know when packages *change* wants the larger set under
+[Knowing when to detect again](#knowing-when-to-detect-again).
 
 Discovery finishes before enrichment begins. Detectors return cheap `PackageSeed` values (`repo/seed.rs`)
 — a normalized key, the `owner_root` the boundary was resolved against, the owning standard,
@@ -276,6 +277,42 @@ boundary in, because Cargo `version.workspace = true`, npm's root-version fallba
 resolution all resolve against the owning workspace's root — not the repo root. Only `relative` and
 `package_area` are re-framed to the repo-root catalog view. A nested Cargo workspace enriched
 against the outer root would report the wrong inherited versions.
+
+### Knowing when to detect again
+
+A long-running program, such as a language server, keeps a detected repository instead of
+detecting it on every request. It must detect again when a file that decides package membership
+changes. Those files are called **discovery inputs**:
+
+| Kind | Examples |
+| --- | --- |
+| Package manifests | `Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod` |
+| Workspace files | `pnpm-workspace.yaml`, `go.work`, `nx.json`, `settings.gradle`, `pom.xml`, `*.sln` |
+| Build-system files | Bazel, Pants, and Buck2 markers such as `WORKSPACE`, `BUILD`, `BUCK` |
+| Ignore files | `.gitignore`, `.ignore`, which decide which directories detection looks in |
+
+Lockfiles are not among them: they say which package manager a project uses, and never which
+packages it has.
+
+`sniff::filesystem::repo` offers three ways to use the set:
+
+```rust
+use sniff::filesystem::repo::{discovery_input_globs, discovery_inputs, is_discovery_input};
+
+// 1. Ask a file watcher to report changes to them.
+let globs = discovery_input_globs(); // ["**/Cargo.toml", ..., "**/*.slnx"]
+
+// 2. Test one reported path. Directories detection skips do not count.
+assert!(is_discovery_input(root, &root.join("pkg/Cargo.toml")));
+assert!(!is_discovery_input(root, &root.join("node_modules/a/package.json")));
+
+// 3. Without a watcher, list them now, and compare with an earlier list.
+let files = discovery_inputs(root);
+```
+
+`is_discovery_input` judges a path by its spelling, so it also answers for a file that has been
+deleted. Give it both paths in one spelling: a root reached through a symbolic link does not
+contain the same file named through the link's target.
 
 ### Declared names and repeated ownership lookups
 

@@ -1012,15 +1012,6 @@ pub struct SchemaBundle {
     /// Whether a layer of the effective schema is a template whose slots
     /// were resolved (served from the slot worker's pinned snapshot).
     pub templated: bool,
-    /// The same document assembled under the editor's compatibility
-    /// projection, which stores only named types used at two or more
-    /// authored sites: what hover presents
-    /// ([`DocumentOverlay::presentation`](super::DocumentOverlay::presentation)).
-    /// Completion labels, validation, and diagnostics read this bundle;
-    /// completion's type details read the projection. `None` when
-    /// this bundle stores no definition (the projection would equal it) or
-    /// the projection failed.
-    pub presentation: Option<Arc<SchemaBundle>>,
 }
 
 impl SchemaBundle {
@@ -1131,7 +1122,6 @@ pub(crate) fn assemble(
             extension_dependencies: Vec::new(),
             extension_definitions: Vec::new(),
             templated: false,
-            presentation: None,
         }));
     }
 
@@ -1179,7 +1169,6 @@ pub(crate) fn assemble(
             extension_definitions,
             // Only a served snapshot can make a template assemble.
             templated: !matches!(slots, SlotUse::None) && !schemas.pending_templates_for(&md).is_empty(),
-            presentation: None,
         })),
         None => Ok(None),
     }

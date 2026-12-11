@@ -774,6 +774,8 @@ mod recovery_codes {
 /// no event prepare no user-event template. Each test takes its first work
 /// count before any fixture exists, so nothing warms a catalog unseen.
 mod cold_sessions {
+    use dmls::work_counters::host_presentations;
+
     use super::*;
 
     /// The diagnostics published for `version` of `uri`, once the server has
@@ -839,8 +841,10 @@ mod cold_sessions {
         let mut lsp = LspFixture::start(&workspace);
         lsp.initialize(initialize_params(workspace.path()));
         let (labels, _) = drive(&mut lsp, &uri_of(&path), first, &second, "guide.md#");
+        lsp.wait_for_registry_jobs();
         lsp.shutdown();
         assert_no_template_prepared(&start);
+        assert_eq!(host_presentations(), 0, "no host is registered");
         for offered in labels {
             assert!(offered.iter().any(|label| label == "setup"), "{offered:?}");
         }
@@ -857,8 +861,11 @@ mod cold_sessions {
         let second = handler("err.code == 'agent/exited'", "err.detail.reason + err.detail.provider").replace("Body", "Edited body");
         let uri = uri_of(&fixture.document("cold.md", &first));
         let (labels, opened) = drive(&mut lsp, &uri, &first, &second, "{{ err.detail.");
+        // The host's presentation is work of this session too.
+        lsp.wait_for_registry_jobs();
         lsp.shutdown();
         assert_no_template_prepared(&start);
+        assert!(host_presentations() > 0, "the registered host's presentation was prepared");
         for offered in labels {
             assert!(offered.iter().any(|label| label == "err.detail.reason"), "{offered:?}");
             assert!(!offered.iter().any(|label| label == "err.detail.limit_ms"), "{offered:?}");

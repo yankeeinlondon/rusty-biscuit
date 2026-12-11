@@ -293,7 +293,8 @@ always on:
   still lists YAML)
 - `.gitignore`, `.ignore`, and `.dmls.toml` are watched, because a change to
   one re-lists the workspace
-- package manifests and `.git/config` are watched, because they change how
+- package manifests, workspace files (`pnpm-workspace.yaml`, `go.work`, ...),
+  and `.git/config` are watched, because they change how
   references resolve
 - the folders the trigger registries read are watched, for clients that
   support folder-rooted watches

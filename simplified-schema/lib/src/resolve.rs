@@ -1500,6 +1500,10 @@ pub mod observed {
         pub read: BTreeSet<PathBuf>,
         /// Every location probed, present or absent.
         pub searched: BTreeSet<PathBuf>,
+        /// Every folder a recursive (`%`) reference searched. Any file
+        /// created below one may be selected the next time, though its
+        /// location is not in [`Self::searched`].
+        pub search_roots: BTreeSet<PathBuf>,
         /// One entry per schema source opened from the disk, in order and
         /// normalized like [`Self::read`]; a read served by an open buffer
         /// is not an open. Test instrumentation for read-once contracts.
@@ -1538,11 +1542,13 @@ pub mod observed {
         resolve()
     }
 
-    /// Records locations a schema-file selection probed.
-    pub(super) fn record_probes(probed: &[PathBuf]) {
+    /// Records locations a schema-file selection probed, and the folders it
+    /// searched.
+    pub(super) fn record_probes(probed: &[PathBuf], search_roots: &[PathBuf]) {
         FRAMES.with_borrow_mut(|frames| {
             for frame in frames.iter_mut() {
                 frame.searched.extend(probed.iter().cloned());
+                frame.search_roots.extend(search_roots.iter().cloned());
             }
         });
     }

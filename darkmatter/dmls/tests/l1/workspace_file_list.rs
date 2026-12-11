@@ -86,6 +86,12 @@ fn latest(fixture: &mut LspFixture<'_>, uri: &str) -> Vec<Value> {
     latest["diagnostics"].as_array().cloned().unwrap_or_default()
 }
 
+/// Asserts the messages sent so far published nothing for `uri`.
+fn assert_unpublished(fixture: &mut LspFixture<'_>, uri: &str) {
+    fixture.flush_server_with("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri } }));
+    assert_eq!(fixture.take_buffered_diagnostics(uri), None);
+}
+
 fn codes(diagnostics: &[Value]) -> Vec<String> {
     let mut codes: Vec<String> = diagnostics
         .iter()
@@ -190,7 +196,7 @@ fn a_missing_anchor_check_parses_exactly_its_target_and_reuses_it() {
     // A watched change with unchanged bytes re-reads but does not re-parse.
     let before = work_counts();
     watched_change(&fixture, &target, 2);
-    assert!(latest(&mut fixture, &uri(&source)).is_empty());
+    assert_unpublished(&mut fixture, &uri(&source));
     let work = work_since(before);
     assert_eq!((work.parses, work.reads), (0, 1), "{work:?}");
 
@@ -405,8 +411,7 @@ fn yaml_is_listed_and_watched_but_never_a_document() {
     // A watched YAML change is listed, not parsed as Markdown.
     let before = work_counts();
     watched_change(&fixture, &workspace.path().join("config.yaml"), 2);
-    let diagnostics = codes(&latest(&mut fixture, &uri(&source)));
-    assert_eq!(diagnostics, vec!["link/missing-file".to_string()]);
+    assert_unpublished(&mut fixture, &uri(&source));
     assert_eq!(work_since(before).parses, 0);
     fixture.shutdown();
 }

@@ -519,6 +519,19 @@ fn probed_paths_omits_recursive_search_roots() {
     assert!(detailed.matched_path().is_some());
     assert!(!detailed.candidates().is_empty());
     assert_eq!(detailed.probed_paths().count(), 0, "search roots are not file probes");
+    assert!(detailed.search_roots().any(|root| root == repo), "the repository was searched");
+}
+
+#[test]
+fn search_roots_is_empty_for_a_reference_that_searches_no_folder() {
+    let tmp = TempDir::new().unwrap();
+    let repo = canonical(tmp.path());
+    git_init(&repo);
+
+    let detailed = FileReference::new("missing.md").unwrap().resolve_detailed(&ctx_with_repo(&repo, &repo));
+
+    assert!(detailed.probed_paths().count() > 0);
+    assert_eq!(detailed.search_roots().count(), 0);
 }
 
 /// `resolve_detailed_admitted` asks about each candidate immediately before
