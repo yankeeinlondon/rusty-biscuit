@@ -6,10 +6,11 @@ area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-04"
-review-iterations: 0
-implemented: false
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-04
+review-iterations: 2
+implemented: true
+implemented-by: claude/opus
 $schema:
     status: |-
         enum(
@@ -30,6 +31,8 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+ready: true
+human-review: false
 ---
 
 # DMLS performance, part 2: do each piece of editor work once

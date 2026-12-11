@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-04
 status: planned
-phase: 8
+phase: 9
 agent: claude/sonnet
 yolo: 'true'
 source_files_during_phase_1:
@@ -184,6 +184,129 @@ docs_updated_during_phase_7:
 docs_created_during_phase_7: []
 skills_files_updated_during_phase_7:
     - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_8:
+    - darkmatter/dmls/src/registry_jobs.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/claudine_editor_parity.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_key_parity.rs
+    - darkmatter/dmls/tests/l1/current_member_diagnostics.rs
+    - darkmatter/dmls/tests/l1/host_presentations.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/work_amount.rs
+docs_updated_during_phase_8:
+    - darkmatter/dmls/README.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/dmls/docs/file-references.md
+    - darkmatter/dmls/docs/hover.md
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/indexing.md
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+    - darkmatter/docs/use-skills/use-dmls/SKILL.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+docs_created_during_phase_8: []
+skills_files_updated_during_phase_8:
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/testing.md
+source-code:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/tests/l1/detailed_resolution.rs
+    - darkmatter/dmls/src/config/mod.rs
+    - darkmatter/dmls/src/context.rs
+    - darkmatter/dmls/src/diagnostics/publisher.rs
+    - darkmatter/dmls/src/diagnostics/scheduler.rs
+    - darkmatter/dmls/src/graph/facts.rs
+    - darkmatter/dmls/src/graph/invalidate.rs
+    - darkmatter/dmls/src/graph/mod.rs
+    - darkmatter/dmls/src/inbox.rs
+    - darkmatter/dmls/src/lib.rs
+    - darkmatter/dmls/src/overlay/analysis.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/src/overlay/hosts.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/registry.rs
+    - darkmatter/dmls/src/overlay/schema.rs
+    - darkmatter/dmls/src/overlay/yaml_contract.rs
+    - darkmatter/dmls/src/overlay/yaml_document.rs
+    - darkmatter/dmls/src/providers/mod.rs
+    - darkmatter/dmls/src/registry_jobs.rs
+    - darkmatter/dmls/src/request_timing.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/analysis_memo.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/src/router/pending_refresh.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/src/validation_timing.rs
+    - darkmatter/dmls/src/work_counters.rs
+    - darkmatter/dmls/src/workspace/watch.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/fixtures/formatting/dmls.toml
+    - darkmatter/dmls/tests/fixtures/formatting/settings.json
+    - darkmatter/dmls/tests/l1/affected_refresh.rs
+    - darkmatter/dmls/tests/l1/analysis_reuse.rs
+    - darkmatter/dmls/tests/l1/claudine_editor_parity.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_key_parity.rs
+    - darkmatter/dmls/tests/l1/coalescing.rs
+    - darkmatter/dmls/tests/l1/current_member_diagnostics.rs
+    - darkmatter/dmls/tests/l1/editor_work_counts.rs
+    - darkmatter/dmls/tests/l1/generation_reads.rs
+    - darkmatter/dmls/tests/l1/host_presentations.rs
+    - darkmatter/dmls/tests/l1/inbox.rs
+    - darkmatter/dmls/tests/l1/index_build.rs
+    - darkmatter/dmls/tests/l1/index_store_live.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+    - darkmatter/dmls/tests/l1/referenced_targets.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_yaml_kinds.rs
+    - darkmatter/dmls/tests/l1/registry_preparation.rs
+    - darkmatter/dmls/tests/l1/repository_contexts.rs
+    - darkmatter/dmls/tests/l1/retired_debounce_setting.rs
+    - darkmatter/dmls/tests/l1/schema_slots_editor.rs
+    - darkmatter/dmls/tests/l1/searched_candidates.rs
+    - darkmatter/dmls/tests/l1/startup_preparation.rs
+    - darkmatter/dmls/tests/l1/stdio_subprocess.rs
+    - darkmatter/dmls/tests/l1/typed_list_editor.rs
+    - darkmatter/dmls/tests/l1/typed_load_data_editor.rs
+    - darkmatter/dmls/tests/l1/undeclared_member.rs
+    - darkmatter/dmls/tests/l1/validation_timing_log.rs
+    - darkmatter/dmls/tests/l1/work_amount.rs
+    - darkmatter/dmls/tests/l1/workspace_file_list.rs
+    - darkmatter/dmls/tests/l1/workspace_formatting_settings.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/buffers.rs
+    - simplified-schema/lib/src/resolve/searched_tests.rs
+    - simplified-schema/lib/src/resolve/select.rs
+    - sniff/lib/src/filesystem/repo/detection.rs
+    - sniff/lib/src/filesystem/repo/discovery_inputs.rs
+    - sniff/lib/src/filesystem/repo/mod.rs
+    - sniff/lib/src/filesystem/repo/nested.rs
+    - sniff/lib/src/filesystem/repo/polyglot.rs
+documentation:
+    - biscuit-file/docs/topics/file-references.md
+    - darkmatter/dmls/README.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/dmls/docs/features.md
+    - darkmatter/dmls/docs/file-references.md
+    - darkmatter/dmls/docs/hover.md
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/configuration.md
+    - darkmatter/docs/lsp/features.md
+    - darkmatter/docs/lsp/indexing.md
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+    - darkmatter/docs/use-skills/use-dmls/SKILL.md
+    - darkmatter/docs/use-skills/use-dmls/configuration.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+    - simplified-schema/docs/topics/selecting-schema-files.md
+    - sniff/docs/sniff-library-architecture.md
+completed-phase: 8
+implemented: true
 ---
 
 # DMLS performance, part 2: implementation plan
@@ -1104,11 +1227,11 @@ Independent of one another.
 
 ### Wave 1
 
-- [ ] Counter table
+- [x] Counter table
     - New `tests/l1/work_amount.rs` holding the four rows of the spec's table as
       four tests over frozen inputs and a settled registry, each asserting after a
       matching barrier. These stay even where earlier phases cover pieces.
-- [ ] Editor docs
+- [x] Editor docs
     - Update `darkmatter/docs/lsp/` (publication timing and the 500 ms limit,
       cancellation, which documents refresh, analysis reuse and its unwatched-edit
       trade-off, discovery inputs, host presentation arriving after diagnostics),
@@ -1117,7 +1240,7 @@ Independent of one another.
       the section "How a document's references are found" as it is; it
       describes parsing, which this plan does not change. Write for a newcomer, use a Mermaid
       diagram for the message-to-publish flow, and name no fix or feature.
-- [ ] Skill updates
+- [x] Skill updates
     - Update `.claude/skills/darkmatter/dmls.md` (inbox, commit point, pending
       refresh, affected rule, memo keys, presentation lane, test barrier).
       Correct the text already there that these phases make wrong: the
@@ -1132,10 +1255,10 @@ Independent of one another.
 
 ### Wave 2
 
-- [ ] Publish skills
+- [x] Publish skills
     - Depends on Skill updates. Run `just publish-skills` from `darkmatter/` and check the
       published text.
-- [ ] Final validation
+- [x] Final validation
     - Depends on Publish skills, and never overlaps it: publishing rebuilds
       `target/debug/md` without the test features, and CLI tests running at
       that moment fail.

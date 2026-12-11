@@ -218,6 +218,35 @@ decisions-for-review:
 
         To change it: the `unframed_host` function, if a host may one day
         recognize a document by its path alone.
+    - |-
+        A host's hover wording is not prepared until the server has finished
+        starting up.
+
+        Startup prepares schemas in two steps, with a short gap between
+        them. The wording job could slip into that gap and delay the second
+        step, although it is meant to run last.
+
+        Decided: the job is not queued until startup is done.
+
+        Alternative: make the queue reserve a place for the second step.
+        Hover wording could then start a little earlier in a workspace with
+        very many files, for more bookkeeping.
+
+        To change it: one condition in `Router::queue_presentations`.
+    - |-
+        Many tests no longer prepare a host's hover wording.
+
+        About 100 tests took over 5 seconds on Windows or WSL, half of it
+        spent on that wording, which they do not check.
+
+        Decided: a test-only switch on the server skips it, for tests that
+        compare only diagnostics, completion names, or error-code text.
+        Tests that read a host's hover text still prepare it.
+
+        Alternative: prepare it in every test, and accept slower tests.
+
+        To change it: replace `start_unpresented` with
+        `start_with_snapshot` in five test files.
 source_files_during_phase_3:
     - "darkmatter/dmls/src/diagnostics/scheduler.rs"
     - "darkmatter/dmls/src/inbox.rs"
@@ -271,22 +300,6 @@ docs_updated_during_phase_4:
 docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
     - ".claude/skills/darkmatter/dmls.md"
-message-to-agent: |-
-    Phase 7 is done. What Phase 8 needs:
-
-    1. Phase 7 already wrote its part of "Editor docs" (the section "How a
-       host's types first appear" in `docs/lsp/architecture.md`) and of "Skill
-       updates" (the presentation view, the job lanes, the memo, and the
-       `cold_sessions` sentence in `dmls.md`). Not done:
-       `.claude/skills/darkmatter/testing.md` for the fixture methods.
-    2. `LspFixture::initialize` now also waits for startup's host
-       presentations, so a counter test that initializes starts from a settled
-       server. `host_presentations()` is a free function in `work_counters`.
-    3. A presentation result does not advance `state_epoch`. The
-       `dmls/docs/` pages that say every background result rebuilds an
-       analysis need that exception.
-    4. The operating-system checks were left to this final phase. Phase 7
-       added no OS-specific code.
 source_files_during_phase_5:
     - "darkmatter/dmls/src/overlay/mod.rs"
     - "darkmatter/dmls/src/overlay/registry.rs"
@@ -363,6 +376,129 @@ docs_updated_during_phase_7:
 docs_created_during_phase_7: []
 skills_files_updated_during_phase_7:
     - ".claude/skills/darkmatter/dmls.md"
+source_files_during_phase_8:
+    - "darkmatter/dmls/src/registry_jobs.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/tests/common/mod.rs"
+    - "darkmatter/dmls/tests/l1/claudine_editor_parity.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_key_parity.rs"
+    - "darkmatter/dmls/tests/l1/current_member_diagnostics.rs"
+    - "darkmatter/dmls/tests/l1/host_presentations.rs"
+    - "darkmatter/dmls/tests/l1/main.rs"
+    - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+    - "darkmatter/dmls/tests/l1/work_amount.rs"
+docs_updated_during_phase_8:
+    - "darkmatter/dmls/README.md"
+    - "darkmatter/dmls/docs/diagnostics.md"
+    - "darkmatter/dmls/docs/file-references.md"
+    - "darkmatter/dmls/docs/hover.md"
+    - "darkmatter/docs/lsp/architecture.md"
+    - "darkmatter/docs/lsp/indexing.md"
+    - "darkmatter/docs/topics/schemas/dmls-schema-support.md"
+    - "darkmatter/docs/use-skills/use-dmls/SKILL.md"
+    - "darkmatter/docs/use-skills/use-dmls/features.md"
+    - "darkmatter/docs/use-skills/use-dmls/schemas.md"
+docs_created_during_phase_8: []
+skills_files_updated_during_phase_8:
+    - ".claude/skills/darkmatter/dmls.md"
+    - ".claude/skills/darkmatter/testing.md"
+source-code:
+    - "biscuit-file/lib/src/file_reference/mod.rs"
+    - "biscuit-file/lib/tests/l1/detailed_resolution.rs"
+    - "darkmatter/dmls/src/config/mod.rs"
+    - "darkmatter/dmls/src/context.rs"
+    - "darkmatter/dmls/src/diagnostics/publisher.rs"
+    - "darkmatter/dmls/src/diagnostics/scheduler.rs"
+    - "darkmatter/dmls/src/graph/facts.rs"
+    - "darkmatter/dmls/src/graph/invalidate.rs"
+    - "darkmatter/dmls/src/graph/mod.rs"
+    - "darkmatter/dmls/src/inbox.rs"
+    - "darkmatter/dmls/src/lib.rs"
+    - "darkmatter/dmls/src/overlay/analysis.rs"
+    - "darkmatter/dmls/src/overlay/event_views.rs"
+    - "darkmatter/dmls/src/overlay/hosts.rs"
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/registry.rs"
+    - "darkmatter/dmls/src/overlay/schema.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/overlay/yaml_document.rs"
+    - "darkmatter/dmls/src/providers/mod.rs"
+    - "darkmatter/dmls/src/registry_jobs.rs"
+    - "darkmatter/dmls/src/request_timing.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/router/analysis_memo.rs"
+    - "darkmatter/dmls/src/router/logging_tests.rs"
+    - "darkmatter/dmls/src/router/pending_refresh.rs"
+    - "darkmatter/dmls/src/slot_jobs.rs"
+    - "darkmatter/dmls/src/validation_timing.rs"
+    - "darkmatter/dmls/src/work_counters.rs"
+    - "darkmatter/dmls/src/workspace/watch.rs"
+    - "darkmatter/dmls/tests/common/mod.rs"
+    - "darkmatter/dmls/tests/fixtures/formatting/dmls.toml"
+    - "darkmatter/dmls/tests/fixtures/formatting/settings.json"
+    - "darkmatter/dmls/tests/l1/affected_refresh.rs"
+    - "darkmatter/dmls/tests/l1/analysis_reuse.rs"
+    - "darkmatter/dmls/tests/l1/claudine_editor_parity.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_key_parity.rs"
+    - "darkmatter/dmls/tests/l1/coalescing.rs"
+    - "darkmatter/dmls/tests/l1/current_member_diagnostics.rs"
+    - "darkmatter/dmls/tests/l1/editor_work_counts.rs"
+    - "darkmatter/dmls/tests/l1/generation_reads.rs"
+    - "darkmatter/dmls/tests/l1/host_presentations.rs"
+    - "darkmatter/dmls/tests/l1/inbox.rs"
+    - "darkmatter/dmls/tests/l1/index_build.rs"
+    - "darkmatter/dmls/tests/l1/index_store_live.rs"
+    - "darkmatter/dmls/tests/l1/lsp_session.rs"
+    - "darkmatter/dmls/tests/l1/main.rs"
+    - "darkmatter/dmls/tests/l1/recursive_schema_editor.rs"
+    - "darkmatter/dmls/tests/l1/referenced_targets.rs"
+    - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+    - "darkmatter/dmls/tests/l1/registered_yaml_kinds.rs"
+    - "darkmatter/dmls/tests/l1/registry_preparation.rs"
+    - "darkmatter/dmls/tests/l1/repository_contexts.rs"
+    - "darkmatter/dmls/tests/l1/retired_debounce_setting.rs"
+    - "darkmatter/dmls/tests/l1/schema_slots_editor.rs"
+    - "darkmatter/dmls/tests/l1/searched_candidates.rs"
+    - "darkmatter/dmls/tests/l1/startup_preparation.rs"
+    - "darkmatter/dmls/tests/l1/stdio_subprocess.rs"
+    - "darkmatter/dmls/tests/l1/typed_list_editor.rs"
+    - "darkmatter/dmls/tests/l1/typed_load_data_editor.rs"
+    - "darkmatter/dmls/tests/l1/undeclared_member.rs"
+    - "darkmatter/dmls/tests/l1/validation_timing_log.rs"
+    - "darkmatter/dmls/tests/l1/work_amount.rs"
+    - "darkmatter/dmls/tests/l1/workspace_file_list.rs"
+    - "darkmatter/dmls/tests/l1/workspace_formatting_settings.rs"
+    - "simplified-schema/lib/src/resolve.rs"
+    - "simplified-schema/lib/src/resolve/buffers.rs"
+    - "simplified-schema/lib/src/resolve/searched_tests.rs"
+    - "simplified-schema/lib/src/resolve/select.rs"
+    - "sniff/lib/src/filesystem/repo/detection.rs"
+    - "sniff/lib/src/filesystem/repo/discovery_inputs.rs"
+    - "sniff/lib/src/filesystem/repo/mod.rs"
+    - "sniff/lib/src/filesystem/repo/nested.rs"
+    - "sniff/lib/src/filesystem/repo/polyglot.rs"
+documentation:
+    - "biscuit-file/docs/topics/file-references.md"
+    - "darkmatter/dmls/README.md"
+    - "darkmatter/dmls/docs/diagnostics.md"
+    - "darkmatter/dmls/docs/features.md"
+    - "darkmatter/dmls/docs/file-references.md"
+    - "darkmatter/dmls/docs/hover.md"
+    - "darkmatter/docs/lsp/architecture.md"
+    - "darkmatter/docs/lsp/configuration.md"
+    - "darkmatter/docs/lsp/features.md"
+    - "darkmatter/docs/lsp/indexing.md"
+    - "darkmatter/docs/topics/schemas/dmls-schema-support.md"
+    - "darkmatter/docs/use-skills/use-dmls/SKILL.md"
+    - "darkmatter/docs/use-skills/use-dmls/configuration.md"
+    - "darkmatter/docs/use-skills/use-dmls/features.md"
+    - "darkmatter/docs/use-skills/use-dmls/schemas.md"
+    - "simplified-schema/docs/topics/selecting-schema-files.md"
+    - "sniff/docs/sniff-library-architecture.md"
+completed-phase: 8
+implemented: true
 ---
 
 # Implementation Log for 2026-12-04-dmls-perf-part2 (8 phases)
@@ -750,11 +886,19 @@ Adds `sniff`, `simplified-schema`, and `biscuit-file` to `packages`.
   nothing dropped. An image or data file a document links to was refreshed
   only by the old broad drop.
 
-### Known limit
+### Resolved limit
 
-A trigger registry whose payload uses a `%` reference does not notice a closer
-match outside the folders it watches. That was so before: registries are
-marked stale by path, never by context generation.
+At this phase, a trigger registry whose payload used a `%` reference could
+retain its previous selection when a nearer candidate appeared. The first
+review established that even a reported candidate could leave it stale.
+The subsequent repair records search folders and invalidates affected
+registries, including preparations in flight.
+
+**Correction, 2026-12-11:** the previous statement described this as a
+current limitation confined to unwatched folders. That description is no
+longer true and understated the original defect. Review 2 ran the
+`generation_reads::trigger` file, folder, ancestor-folder, and deleted-folder
+regressions and the registry's in-flight invalidation test; all passed.
 
 ### Tests
 
@@ -868,3 +1012,160 @@ times without a failure. Bracket 2: `just test --no-fail-fast` from
 `darkmatter-lsp`, so none. No test took 5 s or more. Other operating systems
 were left to the final phase: no OS-specific code, path handling, or process
 spawning changed.
+
+## Phase 8
+
+**Requirement to test.** All are L1 in `darkmatter/dmls/tests/l1/` unless
+named otherwise.
+
+| Spec | Passing tests |
+| --- | --- |
+| Counter table, 4 rows | `work_amount::{one_body_edit_analyzes_and_publishes_the_edited_document_alone, five_requests_after_an_edit_analyze_nothing_more, twenty_staged_edits_refresh_at_most_twice_and_publish_the_last, a_watched_change_to_an_unrelated_document_costs_nothing}` (new) |
+| 1, edits refresh what they reach | `affected_refresh::opening_editing_and_closing_a_document_publishes_it_alone`, `::an_edit_publishes_every_document_that_includes_it_and_the_cycle_it_opens_and_clears` |
+| 2, updates and clears | the rest of `affected_refresh`; `repository_contexts::an_unrelated_watched_change_does_no_work_for_an_open_document` |
+| 3, coalescing and 500 ms | `coalescing::{twenty_queued_changes_publish_the_last_version_in_at_most_two_batches, a_refresh_that_waited_500_ms_publishes_before_the_next_message, a_burst_shorter_than_500_ms_publishes_once, a_parked_request_resumes_against_the_current_text}` |
+| 4, cancellation and shutdown | `inbox::{a_request_cancelled_before_dispatch_does_no_work, a_request_cancelled_before_dispatch_starts_no_index_build}`; `stdio_subprocess::{shutdown_and_exit_queued_behind_a_burst_end_the_process_cleanly, nothing_is_published_after_the_shutdown_response}` |
+| 5, analysis reuse | `analysis_reuse::*` (8 tests) |
+| 6, contexts and closer schemas | `repository_contexts::{watched_ordinary_changes_keep_every_context, a_watched_pnpm_membership_change_moves_the_package_scope, a_watched_go_work_above_the_workspace_moves_the_package_scope}`; `generation_reads::a_reported_closer_match_*` (2) and `::a_deleted_winning_match_*` (2), all with a stable context count |
+| 7, presentation after diagnostics | `host_presentations::*` (5 tests, one new) |
+| 8, retired setting | `retired_debounce_setting::*` (4); `debounce_ms` occurs outside specs only in that test |
+
+**Departure from the spec.** A file appearing or disappearing refreshes every
+open document (plan rule R25), since nothing records which documents asked
+whether a file exists.
+
+**A defect found by the gate and fixed.** The first full run failed
+`host_presentations::an_installed_presentation_changes_hover_and_completion_alone`
+(one job stuck for 10 s; 0.2 s and passing alone). It was not load: a
+presentation queued during startup could take the worker between startup's
+two phases, so the second phase waited behind it. Running 64 copies at once
+reproduced it at once. `Router::queue_presentations` now queues none until
+startup is done. `startup_finishes_before_a_presentation_is_queued` fails
+without the fix; 1,600 loaded runs of four tests then passed.
+
+**Docs.** Corrected pages that still described a context dropped by any saved
+file (`dmls/docs/file-references.md`, `diagnostics.md`,
+`docs/lsp/architecture.md`), publishing per change (`diagnostics.md`), and
+unsaved `$schema` edits that apply only after a save, which
+`affected_refresh::an_unsaved_schema_edit_and_its_close_publish_the_document_the_schema_judges`
+disproves (`dmls-schema-support.md`, `indexing.md`, the caller skill). No
+OS-specific fact was learned, so the `os` skill is unchanged.
+
+**Found in this phase, subsequently repaired.** Ordinary composition writes
+links between a skill's own files in repository coordinates. The repaired
+`just publish-skills` rebases those destinations to the installed skill,
+including fragments and files in subfolders.
+
+**Correction, 2026-12-11:** the previous statement that publication leaves
+these links broken no longer describes the implementation. Review 2 freshly
+published the Darkmatter and Claudine skills to a temporary directory
+outside the checkout. The public `md validate refs` command accepted all
+three entry pages (10, 6, and 8 links), and a separate check found all 43
+neighboring-file destinations present. The relocation regression also
+passed through `just test-slice`.
+
+**Gates on Linux.** `darkmatter/`: `just test --no-fail-fast` 20,486 passed,
+10 skipped, none slow; `just test-l2` passed; `just lint` and
+`just check-tier-coverage darkmatter` passed. `sniff/` (3,980),
+`simplified-schema/` (2,811 and 2,333), and `biscuit-file/` (1,352 and 6)
+passed `just test` and `just lint`. L2 and those three areas ran before the
+last test-speed change, which touches only `dmls`.
+
+- Bracket 1: the `host_presentations` and `work_amount` slices.
+- Bracket 2: the areas above, in full.
+- Bracket 3: skipped. `hug blast-radius` in `darkmatter/dmls` reports no
+  exported signature change, and the one later addition is a field of
+  `StartupHooks`, whose crate nothing depends on.
+
+**Cross-OS.** Needed: the plan changed path handling and file watching. Each
+package's whole L1 suite ran; no failures anywhere. `darkmatter-lsp` ran
+twice, the second time on the final code.
+
+| Package | macOS | Windows | WSL2 |
+| --- | --- | --- | --- |
+| darkmatter-lsp | 2,602 | 2,596 | 2,601 |
+| sniff | 2,987 | 2,871 | 2,963 |
+| simplified-schema | 2,811 | 2,810 | 2,811 |
+| biscuit-file | 1,282 | 1,273 | 1,282 |
+
+**Slow tests.** None on Linux or macOS. In the first run 162 were slow on
+WSL2 and 126 on Windows, nearly all for one cause: each loads the real
+Claudine host, and the server then prepared its hover wording, about as much
+work again. Attempt 1 skipped that wording in tests of diagnostics and error
+codes (`LspFixture::start_unpresented`); attempt 2 extended it to the
+diagnostics and completion-label tests of `claudine_schema_discovery`. On
+Linux, alone, such a test went from about 1.8 s to 1.0 s. 63 (WSL2) and 40
+(Windows) are still slow. Times are from the package run on the rig, before →
+after; none was measured alone there.
+
+| Test | WSL2 (s) | Windows (s) |
+| --- | --- | --- |
+| `affected_refresh::a_sequence_finding_is_cleared_from_its_source_by_the_owners_close` | 7.0 → 6.4 | 9.5 → 7.1 |
+| `affected_refresh::a_sequence_finding_is_cleared_from_its_source_by_the_owners_edit` | 9.6 → 5.8 | under 5 |
+| `claudine_editor_parity::claudine_depth4_acting_stacks_run_no_actions_under_editor_requests` | 8.6 → 9.2 | 5.3 → 7.5 |
+| `claudine_editor_parity::claudine_generated_verb_calls_run_no_actions_under_editor_requests` | 8.3 → 9.9 | 9.1 → 7.4 |
+| `claudine_editor_parity::claudine_nonnullable_null_runs_no_actions_under_editor_requests` | 10.8 → 9.7 | 5.3 → 6.3 |
+| `claudine_editor_parity::claudine_variadic_calls_run_no_actions_under_editor_requests` | 10.9 → 7.3 | 7.7 → 5.8 |
+| `claudine_editor_parity::depth4_initialize_branches_offer_generated_verbs_but_not_shell` | 8.3 → 5.8 | under 5 |
+| `claudine_editor_parity::depth4_start_else_branch_hovers_generated_verbs_and_parameters` | 6.4 → 5.5 | 5.0 → 6.8 |
+| `claudine_editor_parity::depth4_start_then_branch_hovers_generated_verbs_and_parameters` | 8.3 → 6.3 | 5.3 → 6.2 |
+| `claudine_editor_parity::the_cli_rejected_handwritten_action_malformed_template_is_rejected_at_each_template` | 7.9 → 5.0 | under 5 |
+| `claudine_editor_parity::the_registered_loop_hovers_inline_and_completes_its_keys` | 8.5 → 10.5 | 5.1 → 5.8 |
+| `claudine_schema_discovery::a_non_boolean_yolo_is_reported_at_yolo` | 10.2 → 5.0 | under 5 |
+| `claudine_schema_discovery::a_registered_root_union_keeps_its_editor_declarations` | 10.7 → 8.5 | 7.0 → 7.8 |
+| `claudine_schema_discovery::an_authored_redeclaration_wins_over_the_trigger_per_property` | 9.7 → 8.1 | 6.7 → 5.7 |
+| `claudine_schema_discovery::markdown_states_completes_declared_template_and_observed_state_fields` | 8.0 → 6.1 | 7.4 → 6.4 |
+| `claudine_schema_discovery::markdown_states_map_observation` | 8.4 → 7.3 | 6.7 → 6.4 |
+| `claudine_schema_discovery::markdown_states_name_observation` | 7.0 → 7.4 | 4.8 → 5.3 |
+| `claudine_schema_discovery::markdown_states_observes_a_list_and_retires_stale_findings_after_an_unsaved_change` | 10.1 → 7.6 | 5.0 → 5.3 |
+| `claudine_schema_discovery::markdown_states_observes_all_authored_actions_without_evaluating_templates` | 6.8 → 7.9 | 4.7 → 5.4 |
+| `claudine_schema_discovery::markdown_states_offset_observation` | 7.1 → 9.1 | under 5 |
+| `claudine_schema_discovery::markdown_states_template_computed_name_observation` | 6.6 → 6.8 | 4.0 → 5.9 |
+| `claudine_schema_discovery::markdown_states_template_empty_suffix_is_unavailable` | 8.7 → 5.2 | under 5 |
+| `claudine_schema_discovery::markdown_states_template_expression_marker_missing_action` | 9.2 → 5.0 | under 5 |
+| `claudine_schema_discovery::markdown_states_template_expression_marker_observation` | 7.9 → 9.4 | 6.9 → 6.9 |
+| `claudine_schema_discovery::markdown_states_template_observation` | 7.7 → 8.4 | under 5 |
+| `claudine_schema_discovery::markdown_states_template_shell_marker_observation` | 8.4 → 8.8 | 6.6 → 5.5 |
+| `claudine_schema_discovery::markdown_states_whole_list_observation` | 7.1 → 6.8 | 6.5 → 5.7 |
+| `claudine_schema_discovery::md_and_claudine_type_their_own_event_names` | 11.0 → 5.0 | under 5 |
+| `claudine_schema_discovery::removed_sequence_keys_are_reported_at_their_paths` | 11.4 → 5.1 | under 5 |
+| `claudine_schema_discovery::renamed_events_hover_with_the_claudine_name` | 7.4 → 7.2 | 7.4 → 6.4 |
+| `claudine_schema_discovery::sequence_documents_use_the_state_trigger_or_the_yaml_kind` | 7.3 → 5.7 | under 5 |
+| `claudine_schema_discovery::the_effective_schema_in_the_repository_is_the_registered_bundle` | 7.0 → 7.2 | under 5 |
+| `claudine_schema_discovery::trigger_payload_keys_complete_without_a_schema` | 7.4 → 5.3 | under 5 |
+| `claudine_schema_discovery::trigger_payload_properties_hover_without_a_schema` | 6.5 → 8.8 | under 5 |
+| `claudine_schema_discovery::yolo_hovers_as_a_provider_request_separate_from_shell_approval` | 9.3 → 10.0 | 7.3 → 6.9 |
+| `claudine_schema_key_parity::a_group_schema_cannot_declare_closed_group_keys` | 8.0 → 6.6 | under 5 |
+| `claudine_schema_key_parity::a_task_containers_schema_does_not_declare_task_file_keys` | 11.7 → 6.1 | 5.5 → 5.8 |
+| `claudine_schema_key_parity::referenced_markdown_group_and_yaml_publish_group_and_leg_keys` | 5.8 → 6.7 | under 5 |
+| `claudine_schema_key_parity::referenced_markdown_task_and_yaml_use_the_same_closed_role` | 6.2 → 5.6 | under 5 |
+| `claudine_schema_key_parity::utf16_crlf_publishes_the_runtime_findings` | 7.7 → 7.4 | under 5 |
+| `claudine_task_guards::task_guards_check_pid_arguments_and_group_when_stays_unknown` | 11.7 → 8.9 | 7.0 → 6.2 |
+| `claudine_task_guards::task_guards_group` | 6.9 → 11.4 | under 5 |
+| `claudine_task_guards::task_guards_inline_sequence` | 7.5 → 7.0 | 5.9 → 8.7 |
+| `claudine_task_guards::task_guards_leave_data_when_untyped` | 6.9 → 9.3 | 6.1 → 5.5 |
+| `claudine_task_guards::task_guards_local_kind_keeps_registered_globals_out` | 5.6 → 7.3 | 5.5 → 6.0 |
+| `claudine_task_guards::task_guards_malformed_yaml_expression_has_one_diagnostic` | 7.0 → 9.1 | under 5 |
+| `claudine_task_guards::task_guards_markdown_root_lifecycle` | 9.3 → 6.8 | under 5 |
+| `claudine_task_guards::task_guards_nested_lifecycle` | 6.6 → 8.9 | 4.5 → 8.4 |
+| `claudine_task_guards::task_guards_root_block` | 11.0 → 7.5 | under 5 |
+| `claudine_task_guards::task_guards_root_flow` | 6.4 → 9.8 | 3.9 → 7.5 |
+| `claudine_task_guards::task_guards_root_folded` | 10.5 → 8.0 | under 5 |
+| `claudine_task_guards::task_guards_root_literal` | 6.2 → 8.5 | under 5 |
+| `current_member_diagnostics::default_darkmatter_has_no_pid_member_and_placeholders_stay_clean` | 8.9 → 5.7 | under 5 |
+| `current_member_diagnostics::filter_callback` | 8.9 → 5.3 | under 5 |
+| `current_member_diagnostics::sequence_task_guard_known` | 10.1 → 5.6 | 8.6 → 5.5 |
+| `current_member_diagnostics::sequence_task_guard_unknown` | under 5 | 6.7 → 5.5 |
+| `edit_action_editor::claudine_completion_offers_edit_in_initialize_and_start_and_hover_describes_it` | 6.9 → 8.7 | 5.8 → 7.8 |
+| `edit_action_editor::claudine_malformed_operands_are_diagnosed_where_written_in_both_branches` | 8.2 → 8.5 | 7.8 → 6.9 |
+| `edit_action_editor::claudine_motivating_workflow_raises_no_schema_diagnostic` | 6.5 → 6.6 | under 5 |
+| `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_00` | under 5 | 5.9 → 6.9 |
+| `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_01` | under 5 | 6.6 → 6.2 |
+| `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_02` | under 5 | 7.4 → 6.2 |
+| `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_03` | under 5 | 6.2 → 6.2 |
+| `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_04` | under 5 | 7.9 → 6.0 |
+| `lifecycle_host_profile::resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key` | 9.4 → 8.8 | 6.2 → 7.6 |
+| `lifecycle_host_profile::resume_pacing::resume_completes_delay_backoff_and_backoff_values` | 9.8 → 8.1 | 6.1 → 6.4 |
+| `registered_error_codes::cold_sessions::a_typed_failure_handler_prepares_no_event_template` | 8.5 → 6.8 | 5.5 → 5.3 |
+| `registered_error_codes::recovery_codes::the_outer_detail_and_the_cause_detail_narrow_independently` | 10.7 → 6.8 | under 5 |
+| `user_event_occurrences::native_expression_value_keeps_passive_facts` | 5.9 → 5.1 | under 5 |
