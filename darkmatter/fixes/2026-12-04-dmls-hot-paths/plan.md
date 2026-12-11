@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-04
 status: planned
-phase: 6
+phase: 7
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -85,12 +85,65 @@ docs_updated_during_phase_5:
 docs_created_during_phase_5:
     - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6: []
+docs_updated_during_phase_6:
+    - darkmatter/fixes/2026-12-04-dmls-perf-part2/plan.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6: []
 packages:
     - darkmatter
     - darkmatter-cli
     - darkmatter-lsp
     - claudine
     - claudine-cli
+source-code:
+    - darkmatter/lib/src/work_counters.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/schema.rs
+    - darkmatter/lib/src/user_events/template/expressions.rs
+    - darkmatter/lib/src/markdown/reference/html.rs
+    - darkmatter/lib/src/markdown/compose/link_resolve.rs
+    - darkmatter/lib/src/markdown/compose/link_normalization.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/hot_path_work_counters.rs
+    - darkmatter/lib/tests/l1/reference_html_discovery.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/lib/tests/l1/user_event_authoring.rs
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.expected.txt
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - claudine/cli/src/commands/errors.rs
+    - claudine/cli/tests/l1/errors_command.rs
+    - claudine/lib/tests/l1/host_catalog.rs
+    - darkmatter/lib/src/lifecycle/host_profile.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/reference/local.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/template/completion.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/schema.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_occurrences.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/cold-index.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/run.sh
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/stage-times.py
+documentation:
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/lsp/indexing.md
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/darkmatter/dmls.md
+    - darkmatter/fixes/2026-12-04-dmls-perf-part2/plan.md
+completed-phase: 6
+implemented: true
 ---
 
 # DMLS hot-path implementation plan
@@ -962,7 +1015,7 @@ test, or spec.
 
 The tasks run sequentially.
 
-- [ ] **6.1 Compare the plan with the finished tree**
+- [x] **6.1 Compare the plan with the finished tree**
   - Read that plan in full and its spec's requirements. For every file,
     symbol, test name, and count it cites as evidence, check the finished
     tree and note each one that moved, was renamed, or no longer holds. Use
@@ -994,7 +1047,7 @@ The tasks run sequentially.
   - Check its "Part 1 overlap" rule (R3) and its refresh note against what
     this fix actually built, including the Rule 4 outcome.
 
-- [ ] **6.2 Update the plan**
+- [x] **6.2 Update the plan**
   - Edit only rules, tasks, and evidence that the comparison shows are wrong
     or incomplete. Keep its rule numbers stable; add a lettered rule (for
     example `R28a`) where a new one is needed. Do not reorder its phases,
@@ -1004,7 +1057,7 @@ The tasks run sequentially.
     as this plan's own refresh table does.
   - Leave its frontmatter `status` and `phase` as they are. Do not commit.
 
-- [ ] **6.3 Completion record**
+- [x] **6.3 Completion record**
   - Record in `./implementation.md` what was changed in that plan, and
     anything found that needs the author's decision before it starts.
   - Check off this phase and report implementation complete, ready for

@@ -82,6 +82,11 @@ docs_updated_during_phase_5:
 docs_created_during_phase_5:
     - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6: []
+docs_updated_during_phase_6:
+    - darkmatter/fixes/2026-12-04-dmls-perf-part2/plan.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6: []
 packages:
     - darkmatter
     - darkmatter-cli
@@ -98,18 +103,59 @@ decisions-for-review:
     - |-
         The type of a cause's detail fields now reads the shared cache too. The plan told me to leave `expressions.rs` and `completion.rs` unchanged, but `expressions.rs` held a third copy of the code that re-reads and recompiles a cause's detail declaration, on every call. It now borrows the same cached declaration as everything else, so a full catalog preparation compiles each detail declaration exactly once (a test pins this). `completion.rs` needed one line changed for the new field type. Alternative: leave the third copy, which keeps the files untouched but recompiles up to once per cause read. Reversing it restores one ten-line function.
     - |-
-        YAML loader errors in a template are now placed where the loader says they are. Before, full preparation moved every one of them to the start of the frontmatter. Invalid or trailing YAML now points at the offending text, and a repeated key points at the start of the mapping that repeats it. The test that pinned the old positions was updated. The first Phase 1 location defect is therefore fixed; the other two (the line number inside a duplicate-key message, and `example: {}` reported as `code`) are left alone. Alternative: keep the old positions, which means deleting one line in `schema::locate_all` and restoring four expected offsets.
+        YAML loader errors in a template are now placed where the loader says they are. Before, full preparation moved every one of them to the start of the frontmatter. Invalid or trailing YAML now points at the offending text, and a repeated key points at the start of the mapping that repeats it. The test that pinned the old positions was updated. The first Phase 1 location defect is therefore fixed. Phase 2 left the line number inside a duplicate-key message and the unqualified example-code path alone; the repair of review 1 subsequently qualified and located the example-code errors. Alternative for the loader change: keep the old positions, which means deleting one line in `schema::locate_all` and restoring four expected offsets.
     - |-
-        The new HTML parser misjudges where some blocks end, and the fix repairs that. For `<style>`, `<script>`, `<pre>` and `<textarea>` blocks, pulldown-cmark waits for that element's own closing tag in lower case, while CommonMark (and the old parser) stops at any of the four in any case. Without a repair, `<STYLE>…</STYLE>` swallowed the rest of the document: a tag inside a later code sample became a live reference, and composing rewrote its path. The code now detects this for a block at the top level and starts parsing again at the next line. Alternatives: accept the difference (about 40 fewer lines, but wrong rewrites in documents with upper-case tags), or fix pulldown-cmark itself. A block inside a list or quote is not repaired, because it can run no further than its container. Reversing it deletes `raw_block_end` and the outer loop in `collect_html_nodes`, plus the tests whose names mention an upper-case or another element's closing tag.
+        The new HTML parser misjudges where some blocks end, and the fix repairs that. For `<style>`, `<script>`, `<pre>` and `<textarea>` blocks, pulldown-cmark waits for that element's own closing tag in lower case, while CommonMark (and the old parser) stops at any of the four in any case. Without a repair, `<STYLE>…</STYLE>` swallowed the rest of the document: a tag inside a later code sample became a live reference, and composing rewrote its path. Phase 3 repaired top-level blocks by parsing again at the next line, but left the same defect inside lists and quotes. The repair of review 1 replaces that suffix parse with a full-document parse over an equal-length patched copy, preserving containers and link definitions while taking node text from the original source. Alternatives remain accepting the wrong rewrites or fixing pulldown-cmark itself. Reversing the adapter repair removes `raw_block_end`, the patching helpers, and the retry loop, and restores the defect.
     - |-
         Small record differences the parser change leaves in place. I compared the old and new parsers on 3,913 repository documents and on random inputs. In the repository two documents differ, and neither changes a reference: `<runtime wording>` and some `<table>`/`<tr>`/`<td>` tags in table rows are no longer seen. On made-up inputs these remain: (1) a tag in a table cell beyond the header's column count, which GitHub drops from the page, is expected to be ignored now (the likely cause of the two above, not separately proven); an `<img>` there would stop being a reference. (2) A line indented four spaces directly after a table is read as another row, so `| a | b |\n|---|---|\n| \n    <img src="x">` now yields an image and before yielded none. (3) An unclosed `<style>` or `<script>` at the end of a list item or quote loses the line end after its last line from its recorded text. (4) A tag after a tab in a list or quote is now placed at its `<`; before, it was placed at the tab. (5) In a file using bare carriage returns as line ends, HTML references now report line 1, as Markdown links already did. Some of the same inputs made the old parser panic; for example "1. ```\n- `" did, and no longer does. The specification asks the author to rule on any change in public behavior; I kept these because each needs unusual input and matching them means re-implementing parts of the old parser. If any must match, only `collect_html_nodes` needs work, and existing editor indexes remain readable either way.
-message-to-agent: |-
-    Phase 5 is done (all three tasks): the gates pass on Linux and every local target is met. What Phase 6 needs to know:
-    1. Other operating systems have not been tested by this phase. Phase 6 is the last phase, so the plan-wide cross-OS check is yours. Packages changed by the plan: `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, `claudine-cli`.
-    2. The `with_def_at_path` callback and the shared `KnownCodes` tables are as your task 6.1 describes them. The shared table is used only when the document's sequence states declare no `errors`; a document whose states declare some still gets its own table.
-    3. The HTML scan is pulldown-cmark with one repair: a top-level raw-text block the parser runs too far is cut at its real end and parsing resumes there. The scan still counts once in `Work::HtmlReferenceParse`.
-    4. Never run `just publish-skills` while tests run: it rebuilds `target/debug/md` without the test features and makes CLI tests fail.
-    5. The plan calls the log `./implementation.md`; the real file is `implementation-log.md`.
+source-code:
+    - darkmatter/lib/src/work_counters.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/schema.rs
+    - darkmatter/lib/src/user_events/template/expressions.rs
+    - darkmatter/lib/src/markdown/reference/html.rs
+    - darkmatter/lib/src/markdown/compose/link_resolve.rs
+    - darkmatter/lib/src/markdown/compose/link_normalization.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/hot_path_work_counters.rs
+    - darkmatter/lib/tests/l1/reference_html_discovery.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/lib/tests/l1/user_event_authoring.rs
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.expected.txt
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - claudine/cli/src/commands/errors.rs
+    - claudine/cli/tests/l1/errors_command.rs
+    - claudine/lib/tests/l1/host_catalog.rs
+    - darkmatter/lib/src/lifecycle/host_profile.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/reference/local.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/template/completion.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/schema.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_occurrences.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/cold-index.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/run.sh
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/stage-times.py
+documentation:
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/lsp/indexing.md
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/darkmatter/dmls.md
+    - darkmatter/fixes/2026-12-04-dmls-perf-part2/plan.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implementation Log for 2026-12-04-dmls-hot-paths (6 phases)
@@ -459,11 +505,32 @@ CRLF ones. What that found and the adapter now handles:
 | CRLF inside a block | text has `\n` | text has `\r\n` |
 | Unclosed `<style>` at the end of the document | body trimmed by the prototype | body keeps its line ends |
 | Tag in an image's alt text | reported as HTML | ignored |
-| `<STYLE>…</STYLE>`, or `<pre>` closed by `</script>` | block runs on | ends at that line |
+| Top-level `<STYLE>…</STYLE>`, or `<pre>` closed by `</script>` | block runs on | ends at that line |
 
 `LineMap` offsets now stop at the end of their own line and on a character
 boundary. The remaining differences are under `decisions-for-review`. The
 comparison test was removed.
+
+**Review correction, 2026-12-10:** the early-block-end row above originally
+stated the adapter's result without limiting it to top-level blocks. The
+Phase 3 adapter did not preserve the result inside a list or quote: after an
+uppercase `STYLE`, `SCRIPT`, `PRE`, or `TEXTAREA` closing tag, a subsequent
+fenced HTML sample in the same container is collected as active HTML.
+Temporary L1 probes through `extract_document_references` and
+`Markdown::compose_with` verified the extra references and rewritten sample
+destinations; lowercase contained blocks and uppercase top-level blocks were
+clean controls. The probes were removed after recording their results in
+`./review-1.md`. The container bounds the mistake but does not prevent it.
+
+**Review 2 verification, 2026-12-10:** the review-1 repair now preserves
+these results inside quotes and lists as well. The earlier statements about
+unrepaired containers and unqualified example-code errors no longer describe
+the implementation. Reran all 218 `reference_html_discovery` tests, including
+both composition stages and LF/CRLF source spans, and the template/catalog
+tests that assert exact paths and offsets for invalid example and cause
+codes through both public prepared readers. Those checks passed. The
+decision notes above now distinguish the original implementation from the
+verified repair; the Phase 1 baselines remain historical observations.
 
 Rule 12 says to strip every trailing line end from a block. An unclosed block
 at the end of the document is the exception, because stripping would have
@@ -692,3 +759,91 @@ target is met.
   other choices are in this log's `decisions-for-review`.
 - The typed field in the cold editor test is `reason`; the spec's
   `native_line` no longer exists.
+
+## Phase 6
+
+### What changed in the plan of `2026-12-04-dmls-perf-part2`
+
+Every file, symbol, and test that plan cites was checked in the finished
+tree. Only `plan.md` there changed; its rule numbers, phases, Definition of
+Done, `status`, and `phase` are as they were.
+
+| Place | Change | Why |
+| --- | --- | --- |
+| Refresh record | dated entry; the "pending" bullet is closed | task 6.2 |
+| R3 | names what this fix changed, and that templates share no schemas | it listed the files from a prediction |
+| new R7a | the library's and DMLS's counter sets are separate; `host_presentations` is a free function | the names do not collide, and the counter test still lists all 17 fields |
+| new R18a | the cold-open tests keep their zero counts and first prove that the presentation job ran | once the job is deferred, shutdown could clear it and the zeros would prove nothing |
+| new R28a | error-code tables stay out of the install stamp; cached views may hold the shared one, and a projection must not select the host again | selecting again rebuilds the table of a host whose states declare `errors` |
+| R39 | `flush_server` also waits for presentation jobs | its exit test reads the registry count alone |
+| Phase 2 "Test messages" | `StartupEvent` loses `Copy` | a new event carries a `String` |
+| Phase 3 and 7 tests | name `cold_sessions` and the tests other work added | fixture migration |
+| Phase 6 "Sniff inputs" | the test excepts `yarn.lock` | the test contradicted R31 |
+| Phase 8 | final validation runs after `publish-skills`; the documentation tasks name this fix's text | publishing breaks CLI tests that run beside it |
+
+`with_def_at_path` needed no change there: its one caller keeps owned facts.
+
+**Needs the author's decision before that plan starts:** nothing. No finding
+conflicts with a ruling.
+
+### Cross-OS check
+
+Needed because the plan changed five packages (more than three) and text that
+tests compare. All five ran in full, on the first round, with no fixes:
+
+| Package | macOS | Windows | WSL2 |
+| --- | --- | --- | --- |
+| `darkmatter` | 14,419 passed | 14,351 passed | 14,418 passed |
+| `darkmatter-cli` | 3,373 passed | 3,350 passed | 3,371 passed |
+| `darkmatter-lsp` | 2,488 passed | 2,483 passed | 2,487 passed |
+| `claudine` | 8,221 passed | 8,122 passed | 8,221 passed |
+| `claudine-cli` | 9,296 passed | 7,895 passed | 9,297 passed |
+
+The first macOS `claudine-cli` run lost its SSH connection; the row is its
+rerun. The Windows and WSL2 rigs are one machine.
+
+### Slow tests
+
+Run together, Windows and WSL2 recorded 2,193 slow tests. **Attempt 1** ran
+them one OS at a time (packages with many slow tests in full, the others by
+test name): 19 remained, all in `claudine-cli`. **Attempt 2** ran those 19
+alone, to separate slow tests from crowded ones. No test was edited: this
+phase changes no code or test, and this plan touched none of the code behind
+the tests that stayed slow.
+
+Times are in seconds; "package" is the whole package with one
+OS running; "alone" is the 19 by themselves.
+
+| Test | OS | Package | Alone |
+| --- | --- | --- | --- |
+| `authored_site_context::a_dry_run_refused_body_command_shows_its_line_as_the_live_run_does` | Windows | 5.3 | 5.3 |
+| `doctor::a_broken_repository_reference_without_a_claudine_file_is_a_located_error_in_both_formats` | Windows | 5.3 | 5.7 |
+| `doctor::a_repaired_home_exits_zero_and_a_second_run_changes_nothing` | Windows | 5.1 | 5.7 |
+| `doctor::a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing` | Windows | 6.2 | 7.2 |
+| `dry_run_body_mode::admitted_standalone_task_group_registers` | Windows | 5.1 | 6.6 |
+| `dry_run_body_mode::removed_external_group_grammar_does_not_register` | Windows | 5.0 | 6.3 |
+| `dry_run_body_mode::standalone_task_group_conflict_precedes_competing_group` | Windows | 5.1 | 6.3 |
+| `dry_run_body_sections::task_file_references_rewritten_sequence` | Windows | 5.7 | 6.3 |
+| `dry_run_root_probe::kind_task_file::nonzero_completes` | Windows | 5.1 | 5.8 |
+| `dry_run_task_turn_writes::a_catalog_entry_s_events_reach_the_following_sibling::finalize::matching` | Windows | 5.0 | 5.4 |
+| `dry_run_body_mode::admitted_standalone_task_group_registers` | WSL2 | 5.2 | 5.4 |
+| `dry_run_body_mode::referenced_registering_group_respects_capacity` | WSL2 | 5.2 | 5.6 |
+
+Under 5 s alone, so only slow beside other tests: on Windows,
+`dry_run_task_turn_writes::a_catalog_entry_s_events_reach_the_following_sibling::{initialize::matching, start::matching}`,
+`registrations_command::setup_and_doctor_fix_keep_the_format_4_registration_publish_installed`,
+`commands::errors::tests::inventory_equals_the_uncached_source_catalog`, and
+`shell_options::tests::{a_bypass_request_leaves_the_prompt_and_its_answers_unchanged, a_matching_exclusion_refuses_an_otherwise_allowed_command_in_either_state}`;
+on WSL2,
+`agent_text_is_data::inline_agent_values_are_stored_as_data_and_read_back_exactly`.
+
+### Tests and gates
+
+This phase changes no behavior, so it has no requirement-to-test mapping and
+no test brackets.
+
+`affected_scope.py` selected `darkmatter` for these files (`change_class:
+package`), so both gates ran on Linux from `darkmatter/`:
+
+- `just test`: 20,299 passed, none failed, none slow.
+- `just lint`: passed.
