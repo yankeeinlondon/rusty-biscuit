@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-04
 status: planned
-phase: 2
+phase: 4
 agent: claude/sonnet
 yolo: 'true'
 source_files_during_phase_1:
@@ -35,6 +35,53 @@ skills_files_updated_during_phase_1:
     - .claude/skills/darkmatter/dmls.md
 packages:
     - darkmatter-lsp
+source_files_during_phase_2:
+    - darkmatter/dmls/src/inbox.rs
+    - darkmatter/dmls/src/lib.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/inbox.rs
+    - darkmatter/dmls/tests/l1/index_build.rs
+    - darkmatter/dmls/tests/l1/index_store_live.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/stdio_subprocess.rs
+    - darkmatter/dmls/tests/l1/typed_load_data_editor.rs
+docs_updated_during_phase_2:
+    - darkmatter/docs/lsp/architecture.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_3:
+    - darkmatter/dmls/src/diagnostics/scheduler.rs
+    - darkmatter/dmls/src/inbox.rs
+    - darkmatter/dmls/src/request_timing.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/src/router/pending_refresh.rs
+    - darkmatter/dmls/src/work_counters.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/coalescing.rs
+    - darkmatter/dmls/tests/l1/inbox.rs
+    - darkmatter/dmls/tests/l1/index_build.rs
+    - darkmatter/dmls/tests/l1/index_store_live.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/registry_preparation.rs
+    - darkmatter/dmls/tests/l1/schema_slots_editor.rs
+    - darkmatter/dmls/tests/l1/searched_candidates.rs
+    - darkmatter/dmls/tests/l1/startup_preparation.rs
+    - darkmatter/dmls/tests/l1/stdio_subprocess.rs
+    - darkmatter/dmls/tests/l1/typed_list_editor.rs
+    - darkmatter/dmls/tests/l1/typed_load_data_editor.rs
+    - darkmatter/dmls/tests/l1/undeclared_member.rs
+    - darkmatter/dmls/tests/l1/validation_timing_log.rs
+    - darkmatter/dmls/tests/l1/workspace_file_list.rs
+docs_updated_during_phase_3:
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/darkmatter/dmls.md
 ---
 
 # DMLS performance, part 2: implementation plan
@@ -638,7 +685,7 @@ Transport behavior changes here; publication timing does not.
 
 ### Wave 1
 
-- [ ] Inbox module
+- [x] Inbox module
     - Implement R9 and R10 with in-module tests over `Connection::memory()`:
       capacity bound (a producer blocks), order preserved, stop joins while the
       send is blocked, disconnect propagates, and the pump ends after `exit`.
@@ -647,7 +694,7 @@ Transport behavior changes here; publication timing does not.
 
 ### Wave 2
 
-- [ ] Router loop
+- [x] Router loop
     - Depends on Inbox module.
     - Replace the `connection.receiver` arm in `Router::run` with the inbox
       receiver plus `admitted`; process `admitted` first, and keep servicing
@@ -656,9 +703,9 @@ Transport behavior changes here; publication timing does not.
       tests).
     - Implement R11 and stop and join on every return path, including errors and
       caught panics.
-- [ ] Visible cancellation
+- [x] Visible cancellation
     - Depends on Router loop. Implement R12.
-- [ ] Test messages
+- [x] Test messages
     - Depends on Router loop. Implement R17 in `router.rs` (`StartupHooks`
       and `StartupEvent`, which `lib.rs` re-exports) and R18's `barrier()` plus a
       `LspFixture::start_with_inbox_gate` constructor with `release_inbox_hold`
@@ -670,7 +717,7 @@ Transport behavior changes here; publication timing does not.
 
 ### Wave 3
 
-- [ ] Inbox tests
+- [x] Inbox tests
     - Cancel before dispatch: hold, send hover, send its cancel, wait for both
       admissions, release; expect one `RequestCanceled`, no overlay build, no
       provider run, and a following request with a new id succeeds.
@@ -690,13 +737,13 @@ Transport behavior changes here; publication timing does not.
 
 ### Wave 1
 
-- [ ] Commit point
+- [x] Commit point
     - Implement R13 in `dispatch_notification`/`apply_change` and the loop.
     - Risk: a handler that reads the index with unindexed text gives positions
       that do not match. Route every entry (`handle`, `handle_internal`, timer
       branches, response handling, `proceed`) through `commit_edits`.
     - Finish R8: batch completion event.
-- [ ] Pending refresh
+- [x] Pending refresh
     - Implement R14–R16 and move the `refresh_batches` record into the flush.
     - Every present `refresh_all_diagnostics` call site sets `all` for now; Phase 4
       narrows them. `didClose` publishes closed diagnostics immediately.
@@ -704,7 +751,7 @@ Transport behavior changes here; publication timing does not.
 
 ### Wave 2
 
-- [ ] Migrate fixtures
+- [x] Migrate fixtures
     - Depends on Wave 1. Apply R18. The spec records ten tests failing under
       coalescing (in `yaml_document_session`, `schema_slots_editor`, and
       `workspace_file_list` among others). That count predates the DMLS tests
@@ -719,7 +766,7 @@ Transport behavior changes here; publication timing does not.
       Each failing test moves its publication proof to
       `barrier()` or a direct publication or worker-event wait. Do not add sleeps
       and do not weaken assertions.
-- [ ] Ordering tests
+- [x] Ordering tests
     - New `tests/l1/coalescing.rs`, registered in `tests/l1/main.rs`:
         - `change(v2), hover, change(v3)` held together: hover answers for v2 text;
           publication shows v3.
