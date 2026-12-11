@@ -3,14 +3,83 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+    - simplified-schema
+    - darkmatter
+    - claudine
+    - darkmatter-cli
+    - darkmatter-lsp
+source_files_during_phase_2:
+    - simplified-schema/lib/src/envelope.rs
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/namespace_categories.rs
+    - simplified-schema/lib/src/shipped/registry.rs
+    - simplified-schema/lib/src/simplified/convert.rs
+    - simplified-schema/lib/src/simplified/grammar.rs
+    - simplified-schema/lib/src/simplified/mod.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/simplified/types.rs
+    - simplified-schema/lib/src/triggers/finding.rs
+    - simplified-schema/lib/src/yaml_documents/load.rs
+    - simplified-schema/lib/src/yaml_documents/mod.rs
+    - simplified-schema/schemas/namespace-schema.yaml
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/namespace_categories.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/user-events/schema/conflict/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - darkmatter/user-events/schema/unknown/event.md
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+docs_updated_during_phase_2:
+    - simplified-schema/docs/topics/language/schema-documents.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/validation.rs
+    - simplified-schema/lib/src/yaml_documents/semantic.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/locate.rs
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/embedded_registration.rs
+    - darkmatter/lib/tests/l1/host_namespaces.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/schemas/output/schema-validate.yaml
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/yaml_document.rs
+    - darkmatter/dmls/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/yaml_document_session.rs
+docs_updated_during_phase_3:
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/dmls/docs/diagnostics.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Derive context report categories from the namespace schema
@@ -414,7 +483,7 @@ validator at its public result.
 
 ## Phase 2 — Admit and validate namespace categories
 
-- [ ] **Admit Written Lists**
+- [x] **Admit Written Lists**
   - Implement rules 3–4 with the raw shape check shared by envelope, bundle,
     and whole-file validation. Keep namespace metadata order and precise
     entry positions. Add the source list and YAML loader cases in
@@ -428,7 +497,7 @@ validator at its public result.
     and named-type imports. Check the existing schema and callable
     characterization cases for compatibility.
 
-- [ ] **Validate Effective Members**
+- [x] **Validate Effective Members**
   - Implement the category origin and shared verdict from rules 5–7. Cover a
     direct annotation, an unused local type, an imported alias and
     inherited member, an overriding local property, pattern members, list
@@ -444,7 +513,7 @@ validator at its public result.
     constraint addresses, a union nested in a list, and duplicate entry
     related information.
 
-- [ ] **Register Category Errors**
+- [x] **Register Category Errors**
   - Add the Darkmatter `schema_classification` and `schema_detail` cases
     and event templates from rule 8 in the same phase as the new
     `SchemaError` variant. Update exhaustive matches for the new variant
@@ -458,7 +527,7 @@ validator at its public result.
 
 ## Phase 3 — Preserve typed diagnostics across entry points
 
-- [ ] **Preserve Namespace Refusals**
+- [x] **Preserve Namespace Refusals**
   - Carry category failures through kind validation and host preparation as
     prescribed in rules 8–9. Use the existing `Refusal::with_error` path and
     `registration_diagnostic` projection, with the typed category payload
@@ -474,7 +543,7 @@ validator at its public result.
 
 ### Wave 1
 
-- [ ] **Render Validation Findings**
+- [x] **Render Validation Findings**
   - Own the `md` YAML validation renderer and its output schema. Add the
     CLI controls in `darkmatter/cli/tests/l1/schema_validate_yaml.rs` and
     preserve the existing schema validate envelope on unrelated cases.
@@ -482,7 +551,7 @@ validator at its public result.
     `undeclared_category` detail and two sites via direct validation and
     the host diagnostic path.
 
-- [ ] **Project Editor Findings**
+- [x] **Project Editor Findings**
   - Own the DMLS whole-YAML and registration projections. In
     `darkmatter/dmls/tests/l1/yaml_document_session.rs` assert the importing
     document's diagnostic range, imported annotation link, and registered
@@ -497,7 +566,7 @@ validator at its public result.
 
 ### After Wave 1
 
-- [ ] **Check Diagnostic Parity**
+- [x] **Check Diagnostic Parity**
   - Run Darkmatter slices for `schema_validate_yaml`,
     `yaml_document_session`, `registered_error_codes`,
     `host_namespaces`, and `user_event_schema_producers`. Compare reason,
