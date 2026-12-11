@@ -689,12 +689,13 @@ tag kinds calls `extract_html_groups` once (`GRAPH_CLASSIFIERS`,
 `COMPOSE_CLASSIFIERS`; groups come back in request order) and passes the
 returned ranges to `extract_markdown_{links,images}_with_inert`; the two
 composition link stages each scan, because the text changes between them.
-Nodes come from pulldown-cmark (`collect_html_nodes`), one parse per scan and
+Nodes come from pulldown-cmark (`collect_html_nodes`), one scan per reader and
 none without a `<` (`Work::HtmlReferenceParse`). Block ends come from event
-offsets, never from joined event text, which omits container prefixes; a
-top-level raw-text block the parser runs past its CommonMark end
-(`raw_block_end`) is cut there and parsing resumes on the next line. See
-`docs/cli/validate.md#html-and-css-references`.
+offsets, never from joined event text, which omits container prefixes. When the
+parser runs a raw-text block, in any container, past its CommonMark end
+(`raw_block_end`), the scan parses the whole document again from an
+equal-length copy that ends the block there (`end_block_at_closer`); node text
+always comes from the original. See `docs/cli/validate.md#html-and-css-references`.
 
 `md compose` accepts its Markdown default and the data family; `md render` both
 families, defaulting to `terminal`, which is byte-identical to `plain` off a

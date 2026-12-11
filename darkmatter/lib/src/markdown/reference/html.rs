@@ -165,72 +165,100 @@ struct HtmlNode<'a> {
 /// The HTML nodes of `content`, in document order. A block is one node whose
 /// text is what CommonMark reads of it, without the container prefixes its span
 /// covers.
+///
+/// The parser runs some raw-text blocks past their [`raw_block_end`]. Parsing
+/// again from that end would lose the containers, lazy lines, and link
+/// definitions around it, so the whole document is parsed again instead, from a
+/// copy of the same length in which [`end_block_at_closer`] rewrote the block.
+/// Offsets in that copy are offsets in `content`, the only place a node's text
+/// is taken from.
 fn collect_html_nodes(content: &str) -> Vec<HtmlNode<'_>> {
     let lines = LineIndex::new(content);
-    let mut nodes = Vec::new();
-    let mut parse_from = Some(0);
-    while let Some(base) = parse_from {
-        parse_from = collect_html_nodes_from(content, base, &lines, &mut nodes);
+    let mut patched = Cow::Borrowed(content);
+    // Where each rewritten block's opener starts. A block is rewritten at most
+    // once, so the passes end even if the parser still runs one of them on.
+    let mut openers = Vec::new();
+    loop {
+        match read_html_nodes(content, &patched, &lines, &openers) {
+            Ok(nodes) => return nodes,
+            Err(block) => {
+                openers.push(block.start);
+                patched = Cow::Owned(end_block_at_closer(&patched, block));
+            }
+        }
     }
-    nodes
 }
 
-/// Adds the HTML nodes from `base` on, the start of a top-level line. Returns
-/// where to parse again when the parser ran a block past its [`raw_block_end`].
-fn collect_html_nodes_from<'a>(
+/// The HTML nodes of `content`, parsed from `patched`. Fails with the span, from
+/// its opener through its closing line, of the first block the parser ran past
+/// its [`raw_block_end`], other than those starting at `accepted`.
+fn read_html_nodes<'a>(
     content: &'a str,
-    base: usize,
+    patched: &str,
     lines: &LineIndex,
-    nodes: &mut Vec<HtmlNode<'a>>,
-) -> Option<usize> {
+    accepted: &[usize],
+) -> Result<Vec<HtmlNode<'a>>, Range<usize>> {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
-    let mut block: Option<(Cow<'_, str>, Range<usize>)> = None;
-    let mut depth = 0usize;
+    let mut nodes = Vec::new();
+    let mut block: Option<(Cow<'a, str>, Range<usize>)> = None;
     let mut image_depth = 0usize;
-    for (event, range) in Parser::new_ext(&content[base..], options).into_offset_iter() {
-        let range = base + range.start..base + range.end;
-        match &event {
-            Event::Start(tag) => {
-                depth += 1;
-                image_depth += usize::from(matches!(tag, Tag::Image { .. }));
-            }
-            Event::End(tag) => {
-                depth -= 1;
-                image_depth -= usize::from(matches!(tag, TagEnd::Image));
-            }
-            _ => {}
-        }
+    for (event, range) in Parser::new_ext(patched, options).into_offset_iter() {
         match event {
+            Event::Start(Tag::Image { .. }) => image_depth += 1,
+            Event::End(TagEnd::Image) => image_depth -= 1,
             Event::Start(Tag::HtmlBlock) => block = Some((Cow::Borrowed(""), range.start..range.start)),
-            Event::Html(text) if let Some((value, span)) = &mut block => {
+            Event::Html(_) if let Some((value, span)) = &mut block => {
+                let text = &content[range.clone()];
                 // The parser reports a CRLF line end as its `\n` alone.
-                if &*text == "\n" && content[..range.start].ends_with('\r') {
+                if text == "\n" && content[..range.start].ends_with('\r') {
                     value.to_mut().push('\r');
                 }
-                append_text(value, text);
+                append_text(value, CowStr::Borrowed(text));
                 span.end = span.end.max(range.end);
             }
             Event::End(TagEnd::HtmlBlock) => {
                 let Some((value, span)) = block.take() else { continue };
-                if depth == 0 && let Some(end) = raw_block_end(&content[span.clone()]) {
-                    let end = span.start + end;
-                    nodes.push(block_node(content, Cow::Borrowed(&content[span.start..end]), span.start..end, lines));
-                    return Some(end);
+                let text = &content[span.clone()];
+                let opener = span.start + (text.len() - text.trim_start().len());
+                if !accepted.contains(&opener) && let Some(end) = raw_block_end(text) {
+                    return Err(opener..span.start + end);
                 }
                 nodes.push(block_node(content, value, span, lines));
             }
             // An image's alt text is plain text: a tag in it makes no element.
             Event::Html(text) | Event::InlineHtml(text) if image_depth == 0 => {
-                let value = inline_text(text);
+                let value = match text {
+                    CowStr::Borrowed(_) => inline_text(CowStr::Borrowed(&content[range.clone()])),
+                    text => inline_text(CowStr::from(text.into_string())),
+                };
                 nodes.push(HtmlNode { value, start: range.start, end: range.end, line: lines.line_at(range.start) });
             }
             _ => {}
         }
     }
-    None
+    Ok(nodes)
+}
+
+/// `text` with the raw-text `block`, which runs from its opener through the
+/// line CommonMark ends it at, rewritten as a processing instruction closed on
+/// that line: a block that starts by the same rules and that the parser ends
+/// where CommonMark does. Only ASCII bytes change, one for one, so every offset
+/// and everything outside the block stay as they are.
+fn end_block_at_closer(text: &str, block: Range<usize>) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let Some(closer) = first_raw_closer(&text[block.clone()]) else { return text.to_string() };
+    let closer = block.start + closer.start..block.start + closer.end;
+    bytes[block.start + 1] = b'?';
+    for index in block.start + 2..closer.end - 1 {
+        if bytes[index..].starts_with(b"?>") {
+            bytes[index] = b'x';
+        }
+    }
+    bytes[closer.end - 2] = b'?';
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The elements whose HTML block runs to a closing tag, across blank lines.
@@ -239,7 +267,8 @@ const RAW_BLOCK_ELEMENTS: [&str; 4] = ["pre", "script", "style", "textarea"];
 /// Where the block opened by a [`RAW_BLOCK_ELEMENTS`] tag ends, when that is
 /// before the end of `block`. CommonMark ends it at the first line holding any
 /// of their closing tags in any case; the parser waits for the opener's own
-/// closing tag in lower case.
+/// closing tag in lower case. `block` is source text, container prefixes
+/// included.
 fn raw_block_end(block: &str) -> Option<usize> {
     let name = tag_name(block.trim_start())?.to_ascii_lowercase();
     if !RAW_BLOCK_ELEMENTS.contains(&name.as_str()) {
@@ -256,8 +285,17 @@ fn raw_block_end(block: &str) -> Option<usize> {
 }
 
 fn closes_raw_block(text: &str) -> bool {
+    first_raw_closer(text).is_some()
+}
+
+/// The first closing tag in `text` that ends a raw block.
+fn first_raw_closer(text: &str) -> Option<Range<usize>> {
     let text = text.to_ascii_lowercase();
-    RAW_BLOCK_ELEMENTS.iter().any(|name| text.contains(&format!("</{name}>")))
+    let closers = RAW_BLOCK_ELEMENTS.iter().filter_map(|name| {
+        let closer = format!("</{name}>");
+        text.find(&closer).map(|start| start..start + closer.len())
+    });
+    closers.min_by_key(|closer| closer.start)
 }
 
 fn append_text<'a>(value: &mut Cow<'a, str>, text: CowStr<'a>) {
@@ -1168,6 +1206,43 @@ mod tests {
                 assert_eq!(masked[after..], content[after..], "{content:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_contained_raw_block_ends_before_the_code_after_it() {
+        let lf = "> <PRE><textarea>\n> </PRE>\n>\n> `</textarea>` <img src=\"./in.png\">\n\n</textarea> <img src=\"./out.png\">\n";
+        for content in [lf.to_string(), lf.replace('\n', "\r\n")] {
+            let block_end = content.find("</PRE>").unwrap() + "</PRE>".len();
+            let closer_end = content.rfind("</textarea>").unwrap() + "</textarea>".len();
+
+            assert_eq!(inert_ranges(&content), vec![block_end..closer_end], "{content:?}");
+            let images = extract_html_images(&content, &ComposeSource::Unknown);
+            assert_eq!(images.len(), 1, "{content:?}");
+            assert_eq!(&content[images[0].origin.span.clone()], "<img src=\"./out.png\">", "{content:?}");
+        }
+    }
+
+    #[test]
+    fn masking_a_contained_raw_body_leaves_the_code_and_tags_after_it() {
+        for (block, masked_block) in [
+            ("> <STYLE>\n> é {}\n> </STYLE>\n", "> <STYLE>\nx xx xx\nx </STYLE>\n"),
+            ("> <TEXTAREA>\n> <b>\n> </TEXTAREA>\n", "> <TEXTAREA>\nx xxx\nx </TEXTAREA>\n"),
+        ] {
+            let after = ">\n> ```\n> <textarea>\n> ```\n>\n> <img src=\"./active.png\">\n";
+
+            assert_eq!(blank_raw_text_bodies(&format!("{block}{after}")), format!("{masked_block}{after}"));
+        }
+    }
+
+    /// No rewriting of the parsed copy shows in what a node reads.
+    #[test]
+    fn every_raw_block_of_a_document_ends_at_its_own_closing_line() {
+        let block = "> <STYLE>\n> a ?>\n> </pre> é\n>\n> `<b>` <img src=\"./é.png\">\n\n";
+        let content = block.repeat(5);
+
+        let values: Vec<_> = collect_html_nodes(&content).into_iter().map(|node| node.value.into_owned()).collect();
+
+        assert_eq!(values, ["<STYLE>\na ?>\n</pre> é", "<img src=\"./é.png\">"].repeat(5));
     }
 
     #[test]

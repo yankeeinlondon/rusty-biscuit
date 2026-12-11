@@ -5,13 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use darkmatter::markdown::Markdown;
-use darkmatter::markdown::compose::ComposeOptions;
+use darkmatter::markdown::compose::{ComposeOperation, ComposeOptions, ComposeReport};
 use darkmatter::markdown::reference::validate::{
     ReferenceIssue, ReferenceIssueCode, ReferenceSeverity, ReferenceValidationOptions,
     ReferenceValidationReport,
 };
 use darkmatter::markdown::reference::{
-    ReferenceGraphOptions, ReferenceKind, ReferenceSyntax, ReferenceTarget, extract_document_references,
+    ImportReference, ReferenceGraphOptions, ReferenceKind, ReferenceSyntax, ReferenceTarget, extract_document_references,
 };
 
 fn graph_options(dir: &Path) -> ReferenceGraphOptions {
@@ -228,6 +228,38 @@ not_a_reference_rows! {
     tag_in_a_fence_after_an_uppercase_closing_tag: "<STYLE>\nb {}\n</STYLE>\n\n```html\n<img src=\"./gone.png\">\n```\n";
     tag_in_a_fence_after_another_elements_closing_tag: "<pre>\ntext\n</script>\n\n```html\n<img src=\"./gone.png\">\n```\n";
     tag_in_inline_code_after_a_crlf_uppercase_closing_tag: "<SCRIPT>\r\nx()\r\n</Script>\r\n\r\n`<img src=\"./gone.png\">`\r\n";
+
+    // A raw block ends at its closing line whatever contains it.
+    tag_in_a_fence_after_an_ordered_items_raw_block: "12. <STYLE>\n    b {}\n    </STYLE>\n\n    ```html\n    <img src=\"./gone.png\">\n    ```\n";
+    tag_in_a_fence_after_a_task_items_raw_block: "- [ ] x\n\n  <STYLE>\n  b {}\n  </STYLE>\n\n  ```html\n  <img src=\"./gone.png\">\n  ```\n";
+    tag_in_a_fence_after_a_footnotes_raw_block: "x[^1]\n\n[^1]: A note.\n\n    <STYLE>\n    b {}\n    </STYLE>\n\n    ```html\n    <img src=\"./gone.png\">\n    ```\n";
+    tag_in_a_fence_after_a_raw_block_in_a_quote_in_a_list: "- > <STYLE>\n  > b {}\n  > </STYLE>\n  >\n  > ```html\n  > <img src=\"./gone.png\">\n  > ```\n";
+    tag_in_a_fence_after_a_raw_block_in_a_list_in_a_quote: "> - <STYLE>\n>   b {}\n>   </STYLE>\n>\n>   ```html\n>   <img src=\"./gone.png\">\n>   ```\n";
+    tag_in_a_fence_after_a_raw_block_in_nested_quotes: "> > <STYLE>\n> > b {}\n> > </STYLE>\n> >\n> > ```html\n> > <img src=\"./gone.png\">\n> > ```\n";
+    tag_in_a_fence_after_a_raw_block_in_nested_lists: "- - <STYLE>\n    b {}\n    </STYLE>\n\n    ```html\n    <img src=\"./gone.png\">\n    ```\n";
+    tag_in_a_fence_after_a_tab_indented_raw_block: "-\t<STYLE>\n\tb {}\n\t</STYLE>\n\n\t```html\n\t<img src=\"./gone.png\">\n\t```\n";
+    tag_in_a_fence_after_an_indented_quoted_raw_block: ">   <STYLE>\n> b {}\n> </STYLE>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_a_quoted_mixed_case_closing_tag: "> <Style>\n> b {}\n> </sTYLE>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_another_elements_quoted_closing_tag: "> <style>\n> b {}\n> </pre>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_another_elements_listed_closing_tag: "- <pre>\n  text\n  </Textarea>\n\n  ```html\n  <img src=\"./gone.png\">\n  ```\n";
+    tag_in_a_fence_after_a_quoted_raw_block_on_one_line: "> <STYLE>b {}</STYLE>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_a_quoted_closing_tag_in_the_openers_attribute: "> <pre title=\"</SCRIPT>\">\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_a_crlf_quoted_raw_block: "> <STYLE>\r\n> b {}\r\n> </STYLE>\r\n>\r\n> ```html\r\n> <img src=\"./gone.png\">\r\n> ```\r\n";
+    tag_in_a_fence_after_a_crlf_listed_raw_block: "- <STYLE>\r\n  b {}\r\n  </STYLE>\r\n\r\n  ```html\r\n  <img src=\"./gone.png\">\r\n  ```\r\n";
+    tag_in_a_fence_after_two_quoted_raw_blocks: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> <PRE>\n> x\n> </PRE>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_a_raw_block_holding_a_processing_instruction: "> <PRE>\n> <?php é ?>\n> </PRE>\n>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_fence_after_a_raw_block_interrupting_a_quoted_paragraph: "> text\n> <STYLE>\n> </STYLE>\n> ```html\n> <img src=\"./gone.png\">\n> ```\n";
+    tag_in_a_tilde_fence_after_a_quoted_uppercase_block: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> ~~~html\n> <img src=\"./gone.png\">\n> ~~~\n";
+    tag_in_indented_code_after_a_quoted_uppercase_block: "> <STYLE>\n> b {}\n> </STYLE>\n>\n>     <img src=\"./gone.png\">\n";
+    tag_in_indented_code_after_a_listed_uppercase_block: "- <PRE>\n  t\n  </PRE>\n\n      <img src=\"./gone.png\">\n";
+    tag_in_inline_code_after_a_quoted_uppercase_block: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> `<img src=\"./gone.png\">`\n";
+    tag_in_inline_code_after_a_listed_uppercase_block: "- <STYLE>\n  b {}\n  </STYLE>\n\n  `<img src=\"./gone.png\">`\n";
+
+    // A definition on one side of a raw block makes an image of its use on the other.
+    tag_in_alt_text_whose_definition_precedes_an_uppercase_block: "[r]: https://example.invalid/a.png\n\n<STYLE>\nb {}\n</STYLE>\n\n![a <img src=\"./gone.png\">][r]\n";
+    tag_in_alt_text_whose_definition_follows_an_uppercase_block: "![a <img src=\"./gone.png\">][r]\n\n<STYLE>\nb {}\n</STYLE>\n\n[r]: https://example.invalid/a.png\n";
+    tag_in_alt_text_after_a_quoted_uppercase_block_and_definition: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> [r]: https://example.invalid/a.png\n\n![a <img src=\"./gone.png\">][r]\n";
+    tag_in_alt_text_before_a_quoted_uppercase_block_and_definition: "![a <img src=\"./gone.png\">][r]\n\n> <STYLE>\n> b {}\n> </STYLE>\n>\n> [r]: https://example.invalid/a.png\n";
 }
 
 /// Targets that are not local files: a media record of these must not read as
@@ -460,6 +492,11 @@ inert_text_rows! {
     body_on_block_quote_lines: "> Note: <textarea>[a](./a.md)\n> <img src=\"./b.png\">\n> </textarea>\n" => [];
     crlf_body: "Note: <textarea>[a](./a.md)\r\n<img src=\"./b.png\">\r\n</textarea>\r\n" => [];
     tag_of_an_unclosed_block_element_stays_in_its_node: "<title><img src=\"./gone.png\">\n" => [];
+
+    quoted_uppercase_style_body: "> <STYLE>\n> /* <img src=\"./gone.png\"> */\n> </STYLE>\n>\n> `<img src=\"./gone.png\">`\n" => [InlineCss];
+    listed_uppercase_script_body: "- <SCRIPT>\n  '<img src=\"./gone.png\">'\n  </SCRIPT>\n\n  `<img src=\"./gone.png\">`\n" => [InlineScript];
+    quoted_uppercase_textarea_body: "> <TEXTAREA>\n> <img src=\"./gone.png\">\n> </TEXTAREA>\n>\n> `<img src=\"./gone.png\">`\n" => [];
+    closer_in_inline_code_after_a_quoted_uppercase_block_does_not_close: "> <PRE><textarea>\n> </PRE>\n>\n> `</textarea>` <img src=\"./gone.png\">\n\n</textarea>\n" => [];
 }
 
 missing_target_rows! {
@@ -483,6 +520,16 @@ missing_target_rows! {
     link_after_a_crlf_body: "Note: <textarea><img src=\"./a.png\">\r\n</textarea>\r\n[x](./gone.md)\r\n", "./gone.md", MarkdownLink, (3, 1);
     tag_after_an_uppercase_closing_tag_and_a_fence: "<STYLE>\nb {}\n</STYLE>\n\n```\nx\n```\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 1);
     tag_after_two_uppercase_blocks: "<STYLE>a {}</STYLE>\n\n<PRE>\nx\n</PRE>\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (7, 1);
+    tag_after_a_quoted_uppercase_block_and_a_fence: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> ```\n> x\n> ```\n>\n> <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 3);
+    tag_after_a_listed_uppercase_block_and_a_fence: "- <STYLE>\n  b {}\n  </STYLE>\n\n  ```\n  x\n  ```\n\n  <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 3);
+    tag_after_a_fence_holding_a_lowercase_closer: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> ```html\n> <style>x</style>\n> ```\n>\n> <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 3);
+    tag_after_a_fence_holding_an_unclosed_textarea: "> <STYLE>\n> b {}\n> </STYLE>\n>\n> ```html\n> <textarea>\n> ```\n>\n> <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 3);
+    tag_after_a_listed_fence_holding_a_lowercase_closer: "- <SCRIPT>\n  x()\n  </SCRIPT>\n\n  ```html\n  <script>x</script>\n  ```\n\n  <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 3);
+    tag_on_a_lazy_line_after_a_quoted_uppercase_block: "> <STYLE>\n> b {}\n> </STYLE>\n> para\n    <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (5, 5);
+    tag_after_a_quoted_uppercase_textarea: "> <TEXTAREA>\n> x\n> </TEXTAREA>\n>\n> `x` <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (5, 7);
+    tag_after_the_quote_holding_an_uppercase_block: "> <STYLE>\n> b {}\n> </STYLE>\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (5, 1);
+    tag_on_the_line_under_a_quoted_uppercase_block: "> <STYLE>\n> é ü?>\n> </STYLE> é\n> x <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (4, 5);
+    css_import_in_a_quoted_uppercase_style: "> <STYLE>\n> @import \"./gone.css\";\n> </STYLE>\n>\n> `</style>`\n", "./gone.css", CssAtImport, (2, 3);
     tag_after_two_raw_elements: "Note: <textarea>[a](./a.md)</textarea> and <title>[b](./b.md)</title> <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (1, 71);
 }
 
@@ -596,19 +643,25 @@ fn a_file_directive_in_a_raw_body_is_still_a_composition_directive() {
 
 #[test]
 fn composing_leaves_a_code_sample_after_an_uppercase_closing_tag_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "sub/a.png", "x");
-    let sample = "```html\n<img src=\"./a.png\">\n```";
-    write(dir.path(), "sub/child.md", &format!("<STYLE>\nb {{}}\n</STYLE>\n\n{sample}\n\n<img src=\"./a.png\">\n"));
-    let root = write(dir.path(), "root.md", "::file sub/child.md\n");
-    let request = crate::request_support::request_at(dir.path(), ComposeOptions::new().with_source_file(&root));
+    for container in [Container::Top, Container::Quote, Container::List] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "sub/a.png", "x");
+        let sample = "<img src=\"./a.png\">\n```";
+        let child = container.around(&format!("<STYLE>\nb {{}}\n</STYLE>\n\n```html\n{sample}\n\n<img src=\"./a.png\">\n"));
+        let sample = container.around(sample);
+        // The sample's first line carries a list's continuation indent, not its marker.
+        let sample = sample.trim_start_matches("- ").trim_end();
+        write(dir.path(), "sub/child.md", &child);
+        let root = write(dir.path(), "root.md", "::file sub/child.md\n");
+        let request = crate::request_support::request_at(dir.path(), ComposeOptions::new().with_source_file(&root));
 
-    let (composed, _report) = Markdown::try_from(root.as_path()).unwrap().compose_with(&request).unwrap();
+        let (composed, _report) = Markdown::try_from(root.as_path()).unwrap().compose_with(&request).unwrap();
 
-    let content = composed.content();
-    assert!(content.contains(sample), "{content}");
-    let active = content.split(sample).nth(1).unwrap();
-    assert!(active.contains("sub/a.png") && !active.contains("\"./a.png\""), "{content}");
+        let content = composed.content();
+        assert!(content.contains(sample), "{container:?}: {content}");
+        let active = content.split(sample).nth(1).unwrap();
+        assert!(active.contains("sub/a.png") && !active.contains("\"./a.png\""), "{container:?}: {content}");
+    }
 }
 
 #[test]
@@ -635,6 +688,258 @@ fn composing_rewrites_active_targets_and_leaves_raw_text_bytes_alone() {
     assert!(active.contains("sub/a.png"), "{content}");
     assert!(active.contains("sub/b.md"), "{content}");
     assert!(active.contains("sub/c.js"), "{content}");
+}
+
+// ── Raw blocks in containers ───────────────────────────────────────
+//
+// CommonMark ends a `<style>`, `<script>`, `<pre>`, or `<textarea>` block at
+// the first line holding any of their closing tags, in any case. The fenced
+// sample after such a block is never a reference, the tag after the fence
+// always is, and the two must be told apart by every reader.
+
+const RAW_ELEMENTS: [&str; 4] = ["style", "script", "pre", "textarea"];
+
+#[derive(Debug, Clone, Copy)]
+enum Container {
+    Top,
+    Quote,
+    List,
+}
+
+impl Container {
+    /// `body`, whose lines end in LF, inside the container.
+    fn around(self, body: &str) -> String {
+        let (first, rest) = match self {
+            Self::Top => ("", ""),
+            Self::Quote => ("> ", "> "),
+            Self::List => ("- ", "  "),
+        };
+        let line = |(index, line): (usize, &str)| {
+            let prefix = if index == 0 { first } else { rest };
+            format!("{prefix}{line}").trim_end().to_string() + "\n"
+        };
+        body.lines().enumerate().map(line).collect()
+    }
+}
+
+/// A raw `element` block, a fence holding `sample`, then `active`.
+fn sample_after_raw_block(container: Container, element: &str, sample: &str, active: &str) -> String {
+    container.around(&format!("<{element}>\nbody\n</{element}>\n\n```html\n{sample}\n```\n\n{active}\n"))
+}
+
+fn html_image_sources(text: &str) -> Vec<String> {
+    let images = Markdown::new(text).inline_html_image_references();
+    images.iter().map(|image| image.src().unwrap_or_default().to_string()).collect()
+}
+
+#[track_caller]
+fn assert_only_the_active_image(container: Container, element: &str) {
+    let sample = "<img src=\"./sample.png\">";
+    let active = "<img src=\"./active.png\">";
+    let text = sample_after_raw_block(container, element, sample, active);
+
+    for text in [text.clone(), text.replace('\n', "\r\n")] {
+        let records = extract_document_references(&text).records;
+        let slices: Vec<_> = records
+            .iter()
+            .filter(|record| record.kind == ReferenceKind::Image)
+            .map(|record| (record.target.raw(), &text[record.origin.span.clone()], record.origin.line))
+            .collect();
+        assert_eq!(slices, [(Some("./active.png"), active, 9)], "{text:?}");
+        let block = match element.to_ascii_lowercase().as_str() {
+            "style" => Some(ReferenceKind::InlineCss),
+            "script" => Some(ReferenceKind::InlineScript),
+            _ => None,
+        };
+        let others: Vec<_> = records.iter().map(|record| record.kind).filter(|kind| *kind != ReferenceKind::Image).collect();
+        assert_eq!(others, Vec::from_iter(block), "{text:?}");
+
+        assert_eq!(html_image_sources(&text), ["./active.png"], "{text:?}");
+    }
+}
+
+/// One `#[test]` per container and element, so a failing pair names itself.
+macro_rules! raw_block_rows {
+    ($($name:ident: $container:ident, $element:expr;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_only_the_active_image(Container::$container, $element);
+            }
+        )+
+    };
+}
+
+raw_block_rows! {
+    quoted_uppercase_style: Quote, "STYLE";
+    quoted_uppercase_script: Quote, "SCRIPT";
+    quoted_uppercase_pre: Quote, "PRE";
+    quoted_uppercase_textarea: Quote, "TEXTAREA";
+    listed_uppercase_style: List, "STYLE";
+    listed_uppercase_script: List, "SCRIPT";
+    listed_uppercase_pre: List, "PRE";
+    listed_uppercase_textarea: List, "TEXTAREA";
+    top_level_uppercase_style: Top, "STYLE";
+    top_level_uppercase_script: Top, "SCRIPT";
+    top_level_uppercase_pre: Top, "PRE";
+    top_level_uppercase_textarea: Top, "TEXTAREA";
+}
+
+#[test]
+fn lowercase_raw_blocks_leave_only_the_active_image_in_every_container() {
+    for container in [Container::Top, Container::Quote, Container::List] {
+        for element in RAW_ELEMENTS {
+            assert_only_the_active_image(container, element);
+        }
+    }
+}
+
+/// `(tag, its syntax)` for each kind of tag the graph reads, with `target` as
+/// its destination.
+fn graph_tags(target: &str) -> [(String, ReferenceSyntax); 10] {
+    [
+        (format!("<a href=\"{target}\">x</a>"), ReferenceSyntax::HtmlAnchor),
+        (format!("<img src=\"{target}\">"), ReferenceSyntax::HtmlImage),
+        (format!("<video src=\"{target}\"></video>"), ReferenceSyntax::HtmlVideoTag),
+        (format!("<audio src=\"{target}\"></audio>"), ReferenceSyntax::HtmlAudioTag),
+        (format!("<source src=\"{target}\">"), ReferenceSyntax::HtmlSourceTag),
+        (format!("<iframe src=\"{target}\"></iframe>"), ReferenceSyntax::HtmlIframeTag),
+        (format!("<script src=\"{target}\"></script>"), ReferenceSyntax::HtmlScriptTag),
+        (format!("<link rel=\"stylesheet\" href=\"{target}\">"), ReferenceSyntax::HtmlLinkTag),
+        ("<meta name=\"author\" content=\"Ada\">".to_string(), ReferenceSyntax::HtmlMetaTag),
+        ("<style>b {color: red}</style>".to_string(), ReferenceSyntax::HtmlStyleTag),
+    ]
+}
+
+#[test]
+fn every_kind_of_tag_is_inert_in_a_fence_and_active_after_it() {
+    for container in [Container::Quote, Container::List] {
+        for (tag, syntax) in graph_tags("./sample.png") {
+            let text = sample_after_raw_block(container, "STYLE", &tag, &tag);
+            let after_fence = text.rfind("```").unwrap();
+
+            let found: Vec<_> = extract_document_references(&text)
+                .records
+                .into_iter()
+                .filter(|record| !text[record.origin.span.clone()].starts_with("<STYLE>"))
+                .map(|record| (record.origin.syntax, record.origin.span.start))
+                .collect();
+
+            let start = after_fence + text[after_fence..].find(&tag).unwrap();
+            assert_eq!(found, [(syntax, start)], "{text:?}");
+        }
+    }
+}
+
+/// Composes `text` as `root.md` in `dir` with one operation enabled.
+fn compose_only(dir: &Path, text: &str, operation: ComposeOperation) -> (String, ComposeReport) {
+    let root = write(dir, "root.md", text);
+    let options = ComposeOptions::new().with_source_file(&root).only(&[operation]);
+    let request = crate::request_support::request_at(dir, options);
+    let (composed, report) = Markdown::try_from(root.as_path()).unwrap().compose_with(&request).unwrap();
+    (composed.content().to_string(), report)
+}
+
+/// `operation` rewrites the tag after the fence and never the one inside it,
+/// for each kind of tag whose target the link stages rewrite. The other kinds
+/// are left alone in both places.
+fn assert_only_the_active_tag_is_rewritten(
+    dir: &Path,
+    target: &str,
+    operation: ComposeOperation,
+    applied: fn(&ComposeReport) -> usize,
+) {
+    let cases = graph_tags(target);
+    for container in [Container::Quote, Container::List] {
+        for (tag, syntax) in &cases {
+            let label = format!("{container:?} {tag}");
+            let inert = sample_after_raw_block(container, "STYLE", tag, "end");
+            let (content, report) = compose_only(dir, &inert, operation);
+            assert_eq!(content, inert, "{label}");
+            assert_eq!(applied(&report), 0, "{label}");
+
+            let text = sample_after_raw_block(container, "STYLE", tag, tag);
+            let rewritten = usize::from(!matches!(syntax, ReferenceSyntax::HtmlMetaTag | ReferenceSyntax::HtmlStyleTag));
+            let (content, report) = compose_only(dir, &text, operation);
+            assert_eq!(applied(&report), rewritten, "{label}: {content}");
+            let unchanged = text.rfind("```").unwrap() + 3;
+            assert_eq!(content[..unchanged], text[..unchanged], "{label}");
+            assert_eq!(content[unchanged..].contains(tag.as_str()), rewritten == 0, "{label}: {content}");
+        }
+    }
+}
+
+#[test]
+fn link_resolution_rewrites_the_tag_after_a_fence_not_the_sample_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "sample.png", "x");
+
+    assert_only_the_active_tag_is_rewritten(dir.path(), "./sample.png", ComposeOperation::LinkResolve, |report| {
+        report.link_resolves_applied
+    });
+}
+
+#[test]
+fn link_normalization_rewrites_the_tag_after_a_fence_not_the_sample_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = biscuit_file::to_forward_slash_string(&write(dir.path(), "sample.png", "x"));
+
+    assert_only_the_active_tag_is_rewritten(dir.path(), &target, ComposeOperation::LinkNormalization, |report| {
+        report.link_normalizations_applied
+    });
+}
+
+#[test]
+fn one_kind_readers_leave_a_sample_after_a_contained_raw_block_alone() {
+    for container in [Container::Quote, Container::List] {
+        let read = |sample: &str, active: &str| Markdown::new(sample_after_raw_block(container, "PRE", sample, active));
+        let raws = |imports: Vec<ImportReference>| -> Vec<String> {
+            imports.iter().map(|import| import.record.target.raw().unwrap().to_string()).collect()
+        };
+
+        let markdown = read("<style>@import \"./s.css\"; @font-face { src: url(\"./s.woff\"); }</style>", "end");
+        assert!(markdown.inline_css().unwrap().is_empty(), "{container:?}");
+        assert!(markdown.css_imports().unwrap().is_empty(), "{container:?}");
+        assert!(markdown.font_imports().unwrap().is_empty(), "{container:?}");
+
+        let style = |name: &str| format!("<style>@import \"./{name}.css\"; @font-face {{ src: url(\"./{name}.woff\"); }}</style>");
+        let markdown = read(&style("sample"), &style("active"));
+        assert_eq!(markdown.inline_css().unwrap().len(), 1, "{container:?}");
+        assert_eq!(raws(markdown.css_imports().unwrap()), ["./active.css"], "{container:?}");
+        assert_eq!(raws(markdown.font_imports().unwrap()), ["./active.woff"], "{container:?}");
+
+        let markdown = read("<script>sample()</script>", "<script>active()</script>");
+        let scripts: Vec<_> = markdown.inline_scripts().unwrap().into_iter().map(|script| script.script_content).collect();
+        assert_eq!(scripts, ["active()"], "{container:?}");
+
+        let markdown = read("<script src=\"./s.js\"></script>", "<script src=\"./a.js\"></script>");
+        assert_eq!(raws(markdown.script_imports().unwrap()), ["./a.js"], "{container:?}");
+
+        let markdown = read("<a href=\"./s.md\">s</a>", "<a href=\"./a.md\">a</a>");
+        let links: Vec<_> = markdown.inline_html_links().iter().map(|link| link.href().to_string()).collect();
+        assert_eq!(links, ["./a.md"], "{container:?}");
+
+        let markdown = read("<meta name=\"author\" content=\"sample\">", "<meta name=\"author\" content=\"active\">");
+        let metas = markdown.meta_tags().unwrap();
+        assert_eq!(metas.len(), 1, "{container:?}");
+        assert_eq!(metas["author"].as_str(), "active", "{container:?}");
+    }
+}
+
+#[test]
+fn setting_a_meta_tag_skips_a_sample_after_a_contained_raw_block() {
+    for container in [Container::Quote, Container::List] {
+        let sample = "<meta name=\"author\" content=\"sample\">";
+        let text = sample_after_raw_block(container, "STYLE", sample, "<meta name=\"author\" content=\"active\">");
+        let mut markdown = Markdown::new(text.clone());
+        assert_eq!(markdown.set_meta_tag("author", "Ada"), 1, "{container:?}");
+        assert_eq!(markdown.content(), text.replace("\"active\"", "\"Ada\""), "{container:?}");
+
+        let text = sample_after_raw_block(container, "STYLE", sample, "end");
+        let mut markdown = Markdown::new(text.clone());
+        assert_eq!(markdown.set_meta_tag("author", "Ada"), 0, "{container:?}");
+        assert_eq!(markdown.content(), format!("{text}<meta name=\"author\" content=\"Ada\">\n"), "{container:?}");
+    }
 }
 
 // ── Complete-record baselines ──────────────────────────────────────
@@ -741,4 +1046,21 @@ fn baseline_raw_text_elements_spanning_nodes_and_paragraphs() {
     let expected = include_str!("../fixtures/reference_hot_paths/raw_text_spans.expected.txt");
 
     assert_reference_baseline(text, expected);
+}
+
+#[test]
+fn baseline_contained_raw_blocks() {
+    let text = include_str!("../fixtures/reference_hot_paths/contained_raw_blocks.md").replace("\r\n", "\n");
+    let expected = include_str!("../fixtures/reference_hot_paths/contained_raw_blocks.expected.txt");
+
+    assert_reference_baseline(&text, expected);
+}
+
+#[test]
+fn baseline_contained_raw_blocks_with_crlf() {
+    let text = include_str!("../fixtures/reference_hot_paths/contained_raw_blocks.md");
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let expected = include_str!("../fixtures/reference_hot_paths/contained_raw_blocks_crlf.expected.txt");
+
+    assert_reference_baseline(&text, expected);
 }
