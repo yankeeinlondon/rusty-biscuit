@@ -640,13 +640,8 @@ fn trigger_payload_failure_drops_the_trigger_and_warns_on_the_envelope() {
         }),
         "the trigger must initially contribute its required property: {initial:?}"
     );
-    let refreshed_envelope = fixture.wait_for_diagnostics(envelope_uri.as_str());
-    assert!(
-        refreshed_envelope.is_empty(),
-        "valid envelope diagnostics after consumer open: {refreshed_envelope:?}"
-    );
-    // An open envelope can be published twice for one event; drop any
-    // leftover so the wait below reads a post-save publication.
+    // Drop what opening the consumer may have published for the envelope,
+    // so the wait below reads a post-save publication.
     fixture.flush_server();
     while fixture.take_buffered_diagnostics(envelope_uri.as_str()).is_some() {}
 

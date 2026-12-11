@@ -511,13 +511,19 @@ impl WorkspaceIndex {
                     continue;
                 }
                 for edge in snapshot.outgoing(node_id, EdgeKind::References) {
-                    heading_targets.extend(document_of(&edge.target));
+                    match &edge.target {
+                        // It may lack only a heading, and a missing heading
+                        // leaves no trace of the document it was sought in:
+                        // any stale parse may be that document's.
+                        EdgeTarget::Unresolved(_) => heading_targets.extend(self.stale.iter().cloned()),
+                        target => heading_targets.extend(document_of(target)),
+                    }
                 }
             }
             for (_, node) in snapshot.wiki_links(doc) {
                 if let Some(wiki) = node.as_wiki_link()
                     && wiki.heading.is_some()
-                    && let WikiResolution::Resolved(target) = wiki.resolution
+                    && let WikiResolution::Resolved(target) | WikiResolution::HeadingMissing(target) = wiki.resolution
                 {
                     heading_targets.extend(document_of(&EdgeTarget::Node(target)));
                 }
@@ -545,6 +551,14 @@ impl WorkspaceIndex {
     /// The listed YAML files.
     pub fn listed_yaml(&self) -> &BTreeSet<PathBuf> {
         &self.yaml
+    }
+
+    /// Whether the index holds `path` as a file on disk: listed, or read from
+    /// disk. An unsaved-only buffer is not.
+    pub fn holds_on_disk(&self, path: &Path) -> bool {
+        self.listed.contains(path)
+            || self.yaml.contains(path)
+            || (self.documents.contains_key(path) && !self.open.contains(path))
     }
 
     /// Drops a document (deletion), rebuilding the snapshot if it was present.
@@ -697,6 +711,20 @@ impl WorkspaceIndex {
 mod tests {
     use super::*;
     use crate::context::test_support::{abs, workspace_contexts};
+
+    #[test]
+    fn a_path_is_held_on_disk_unless_only_an_unsaved_buffer_names_it() {
+        let mut index = WorkspaceIndex::new(Arc::new(workspace_contexts()));
+        let (listed, yaml, unsaved) = (abs("/w/listed.md"), abs("/w/config.yaml"), abs("/w/unsaved.md"));
+        index.install_listing([listed.clone()].into(), [yaml.clone()].into(), true);
+        index.open_buffer(&unsaved, "# Unsaved\n");
+        index.open_buffer(&listed, "# Edited\n");
+        assert!(index.holds_on_disk(&listed));
+        assert!(index.holds_on_disk(&yaml));
+        assert!(!index.holds_on_disk(&unsaved));
+        index.disk_deleted(&listed);
+        assert!(!index.holds_on_disk(&listed), "its buffer outlives the file");
+    }
 
     #[test]
     fn test_unchanged_content_skips_rebuild() {

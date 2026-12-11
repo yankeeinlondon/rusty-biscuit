@@ -142,6 +142,27 @@ impl Session {
         }
     }
 
+    /// Edits the open document and hovers over it, held so that the hover
+    /// analyzes the edit before any refresh does.
+    fn edit_then_hover(&self, id: i32) -> Response {
+        self.notify("dmls/test/hold", json!({}));
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": self.doc_uri(), "version": 2 },
+                "contentChanges": [{ "text": format!("---\ntitle: {SECRET_FRONTMATTER}\n---\n\n# Heading\n\nEdited.\n") }]
+            }),
+        );
+        self.send(Message::Request(Request::new(
+            RequestId::from(id),
+            "textDocument/hover".to_string(),
+            self.hover_params(),
+        )));
+        wait_for(self, |event| matches!(event, StartupEvent::InboxAdmitted { method } if method == "textDocument/hover"));
+        self.inbox_gate.send(()).unwrap();
+        self.response(RequestId::from(id))
+    }
+
     fn hover_params(&self) -> Value {
         json!({ "textDocument": { "uri": self.doc_uri() }, "position": { "line": 4, "character": 3 } })
     }
@@ -172,10 +193,12 @@ fn request_completions(logs: &CapturedLogs, id: i32) -> Vec<String> {
 
 #[test]
 fn a_fast_hover_logs_one_debug_request_complete_with_its_stages() {
-    let session = Session::start(Duration::ZERO);
-    session.open_doc();
+    let session = Session::start_observed(Duration::ZERO, true);
+    open_settled_doc(&session);
     let uri = session.doc_uri();
-    let response = session.request(7, "textDocument/hover", session.hover_params());
+    let response = session.edit_then_hover(7);
+    assert!(response.error.is_none(), "{response:?}");
+    let response = session.request(8, "textDocument/hover", session.hover_params());
     assert!(response.error.is_none(), "{response:?}");
     let logs = session.finish();
 
@@ -188,6 +211,7 @@ fn a_fast_hover_logs_one_debug_request_complete_with_its_stages() {
         format!("uri=\"{uri}\""),
         "outcome=\"ok\"".to_string(),
         "elapsed_ms=0".to_string(),
+        "index_ms=0".to_string(),
         "overlay_build_ms=0".to_string(),
         "schema_assembly_ms=0".to_string(),
         "trigger_registry_ms=0".to_string(),
@@ -198,13 +222,22 @@ fn a_fast_hover_logs_one_debug_request_complete_with_its_stages() {
         assert!(line.contains(&field), "missing {field}: {line}");
     }
     assert!(!line.contains("cancelled"), "{line}");
+
+    let lines = request_completions(&logs, 8);
+    let [line] = &lines[..] else { panic!("{:#?}", logs.lines()) };
+    assert!(line.contains("provider_chain_ms=0"), "{line}");
+    for stage in ["index_ms", "overlay_build_ms", "schema_assembly_ms"] {
+        assert!(!line.contains(stage), "a hover that reuses the analysis has no {stage}: {line}");
+    }
 }
 
 #[test]
 fn a_slow_hover_logs_one_warn_slow_request() {
-    let session = Session::start(Duration::from_secs(1));
-    session.open_doc();
-    session.request(7, "textDocument/hover", session.hover_params());
+    // A step small enough that the edit's refresh is not overdue before the
+    // hover is dispatched, and large enough that the hover is slow.
+    let session = Session::start_observed(Duration::from_millis(60), true);
+    open_settled_doc(&session);
+    session.edit_then_hover(7);
     let logs = session.finish();
 
     let lines = request_completions(&logs, 7);
@@ -339,6 +372,32 @@ fn edit_doc(session: &Session) {
     );
 }
 
+/// Waits for an event of an observed session.
+fn wait_for(session: &Session, expected: fn(&StartupEvent) -> bool) {
+    while !expected(&session.events.recv_timeout(Duration::from_secs(30)).expect("the server reports the event")) {}
+}
+
+/// Opens the document of an observed session once startup is over, so that
+/// no background thread moves the clock or indexes an edit first. The
+/// document has no frontmatter, so opening it prepares no registry.
+fn open_past_startup(session: &Session) {
+    wait_for(session, |event| matches!(event, StartupEvent::RegistryPrepared { .. }));
+    session.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": {
+            "uri": session.doc_uri(), "languageId": "markdown", "version": 1, "text": "# Heading\n"
+        } }),
+    );
+}
+
+/// Opens the document with frontmatter in an observed session, returning
+/// once its trigger registry is prepared.
+fn open_settled_doc(session: &Session) {
+    wait_for(session, |event| matches!(event, StartupEvent::RegistryPrepared { job: RegistryJobKind::Startup, .. }));
+    session.open_doc();
+    wait_for(session, |event| matches!(event, StartupEvent::RegistryPrepared { job: RegistryJobKind::Document, .. }));
+}
+
 /// The batch lines that report indexing time.
 fn indexing_batches(logs: &CapturedLogs) -> Vec<String> {
     logs.matching("diagnostics batch").into_iter().filter(|line| line.contains("index_ms")).collect()
@@ -346,8 +405,8 @@ fn indexing_batches(logs: &CapturedLogs) -> Vec<String> {
 
 #[test]
 fn an_edits_indexing_is_logged_by_the_batch_that_publishes_it() {
-    let session = Session::start(Duration::from_secs(1));
-    session.open_doc();
+    let session = Session::start_observed(Duration::from_secs(1), true);
+    open_past_startup(&session);
     edit_doc(&session);
     loop {
         match session.client.receiver.recv_timeout(Duration::from_secs(30)).expect("the edit is published") {
@@ -377,18 +436,7 @@ fn an_edits_indexing_is_logged_by_the_request_that_needed_it() {
     // A step small enough that the edit's refresh is not overdue before the
     // hover is dispatched.
     let session = Session::start_observed(Duration::from_millis(10), true);
-    let wait_for = |expected: fn(&StartupEvent) -> bool| {
-        while !expected(&session.events.recv_timeout(Duration::from_secs(30)).expect("the server reports the event")) {}
-    };
-    // Past startup, so no background result indexes the edit first. The
-    // document has no frontmatter, so opening it prepares no registry.
-    wait_for(|event| matches!(event, StartupEvent::RegistryPrepared { .. }));
-    session.notify(
-        "textDocument/didOpen",
-        json!({ "textDocument": {
-            "uri": session.doc_uri(), "languageId": "markdown", "version": 1, "text": "# Heading\n"
-        } }),
-    );
+    open_past_startup(&session);
     session.notify("dmls/test/hold", json!({}));
     edit_doc(&session);
     session.send(Message::Request(Request::new(
@@ -396,7 +444,7 @@ fn an_edits_indexing_is_logged_by_the_request_that_needed_it() {
         "textDocument/hover".to_string(),
         session.hover_params(),
     )));
-    wait_for(|event| matches!(event, StartupEvent::InboxAdmitted { method } if method == "textDocument/hover"));
+    wait_for(&session, |event| matches!(event, StartupEvent::InboxAdmitted { method } if method == "textDocument/hover"));
     session.inbox_gate.send(()).unwrap();
     session.response(RequestId::from(7));
     let logs = session.finish();

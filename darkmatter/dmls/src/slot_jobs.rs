@@ -586,21 +586,21 @@ impl SlotSnapshots {
     ///
     /// ## Returns
     ///
-    /// Whether any entry was marked.
-    pub fn invalidate_paths(&self, paths: &[PathBuf]) -> bool {
+    /// The documents marked.
+    pub fn invalidate_paths(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
         if paths.is_empty() {
-            return false;
+            return Vec::new();
         }
         let keys: Vec<PathBuf> = paths.iter().map(|path| SourceBuffers::key(path)).collect();
-        let mut marked = false;
+        let mut marked = Vec::new();
         let mut inner = self.inner();
         inner.note_change(Some(keys.clone()));
-        for entry in inner.entries.values_mut() {
+        for (document, entry) in &mut inner.entries {
             let reads = entry.installed.as_ref().map(|installed| installed.reads.as_slice()).unwrap_or_default();
             if reads.iter().any(|read| keys.contains(&read.path)) {
                 entry.stale = true;
                 entry.generation += 1;
-                marked = true;
+                marked.push(document.clone());
             }
         }
         marked
@@ -624,10 +624,10 @@ impl SlotSnapshots {
     ///
     /// ## Returns
     ///
-    /// Whether any entry was marked.
-    pub fn recheck_stats(&self) -> bool {
-        let mut marked = false;
-        for entry in self.inner().entries.values_mut() {
+    /// The documents marked.
+    pub fn recheck_stats(&self) -> Vec<PathBuf> {
+        let mut marked = Vec::new();
+        for (document, entry) in &mut self.inner().entries {
             let changed = entry
                 .installed
                 .as_ref()
@@ -635,7 +635,7 @@ impl SlotSnapshots {
             if changed {
                 entry.stale = true;
                 entry.generation += 1;
-                marked = true;
+                marked.push(document.clone());
             }
         }
         marked
@@ -1184,9 +1184,9 @@ mod tests {
         let mut result = run_job(job);
         result.reads = vec![WatchedRead::now(SourceBuffers::key(&data))];
         assert!(store.install(result));
-        assert!(!store.recheck_stats(), "nothing changed");
+        assert!(store.recheck_stats().is_empty(), "nothing changed");
         std::fs::write(&data, "- a\n- b\n").unwrap();
-        assert!(store.recheck_stats());
+        assert_eq!(store.recheck_stats(), std::slice::from_ref(&doc));
         assert!(store.view(&doc).refreshing);
     }
 
@@ -1202,7 +1202,8 @@ mod tests {
         assert_eq!(result.reads[0].stat, None);
         store.install(result);
         std::fs::write(&data, "- a\n").unwrap();
-        assert!(store.invalidate_paths(std::slice::from_ref(&data)));
+        assert!(store.invalidate_paths(&[dir.path().join("other.yaml")]).is_empty());
+        assert_eq!(store.invalidate_paths(std::slice::from_ref(&data)), std::slice::from_ref(&doc));
         assert!(store.view(&doc).refreshing);
     }
 

@@ -957,6 +957,11 @@ impl<'workspace> LspFixture<'workspace> {
         Some(notification.params)
     }
 
+    /// Drops every buffered `publishDiagnostics`.
+    pub fn discard_diagnostics(&mut self) {
+        self.notifications.retain(|notification| notification.method != "textDocument/publishDiagnostics");
+    }
+
     /// Drains messages until the startup file-list walk's `workDoneProgress`
     /// `end` (token `dmls/startup-index`) arrives, guaranteeing the list is
     /// installed. Only usable when the client advertised

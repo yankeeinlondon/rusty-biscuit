@@ -576,8 +576,13 @@ impl HostRegistrations {
     /// configuration a change at one of `paths` can affect (see
     /// [`HostDependencies::touches`]), resetting the deadline of one already
     /// waiting and superseding a preparation in flight. Reads nothing.
-    pub fn invalidate_paths(&mut self, paths: &[PathBuf], now: Instant) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether any reload was scheduled.
+    pub fn invalidate_paths(&mut self, paths: &[PathBuf], now: Instant) -> bool {
         let due = now + self.settle;
+        let mut scheduled = false;
         for path in paths {
             let path = normalized(path);
             self.record_change(Change::Path(path.clone()));
@@ -586,9 +591,11 @@ impl HostRegistrations {
                     scope.stale = false;
                     scope.due = Some(due);
                     scope.generation += 1;
+                    scheduled = true;
                 }
             }
         }
+        scheduled
     }
 
     /// Schedules a reload of every configuration one settle window after

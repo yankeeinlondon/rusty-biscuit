@@ -42,9 +42,11 @@ impl PendingRefresh {
         self.all = true;
     }
 
-    /// Records that `uri` was edited since it was last indexed.
-    pub fn edited(&mut self, uri: &Uri) {
+    /// Records that `uri` was edited since it was last indexed, and asks for
+    /// its refresh.
+    pub fn edited(&mut self, uri: &Uri, now: Instant) {
         push_unique(&mut self.unindexed, uri);
+        self.request(uri, now);
     }
 
     pub fn take_unindexed(&mut self) -> Vec<Uri> {
@@ -67,6 +69,7 @@ impl PendingRefresh {
 
     /// Drops the refresh of a document that closed.
     pub fn closed(&mut self, uri: &Uri) {
+        self.unindexed.retain(|pending| pending != uri);
         self.documents.retain(|pending| pending != uri);
         if self.is_empty() {
             self.since = None;
@@ -75,6 +78,11 @@ impl PendingRefresh {
 
     pub fn is_empty(&self) -> bool {
         !self.all && self.documents.is_empty()
+    }
+
+    /// Whether every open document is to be refreshed already.
+    pub fn covers_all(&self) -> bool {
+        self.all
     }
 
     pub fn is_overdue(&self, now: Instant) -> bool {

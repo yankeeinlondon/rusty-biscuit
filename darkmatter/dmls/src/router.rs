@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -52,6 +53,7 @@ use lsp_types::{
 };
 use darkmatter::markdown::compose::RequestSnapshot;
 use simplified_schema::ValidationStage;
+use simplified_schema::resolve::observed;
 use simplified_schema::triggers::{PayloadMemoCounts, PayloadMemoTally};
 use thiserror::Error;
 
@@ -60,11 +62,11 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::{ConfigSeverity, ConfigState};
 use crate::context::{DocumentResolution, RepositoryContexts};
 use crate::diagnostics::DiagnosticsScheduler;
-use crate::graph::{WorkspaceGraph, WorkspaceIndex};
+use crate::graph::{GraphFacts, WorkspaceGraph, WorkspaceIndex};
 use crate::inbox::{Inbox, cancelled_request};
 use crate::index_build::{Build, FactsPlan, IndexBuildState, PassTotals, Trigger, Waiter};
 use crate::index_store::{PassReport, WorkspaceFacts};
-use crate::overlay::{OverlayState, ProbeOutcome, RegistryNeed, RegistrySummary};
+use crate::overlay::{InputOwners, OverlayState, ProbeOutcome, RegistryNeed, RegistrySummary};
 use crate::providers::{DocumentContext, ProviderRegistry};
 use crate::registry_jobs::{
     PendingRegistries, RegistryJob, RegistryJobKind, RegistryQueue, StartupPhase, StartupReady,
@@ -78,14 +80,16 @@ use crate::graph::Listing;
 use crate::workspace::discover::{DiscoveryReport, ListedKind, ListedKinds};
 use crate::workspace::startup::{ProgressReporter, list_files};
 use crate::workspace::watch::{
-    WatchMode, changed_manifests, coalesce_changes, is_config_file, is_context_input,
+    CoalescedChange, WatchMode, changed_manifests, coalesce_changes, is_config_file, is_context_input,
     is_ignore_file, scan_manifests, schema_watch_registration, watch_registration,
 };
 use crate::workspace::{DocumentStore, uri_to_file_path, workspace_identifier, workspace_roots};
 
+mod analysis_memo;
 mod facts;
 mod pending_refresh;
 
+use analysis_memo::{AnalysisInputs, AnalysisMemo};
 use pending_refresh::{PendingRefresh, Refresh};
 
 /// Fatal server errors (protocol violations, not per-request failures).
@@ -439,6 +443,9 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         hosts_generation: std::cell::Cell::new(0),
         sequence_sources: Default::default(),
         pending: Default::default(),
+        graph_facts: Default::default(),
+        analyses: Default::default(),
+        state_epoch: std::cell::Cell::new(0),
     };
     let mut router = Router::new(connection, state).with_internal(
         (internal_tx, internal_rx),
@@ -830,32 +837,89 @@ pub struct ServerState {
     sequence_sources: std::cell::RefCell<HashMap<Uri, Vec<crate::overlay::sequence_states::Finding>>>,
     /// Edits to index and diagnostics to publish before the loop next idles.
     pending: std::cell::RefCell<PendingRefresh>,
+    /// The [`GraphFacts`] each open document's diagnostics were last
+    /// computed from.
+    graph_facts: std::cell::RefCell<HashMap<Uri, u64>>,
+    /// Each open document's overlay and provider diagnostics.
+    analyses: AnalysisMemo,
+    /// Advances whenever dispatch may have changed something an overlay or
+    /// a diagnostic is computed from (see [`Self::state_changed`]).
+    state_epoch: std::cell::Cell<u64>,
 }
 
 impl ServerState {
+    /// Retires every kept analysis. Called before handling any message,
+    /// background result, or timer that can change state; an edit counts
+    /// once it is committed. Requests that only read never call it.
+    fn state_changed(&self) {
+        self.state_epoch.set(self.state_epoch.get() + 1);
+    }
+
     /// Asks for `uri`'s diagnostics to be published again (see
     /// [`Router::flush_refresh`]).
     fn request_refresh(&self, uri: &Uri) {
         self.pending.borrow_mut().request(uri, self.clock.now());
     }
 
-    /// Asks for every open document's diagnostics to be published again: a
-    /// change to one file can flip another's link validity.
+    /// Asks for every open document's diagnostics to be published again: for
+    /// a change no record narrows to the documents it reaches.
     fn request_refresh_all(&self) {
         self.pending.borrow_mut().request_all(self.clock.now());
     }
 
+    /// Asks for the diagnostics of every open document a change reaches to
+    /// be published again: those in `owners`, whose recorded inputs it
+    /// touched, and those whose graph facts differ from the ones their
+    /// diagnostics were computed from. Call it once the change is applied
+    /// everywhere.
+    fn request_affected(&self, owners: &InputOwners) {
+        if owners.registries_stale {
+            self.request_refresh_all();
+        }
+        if self.pending.borrow().covers_all() {
+            return;
+        }
+        let snapshot = self.snapshot.load();
+        let facts = GraphFacts::new(&snapshot);
+        let computed_from = self.graph_facts.borrow();
+        for uri in self.documents.open_uris() {
+            let owns = owners.uris.contains(uri.as_str())
+                || (!owners.paths.is_empty()
+                    && self.document_resolution(&uri).is_some_and(|(path, _)| owners.paths.contains(&path)));
+            let moved =
+                || uri_to_file_path(&uri).is_some_and(|path| computed_from.get(&uri) != Some(&facts.of(&path)));
+            if owns || moved() {
+                self.request_refresh(&uri);
+            }
+        }
+    }
+
+    /// Reads what every open document needs from the files it references
+    /// ([`Self::prepare_document`]), so a file a change left unread is not
+    /// taken for one whose contents changed, or missed as one.
+    fn prepare_open_documents(&self) {
+        for uri in self.documents.open_uris() {
+            self.prepare_document(&uri);
+        }
+    }
+
     /// Brings the index and the schema buffers up to date with every edit
-    /// applied since the last commit. Nothing that reads or changes document
+    /// applied since the last commit, and asks for the refresh of every
+    /// document the edits reach. Nothing that reads or changes document
     /// state may run before it, or positions would not match the text.
     fn commit_edits(&self) {
         let edited = self.pending.borrow_mut().take_unindexed();
+        if edited.is_empty() {
+            return;
+        }
+        self.state_changed();
+        let mut owners = InputOwners::default();
         for uri in edited {
             let Some(text) = self.documents.get(&uri).map(|open| open.text()) else {
                 continue;
             };
             if catch_unwind(AssertUnwindSafe(|| {
-                self.note_schema_buffer(&uri, Some(text));
+                owners.extend(self.note_schema_buffer(&uri, Some(text)));
                 self.index_buffer(&uri, text);
             }))
             .is_err()
@@ -863,6 +927,7 @@ impl ServerState {
                 tracing::error!(uri = uri.as_str(), "indexing an edit panicked");
             }
         }
+        self.request_affected(&owners);
     }
 
     /// Re-indexes an open buffer into the workspace index and publishes the
@@ -883,14 +948,20 @@ impl ServerState {
     /// resolution, and slot jobs, which read a buffer in place of its file; a registry that read other text
     /// goes stale and is prepared again before the documents it serves are
     /// refreshed.
-    fn note_schema_buffer(&self, uri: &Uri, text: Option<&str>) {
-        if let Some(path) = uri_to_file_path(uri) {
-            self.timings.time(Stage::IndexBuild, || {
-                self.overlay.set_schema_buffer(&path, text);
-                // A slot reads an open buffer in place of its file.
-                self.overlay.slots().invalidate_paths(&[path]);
-            });
-        }
+    ///
+    /// ## Returns
+    ///
+    /// The documents that read the buffer.
+    fn note_schema_buffer(&self, uri: &Uri, text: Option<&str>) -> InputOwners {
+        let Some(path) = uri_to_file_path(uri) else {
+            return InputOwners::default();
+        };
+        self.timings.time(Stage::IndexBuild, || {
+            let mut owners = self.overlay.set_schema_buffer(&path, text);
+            // A slot reads an open buffer in place of its file.
+            owners.paths.extend(self.overlay.slots().invalidate_paths(&[path]));
+            owners
+        })
     }
 
     /// Restores the disk view of a closed buffer in the workspace index,
@@ -1078,17 +1149,30 @@ impl ServerState {
         let open = self.documents.get(uri)?;
         let (path, resolution) = self.document_resolution(uri)?;
         let doc_id = graph.document_id(&path);
-        let overlay = self.timings.time(Stage::OverlayBuild, || {
-            self.overlay.for_document_timed(
-                uri,
-                Some(open.version()),
-                open.text(),
-                &path,
-                self.config.effective(),
-                &self.roots,
-                &resolution,
-                &self.timings,
-            )
+        let inputs = AnalysisInputs {
+            epoch: self.state_epoch.get(),
+            installed: self.overlay.installed_stamp(&path),
+            context: resolution.generation(),
+        };
+        let overlay = self.analyses.overlay(uri, &inputs).unwrap_or_else(|| {
+            let (built, unlogged) = validation_timing::carry(|| {
+                self.timings.time(Stage::OverlayBuild, || {
+                    self.overlay.for_document_timed(
+                        uri,
+                        Some(open.version()),
+                        open.text(),
+                        &path,
+                        self.config.effective(),
+                        &self.roots,
+                        &resolution,
+                        &self.timings,
+                    )
+                })
+            });
+            let overlay = built.map(Arc::new);
+            let installed = self.overlay.after_build(inputs.installed, &path);
+            self.analyses.keep_overlay(uri, AnalysisInputs { installed, ..inputs }, overlay.clone(), unlogged);
+            overlay
         });
         let host = match overlay.as_ref().and_then(|overlay| overlay.host.as_ref()) {
             Some(_) => None,
@@ -1104,11 +1188,33 @@ impl ServerState {
             doc_id,
             config: self.config.effective(),
             profile: &self.profile,
-            overlay: overlay.as_ref(),
+            overlay: overlay.as_deref(),
             resolution: &resolution,
             host,
         };
         Some(self.timings.time(Stage::ProviderChain, || f(&ctx)))
+    }
+
+    /// The provider chain's diagnostics for the document `ctx` describes,
+    /// from the last run when its overlay and the workspace graph are still
+    /// the ones it ran over. Publication adds its own findings to a copy.
+    fn provider_diagnostics(&self, ctx: &DocumentContext) -> Rc<[lsp_types::Diagnostic]> {
+        let live = self.snapshot.load();
+        // A request graph is built for one answer, so nothing is kept for it.
+        let live = std::ptr::eq(Arc::as_ptr(&live), ctx.graph).then_some(live);
+        if let Some(kept) = live.as_ref().and_then(|graph| self.analyses.diagnostics(ctx.uri, graph)) {
+            return kept;
+        }
+        let ((diagnostics, observed), unlogged) =
+            validation_timing::carry(|| observed::collect(|| self.registry.diagnostics(ctx)));
+        // Here rather than where they are published: a refresh that reuses a
+        // request's run observes nothing itself.
+        self.overlay.record_schema_reads(ctx.uri, observed.read.into_iter().chain(observed.searched));
+        let diagnostics: Rc<[_]> = diagnostics.into();
+        if let Some(graph) = &live {
+            self.analyses.keep_diagnostics(ctx.uri, graph, Rc::clone(&diagnostics), unlogged);
+        }
+        diagnostics
     }
 
     /// The path a document is analyzed at and its file-resolution context.
@@ -1226,8 +1332,8 @@ impl ServerState {
     /// trigger registry is not prepared keeps its published diagnostics: its
     /// preparation is queued, and the refresh runs when it is installed.
     ///
-    /// A refresh whose overlay looked up the document's effective schema
-    /// logs one slow-validation event ([`crate::validation_timing`]).
+    /// A refresh that publishes a schema lookup no refresh has logged logs
+    /// one slow-validation event ([`crate::validation_timing`]).
     fn refresh_diagnostics(&self, uri: &Uri) {
         let mut pending = std::collections::VecDeque::from([uri.clone()]);
         while let Some(uri) = pending.pop_front() {
@@ -1249,7 +1355,13 @@ impl ServerState {
                 self.prepare_document(uri);
             }
             Some(self.with_document(uri, |ctx| {
-                let mut diagnostics = self.registry.diagnostics(ctx);
+                if let Some(path) = uri_to_file_path(uri) {
+                    self.graph_facts.borrow_mut().insert(uri.clone(), GraphFacts::new(ctx.graph).of(&path));
+                }
+                let mut diagnostics = self.provider_diagnostics(ctx).to_vec();
+                if let Some(work) = self.analyses.take_unlogged(uri) {
+                    validation_timing::absorb(work);
+                }
                 let path = biscuit_file::PathIdentity::new(ctx.path);
                 let cross_file = self.sequence_sources.borrow();
                 for (owner, findings) in cross_file.iter() {
@@ -1599,6 +1711,19 @@ impl ServerState {
         self.prepare_workspace_registries();
         self.request_refresh_all();
         refresh_semantic_tokens
+    }
+
+    /// Whether any of `changes`, not yet applied to the index, makes a file
+    /// exist or stop existing. A report that only repeats what the index
+    /// knows, or a deletion something has since replaced, is a change of
+    /// contents.
+    fn changes_existence(&self, changes: &[CoalescedChange]) -> bool {
+        let index = self.index.lock().expect("index lock poisoned");
+        changes.iter().any(|change| match change.kind {
+            FileChangeType::CREATED => !index.holds_on_disk(&change.path),
+            FileChangeType::DELETED => !change.path.exists(),
+            _ => false,
+        })
     }
 
     /// Applies one notification's coalesced on-disk changes to the file list
@@ -2001,12 +2126,16 @@ impl Router {
     /// Publishes the pending refresh now, if there is one, at the newest
     /// text of each document.
     fn flush_refresh(&mut self) {
+        if self.state.pending.borrow().is_empty() {
+            return;
+        }
+        crate::work_counters::record_refresh_batch();
+        self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+        // First, so the documents the edits reach join this batch.
+        self.state.commit_edits();
         let Some(refresh) = self.state.pending.borrow_mut().take() else {
             return;
         };
-        crate::work_counters::record_refresh_batch();
-        self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
-        self.state.commit_edits();
         if let Some(indexing) = self.state.pending.borrow_mut().take_indexing() {
             self.state.timings.add(Stage::IndexBuild, indexing);
         }
@@ -2130,6 +2259,7 @@ impl Router {
                 self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
                 if !matches!(notification.method.as_str(), DidChangeTextDocument::METHOD | Cancel::METHOD) {
                     self.state.commit_edits();
+                    self.state.state_changed();
                 }
                 self.handle_notification(notification);
             }
@@ -2293,6 +2423,7 @@ impl Router {
     fn start_due_host_reloads(&mut self) {
         if self.state.overlay.take_due_host_reloads() {
             self.commit_edits_between_messages();
+            self.state.state_changed();
             self.state.prepare_workspace_registries();
             self.state.request_refresh_all();
         }
@@ -2303,6 +2434,7 @@ impl Router {
     /// a new observation.
     fn expire_observations(&mut self) {
         self.commit_edits_between_messages();
+        self.state.state_changed();
         for uri in self.state.overlay.slots().expire_due() {
             if self.state.documents.is_open(&uri) {
                 self.state.request_refresh(&uri);
@@ -2390,6 +2522,7 @@ impl Router {
     /// client messages, like any notification.
     fn handle_internal(&mut self, event: Internal) {
         self.commit_edits_between_messages();
+        self.state.state_changed();
         self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
         if catch_unwind(AssertUnwindSafe(|| self.install_internal(event))).is_err() {
             tracing::error!("background result handler panicked");
@@ -3028,7 +3161,7 @@ impl Router {
                 let authoring = ctx.source_map.lsp_to_byte(position)
                     .and_then(|offset| self.state.registry.hover(ctx, offset));
                 {
-                    for diagnostic in self.state.registry.diagnostics(ctx) {
+                    for diagnostic in self.state.provider_diagnostics(ctx).iter() {
                         if diagnostic.range.start <= position && position <= diagnostic.range.end
                             && let Some(event) = diagnostic.data.as_ref().and_then(|data| data.get("user_event"))
                             && let Some(occurrence) = ctx.occurrence_for(event)
@@ -3111,6 +3244,7 @@ impl Router {
         let Ok(params) = serde_json::from_value::<lsp_types::ExecuteCommandParams>(params) else {
             return invalid_params(id);
         };
+        self.state.state_changed();
         match params.command.as_str() {
             GRANT_SLOT_READ_COMMAND => {
                 let Some(choice) = params
@@ -3142,7 +3276,7 @@ impl Router {
         let actions = self
             .state
             .with_document(&uri, |ctx| {
-                let current = self.state.registry.diagnostics(ctx);
+                let current = self.state.provider_diagnostics(ctx);
                 let diagnostics: Vec<_> = diagnostics.iter().filter_map(|supplied| {
                     current.iter().find(|candidate| {
                         candidate.range == supplied.range
@@ -3281,9 +3415,13 @@ impl Router {
                 self.state
                     .documents
                     .open(uri.clone(), document.version, text.clone());
-                self.state.note_schema_buffer(&uri, Some(&text));
+                let owners = self.state.note_schema_buffer(&uri, Some(&text));
                 self.state.index_buffer(&uri, &text);
-                self.state.request_refresh_all();
+                self.state.request_refresh(&uri);
+                if is_unsaved_file(&uri) {
+                    self.state.request_refresh_all();
+                }
+                self.state.request_affected(&owners);
             }
             DidChangeTextDocument::METHOD => {
                 let Some(params) =
@@ -3305,15 +3443,37 @@ impl Router {
                     tracing::warn!("{error}");
                 }
                 self.state.close_buffer(&uri);
-                self.state.note_schema_buffer(&uri, None);
+                let owners = self.state.note_schema_buffer(&uri, None);
                 self.state.overlay.forget(&uri);
+                self.state.graph_facts.borrow_mut().remove(&uri);
+                self.state.analyses.forget(&uri);
+                let reported_on = self.state.sequence_sources.borrow_mut().remove(&uri).unwrap_or_default();
                 // Replace the closed document's markers with what a closed file
-                // keeps (a skipped trigger's warning), then refresh the rest
-                // (its links may have propped up another document's validity).
+                // keeps (a skipped trigger's warning).
                 let kept = self.state.closed_file_diagnostics(&uri);
                 self.state.pending.borrow_mut().closed(&uri);
+                let unsaved = is_unsaved_file(&uri);
                 self.state.diagnostics.publish(uri, None, kept);
-                self.state.request_refresh_all();
+                // A finding it published on another document goes with it.
+                let reported_on: HashSet<_> = reported_on
+                    .iter()
+                    .map(|finding| biscuit_file::PathIdentity::new(&finding.primary.path))
+                    .collect();
+                if !reported_on.is_empty() {
+                    for open in self.state.documents.open_uris() {
+                        if uri_to_file_path(&open)
+                            .is_some_and(|path| reported_on.contains(&biscuit_file::PathIdentity::new(&path)))
+                        {
+                            self.state.request_refresh(&open);
+                        }
+                    }
+                }
+                if unsaved {
+                    self.state.request_refresh_all();
+                } else {
+                    self.state.prepare_open_documents();
+                }
+                self.state.request_affected(&owners);
             }
             DidSaveTextDocument::METHOD => {
                 let Some(params) =
@@ -3329,24 +3489,22 @@ impl Router {
                 // here — a `ClientWatched` client gets that from
                 // `didChangeWatchedFiles`, so it skips the scan.
                 tracing::debug!(uri = params.text_document.uri.as_str(), "didSave");
+                let mut owners = InputOwners::default();
                 if let Some(path) = uri_to_file_path(&params.text_document.uri) {
-                    self.state.overlay.slots().invalidate_paths(&[path]);
+                    owners.paths.extend(self.state.overlay.slots().invalidate_paths(&[path]));
                 }
                 // Without watches, a save is when a slot's other inputs are
                 // re-checked: by `stat`, not by content.
                 if self.state.watch_mode == WatchMode::ServerRescan || self.state.schema_watch_fallback {
-                    self.state.overlay.slots().recheck_stats();
+                    owners.paths.extend(self.state.overlay.slots().recheck_stats());
                 }
                 // Trigger registries read schema files from disk, so saving one
                 // (open or not) is an input change; unsaved edits are not.
                 if let Some(path) = uri_to_file_path(&params.text_document.uri)
                     && crate::overlay::is_yaml_path(&path)
                 {
-                    self.state.overlay.invalidate_trigger_inputs(&[path]);
+                    owners.extend(self.state.overlay.invalidate_trigger_inputs(&[path]));
                     self.state.prepare_workspace_registries();
-                    if self.state.watch_mode == WatchMode::ClientWatched {
-                        self.state.request_refresh_all();
-                    }
                 }
                 if self.state.watch_mode == WatchMode::ClientWatched && self.state.schema_watch_fallback {
                     // No watcher covers schema inputs or Markdown
@@ -3370,6 +3528,7 @@ impl Router {
                     // trigger-registry rescan boundary.
                     self.state.request_refresh_all();
                 }
+                self.state.request_affected(&owners);
             }
             DidChangeConfiguration::METHOD => {
                 let Some(params) =
@@ -3446,8 +3605,8 @@ impl Router {
             }
         }
         if applied {
-            self.state.pending.borrow_mut().edited(&uri);
-            self.state.request_refresh_all();
+            let now = self.state.clock.now();
+            self.state.pending.borrow_mut().edited(&uri, now);
         }
     }
 
@@ -3461,25 +3620,36 @@ impl Router {
     /// file change re-lists the workspace (the config file also reloads the
     /// configuration). Any other change updates the file list unless the
     /// document is open; see [`ServerState::apply_disk_changes`].
+    ///
+    /// Only a batch of changes to files' contents is narrowed to the
+    /// documents it reaches. One that can create or remove a file, or that
+    /// changes a context, the configuration, or an ignore file, refreshes
+    /// every open document: nothing records which documents asked whether a
+    /// file exists.
     fn apply_watched_changes(&mut self, params: DidChangeWatchedFilesParams) {
         let events = params.changes.into_iter().filter_map(|event| {
             uri_to_file_path(&event.uri).map(|path| (path, event.typ))
         });
         let changes = coalesce_changes(events);
-        self.state
+        let mut all = self
+            .state
             .invalidate_contexts(changes.iter().map(|change| change.path.as_path()));
+        all |= changes.iter().any(|change| {
+            is_context_input(&change.path) || is_config_file(&change.path) || is_ignore_file(&change.path)
+        });
+        all |= self.state.changes_existence(&changes);
+        let changed: Vec<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
+        let mut owners = InputOwners::default();
         // A manifest can add, remove, or move a schema root of any document.
         if changes.iter().any(|change| is_context_input(&change.path)) {
             self.state.overlay.invalidate_all_trigger_registries();
         } else {
-            let paths: Vec<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
-            self.state.overlay.invalidate_trigger_inputs(&paths);
+            owners.extend(self.state.overlay.invalidate_trigger_inputs(&changed));
         }
         for change in &changes {
             self.state.note_repository_change(&change.path);
         }
-        let changed: Vec<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
-        self.state.overlay.slots().invalidate_paths(&changed);
+        owners.paths.extend(self.state.overlay.slots().invalidate_paths(&changed));
         self.state.prepare_workspace_registries();
         // A discovery input rebuilds the list (and, for the config file,
         // everything the configuration shapes).
@@ -3514,8 +3684,12 @@ impl Router {
         // hold disk state, so an open document's disk change reaches the
         // store even though its buffer stays authoritative.
         self.state.facts_changed(facts_paths);
-        // A disk change can flip an open document's link validity.
-        self.state.request_refresh_all();
+        if all {
+            self.state.request_refresh_all();
+        } else {
+            self.state.prepare_open_documents();
+        }
+        self.state.request_affected(&owners);
     }
 
     fn respond(&self, response: Response) {
@@ -3530,6 +3704,13 @@ impl Router {
         let id = self.refresh.issue();
         send_refresh_request(&self.connection.sender, id);
     }
+}
+
+/// Whether `uri` names a file that is not on disk, so opening or closing its
+/// buffer makes a file appear or disappear for the documents that refer to
+/// it.
+fn is_unsaved_file(uri: &Uri) -> bool {
+    uri_to_file_path(uri).is_some_and(|path| !path.exists())
 }
 
 /// The buffer name of an `untitled:` URI (`untitled:Untitled-1` gives

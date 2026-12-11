@@ -97,7 +97,7 @@ impl Fixture {
 
     /// [`Self::new`] with the format 4 bundle, whose manifest carries the
     /// `markdown-sequence-states` descriptor.
-    fn with_sequence_states(workspace: &Path) -> Self {
+    pub(crate) fn with_sequence_states(workspace: &Path) -> Self {
         Self::install(workspace, true, false)
     }
 

@@ -44,7 +44,7 @@
 //! `$schema` never shows an earlier selection's results, and a failure always
 //! replaces the success before it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -219,6 +219,11 @@ impl YamlContracts {
         self.entries.get(path).filter(|entry| entry.key == key).map(|entry| &entry.prepared)
     }
 
+    /// Advances with every install.
+    pub(super) fn installs(&self) -> u64 {
+        self.next_version
+    }
+
     /// Whether `path` has a preparation installed under `key` that no change
     /// has marked stale. A lookup only.
     pub(super) fn is_fresh(&self, path: &Path, key: u64) -> bool {
@@ -317,26 +322,46 @@ impl YamlContracts {
     /// Marks stale every preparation a change at one of `paths` (a watched
     /// event or a save) affects, comparing each file read with its recorded
     /// hash first, through the open buffers in `sources`.
-    pub(super) fn invalidate_paths(&mut self, paths: &[PathBuf], sources: &SourceBuffers) {
+    ///
+    /// ## Returns
+    ///
+    /// The affected documents.
+    pub(super) fn invalidate_paths(&mut self, paths: &[PathBuf], sources: &SourceBuffers) -> BTreeSet<PathBuf> {
+        let mut owners = BTreeSet::new();
         for path in paths {
             let path = &SourceBuffers::key(path);
             self.record_change(Change::Path(path.clone()));
-            for entry in self.entries.values_mut() {
-                entry.stale |= affected(entry, path, Some(sources));
+            for (document, entry) in &mut self.entries {
+                if affected(entry, path, Some(sources)) {
+                    entry.stale = true;
+                    owners.insert(document.clone());
+                }
             }
         }
+        owners
     }
 
     /// [`Self::invalidate_paths`] for an open buffer's text at `path`
     /// changing (or the buffer closing), as `sources` now holds it.
-    pub(super) fn set_buffer(&mut self, path: &Path, sources: &SourceBuffers) {
+    pub(super) fn set_buffer(&mut self, path: &Path, sources: &SourceBuffers) -> BTreeSet<PathBuf> {
+        let mut owners = BTreeSet::new();
         let path = SourceBuffers::key(path);
         self.record_change(Change::Path(path.clone()));
-        for entry in self.entries.values_mut() {
-            let read = entry.deps.iter().any(|(dep, _)| *dep == path);
-            let probed = entry.probes.iter().any(|(probe, _)| *probe == path);
-            entry.stale |= (read || probed) && affected(entry, &path, Some(sources));
+        for (document, entry) in &mut self.entries {
+            let recorded = entry.deps.iter().find(|(dep, _)| *dep == path).map(|(_, hash)| *hash);
+            let probed = entry.probes.iter().find(|(probe, _)| *probe == path).map(|(_, existed)| *existed);
+            let changed = match (recorded, probed) {
+                (None, None) => false,
+                _ if entry.failed => true,
+                (Some(hash), _) => source_hash(&path, sources) != Some(hash),
+                (None, Some(existed)) => present(&path, sources) != existed,
+            };
+            if changed {
+                entry.stale = true;
+                owners.insert(document.clone());
+            }
         }
+        owners
     }
 
     /// Marks every preparation stale: a rescan, a configuration change, or a
@@ -412,8 +437,12 @@ fn is_callable_catalog(loaded: &LoadedYamlDocument) -> bool {
 /// Whether a change at `path` affects `entry`. A failed preparation is
 /// affected by any change. A file it read is affected when its hash now
 /// differs (`sources` compares through the open buffers; `None` skips the
-/// comparison, so the file counts as changed); a probed location when a
-/// source appeared or disappeared there, or a folder above it changed.
+/// comparison, so the file counts as changed); a probed location by any
+/// change there or to a folder above it.
+///
+/// WHY a probed location is not compared with what was recorded there: it
+/// was recorded after preparation, so a file created while preparation ran
+/// is recorded as present though the preparation never saw it.
 fn affected(entry: &Entry, path: &Path, sources: Option<&SourceBuffers>) -> bool {
     if entry.failed {
         return true;
@@ -421,9 +450,7 @@ fn affected(entry: &Entry, path: &Path, sources: Option<&SourceBuffers>) -> bool
     if let Some((_, recorded)) = entry.deps.iter().find(|(dep, _)| dep == path) {
         return sources.is_none_or(|sources| source_hash(path, sources) != Some(*recorded));
     }
-    entry.probes.iter().any(|(probe, existed)| {
-        probe.starts_with(path) && sources.is_none_or(|sources| probe != path || present(probe, sources) != *existed)
-    })
+    entry.probes.iter().any(|(probe, _)| probe.starts_with(path))
 }
 
 impl ContractJob {

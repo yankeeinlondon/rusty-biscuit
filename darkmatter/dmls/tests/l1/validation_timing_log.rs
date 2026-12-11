@@ -208,6 +208,46 @@ fn a_zero_threshold_logs_every_validation_at_warn() {
     fixture.shutdown();
 }
 
+/// The refresh that publishes an analysis a request computed logs that
+/// request's validation: once, however many requests reuse it.
+#[test]
+fn a_validation_a_request_ran_is_logged_by_the_refresh_that_publishes_it() {
+    let logs = CapturedLogs::global();
+    let workspace = LspWorkspace::new();
+    let root = workspace.path().to_path_buf();
+    repository(&root);
+    write(&root.join(CONFIG_FILE_NAME), "[schema]\nslow_validation_ms = 0\n");
+    write(&root.join("shape.yaml"), SHAPE);
+    let doc = root.join("a.md");
+    let text = format!("---\ntitle: {SECRET}\n---\n\n# A\n");
+    write(&doc, &text);
+
+    let mut fixture = LspFixture::start_with_inbox_gate(&workspace);
+    fixture.initialize(params(&root));
+    let doc_uri = uri(&doc);
+    let mut seen = 0;
+    open(&fixture, &doc_uri, &text);
+    next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
+
+    fixture.hold_inbox();
+    change(&fixture, &doc_uri, 2, &text.replace("title:", "$schema: ./shape.yaml\ntitle:"));
+    let hover = json!({ "textDocument": { "uri": doc_uri }, "position": { "line": 2, "character": 2 } });
+    for id in [900, 901] {
+        fixture.send_request_with_id(id.into(), "textDocument/hover", hover.clone());
+        fixture.wait_for_admitted("textDocument/hover");
+    }
+    fixture.release_inbox_hold();
+    for id in [900, 901] {
+        assert!(fixture.expect_response(id.into()).error.is_none());
+    }
+    let (line, _) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
+    assert_eq!(compile_cache(&line), "miss", "the request compiled the new schema: {line}");
+    fixture.request("textDocument/hover", hover);
+    fixture.barrier();
+    assert_eq!(events(&logs, &doc).len(), seen, "nothing more was validated");
+    fixture.shutdown();
+}
+
 /// A threshold no validation reaches logs each one at `debug`.
 #[test]
 fn a_validation_below_the_threshold_logs_at_debug() {

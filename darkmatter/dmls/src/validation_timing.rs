@@ -11,6 +11,12 @@
 //! cache-key hashing run between parts and count nowhere. `unassigned_ms` is
 //! the part time no stage claims.
 //!
+//! A request that analyzes the document first, whose analysis the refresh
+//! then publishes, keeps its schema work with [`carry`] for the refresh to
+//! [`absorb`]: the event covers the published diagnostics, whoever computed
+//! them. Work that nothing publishes, and a refresh that computes nothing,
+//! log nothing.
+//!
 //! The whole refresh runs on the dispatch thread, which is also the thread
 //! whose recorder the library writes to. Registry preparation runs on the
 //! registry worker ahead of the refresh and is not part of any validation;
@@ -36,6 +42,9 @@ pub struct SchemaValidation {
     compile_cache: CompileCache,
 }
 
+/// Schema work recorded outside a refresh.
+pub struct CarriedWork(Record);
+
 #[derive(Default)]
 struct Record {
     timings: ValidationTimings,
@@ -43,6 +52,20 @@ struct Record {
     assembled: bool,
     /// The overlay served a ready bundle from its own cache.
     reused_bundle: bool,
+}
+
+impl Record {
+    fn add(&mut self, other: Record) {
+        self.timings.absorb(other.timings);
+        self.assembled |= other.assembled;
+        self.reused_bundle |= other.reused_bundle;
+    }
+}
+
+impl CarriedWork {
+    pub fn extend(&mut self, other: CarriedWork) {
+        self.0.add(other.0);
+    }
 }
 
 thread_local! {
@@ -66,11 +89,7 @@ impl Drop for Close {
 /// document's schema inside it; `None` for a document with no frontmatter
 /// schema stage, or a refresh that stopped before reaching it.
 pub fn collect<R>(body: impl FnOnce() -> R) -> (R, Option<SchemaValidation>) {
-    OPEN.with_borrow_mut(|open| *open = Some(Record::default()));
-    let close = Close;
-    let result = body();
-    let record = OPEN.with_borrow_mut(Option::take);
-    drop(close);
+    let (result, record) = recorded(body);
     let validation = record.filter(|record| record.assembled).map(|record| {
         let compile_cache = match record.timings.compile_cache() {
             CompileCache::NotRequested if record.reused_bundle => CompileCache::Hit,
@@ -79,6 +98,34 @@ pub fn collect<R>(body: impl FnOnce() -> R) -> (R, Option<SchemaValidation>) {
         SchemaValidation { timings: record.timings, compile_cache }
     });
     (result, validation)
+}
+
+fn recorded<R>(body: impl FnOnce() -> R) -> (R, Option<Record>) {
+    OPEN.with_borrow_mut(|open| *open = Some(Record::default()));
+    let close = Close;
+    let result = body();
+    let record = OPEN.with_borrow_mut(Option::take);
+    drop(close);
+    (result, record)
+}
+
+/// Runs `body`, recording its schema work to [`absorb`] later, unless a
+/// record is already open and has it.
+pub fn carry<R>(body: impl FnOnce() -> R) -> (R, Option<CarriedWork>) {
+    if OPEN.with_borrow(Option::is_some) {
+        return (body(), None);
+    }
+    let (result, record) = recorded(body);
+    (result, record.map(CarriedWork))
+}
+
+/// Adds `carried` to the open record, if any.
+pub fn absorb(carried: CarriedWork) {
+    OPEN.with_borrow_mut(|open| {
+        if let Some(record) = open {
+            record.add(carried.0);
+        }
+    });
 }
 
 /// Runs `work` as part of the open record, if any; without one it only runs

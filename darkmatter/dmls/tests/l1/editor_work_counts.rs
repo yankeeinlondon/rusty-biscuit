@@ -26,7 +26,7 @@ fn initialize_params(workspace: &LspWorkspace) -> Value {
 }
 
 #[test]
-fn an_edit_and_a_hover_each_count_the_work_they_cause() {
+fn an_edit_counts_the_work_it_causes_and_a_hover_after_it_none() {
     let workspace = LspWorkspace::new();
     let uri = url::Url::from_file_path(workspace.path().join("doc.md")).unwrap();
     let mut fixture = LspFixture::start(&workspace);
@@ -66,9 +66,6 @@ fn an_edit_and_a_hover_each_count_the_work_they_cause() {
         json!({ "textDocument": { "uri": uri.as_str() }, "position": { "line": 1, "character": 2 } }),
     );
     assert!(hover.result.is_some_and(|result| !result.is_null()), "the hover ran");
-    let hovered = editor_work(work_counts().since(before));
-    assert!(hovered.overlay_builds > 0, "{hovered:?}");
-    assert_eq!(hovered.provider_diagnostic_runs, 1, "{hovered:?}");
-    assert_eq!((hovered.refresh_batches, hovered.publishes), (0, 0), "{hovered:?}");
+    assert_eq!(editor_work(work_counts().since(before)), WorkCounts::default());
     fixture.shutdown();
 }

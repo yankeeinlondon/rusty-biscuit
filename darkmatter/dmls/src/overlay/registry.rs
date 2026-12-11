@@ -715,6 +715,8 @@ pub struct TriggerRegistries {
     warnings: HashMap<TriggerSource, InvalidTriggerFinding>,
     transitions: Vec<TriggerDiagnosticTransition>,
     next_version: u64,
+    /// How many results have installed, failures included.
+    installs: u64,
     /// Bumped by every invalidation.
     epoch: u64,
     /// The next [`Preparation`] sequence number.
@@ -801,6 +803,11 @@ impl TriggerRegistries {
         self.scopes.get(path)?.kinds.clone()
     }
 
+    /// Advances with every install, whatever its result.
+    pub fn installs(&self) -> u64 {
+        self.installs
+    }
+
     /// Every open buffer, whatever its extension: a snapshot a YAML
     /// document's schema resolution and a slot job read through
     /// ([`buffers::with`]).
@@ -814,7 +821,11 @@ impl TriggerRegistries {
     /// opens at a path no registry read, every kind registry it could join:
     /// a buffer directly inside one of its roots, or at a location its
     /// resolution searched.
-    pub fn set_buffer(&mut self, path: &Path, text: Option<Arc<str>>) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether a fresh registry went stale.
+    pub fn set_buffer(&mut self, path: &Path, text: Option<Arc<str>>) -> bool {
         let key = normalized(path);
         let hash = text.as_ref().map(|text| work_counters::hash_bytes(text.as_bytes()));
         let previous = match text {
@@ -822,20 +833,27 @@ impl TriggerRegistries {
             None => self.buffers.remove(&key),
         };
         if previous.is_none() && hash.is_none() {
-            return;
+            return false;
         }
         self.record_change(Change::Path(key.clone()));
+        let mut staled = false;
         for scope in self.scopes.values_mut() {
+            if scope.stale {
+                continue;
+            }
             let Some(&(recorded, from_buffer)) = scope.deps.kind_sources.get(&key) else {
-                scope.stale |= scope.kinds.is_some() && hash.is_some() && joins_kind_sources(&scope.deps, &key);
+                scope.stale = scope.kinds.is_some() && hash.is_some() && joins_kind_sources(&scope.deps, &key);
+                staled |= scope.stale;
                 continue;
             };
             // A closed buffer the registry did not read leaves it as it was.
-            scope.stale |= match hash {
+            scope.stale = match hash {
                 Some(hash) => hash != recorded,
                 None => from_buffer,
             };
+            staled |= scope.stale;
         }
+        staled
     }
 
     /// Installs a finished preparation in one step, records its failure or
@@ -869,6 +887,7 @@ impl TriggerRegistries {
         if changes.is_empty() {
             self.roots.adopt(roots);
         }
+        self.installs += 1;
         let failure_key = (
             boundary.to_path_buf(),
             path.parent().unwrap_or(&path).to_path_buf(),
@@ -961,7 +980,12 @@ impl TriggerRegistries {
 
     /// Marks stale every registry that a change at one of `paths` affects,
     /// after comparing each known file with its recorded hash.
-    pub fn invalidate_paths(&mut self, paths: &[PathBuf]) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether a fresh registry went stale.
+    pub fn invalidate_paths(&mut self, paths: &[PathBuf]) -> bool {
+        let mut staled = false;
         for path in paths {
             let path = normalized(path);
             self.record_change(Change::Path(path.clone()));
@@ -971,9 +995,11 @@ impl TriggerRegistries {
                 if scope.stale {
                     continue;
                 }
-                scope.stale |= scope_affected(scope, &path, Some(&mut dependency_hash));
+                scope.stale = scope_affected(scope, &path, Some(&mut dependency_hash));
+                staled |= scope.stale;
             }
         }
+        staled
     }
 
     /// Marks every registry stale and every root file for comparison with

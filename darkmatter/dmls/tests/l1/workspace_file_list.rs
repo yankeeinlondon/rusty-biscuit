@@ -591,7 +591,6 @@ fn a_listed_target_edit_reuses_path_work_and_refreshes_its_dependents() {
     // makes it a listed open target.
     open(&fixture, &target_uri, "# Alpha\n\n## Beta\n");
     latest(&mut fixture, &target_uri);
-    assert!(latest(&mut fixture, &source_uri).is_empty());
     let anchor = "[a](target.md#".len() as u32;
     let definition = position(&mut fixture, "textDocument/definition", &source_uri, 0, anchor + 2);
     assert_eq!(definition_targets(&definition), vec![(target_uri.clone(), 0)]);

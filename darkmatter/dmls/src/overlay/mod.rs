@@ -35,7 +35,7 @@ pub mod suggestions;
 pub mod yaml_document;
 mod yaml_contract;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -442,6 +442,92 @@ struct OverlayCache {
     /// The host view of each document whose overlay carries none, by path
     /// ([`OverlayState::unframed_host`]).
     unframed_hosts: HashMap<PathBuf, CachedUnframedHost>,
+    /// The schema locations each document's diagnostics read or searched
+    /// themselves, beyond its cached schema
+    /// ([`OverlayState::record_schema_reads`]).
+    schema_reads: HashMap<String, BTreeSet<PathBuf>>,
+    /// How often a change made a document's cached schema stale. Part of the
+    /// schema's cache key, so whatever is cached under that key renews too.
+    input_epochs: HashMap<String, u64>,
+}
+
+/// The documents whose recorded schema inputs a change touched.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InputOwners {
+    /// By document URI.
+    pub uris: BTreeSet<String>,
+    /// By document path.
+    pub paths: BTreeSet<PathBuf>,
+    /// Whether the change reached a trigger registry or a host registration,
+    /// which no record ties to the documents it serves.
+    pub registries_stale: bool,
+}
+
+impl InputOwners {
+    pub fn extend(&mut self, other: InputOwners) {
+        self.uris.extend(other.uris);
+        self.paths.extend(other.paths);
+        self.registries_stale |= other.registries_stale;
+    }
+}
+
+/// What is installed for a document, as counters: two equal stamps mean
+/// nothing was installed for it in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstalledStamp {
+    registries: u64,
+    hosts: u64,
+    contracts: u64,
+    /// The slot view's generation, and whether it serves an observation,
+    /// which ends at a deadline that advances no generation.
+    slots: (u64, bool),
+}
+
+/// How the file at a changed path came to differ.
+#[derive(Clone, Copy)]
+enum InputChange {
+    /// A watched event or a save.
+    Disk,
+    /// An open buffer's text, or its opening or closing.
+    Buffer,
+}
+
+/// Files read, with the hash of what was read, and locations probed, with
+/// whether a source was there. Every path is a [`buffers::SourceBuffers::key`].
+#[derive(Clone, Copy)]
+struct RecordedInputs<'a> {
+    deps: &'a [(PathBuf, u64)],
+    probes: &'a [(PathBuf, bool)],
+    /// Probes that never consult an open buffer.
+    disk_probes: &'a [(PathBuf, bool)],
+}
+
+impl RecordedInputs<'_> {
+    /// Whether `change` at `path` makes these stale.
+    ///
+    /// WHY a disk change at a probed location is not compared with what was
+    /// recorded there: it was recorded after resolution, so a file created
+    /// while resolution ran is recorded as present though the resolution
+    /// never saw it.
+    fn touched(self, path: &Path, change: InputChange, sources: &buffers::SourceBuffers) -> bool {
+        if let Some((_, recorded)) = self.deps.iter().find(|(dep, _)| dep == path) {
+            return yaml_document::source_hash(path, sources) != Some(*recorded);
+        }
+        match change {
+            InputChange::Disk => {
+                self.probes.iter().chain(self.disk_probes).any(|(probe, _)| probe.starts_with(path))
+            }
+            InputChange::Buffer => self
+                .probes
+                .iter()
+                .any(|(probe, existed)| probe == path && yaml_document::present(path, sources) != *existed),
+        }
+    }
+}
+
+/// `entries` with each path as a [`buffers::SourceBuffers::key`].
+fn keyed<T>(entries: Vec<(PathBuf, T)>) -> Vec<(PathBuf, T)> {
+    entries.into_iter().map(|(path, value)| (buffers::SourceBuffers::key(&path), value)).collect()
 }
 
 /// A cached [`OverlayState::unframed_host`] view, valid while its key (the
@@ -1050,6 +1136,8 @@ impl OverlayState {
         cache.standalone_resolution.remove(uri.as_str());
         cache.analysis.remove(uri.as_str());
         cache.yaml_documents.remove(uri.as_str());
+        cache.schema_reads.remove(uri.as_str());
+        cache.input_epochs.remove(uri.as_str());
         if let Some(path) = crate::workspace::uri_to_file_path(uri) {
             cache.unframed_hosts.remove(&path);
             cache.contracts.forget(&path);
@@ -1067,14 +1155,40 @@ impl OverlayState {
     /// resolution for YAML documents, and slot jobs read in place of the
     /// file; a registry that read the file with other text, or could read a
     /// new one there, goes stale.
-    pub fn set_schema_buffer(&self, path: &Path, text: Option<&str>) {
+    ///
+    /// ## Returns
+    ///
+    /// The documents the change reaches.
+    pub fn set_schema_buffer(&self, path: &Path, text: Option<&str>) -> InputOwners {
         // Every buffer, not only YAML and JSON: what a resolution depends on
         // (a `load_data` file in any format, a Markdown file `frontmatter()`
         // reads, an import of any extension) is known only once it runs.
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
-        cache.triggers.set_buffer(path, text.map(Arc::from));
+        let registries_stale = cache.triggers.set_buffer(path, text.map(Arc::from));
         let OverlayCache { triggers, contracts, .. } = &mut *cache;
-        contracts.set_buffer(path, triggers.source_buffers());
+        let paths = contracts.set_buffer(path, triggers.source_buffers());
+        let uris = cache.invalidate_schema_inputs(&[path.to_path_buf()], InputChange::Buffer);
+        InputOwners { uris, paths, registries_stale }
+    }
+
+    /// Records schema locations the diagnostics of the document at `uri`
+    /// read or searched outside its cached schema, so a change at one
+    /// reaches the document.
+    ///
+    /// Adds to what is recorded rather than replacing it: a pass that
+    /// answers from a cache observes nothing, and its earlier reads still
+    /// hold.
+    pub fn record_schema_reads(&self, uri: &Uri, locations: impl IntoIterator<Item = PathBuf>) {
+        let mut locations = locations.into_iter().peekable();
+        if locations.peek().is_none() {
+            return;
+        }
+        let mut cache = self.inner.lock().expect("overlay lock poisoned");
+        cache
+            .schema_reads
+            .entry(uri.as_str().to_string())
+            .or_default()
+            .extend(locations.map(|path| buffers::SourceBuffers::key(&path)));
     }
 
     /// The published warning for trigger file `path`, when a prepared
@@ -1093,14 +1207,21 @@ impl OverlayState {
     /// Marks stale every trigger registry a change at one of `paths` can
     /// affect: a watched-file event or a saved YAML file. Each known file is
     /// re-read and compared with its recorded xxHash first, so an unchanged
-    /// file invalidates nothing.
-    pub fn invalidate_trigger_inputs(&self, paths: &[PathBuf]) {
+    /// file invalidates nothing. Every cached document schema that read or
+    /// searched one of them is dropped too.
+    ///
+    /// ## Returns
+    ///
+    /// The documents the changes reach.
+    pub fn invalidate_trigger_inputs(&self, paths: &[PathBuf]) -> InputOwners {
         let now = self.slots.clock().now();
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
-        cache.triggers.invalidate_paths(paths);
-        cache.hosts.invalidate_paths(paths, now);
+        let triggers_stale = cache.triggers.invalidate_paths(paths);
+        let hosts_stale = cache.hosts.invalidate_paths(paths, now);
         let OverlayCache { triggers, contracts, .. } = &mut *cache;
-        contracts.invalidate_paths(paths, triggers.source_buffers());
+        let contract_owners = contracts.invalidate_paths(paths, triggers.source_buffers());
+        let uris = cache.invalidate_schema_inputs(paths, InputChange::Disk);
+        InputOwners { uris, paths: contract_owners, registries_stale: triggers_stale || hosts_stale }
     }
 
     /// Marks every trigger registry stale: a server rescan, a configuration
@@ -1204,6 +1325,34 @@ impl OverlayState {
     /// registrations, so the server can refresh every open document once.
     pub fn hosts_generation(&self) -> u64 {
         self.inner.lock().expect("overlay lock poisoned").hosts.generation()
+    }
+
+    /// The stamp of what background preparation has installed that an
+    /// overlay of the document at `path` reads. A lookup: it reads no
+    /// source.
+    pub fn installed_stamp(&self, path: &Path) -> InstalledStamp {
+        let cache = self.inner.lock().expect("overlay lock poisoned");
+        InstalledStamp {
+            registries: cache.triggers.installs(),
+            hosts: cache.hosts.generation(),
+            contracts: cache.contracts.installs(),
+            slots: self.slot_stamp(path),
+        }
+    }
+
+    /// `stamp`, taken before a build of the overlay of the document at
+    /// `path`, as of the slot job that build demanded.
+    ///
+    /// WHY only this part may be taken late: slot views change on the
+    /// dispatch thread alone, and the overlay already describes the demand
+    /// as refreshing. Anything else may have installed while it was built.
+    pub fn after_build(&self, stamp: InstalledStamp, path: &Path) -> InstalledStamp {
+        InstalledStamp { slots: self.slot_stamp(path), ..stamp }
+    }
+
+    fn slot_stamp(&self, path: &Path) -> (u64, bool) {
+        let view = self.slots.view(path);
+        (view.generation, view.properties.is_some())
     }
 
     /// The session-level notices of the installed configurations' passive
@@ -1566,6 +1715,46 @@ impl OverlayState {
 }
 
 impl OverlayCache {
+    /// Drops every document's cached schema that `change` at one of `paths`
+    /// makes stale.
+    ///
+    /// ## Returns
+    ///
+    /// The URIs of the documents affected.
+    fn invalidate_schema_inputs(&mut self, paths: &[PathBuf], change: InputChange) -> BTreeSet<String> {
+        let paths: Vec<PathBuf> = paths.iter().map(|path| buffers::SourceBuffers::key(path)).collect();
+        let sources = self.triggers.source_buffers();
+        let touched = |inputs: RecordedInputs| paths.iter().any(|path| inputs.touched(path, change, sources));
+        let schema = self.schema.iter().filter(|(_, cached)| {
+            touched(RecordedInputs { deps: &cached.deps, probes: &cached.searched, disk_probes: &cached.probes })
+        });
+        let standalone = self.standalone_resolution.iter().filter(|(_, cached)| {
+            touched(RecordedInputs { deps: &cached.deps, probes: &cached.probes, disk_probes: &[] })
+        });
+        let observed = self.schema_reads.iter().filter(|(_, locations)| {
+            paths.iter().any(|path| match change {
+                InputChange::Disk => locations.iter().any(|location| location.starts_with(path)),
+                InputChange::Buffer => locations.contains(path),
+            })
+        });
+        let owners: BTreeSet<String> =
+            schema.map(|(uri, _)| uri).chain(standalone.map(|(uri, _)| uri)).chain(observed.map(|(uri, _)| uri)).cloned().collect();
+        for uri in &owners {
+            self.schema.remove(uri);
+            self.standalone_resolution.remove(uri);
+            self.schema_reads.remove(uri);
+            *self.input_epochs.entry(uri.clone()).or_default() += 1;
+        }
+        owners
+    }
+
+    /// The part of a document's schema cache keys its input epoch
+    /// contributes.
+    fn input_epoch_key(&self, uri: &str) -> u64 {
+        let epoch = self.input_epochs.get(uri).copied().unwrap_or_default();
+        xx_hash_bytes(format!("input-epoch:{epoch}").as_bytes())
+    }
+
     /// Returns the cached schema outcome, reassembling only when the document
     /// content or the schema configuration changed.
     #[allow(clippy::too_many_arguments)]
@@ -1621,7 +1810,8 @@ impl OverlayCache {
         // A replaced registration installs a new version, so the document's
         // host is selected again and never served from the replaced one.
         let hosts_key = installed_hosts.as_ref().map_or(0, |installed| hosts_key_part(installed.version));
-        let base_key = schema_cache_key(text, config) ^ registry_key ^ context_key ^ hosts_key;
+        let base_key =
+            schema_cache_key(text, config) ^ registry_key ^ context_key ^ hosts_key ^ self.input_epoch_key(uri_key);
         // A template is served from the slot worker's installed snapshot, so
         // the key also carries the snapshot's state.
         let view = slots.view(path);
@@ -1851,9 +2041,9 @@ impl OverlayCache {
             uri_key.to_string(),
             CachedSchema {
                 key,
-                deps,
-                probes,
-                searched,
+                deps: keyed(deps),
+                probes: keyed(probes),
+                searched: keyed(searched),
                 outcome: schema.outcome.clone(),
                 named_types: Arc::clone(&schema.named_types),
                 schema_references: Arc::clone(&schema.schema_references),
@@ -1889,7 +2079,8 @@ impl OverlayCache {
         };
         let key = xx_hash_bytes(text.as_bytes())
             ^ file_resolution_context_identity(context)
-            ^ xx_hash_bytes(resolution.generation().to_string().as_bytes());
+            ^ xx_hash_bytes(resolution.generation().to_string().as_bytes())
+            ^ self.input_epoch_key(uri_key);
         let sources = self.triggers.source_buffers().clone();
         if let Some(cached) = self.standalone_resolution.get(uri_key)
             && cached.key == key
@@ -1912,7 +2103,7 @@ impl OverlayCache {
             .collect();
         self.standalone_resolution.insert(
             uri_key.to_string(),
-            CachedStandalone { key, deps, probes, resolved: resolved.clone() },
+            CachedStandalone { key, deps: keyed(deps), probes: keyed(probes), resolved: resolved.clone() },
         );
         resolved
     }
@@ -3376,6 +3567,63 @@ mod tests {
     }
 
     #[test]
+    fn each_kind_of_install_changes_the_stamp_and_a_lookup_does_not() {
+        use darkmatter::markdown::schemas::slots::grants::{Grant, GrantDecision, GrantScope, GrantTarget};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        write_trigger_fixture(&root);
+        std::fs::write(root.join("contract.yaml"), "$schema:\n  port: number\n").unwrap();
+        let state = OverlayState::default();
+        let roots = [root.clone()];
+        let (doc, data) = (root.join("doc.md"), root.join("data.yaml"));
+        let context = |path: &Path| crate::context::test_support::resolution_in_repository(&root, path);
+        let look_up = |path: &Path, text: &str| {
+            let uri = uri(url::Url::from_file_path(path).unwrap().as_str());
+            let untimed = RequestTimings::untimed();
+            state.for_document_timed(&uri, None, text, path, &DmlsConfig::default(), &roots, &context(path), &untimed);
+            state.registry_demand(text, path, &roots, &context(path));
+            state.unframed_host(path, &context(path));
+        };
+        let resolution = context(&doc);
+        let resolved = resolution.context().unwrap();
+        let contract = YamlNeed {
+            text: Arc::from("$schema: ./contract.yaml\nport: 1\n"),
+            generation: context(&data).generation(),
+        };
+
+        let mut stamp = state.installed_stamp(&doc);
+        let mut step = |name: &str, install: &dyn Fn()| {
+            look_up(&doc, "---\nprompt: hello\n---\n\nbody\n");
+            look_up(&data, &contract.text);
+            assert_eq!(state.installed_stamp(&doc), stamp, "looking up before {name}");
+            install();
+            let installed = state.installed_stamp(&doc);
+            assert_ne!(installed, stamp, "{name}");
+            stamp = installed;
+        };
+        step("a trigger registry", &|| assert!(state.prepare_registry(&doc, &roots, resolved)));
+        step("host registrations", &|| assert!(state.prepare_hosts(resolved)));
+        step("a YAML contract", &|| {
+            let resolution = context(&data);
+            assert!(state.prepare_yaml_contract(&data, &contract, &roots, resolution.context().unwrap()));
+        });
+        std::fs::remove_dir_all(root.join("schemas")).unwrap();
+        std::fs::write(root.join("schemas"), "not a folder").unwrap();
+        state.invalidate_all_trigger_registries();
+        step("a trigger registry that failed", &|| {
+            state.prepare_registry(&doc, &roots, resolved);
+        });
+        step("a slot grant", &|| {
+            state.slots().add_once(Grant {
+                decision: GrantDecision::Allow,
+                target: GrantTarget::File(root.join("contract.yaml")),
+                scope: GrantScope::Once,
+            });
+        });
+    }
+
+    #[test]
     fn trigger_payload_edit_skips_the_trigger_without_failing_the_document() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -3951,5 +4199,109 @@ mod tests {
             "the target file's failure is located: {error:?} / {:?}",
             overlay.file_failures.keys().collect::<Vec<_>>()
         );
+    }
+
+    const IMPORTER: &str = "---\n$schema:\n  order: '{ ...base@./types.yaml, price: number }'\n---\n";
+
+    /// A state holding the overlay of `doc.md` ([`IMPORTER`]) beside a
+    /// `types.yaml` it read, under the returned root.
+    fn imported() -> (tempfile::TempDir, PathBuf, OverlayState) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::write(root.join("types.yaml"), "$schema:\n  base: '{ id: string }'\n").unwrap();
+        let state = OverlayState::default();
+        assert!(composition_overlay(&state, &root, IMPORTER).bundle().is_some());
+        (dir, root, state)
+    }
+
+    fn importer_owns() -> InputOwners {
+        InputOwners { uris: BTreeSet::from(["file:///w/doc.md".to_string()]), ..InputOwners::default() }
+    }
+
+    #[test]
+    fn a_disk_report_reaches_the_documents_that_read_a_changed_file_and_no_others() {
+        let (_dir, root, state) = imported();
+        let types = root.join("types.yaml");
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), InputOwners::default(), "unchanged bytes");
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("notes.txt")]), InputOwners::default(), "never read");
+
+        std::fs::write(&types, "$schema:\n  base: '{ id: number }'\n").unwrap();
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), importer_owns());
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), InputOwners::default(), "already dropped");
+    }
+
+    /// A closer match created while a schema assembles is recorded as
+    /// present though the assembly never saw it, so presence alone would
+    /// keep the farther file.
+    #[test]
+    fn a_disk_report_of_a_searched_location_recorded_as_present_reassembles_the_schema() {
+        let (_dir, root, state) = imported();
+        let closer = root.join("closer.yaml");
+        std::fs::write(&closer, "x: 1\n").unwrap();
+        state.inner.lock().unwrap().schema.get_mut("file:///w/doc.md").unwrap().searched.push((closer.clone(), true));
+        let before = composition_overlay(&state, &root, IMPORTER);
+        assert!(Arc::ptr_eq(&ready_bundle(&before), &ready_bundle(&composition_overlay(&state, &root, IMPORTER))), "cached");
+
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&closer)), importer_owns());
+        let after = composition_overlay(&state, &root, IMPORTER);
+        assert!(!Arc::ptr_eq(&ready_bundle(&before), &ready_bundle(&after)));
+        assert!(!Arc::ptr_eq(&before.analysis, &after.analysis), "what is cached under the schema's key renews too");
+    }
+
+    #[test]
+    fn a_disk_report_of_a_folder_reaches_what_was_searched_below_it() {
+        let (_dir, root, state) = imported();
+        state.inner.lock().unwrap().schema.get_mut("file:///w/doc.md").unwrap().searched.push((root.join("later/types.yaml"), false));
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("later")]), importer_owns());
+    }
+
+    #[test]
+    fn a_buffer_reaches_the_documents_that_read_its_file_once_its_text_differs() {
+        let (_dir, root, state) = imported();
+        let types = root.join("types.yaml");
+        let saved = std::fs::read_to_string(&types).unwrap();
+        assert_eq!(state.set_schema_buffer(&types, Some(&saved)), InputOwners::default(), "the file's own text");
+        assert_eq!(state.set_schema_buffer(&types, Some("$schema:\n  base: number\n")), importer_owns());
+        composition_overlay(&state, &root, IMPORTER);
+        assert_eq!(state.set_schema_buffer(&types, None), importer_owns(), "closing it");
+        composition_overlay(&state, &root, IMPORTER);
+        assert_eq!(state.set_schema_buffer(&root.join("other.yaml"), Some("a: 1\n")), InputOwners::default());
+    }
+
+    #[test]
+    fn a_location_the_diagnostics_themselves_read_reaches_their_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let state = OverlayState::default();
+        let doc = uri("file:///w/doc.md");
+        let record = || state.record_schema_reads(&doc, [root.join("read.yaml")]);
+        record();
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("other.yaml")]), InputOwners::default());
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("read.yaml")]), importer_owns());
+        record();
+        assert_eq!(state.set_schema_buffer(&root.join("read.yaml"), Some("a: 1\n")), importer_owns());
+        record();
+        state.forget(&doc);
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("read.yaml")]), InputOwners::default(), "closed");
+    }
+
+    #[test]
+    fn any_disk_report_reaches_a_yaml_document_whose_contract_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let state = OverlayState::default();
+        let prepare = |name: &str, text: &str| {
+            let path = root.join(name);
+            let resolution = crate::context::test_support::resolution_in(&root, &path);
+            let uri = uri(url::Url::from_file_path(&path).unwrap().as_str());
+            state.for_document(&uri, text, &path, &DmlsConfig::default(), std::slice::from_ref(&root), &resolution);
+            path
+        };
+        std::fs::write(root.join("contract.yaml"), "$schema:\n  port: number\n").unwrap();
+        prepare("sound.yaml", "$schema: ./contract.yaml\nport: 1\n");
+        let failed = prepare("failed.yaml", "$schema: ./missing.yaml\nport: 1\n");
+
+        let owners = state.invalidate_trigger_inputs(&[root.join("notes.txt")]);
+        assert_eq!(owners.paths, BTreeSet::from([failed]));
     }
 }

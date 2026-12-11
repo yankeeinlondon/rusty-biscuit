@@ -229,8 +229,8 @@ fn hover_describes_the_definition_at_recursion_levels_one_two_and_three() {
 /// Acceptance 3 laziness, at the DMLS level: completion and hover at level
 /// `n` open only `item`, never `meta` or `tag`, which every item declares and
 /// an eager expansion of `item` would reach. Beyond the per-request constant
-/// (each request rebuilds the overlay's authoring state, which walks the
-/// authored mapping keys once), the completion walk opens `item` at least
+/// (a request after a change rebuilds the overlay's authoring state, which
+/// walks the authored mapping keys once), the completion walk opens `item` at least
 /// once and at most twice per reference on the cursor path: once to reach the
 /// item, once for the keys offered there. Hover grows by at most two lookups
 /// per level.
@@ -247,18 +247,29 @@ fn completion_and_hover_open_only_the_definitions_on_the_cursor_path() {
     let (document, _) = open_text(&mut fixture, &workspace, "tree.md", &markdown(&format!("{SCHEMA}{TREE}")));
     fixture.flush_server();
 
-    let record = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
+    let repeat = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
         dmls::work_counters::record_definition_lookups();
         request(fixture);
         let opened = dmls::work_counters::definition_lookups();
         assert!(opened.iter().all(|name| name == "item"), "only `item` is opened: {opened:?}");
         opened.len()
     };
+    let record = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
+        // Retires the document's kept analysis, as an edit does, without
+        // the refresh that would rebuild it before the request.
+        fixture.notify("initialized", json!({}));
+        repeat(fixture, request)
+    };
     // A top-level key completion descends nothing: the per-request constant.
     let top_level = offset(&document.text, "tree:\n", 0, 0);
     let constant = record(&mut fixture, &mut |fixture| {
         assert!(!completion_at(fixture, &document, top_level).is_empty());
     });
+    assert!(constant > 0, "the rebuilt overlay opens `item`");
+    let repeated = repeat(&mut fixture, &mut |fixture| {
+        assert!(!completion_at(fixture, &document, top_level).is_empty());
+    });
+    assert_eq!(repeated, 0, "a reused overlay opens nothing");
 
     let mut previous_hover = None;
     for level in 0..=3 {
@@ -267,6 +278,10 @@ fn completion_and_hover_open_only_the_definitions_on_the_cursor_path() {
         let opened = record(&mut fixture, &mut |fixture| {
             assert_item_keys(&completion_at(fixture, &document, at), &format!("level {level}"));
         });
+        let repeated = repeat(&mut fixture, &mut |fixture| {
+            assert_item_keys(&completion_at(fixture, &document, at), &format!("level {level}"));
+        });
+        assert_eq!(repeated, opened - constant, "only the walk to the cursor repeats");
         let path = level + 1;
         assert!(
             (path..=2 * path).contains(&(opened - constant)),

@@ -14,6 +14,8 @@ mod common;
 #[path = "../../../lib/tests/host_fixtures/mod.rs"]
 mod host_fixtures;
 
+mod affected_refresh;
+mod analysis_reuse;
 mod bench_index;
 mod claudine_editor_parity;
 mod claudine_schema_key_parity;
