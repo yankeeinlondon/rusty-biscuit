@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-05
 status: planned
-phase: 2
+phase: 4
 agent: claude/sonnet
 yolo: 'true'
 source_files_during_phase_1:
@@ -15,6 +15,169 @@ docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
 packages:
     - darkmatter
+    - simplified-schema
+    - claudine
+source_files_during_phase_2:
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/schema/shipped.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/locate.rs
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/simplified/mod.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/simplified/types.rs
+    - simplified-schema/lib/src/yaml_documents/semantic.rs
+    - simplified-schema/lib/tests/l1/embedded_namespaces.rs
+    - simplified-schema/lib/tests/l1/main.rs
+docs_updated_during_phase_2:
+    - simplified-schema/docs/topics/language/schema-documents.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/simplified-schema/schema-documents.md
+source_files_during_phase_3:
+    - .github/ci/permission-inputs.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/tests/l1/shipped_artifacts.rs
+    - claudine/registration/action.yaml
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/providers/dsl.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/dmls/tests/l1/built_in_definitions.rs
+    - darkmatter/dmls/tests/l1/config_contracts.rs
+    - darkmatter/dmls/tests/l1/content_policy_baseline.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/user_event_templates.rs
+    - darkmatter/dmls/tests/l1/yaml_document_catalog_editor.rs
+    - darkmatter/dmls/tests/l1/yaml_document_editor.rs
+    - darkmatter/justfile
+    - darkmatter/lib/benches/fixtures/claudine-schemas/action.yaml
+    - darkmatter/lib/examples/expression_doc_generator.rs
+    - darkmatter/lib/examples/lifecycle_schema_generator.rs
+    - darkmatter/lib/examples/user_event_catalog.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/config/registration/manifest.rs
+    - darkmatter/lib/src/config/schema.rs
+    - darkmatter/lib/src/config/widening.rs
+    - darkmatter/lib/src/effects/types.rs
+    - darkmatter/lib/src/lib.rs
+    - darkmatter/lib/src/lifecycle/schema_projection.rs
+    - darkmatter/lib/src/markdown/cleanup/rules.rs
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/src/markdown/compose/expression/catalog/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/catalog/tests.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/embedded.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/resolve.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/src/markdown/schemas/tests/baseline_grammar.rs
+    - darkmatter/lib/src/markdown/schemas/tests/embedded_sources.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/tests/content_policy_fixtures/mod.rs
+    - darkmatter/lib/tests/fixtures/aggregate_catalog.yaml
+    - darkmatter/lib/tests/l1/base_schema_end_to_end.rs
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/callable_catalog_validation.rs
+    - darkmatter/lib/tests/l1/config_widening.rs
+    - darkmatter/lib/tests/l1/content_policy_disk_baseline.rs
+    - darkmatter/lib/tests/l1/content_policy_embedded_baseline.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/host_functions.rs
+    - darkmatter/lib/tests/l1/host_registration_companions.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/meta_schema_phase1.rs
+    - darkmatter/lib/tests/l1/meta_schema_phase5.rs
+    - darkmatter/lib/tests/l1/meta_schema_phase6.rs
+    - darkmatter/lib/tests/l1/recent_commits_shared_type.rs
+    - darkmatter/lib/tests/l1/schema_enhancements_matrix/envelope.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - darkmatter/lib/tests/l1/user_event_authoring.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_records.rs
+    - darkmatter/lib/tests/l1/yaml_document_selection.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - darkmatter/registration/ctx.yaml
+    - darkmatter/registration/current.yaml
+    - darkmatter/registration/darkmatter-config.yaml
+    - darkmatter/registration/darkmatter-host.yaml
+    - darkmatter/registration/env.yaml
+    - darkmatter/registration/err.yaml
+    - darkmatter/registration/fm.yaml
+    - darkmatter/registration/list.yaml
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/registration/partials/error.yaml
+    - darkmatter/registration/partials/fm.yaml
+    - darkmatter/registration/partials/function-examples/as_line_separated.yaml
+    - darkmatter/registration/partials/function-examples/as_ordered_list.yaml
+    - darkmatter/registration/partials/function-examples/as_tsv.yaml
+    - darkmatter/registration/partials/function-examples/as_unordered_list.yaml
+    - darkmatter/registration/partials/functions.yaml
+    - darkmatter/registration/partials/lifecycle.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/registration/partials/mutations.yaml
+    - darkmatter/registration/partials/style.yaml
+    - darkmatter/registration/partials/timing.yaml
+    - darkmatter/registration/partials/user-event-template.yaml
+    - darkmatter/registration/partials/user-event.yaml
+    - darkmatter/registration/timing.yaml
+    - darkmatter/schemas/darkmatter-config.yaml
+    - darkmatter/schemas/darkmatter-host.yaml
+    - darkmatter/schemas/darkmatter.yaml
+    - darkmatter/schemas/list.yaml
+    - darkmatter/schemas/partials/classification.yaml
+    - darkmatter/schemas/partials/context-variables.yaml
+    - darkmatter/schemas/partials/error.yaml
+    - darkmatter/schemas/partials/fm.yaml
+    - darkmatter/schemas/partials/function-examples/as_line_separated.yaml
+    - darkmatter/schemas/partials/function-examples/as_ordered_list.yaml
+    - darkmatter/schemas/partials/function-examples/as_tsv.yaml
+    - darkmatter/schemas/partials/function-examples/as_unordered_list.yaml
+    - darkmatter/schemas/partials/functions.yaml
+    - darkmatter/schemas/partials/lifecycle.yaml
+    - darkmatter/schemas/partials/md-lifecycle.yaml
+    - darkmatter/schemas/partials/mutations.yaml
+    - darkmatter/schemas/partials/style.yaml
+    - darkmatter/schemas/partials/timing.yaml
+    - darkmatter/schemas/partials/user-event-template.yaml
+    - darkmatter/schemas/partials/user-event.yaml
+    - darkmatter/schemas/user-event-template.trigger.yaml
+    - prompts/_add/add-context-variables.md
+    - prompts/_add/add-expressions.md
+    - scripts/ci/test_affected_scope.py
+    - scripts/ci/test_permission_scope.py
+    - simplified-schema/lib/src/embedded.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/simplified/source.rs
+    - simplified-schema/lib/tests/l1/scanner_corpus.rs
+    - simplified-schema/lib/tests/l1/shipped_artifacts.rs
+    - simplified-schema/lib/tests/l1/shipped_corpus.rs
+docs_updated_during_phase_3:
+    - darkmatter/docs/functions/load-data.md
+    - darkmatter/docs/functions/try.md
+    - darkmatter/docs/schemas/darkmatter-schema.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Plan: register Darkmatter's built-in schemas and type lifecycle errors
@@ -458,19 +621,19 @@ Docs never name a feature or fix.
 
 ### Wave 1 (parallel)
 
-- [ ] Embedded namespaces
+- [x] Embedded namespaces
     - Implement R4 in `simplified-schema/lib/src/{resolve.rs,simplified/standalone.rs}`.
     - Tests: an embedded namespace with `$extends` into an embedded partial; an
       unused local type with an unknown type and with an unresolvable import;
       uncached mode never reading a shipped artifact; no disk access.
 
-- [ ] Open object
+- [x] Open object
     - Implement R6 in `catalog.rs::check_kind`, with tests for the empty open
       `env`, a closed empty `env`, and an empty named root.
 
 ### Wave 2
 
-- [ ] Built-in assembly
+- [x] Built-in assembly
     - Prerequisite: Wave 1.
     - Implement R5. Test with inline fixture texts equal to the R3 content,
       covering the loader A rows.
@@ -481,7 +644,7 @@ Docs never name a feature or fix.
 
 ### Wave 3
 
-- [ ] Declaration provenance
+- [x] Declaration provenance
     - Prerequisite: Built-in assembly (same module).
     - Implement the types and record field of R7. Take direct member positions
       from the namespace source map; follow `$extends` into the embedded
@@ -499,7 +662,7 @@ Docs never name a feature or fix.
 
 ### Wave 1
 
-- [ ] Source move
+- [x] Source move
     - Prerequisite: Phase 2. This task lands as one unit because every
       compile-time include moves with the files.
     - Move files per R2 and R3 (use plain file moves, not `git mv`, so nothing
@@ -537,7 +700,7 @@ Docs never name a feature or fix.
 
 ### Wave 2 (parallel)
 
-- [ ] Test references
+- [x] Test references
     - Update moved paths and expected identities in darkmatter lib, cli, and
       dmls tests, fixtures, and benches, and in `simplified-schema` and
       `content-policy` source comments, tests, and fixtures that name them.
@@ -547,7 +710,7 @@ Docs never name a feature or fix.
       checkout; each namespace file passes `md schema validate` and DMLS
       namespace checks.
 
-- [ ] Claudine references
+- [x] Claudine references
     - Update `claudine/lib` and `claudine/cli` sources and tests that name moved
       paths (`registration.rs`, `registration/inspect.rs`, `legacy.rs`,
       `repair_tests.rs`, `config/setup.rs`, doctor, setup, the shipped-artifact
@@ -555,7 +718,7 @@ Docs never name a feature or fix.
     - Prove a host declaration of a built-in root is still refused and
       Claudine's `current.yaml` extension is admitted.
 
-- [ ] CI inputs
+- [x] CI inputs
     - Apply R22 to `.github/ci/permission-inputs.json` and finish the golden
       comparison test.
     - Update `scripts/ci/test_permission_scope.py`,
@@ -563,13 +726,13 @@ Docs never name a feature or fix.
       any `source-inputs` metadata naming a moved path.
     - Run both Python test files with `python3`.
 
-- [ ] Prompt references
+- [x] Prompt references
     - Update active references in `prompts/_add/*.md`. Leave specs, plans, and
       logs alone (R23).
 
 ### Wave 3
 
-- [ ] Artifact regeneration
+- [x] Artifact regeneration
     - Prerequisite: Waves 1 and 2.
     - Run root `just shipped-schemas`, then `just shipped-schemas --check` in
       `simplified-schema/`, `darkmatter/`, and `claudine/`.
@@ -579,7 +742,7 @@ Docs never name a feature or fix.
       a stale identity is refused at runtime and the fallback result equals the
       artifact result.
 
-- [ ] Editor navigation
+- [x] Editor navigation
     - Prerequisite: Source move.
     - Implement R8, including semantic and protocol tests: `ctx`, base
       `current`, and an inherited `fm` member reach the moved library; a
