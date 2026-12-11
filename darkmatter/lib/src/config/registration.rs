@@ -983,12 +983,15 @@ pub enum RegistrationReason {
     /// `failure` says which part of the namespace schema is refused
     /// (`envelope`, `unresolved_schema`, `not_one_object`); `cause` and
     /// `parser_message`, and `grammar` are as [`Self::CatalogInvalid`], when
-    /// a schema refusal is behind it.
+    /// a schema refusal is behind it. `category` is the typed namespace
+    /// category failure behind an `envelope` refusal, with every site it
+    /// involves; its `schema/*` event replaces this reason's.
     NamespaceInvalid {
         failure: &'static str,
         cause: Option<String>,
         parser_message: Option<String>,
         grammar: Option<Box<simplified_schema::GrammarFault>>,
+        category: Option<Box<simplified_schema::NamespaceCategoryError>>,
     },
     /// A namespace name is not a valid root.
     NamespaceNameInvalid { namespace: String },
@@ -1222,7 +1225,7 @@ impl RegistrationReason {
                 if let Some(message) = parser_message { put("parser_message", json!(message)); }
                 for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
             }
-            Self::NamespaceInvalid { failure, cause, parser_message, grammar } => {
+            Self::NamespaceInvalid { failure, cause, parser_message, grammar, .. } => {
                 put("failure", json!(failure));
                 if let Some(cause) = cause { put("cause", json!(cause)); }
                 if let Some(message) = parser_message { put("parser_message", json!(message)); }
@@ -1287,6 +1290,12 @@ impl Refusal {
                 column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
             });
             record.severity = Severity::Warning;
+            record.related = self.related.iter().map(|related| crate::findings::DiagnosticRelated {
+                message: related.message.clone(),
+                source: crate::findings::DiagnosticSource {
+                    file: Some(related.file.clone()), line: related.line, column: related.column, section: None, inserted: false,
+                },
+            }).collect();
             crate::user_events::document::refresh(record);
             self.event = record.event.occurrence().expect("a classified schema refusal")
                 .with_severity(crate::user_events::EventSeverity::Warn).into();
@@ -1948,15 +1957,31 @@ fn prepare_members(
                 members.catalog = Some(catalog);
             }
         }
-        Err(refusals) => members.refusals.extend(refusals.into_iter().map(|refusal| Refusal {
-            event: Default::default(),
-            code: HOST_REGISTRATION_CODE,
-            member: snapshot.files().iter().find(|member| member.path == refusal.path).map(|member| member.field.clone()),
-            file: refusal.location,
-            at: refusal.at,
-            message: refusal.message,
-            reason: refusal.reason,
-            related: Vec::new(),
+        Err(refusals) => members.refusals.extend(refusals.into_iter().map(|refusal| {
+            // A namespace category failure keeps its typed `schema/*` event
+            // and the sites it involves beside its own.
+            let category = match &refusal.reason {
+                RegistrationReason::NamespaceInvalid { category: Some(category), .. } => Some(category.clone()),
+                _ => None,
+            };
+            let related = category.iter().flat_map(|category| &category.related).map(|site| {
+                let located = locate::category_site(site);
+                registration_mark(site.related_note(), located.file, located.at)
+            });
+            let refusal = Refusal {
+                event: Default::default(),
+                code: HOST_REGISTRATION_CODE,
+                member: snapshot.files().iter().find(|member| member.path == refusal.path).map(|member| member.field.clone()),
+                file: refusal.location,
+                at: refusal.at,
+                message: refusal.message,
+                reason: refusal.reason,
+                related: related.collect(),
+            };
+            match category {
+                Some(category) => refusal.with_error(&simplified_schema::SchemaError::NamespaceCategory(category)),
+                None => refusal,
+            }
         })),
     }
     if let Some(catalog) = &members.catalog {

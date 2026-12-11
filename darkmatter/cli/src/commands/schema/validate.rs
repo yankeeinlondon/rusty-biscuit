@@ -28,7 +28,8 @@ use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, DarkmatterSchemas, Ef
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::{
-    AppliedDefault, SchemaAdvisory, SchemaError, ValidationProblem, ValidationProblemCode, ValidationProblemKind, ValidationTimings,
+    AppliedDefault, CategorySite, NamespaceCategoryError, SchemaAdvisory, SchemaError, ValidationEvidence, ValidationProblem,
+    ValidationProblemCode, ValidationProblemKind, ValidationTimings,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1236,6 +1237,20 @@ fn push_problem_bullet(out: &mut String, problem: &ValidationProblem, terminal: 
         );
         push_row(out, &Prose::new(sub_line).render(terminal));
     }
+    // A namespace category rule names where the author fixes it, which may
+    // be an imported library, and the entry or list it was checked against.
+    if let Some(ValidationEvidence::NamespaceCategory(error)) = &problem.evidence {
+        let sub_line = format!("        <dim>at:</dim> {}", escape_prose(&category_site_location(&error.site)));
+        push_row(out, &Prose::new(sub_line).render(terminal));
+        for site in &error.related {
+            let sub_line = format!(
+                "        <dim>related:</dim> {} <dim>(at {})</dim>",
+                escape_prose(&site.related_note()),
+                escape_prose(&category_site_location(site)),
+            );
+            push_row(out, &Prose::new(sub_line).render(terminal));
+        }
+    }
 }
 
 /// A list finding: its pointer, code, message, and position.
@@ -1331,6 +1346,9 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
                     // without a hint keeps its existing record.
                     if let Some(hint) = &p.hint {
                         problem["hint"] = hint.as_str().into();
+                    }
+                    if let Some(ValidationEvidence::NamespaceCategory(error)) = &p.evidence {
+                        category_problem_fields(&mut problem, p, error);
                     }
                     problem
                 })
@@ -1485,6 +1503,59 @@ fn list_finding_record(finding: &ListFinding) -> serde_json::Value {
         "code": error.code().as_str(),
         "detail": error.detail(),
     })
+}
+
+/// A namespace category problem's registered event `code` and `detail`,
+/// its primary `location`, and its `related` sites. The event is the
+/// library's own projection, so this row and the event a host sends for the
+/// same failure cannot drift.
+fn category_problem_fields(record: &mut serde_json::Value, problem: &ValidationProblem, error: &NamespaceCategoryError) {
+    let mut projected = darkmatter::findings::Diagnostic::projected(
+        "dm.schema.kind_check",
+        darkmatter::findings::Severity::Error,
+        problem.message.clone(),
+        None,
+    );
+    darkmatter::user_events::document_schema::validation_problem(&mut projected, problem, true);
+    if let Some(occurrence) = projected.event.occurrence() {
+        record["code"] = occurrence.facts().classification.as_str().into();
+        record["detail"] = occurrence.facts().detail().clone();
+    }
+    record["location"] = category_site_record(&error.site);
+    record["related"] = error
+        .related
+        .iter()
+        .map(|site| {
+            let mut related = category_site_record(site);
+            related["message"] = site.related_note().into();
+            related["span"] = serde_json::json!(site.position.as_ref().map(|position| &position.span));
+            related
+        })
+        .collect();
+}
+
+/// `site`'s file, line, and column, the column counted in characters.
+fn category_site_record(site: &CategorySite) -> serde_json::Value {
+    let position = category_site_position(site);
+    serde_json::json!({
+        "file": site.file.to_string_lossy(),
+        "line": position.map(|(line, _)| line),
+        "column": position.map(|(_, column)| column),
+    })
+}
+
+/// `site` as `path:line:column`, or the path alone when it is unlocated.
+fn category_site_location(site: &CategorySite) -> String {
+    match category_site_position(site) {
+        Some((line, column)) => format!("{}:{line}:{column}", site.file.display()),
+        None => site.file.display().to_string(),
+    }
+}
+
+/// The 1-based line and character column of `site`, as host registration
+/// counts them.
+fn category_site_position(site: &CategorySite) -> Option<(usize, usize)> {
+    site.position.as_ref().map(|position| (position.line, position.character_column()))
 }
 
 /// Stable lowercase token for a problem's kind, used in a data output; a YAML

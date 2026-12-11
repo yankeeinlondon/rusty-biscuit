@@ -101,12 +101,12 @@
     {
       "owner": "darkmatter",
       "preparation_revision": 9,
-      "digest": "a0e1f5c523cff5d5"
+      "digest": "8aa8aaeda528c374"
     },
     {
       "owner": "simplified-schema",
-      "preparation_revision": 7,
-      "digest": "300f1e1fd52bdf68"
+      "preparation_revision": 8,
+      "digest": "3ebf1ddfe333db71"
     }
   ],
   "configuration": []

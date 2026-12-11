@@ -88,6 +88,8 @@ fn located(error: &SchemaError, file: &Path, texts: &Texts<'_>, carriers: &[&str
             }
         }
         SchemaError::InvalidJsonSchema { path, .. } => Site::unlocated(path),
+        // Placed where it was found, in the file that wrote it.
+        SchemaError::NamespaceCategory(error) => category_site(&error.site),
         SchemaError::Aggregate { errors } => errors.first().map_or_else(|| here(None), |first| located(first, file, texts, carriers)),
         // The cause first; when it names no position, the operand or member
         // declaration it was reached through, which is on the failing path.
@@ -135,6 +137,17 @@ fn located(error: &SchemaError, file: &Path, texts: &Texts<'_>, carriers: &[&str
         }
         _ => here(None),
     }
+}
+
+/// A namespace category failure's site as a registration reports it: the
+/// column counted in characters, a leading byte order mark excluded.
+pub(crate) fn category_site(site: &simplified_schema::CategorySite) -> Site {
+    let at = site.position.as_ref().map(|position| SourcePosition {
+        line: position.line,
+        column: position.character_column(),
+        line_prefix: position.line_prefix.trim_start_matches('\u{feff}').to_string(),
+    });
+    Site { file: site.file.clone(), at }
 }
 
 /// The carriers of `path`, a file `file` led to: the caller's own when it is

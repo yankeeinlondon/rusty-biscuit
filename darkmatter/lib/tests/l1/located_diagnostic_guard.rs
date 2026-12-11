@@ -27,8 +27,8 @@ const ENTRIES: &[Entry] = &[
     no_site(
         REGISTRATION,
         "Refusal::with_error",
-        1,
-        "the refusal re-places a schema error at its own file and position, and holds no text of that file",
+        2,
+        "the refusal re-places a schema error, and each related site it carries, at its own file and position, and holds no text of those files",
     ),
     no_site(
         "user_events/presentation.rs",

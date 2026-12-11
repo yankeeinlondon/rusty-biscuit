@@ -560,7 +560,8 @@ impl YamlContract {
     /// Judges `document`, which must have the
     /// [`declaration_key`](LoadedYamlDocument::declaration_key) of the
     /// document this contract was prepared from, against the prepared
-    /// schema, then (only when the schema reports nothing) runs its kind's
+    /// schema (a namespace's written `categories:` list first, as written),
+    /// then (only when the schema reports nothing) runs its kind's
     /// checks over the copy the schema accepted; when it reports a problem
     /// at a kind's `$schema` or `types` carrier whose declaration does not
     /// parse, the problem is narrowed to the failing declaration
@@ -586,7 +587,22 @@ impl YamlContract {
         {
             map.shift_remove("$schema");
         }
+        // A namespace's category entries are names compared exactly, so the
+        // written list is judged before the definition converts `- 5` to
+        // `"5"`; its verdict replaces the definition's for that key.
+        let written_categories = match &self.route {
+            Route::Kind(kind) if kind == "namespace-schema" => {
+                simplified_schema::yaml_documents::namespace_category_list_problem(loaded.value.get("categories"))
+            }
+            _ => None,
+        };
         let mut report = self.effective.validate_data(&instance, &loaded.positions);
+        if let Some(mut problem) = written_categories {
+            loaded.positions.locate_all(std::slice::from_mut(&mut problem));
+            report.problems.retain(|other| other.instance_path.first() != Some("categories"));
+            report.problems.insert(0, problem);
+            report.valid = false;
+        }
         if let Route::Kind(kind) = &self.route
             && simplified_schema::yaml_documents::CHECKED_KINDS.contains(&kind.as_str())
         {

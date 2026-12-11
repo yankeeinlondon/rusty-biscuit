@@ -32,6 +32,12 @@ const ENTRIES: &[Entry] = &[
         "a related row may name another file, whose text is not held here; a related site carries no text",
     ),
     no_site(
+        "diagnostics/yaml_document.rs",
+        "category_source",
+        1,
+        "a namespace category site may be in an imported file, whose text is not held here; the event keeps the open document's excerpt only when the site is the diagnostic's own range",
+    ),
+    no_site(
         "diagnostics/frontmatter.rs",
         "invalid_trigger_diagnostic",
         1,

@@ -633,7 +633,7 @@ when it builds, so a file the build accepts is one registration accepts:
 | --- | --- | --- |
 | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` is required; a missing or `null` `$schema` makes a matcher-only trigger |
 | `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types`, and in a format 4 bundle `list-rendering` | `$schema` is a required mapping; `list-rendering` follows [format 4](#format-4-list-kinds) |
-| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean |
+| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `categories`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean; `categories`, when written and not `null`, a nonempty list of quoted or plain YAML strings |
 | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | `types` is a required nonempty mapping; `$schema` absent or `null` |
 | `expression-schema` | `kind`, `description`, `categories`, `types` | `categories` is a required nonempty list and `types` a required nonempty mapping; `description` may be left out or empty, but not `null` |
 
@@ -746,6 +746,31 @@ location in that file. `$schema: {}` declares a global with no members.
 - Two files declaring one namespace are refused at both declarations, even
   when one of them is also refused for a problem of its own, such as a
   `$schema` that does not resolve.
+- A namespace may list the categories its members' `category(...)`
+  annotations use (`categories:`, entries `Name` or `Name -> description`).
+  Every annotation in its effective `$schema`, including one written in a
+  library it imports, must name a listed category, compared exactly. An
+  `extend: true` file is checked against its own list only. A refusal is
+  reported where the author fixes it, with the other place as a related
+  location, and its event is `schema/unknown`
+  (`detail.reason: undeclared_category`), `schema/conflict` (a repeated
+  entry), or `schema/malformed` (a blank one):
+
+  ```yaml
+  # ./schemas/run.yaml: refused, because library.yaml writes
+  # `size: number(category(pass))` and `pass` is not `Pass`.
+  # The warning is on that annotation in library.yaml, related to `- Pass`.
+  kind: namespace-schema
+  namespace: run
+  categories:
+      - Pass
+  $schema:
+      widget: widget@./library.yaml
+  ```
+
+  Fix it by listing the category (`- pass`) or by changing the annotation to
+  a listed name. A namespace refused this way still takes part in the
+  check for two files declaring one namespace.
 - A namespace file is never a document's `$schema` target and never selects
   a YAML document kind.
 - Checking the file itself (`md schema validate ./schemas/run.yaml`, or the

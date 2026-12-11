@@ -379,6 +379,28 @@ judged by its scope's configuration contract instead, whatever its `kind` or
   value, with the definition files as related information;
 - a problem with the document is coded and ranged as in frontmatter, and a
   missing required key and an undeclared key are errors in either mode;
+- in a `kind: namespace-schema` file, a `category(...)` annotation that the
+  file's `categories:` list does not name is a `schema/unknown` error
+  (`detail.reason: undeclared_category`, with `category`, `property`, and
+  `namespace_file`); a blank entry is `schema/malformed` and a repeated one
+  `schema/conflict`, linked to the first. An annotation the file wrote is
+  ranged on the annotation. One a library it imports wrote is ranged on the
+  file's `categories:` list, with the annotation in the library as related
+  information, and an unsaved edit of the library updates it. Either way the
+  event in `data.user_event` is located at the annotation:
+
+  ```yaml
+  # schemas/run.yaml: the error is on `- Pass`, linked to library.yaml line 4
+  kind: namespace-schema
+  namespace: run
+  categories:
+      - Pass
+  $schema:
+      $extends: run@./library.yaml   # library.yaml: count: number(category(pass))
+  ```
+
+  Host registration refuses the same bundle with a warning on the library, at
+  the annotation, with the namespace's list as related information;
 - each problem is published once: in a claimed `kind: schema` or
   `kind: schema-trigger` file, a definition problem is the kind's, so the
   envelope's whole-document `document_malformed` / `prepare` error is not

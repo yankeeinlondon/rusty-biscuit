@@ -505,3 +505,42 @@ fn a_deferred_yaml_kind_that_does_not_prepare_stops_its_first_lookup() {
     let profile = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None).expect("the load defers the kind");
     let _ = profile.yaml_kinds();
 }
+
+/// An embedded bundle admits a namespace's `categories:` list and refuses
+/// an undeclared category a bundled library wrote as an installed one does:
+/// in the library's virtual file, at the annotation, with the importing
+/// namespace's list as the related site and the typed `schema/unknown`
+/// event.
+#[test]
+fn an_embedded_namespace_category_is_checked_as_an_installed_one_is() {
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    count: number(category(Pass))\n    widget: widget@./library.yaml\n";
+    let hashed = |library: &str| catalog_hash_of(&[("schemas/library.yaml", library), ("schemas/run.yaml", run)]);
+    let bundle = |library: &str| {
+        Bundle::acme()
+            .with_member("schemas/library.yaml", library)
+            .with_member("schemas/run.yaml", run)
+            .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_declaring("acme", &["run"], &hashed(library)))
+    };
+    let profile = load_embedded(embedded(&bundle(LIBRARY)).expect("verifies"), md_owned_names(), &|_| None).expect("the control loads");
+    assert!(profile.globals().global("run").is_some_and(|run| run.member("widget").is_some()));
+
+    let library = LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let refusals = load_embedded(embedded(&bundle(&library)).expect("verifies"), md_owned_names(), &|_| None).expect_err("refused");
+    let [refusal] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };
+    assert_eq!(
+        (refusal.file.as_path(), refusal.line, refusal.column, refusal.member.as_deref()),
+        (Path::new("<acme>/schemas/library.yaml"), Some(4), Some(23), Some("files[2]")),
+        "{refusal:#?}"
+    );
+    let [related] = refusal.related.as_slice() else { panic!("the importing list: {refusal:#?}") };
+    assert_eq!((related.file.as_path(), related.line, related.column), (Path::new("<acme>/schemas/run.yaml"), Some(4), Some(5)));
+    let occurrence = refusal.event.occurrence().expect("a typed event");
+    let detail = occurrence.facts().detail();
+    assert_eq!(occurrence.facts().classification.as_str(), "schema/unknown", "{detail:#}");
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str(), detail["namespace_file"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.widget.size"), Some("<acme>/schemas/run.yaml")),
+        "{detail:#}"
+    );
+    assert_eq!(occurrence.facts().related.len(), 1, "{:#?}", occurrence.facts());
+}

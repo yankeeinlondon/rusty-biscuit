@@ -788,3 +788,156 @@ fn a_namespace_refused_in_its_own_file_still_takes_part_in_duplicate_checks() {
         assert_eq!(roots.len(), 2, "{local}: {found:#?}");
     }
 }
+
+// ── namespace categories ────────────────────────────────────────────────────
+
+/// The `run` namespace with a `categories:` list.
+const CATEGORIZED_RUN: &str = "\
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass -> Iteration counters.
+    - Spare
+$schema:
+    count: \"number(category(Pass)) -> The pass.\"
+";
+
+/// An event location as `(file, line, column)`.
+type EventSite = (String, Option<usize>, Option<usize>);
+
+/// The typed `schema/*` event a category refusal carries, checked against
+/// the template it selects: its code, detail, location, and related sites
+/// as `(file, line, column)`.
+fn category_event(diagnostic: &RegistrationDiagnostic, code: &str, reason: &str) -> (serde_json::Value, EventSite, Vec<EventSite>) {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    let occurrence = diagnostic.event.occurrence().unwrap_or_else(|| panic!("a classified event: {diagnostic:#?}"));
+    let facts = occurrence.facts();
+    let detail = facts.detail().clone();
+    assert_eq!((facts.classification.as_str(), detail["reason"].as_str()), (code, Some(reason)), "{detail:#}");
+    check_occurrence("darkmatter.schema_error", occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
+    let event = occurrence.finished();
+    assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+    let site = |location: &darkmatter::user_events::EventLocation| {
+        (location.file.clone(), location.line.map(std::num::NonZeroUsize::get), location.column.map(std::num::NonZeroUsize::get))
+    };
+    let location = site(facts.location.as_ref().expect("a located event"));
+    (detail, location, facts.related.iter().map(|related| site(&related.location)).collect())
+}
+
+fn portable(path: &std::path::Path) -> String {
+    biscuit_file::to_forward_slash_string(path)
+}
+
+#[test]
+fn a_namespace_with_categories_loads_like_one_without() {
+    let (_fixture, loaded) = load(&with_run(CATEGORIZED_RUN));
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    let global = loaded.profiles[0].globals().global("run").expect("the `run` global");
+    assert!(global.member("count").is_some(), "{:?}", global.definition());
+}
+
+/// A repeated entry is refused at the second entry, linked to the first, in
+/// the host diagnostic and in its typed event alike.
+#[test]
+fn a_duplicate_category_is_refused_at_the_repeat_and_linked_to_the_first() {
+    let text = CATEGORIZED_RUN.replace("    - Spare\n", "    - \" Pass \"\n");
+    let (fixture, loaded) = load(&with_run(&text));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(5), Some(7)), "{diagnostic:#?}");
+    let [related] = diagnostic.related.as_slice() else { panic!("the first entry: {diagnostic:#?}") };
+    assert_eq!((related.file.clone(), related.line, related.column), (fixture.path("host/schemas/run.yaml"), Some(4), Some(7)));
+
+    let (detail, location, related) = category_event(diagnostic, "schema/conflict", "duplicate_category");
+    assert_eq!((detail["name"].as_str(), detail["property"].as_str()), (Some("Pass"), Some("categories[1]")), "{detail:#}");
+    let run = portable(&fixture.path("host/schemas/run.yaml"));
+    assert_eq!(location, (run.clone(), Some(5), Some(7)));
+    assert_eq!(related, [(run, Some(4), Some(7))]);
+}
+
+/// An undeclared annotation a bundled library wrote is refused in that
+/// library (the member that wrote it), with the importing namespace's list
+/// as the related site; nothing is published.
+#[test]
+fn an_inherited_undeclared_category_is_refused_in_the_library_that_wrote_it() {
+    let library = &LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    widget: widget@./library.yaml\n";
+    let bundle = Bundle::acme()
+        .with_member("schemas/library.yaml", library)
+        .with_member("schemas/run.yaml", run)
+        .with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &catalog_hash_of(&[("schemas/library.yaml", library), ("schemas/run.yaml", run)])));
+    let (fixture, loaded) = load(&bundle);
+    let diagnostic = refused(&loaded);
+    let library_path = fixture.path("host/schemas/library.yaml");
+    assert_eq!((&diagnostic.file, diagnostic.member.as_deref()), (&library_path, Some("files[2]")), "{diagnostic:#?}");
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(4), Some(23)), "at the annotation: {diagnostic:#?}");
+    assert!(diagnostic.message.contains("imported by `files[3]`"), "{}", diagnostic.message);
+    let [related] = diagnostic.related.as_slice() else { panic!("the importing list: {diagnostic:#?}") };
+    assert_eq!((related.file.clone(), related.line, related.column), (fixture.path("host/schemas/run.yaml"), Some(4), Some(5)));
+
+    let (detail, location, related) = category_event(diagnostic, "schema/unknown", "undeclared_category");
+    assert_eq!(
+        (detail["category"].as_str(), detail["property"].as_str()),
+        (Some("pass"), Some("types.widget.size")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{detail:#}");
+    assert_eq!(location, (portable(&library_path), Some(4), Some(23)));
+    assert_eq!(related, [(portable(&fixture.path("host/schemas/run.yaml")), Some(4), Some(5))]);
+}
+
+/// A namespace refused for an undeclared category was read, so it still
+/// declares its name in the host's duplicate check.
+#[test]
+fn a_namespace_refused_for_a_category_still_takes_part_in_duplicate_checks() {
+    let undeclared = CATEGORIZED_RUN.replace("category(Pass)", "category(Missing)");
+    let fixture = Fixture::new();
+    fixture.install_bundle("host", &Bundle::acme().with_file("schemas/again.yaml", &undeclared));
+    let loaded = fixture.load();
+    assert!(loaded.profiles.is_empty());
+    let duplicates = loaded.diagnostics.iter().filter(|diagnostic| diagnostic.message.contains("namespace `run` is also declared by")).count();
+    assert_eq!(duplicates, 2, "{:#?}", loaded.diagnostics);
+    let category = loaded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.file == fixture.path("host/schemas/again.yaml") && diagnostic.related.is_empty() && diagnostic.line == Some(7))
+        .unwrap_or_else(|| panic!("the annotation's own refusal: {:#?}", loaded.diagnostics));
+    category_event(category, "schema/unknown", "undeclared_category");
+}
+
+/// An extension of `current` is checked against its own list alone: a name
+/// it lists is accepted, a name it does not list is refused at the
+/// annotation, before the host's own extension checks.
+#[test]
+fn a_current_extension_checks_its_members_against_its_own_list() {
+    let extension = "kind: namespace-schema\nnamespace: current\nextend: true\ncategories:\n    - Acme\n$schema:\n    acme_pid: number(category(Acme))\n";
+    // Nothing imports the library, so only the two namespace files are hashed.
+    let hash = catalog_hash_of(&[("schemas/current.yaml", extension), ("schemas/run.yaml", RUN_NAMESPACE)]);
+    let bundle = Bundle::acme()
+        .with_file("schemas/current.yaml", extension)
+        .with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &hash));
+    let (_fixture, loaded) = load(&bundle);
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    assert!(loaded.profiles[0].globals().current_member("acme_pid").is_some());
+
+    let refusals = extension_refusals(&extension.replace("category(Acme)", "category(Git)"));
+    let [(line, column, message)] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };
+    assert_eq!((*line, *column), (7, 22), "{message}");
+    assert!(message.contains("category `Git`"), "{message}");
+}
+
+/// The reserved-root checks are the host's own, whatever the categories:
+/// `ctx` can be neither declared nor extended.
+#[test]
+fn a_categorized_ctx_is_still_refused_as_a_reserved_root() {
+    let declared = "kind: namespace-schema\nnamespace: ctx\ncategories:\n    - Git\n$schema:\n    branch: string(category(Git))\n";
+    // The artifact is never read: the namespace is refused first.
+    let (fixture, loaded) = load(&Bundle::acme().with_member("schemas/run.yaml", declared));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(2), Some(12)), "{diagnostic:#?}");
+    assert!(diagnostic.message.contains("namespace `ctx` cannot be declared"), "{}", diagnostic.message);
+
+    let extended = declared.replace("namespace: ctx\n", "namespace: ctx\nextend: true\n");
+    let (fixture, loaded) = load(&Bundle::acme().with_member("schemas/run.yaml", &extended));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert!(diagnostic.message.contains("`ctx` cannot be extended"), "{}", diagnostic.message);
+}

@@ -958,3 +958,83 @@ fn an_opened_checkout_schema_definition_admits_an_added_key_in_the_editor() {
     assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("media")), "{diagnostics:#?}");
     fixture.shutdown();
 }
+
+/// A namespace whose effective schema carries a `category(...)` annotation
+/// its `categories:` list does not name. An annotation an imported library
+/// wrote is ranged at the namespace's list, linked to the annotation in the
+/// library, and its event stays on the annotation; an unsaved edit of the
+/// library that names a listed category clears it. An annotation the
+/// namespace wrote is ranged at the annotation itself, with no link.
+#[test]
+fn an_undeclared_category_is_ranged_in_the_namespace_and_linked_to_the_annotation_that_wrote_it() {
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    init_repository(root);
+    let library_text = "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n";
+    let library = root.join("schemas/library.yaml");
+    write(&library, library_text);
+    let namespace_text = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    total: number(category(Pass))\n    $extends: run@./library.yaml\n";
+    let namespace = root.join("schemas/run.yaml");
+    write(&namespace, namespace_text);
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(watched_params(&[root]));
+
+    open(&fixture, &uri(&namespace), namespace_text);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["severity"], json!(1), "{found:#}");
+    assert_eq!(found["range"]["start"], json!({ "line": 3, "character": 4 }), "at the list: {found:#}");
+    let annotation = json!({ "line": 3, "character": "        count: number(".len() });
+    assert_eq!(
+        found["relatedInformation"],
+        json!([{
+            // The resolver names an imported file by its canonical path
+            // (macOS `/var` is `/private/var`).
+            "location": { "uri": uri(&biscuit_file::canonicalize_simplified(&library).unwrap()), "range": { "start": annotation, "end": annotation } },
+            "message": "the annotation `types.run.count` is written here",
+        }]),
+        "{found:#}"
+    );
+    let event = &found["data"]["user_event"];
+    assert_eq!(event["code"], json!("schema/unknown"), "{event:#}");
+    let detail = &event["detail"];
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.run.count")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{detail:#}");
+    let location = &event["location"];
+    assert!(location["file"].as_str().is_some_and(|file| file.ends_with("schemas/library.yaml")), "on the annotation: {event:#}");
+    assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(4), Some(23)), "{event:#}");
+    let [related] = event["related"].as_array().map(Vec::as_slice).unwrap_or_default() else { panic!("the list: {event:#}") };
+    assert!(related["file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert_eq!((related["line"].as_u64(), related["column"].as_u64()), (Some(4), Some(5)), "{event:#}");
+
+    // The library's buffer, edited and never saved, is what the namespace imports.
+    open(&fixture, &uri(&library), library_text);
+    edit(&fixture, &uri(&library), 2, &library_text.replace("category(pass)", "category(Pass)"));
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    assert!(diagnostics.is_empty(), "the unsaved library names a listed category: {diagnostics:#?}");
+
+    let local = namespace_text.replace("category(Pass)", "category(pass)").replace("    $extends: run@./library.yaml\n", "");
+    edit(&fixture, &uri(&namespace), 2, &local);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["range"]["start"], json!({ "line": 5, "character": 18 }), "at the annotation: {found:#}");
+    assert!(found.get("relatedInformation").is_none_or(Value::is_null), "{found:#}");
+    let location = &found["data"]["user_event"]["location"];
+    assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(6), Some(19)), "{found:#}");
+
+    let duplicate = namespace_text.replace("    - Pass\n", "    - Pass\n    - Pass\n").replace("    $extends: run@./library.yaml\n", "");
+    edit(&fixture, &uri(&namespace), 3, &duplicate);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/conflict"), "{found:#}");
+    assert_eq!(found["data"]["user_event"]["detail"]["reason"], json!("duplicate_category"), "{found:#}");
+    assert_eq!(found["range"]["start"]["line"], json!(4), "at the repeat: {found:#}");
+    assert_eq!(found["relatedInformation"][0]["location"]["range"]["start"]["line"], json!(3), "the first: {found:#}");
+    fixture.shutdown();
+}

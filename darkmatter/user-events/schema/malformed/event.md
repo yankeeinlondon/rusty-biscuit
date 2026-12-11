@@ -46,7 +46,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(grammar, convert, slot_inadmissible, slot_pattern_rejected, slot_not_a_type, slot_nested, slot_reachable, slot_local_reference, slot_invalid_expansion, slot_result, not_a_schema_document, unsupported_json_dialect, invalid_json_schema, schema_document, callable_catalog, baseline, build_validator, frontmatter_shape, invalid_composition_target, invalid_example, trigger_match, kind_reserved, kind_unavailable, trigger_renamed, trigger_envelope_yaml, trigger_vacuous_match, embedded_bundle, trigger_payload_not_mergeable, trigger_payload_compile, invalid_default, invalid_template, missing_simplified_envelope, invalid_suggestion, baseline_yaml, schema_parse, sequence_state_schema, default_preparation_failed; required) -> the failure, as a token a lifecycle handler can match
+        reason: enum(grammar, convert, slot_inadmissible, slot_pattern_rejected, slot_not_a_type, slot_nested, slot_reachable, slot_local_reference, slot_invalid_expansion, slot_result, not_a_schema_document, unsupported_json_dialect, invalid_json_schema, schema_document, callable_catalog, baseline, build_validator, frontmatter_shape, invalid_composition_target, invalid_example, trigger_match, kind_reserved, kind_unavailable, trigger_renamed, trigger_envelope_yaml, trigger_vacuous_match, embedded_bundle, trigger_payload_not_mergeable, trigger_payload_compile, invalid_default, invalid_template, missing_simplified_envelope, invalid_suggestion, baseline_yaml, schema_parse, sequence_state_schema, default_preparation_failed, blank_category_name, blank_category_description; required) -> the failure, as a token a lifecycle handler can match
         property: string -> the authored path of the failing declaration
         name: string -> the named type, kind, function, or trigger label involved
         reference: string -> the reference as written
@@ -314,6 +314,14 @@ The standalone schema document{{ err.detail.file ? " " + err.detail.file + "" : 
 
 ::block when="err.detail.reason == 'schema_document' && err.detail.parser_message"
 The schema document{{ err.detail.file ? " " + err.detail.file + "" : "" }} does not parse, so it cannot be read as a schema. The parser reported: `{{ err.detail.parser_message }}`
+::end-block
+
+::block when="err.detail.reason == 'blank_category_name'"
+The `categories:` entry `{{ err.detail.property }}` has a blank name. Write the name, as `Name` or `Name -> description`, or remove the entry.
+::end-block
+
+::block when="err.detail.reason == 'blank_category_description'"
+The `categories:` entry `{{ err.detail.property }}` has nothing after its `->`. Write the description, or remove the `->`.
 ::end-block
 
 ::block when="err.detail.reason == 'callable_catalog'"

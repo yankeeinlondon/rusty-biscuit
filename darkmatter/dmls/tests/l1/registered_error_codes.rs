@@ -272,6 +272,28 @@ fn valid_handlers_are_clean() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A namespace's undeclared category is a `schema/unknown` event: its guard
+/// completes the category, property, and namespace file, a handler matching
+/// its reason is clean, and a misspelled field is flagged.
+#[test]
+fn an_undeclared_category_guard_completes_and_checks_its_detail_fields() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let labels = session.labels("category-completion.md", &handler("err.code == 'schema/unknown'", "err.detail.category"), "err.detail.");
+    let guard = "err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'";
+    let valid = handler(guard, "err.detail.category + err.detail.property + err.detail.namespace_file");
+    let (_, clean) = session.open("category-valid.md", &valid);
+    let misspelled = handler(guard, "err.detail.namespace_fiel");
+    let (_, flagged) = session.open("category-typo.md", &misspelled);
+    session.lsp.shutdown();
+    for field in ["category", "property", "namespace_file"] {
+        assert!(labels.iter().any(|label| *label == format!("err.detail.{field}")), "{field}: {labels:?}");
+    }
+    assert!(ranges(&clean, UNKNOWN_CODE).is_empty() && ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+    assert!(ranges(&clean, "unknown_event_value").is_empty(), "{clean:#?}");
+    assert_eq!(ranges(&flagged, UNDECLARED), [range_of(&misspelled, "namespace_fiel")], "{flagged:#?}");
+}
+
 /// Without a guard proving a code, any `err.detail` field reads as before:
 /// unflagged.
 #[test]
@@ -993,6 +1015,7 @@ mod record_types {
             ("err.message != ''", "err.subtype", "not-approved", "not-aproved"),
             ("err.cause != null", "err.cause.disposition", "correctable", "correctible"),
             ("err.code == 'shell/failed'", "err.detail.reason", "spawn_failed", "spawn_faild"),
+            ("err.code == 'schema/unknown'", "err.detail.reason", "undeclared_category", "undeclared_categry"),
         ].into_iter().enumerate() {
             let written = |value: &str| handler(guard, &format!("{member} == '{value}' ? 'x' : 'y'"));
             let (_, clean) = session.open(&format!("value-{index}.md"), &written(good));

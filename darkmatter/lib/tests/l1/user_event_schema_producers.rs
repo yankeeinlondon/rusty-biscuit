@@ -282,6 +282,40 @@ fn a_callable_catalog_failure_sends_the_rule_it_breaks() {
     }
 }
 
+/// Each namespace category rule has its own code and reason, and an
+/// undeclared annotation names the category, the member that wrote it, and
+/// the namespace file whose list was checked.
+#[test]
+fn a_namespace_category_failure_sends_its_reason_and_fields() {
+    use simplified_schema::embedded::{EmbeddedDocument, ShippedSources};
+    use simplified_schema::resolve::{NamespaceDocumentError, Sharing, prepare_embedded_namespace_document};
+    let list = |entries: &str| format!("kind: namespace-schema\nnamespace: run\ncategories:\n{entries}$schema:\n    count: number(category(Pass))\n");
+    let parsed = |text: String| simplified_schema::parse_namespace_schema_document(&text, "run.yaml").expect_err(&text);
+    for (error, code, reason, name) in [
+        (parsed(list("    - Pass\n    - \"  \"\n")), "schema/malformed", "blank_category_name", None),
+        (parsed(list("    - Pass\n    - \"Spare -> \"\n")), "schema/malformed", "blank_category_description", None),
+        (parsed(list("    - Pass\n    - \" Pass \"\n")), "schema/conflict", "duplicate_category", Some("Pass")),
+    ] {
+        let (occurrence, _) = proven("darkmatter.schema_error", &error, code, reason);
+        let detail = occurrence.facts().detail();
+        assert_eq!(detail["property"], "categories[1]", "{detail}");
+        assert_eq!(detail["name"].as_str(), name, "{detail}");
+    }
+
+    let library = [EmbeddedDocument { path: "host/partials/run.yaml", text: "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n" }];
+    let text = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    $extends: run@./partials/run.yaml\n";
+    let refused = prepare_embedded_namespace_document(text, "host/run.yaml", &library, Sharing::Automatic, ShippedSources::NONE, simplified_schema::shipped::PreparationMode::Runtime);
+    let Err(NamespaceDocumentError::Invalid(error)) = refused else { panic!("{refused:?}") };
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/unknown", "undeclared_category");
+    let detail = occurrence.facts().detail();
+    assert_eq!(
+        (detail["category"].as_str(), detail["property"].as_str(), detail["namespace_file"].as_str()),
+        (Some("pass"), Some("types.run.count"), Some("host/run.yaml")),
+        "{detail}"
+    );
+    assert!(event.message().contains("host/run.yaml"), "{}", event.message());
+}
+
 #[test]
 fn a_slot_refusal_sends_its_admission_token() {
     use simplified_schema::slots::{SlotAdmissionError, SlotResolutionError};

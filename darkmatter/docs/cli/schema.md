@@ -60,7 +60,8 @@ type from); the key is absent when there are none. The file itself is never chan
 
 A problem's `message` is the validator's own sentence, in English, and it is
 the only place a problem is explained: a record in `problems` has no error
-code and no typed detail. A value that must itself be a schema declaration
+code and no typed detail (a [list document's](#list-documents) finding and a
+[namespace category](#namespace-categories) failure are the exceptions). A value that must itself be a schema declaration
 (a `type-definition` or `schema` property) therefore shows the schema
 grammar's sentence there:
 
@@ -192,6 +193,65 @@ only for a missing value:
 ```
 
 The definition's own problem at the same place is not repeated, and the run exits 1.
+
+### Namespace categories
+
+A namespace file (`kind: namespace-schema`) may list the categories its
+annotations use:
+
+```yaml
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass
+$schema:
+    $extends: run@./library.yaml
+```
+
+Validating it checks the list the way a host's registration does: every entry
+has a name, no entry repeats another, and every `category(...)` in the
+namespace's schema is in the list, compared exactly (so `category(pass)` does
+not match `Pass`). The annotation may sit in a library the namespace imports,
+so a failure can involve two files. The problem stays in the validated file's
+record, at the place in that file to look: the annotation or entry when the
+file wrote it, otherwise its `categories:` list. The formatted output adds the
+place to fix it (`at:`) and the place it was checked against (`related:`):
+
+```text
+$ md schema validate run.yaml
+- ✗ the document run.yaml failed schema validation:
+    - categories the namespace schema is invalid: `types.run.count`: category `pass` is not declared in the `categories:` list of `/work/run.yaml` (at line 4, column 5)
+        at: /work/library.yaml:4:23
+        related: the namespace's `categories:` list (at /work/run.yaml:4:5)
+```
+
+In a data output the problem keeps its usual fields (`line` and `column` are
+still in the validated file) and adds four more, which no other schema problem
+has:
+
+| Field | What it holds |
+|---|---|
+| `code` | the event a host's registration sends for the same failure: `schema/unknown` for an undeclared category, `schema/conflict` for a repeated entry, `schema/malformed` for a blank name or description |
+| `detail` | that event's detail: `reason` (`undeclared_category`, `duplicate_category`, `blank_category_name`, or `blank_category_description`) and `property`; an undeclared category adds `category` and `namespace_file`, a repeated entry adds `name` |
+| `location` | where the author fixes it: `file`, `line`, and `column` (1-based, counted in characters) |
+| `related` | the other place involved, as `{ "message", "file", "line", "column", "span" }`: the namespace's `categories:` list for an undeclared category, the first entry for a repeated one; empty for a blank entry |
+
+```json
+{
+  "kind": "kind_check", "path": "/categories", "line": 4, "column": 5,
+  "code": "schema/unknown",
+  "detail": { "reason": "undeclared_category", "category": "pass",
+              "property": "types.run.count", "namespace_file": "/work/run.yaml", "certain": true },
+  "location": { "file": "/work/library.yaml", "line": 4, "column": 23 },
+  "related": [{ "message": "the namespace's `categories:` list",
+                "file": "/work/run.yaml", "line": 4, "column": 5, "span": { "start": 54, "end": 60 } }],
+  "...": "..."
+}
+```
+
+Match on `code` and `detail.reason`, never on `message`. An entry that is not
+text at all, such as `- 5`, is an ordinary type problem at that entry, with
+none of these fields.
 
 ### Schema templates
 

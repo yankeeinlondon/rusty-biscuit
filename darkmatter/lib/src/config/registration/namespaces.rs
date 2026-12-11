@@ -372,10 +372,12 @@ fn prepare_one(
                 (NamespaceDocumentError::NotOneObject, None) if site.file == location => here(position("$schema")),
                 _ => site,
             };
-            // Only an invalid envelope leaves the name and members unread.
+            // Only an invalid envelope leaves the name and members unread;
+            // an undeclared category is found after they are read.
             let member = match &error {
-                NamespaceDocumentError::Invalid(_) => None,
-                NamespaceDocumentError::Unresolved(_)
+                NamespaceDocumentError::Invalid(error) if !matches!(error, simplified_schema::SchemaError::NamespaceCategory(_)) => None,
+                NamespaceDocumentError::Invalid(_)
+                | NamespaceDocumentError::Unresolved(_)
                 | NamespaceDocumentError::UnresolvedTypes(_)
                 | NamespaceDocumentError::NotOneObject => {
                     simplified_schema::parse_namespace_schema_document(text, location).ok().flatten().map(|document| identity(&document))
@@ -389,7 +391,11 @@ fn prepare_one(
                 NamespaceDocumentError::NotOneObject => ("not_one_object", None),
             };
             let (cause, parser_message, grammar) = behind.map(super::schema_cause).map_or((None, None, None), |(cause, quoted, grammar)| (Some(cause), quoted, grammar));
-            let reason = RegistrationReason::NamespaceInvalid { failure, cause, parser_message, grammar };
+            let category = match &error {
+                NamespaceDocumentError::Invalid(simplified_schema::SchemaError::NamespaceCategory(category)) => Some(category.clone()),
+                _ => None,
+            };
+            let reason = RegistrationReason::NamespaceInvalid { failure, cause, parser_message, grammar, category };
             return Err((member, vec![(site, reason, error.to_string())]));
         }
     };

@@ -363,6 +363,79 @@ fn a_document_naming_a_namespace_as_its_schema_is_still_refused() {
         .stdout(predicate::str::contains("namespace-schema"));
 }
 
+/// A namespace with a `categories:` list its own annotation uses.
+const CATEGORIZED_NAMESPACE: &str =
+    "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    total: number(category(Pass))\n";
+
+#[test]
+fn control_a_namespace_whose_annotations_use_its_categories_validates() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "run.yaml", CATEGORIZED_NAMESPACE);
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 0);
+    assert_eq!(report["files"][0]["problems"], serde_json::json!([]), "{report:#}");
+}
+
+/// A non-string entry fails the namespace definition's own type check, at
+/// the entry.
+#[test]
+fn a_namespace_category_entry_that_is_not_a_string_exits_1_at_the_entry() {
+    let process = CliProcessFixture::new();
+    let doc = write(&process, "run.yaml", &CATEGORIZED_NAMESPACE.replace("    - Pass\n", "    - Pass\n    - 5\n"));
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    assert_eq!(record["file"], doc.to_string_lossy().as_ref(), "{report:#}");
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(5), Some(7)), "{report:#}");
+}
+
+/// A category an imported library annotates but the namespace's list does
+/// not name is reported in the namespace at its list, with the event host
+/// registration sends for it and both sites: the annotation in the library
+/// where the author fixes it, and the list it was checked against.
+#[test]
+fn an_inherited_undeclared_category_exits_1_with_its_event_and_both_sites() {
+    let process = CliProcessFixture::new();
+    let library_text = "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n";
+    let run_text = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    $extends: run@./library.yaml\n";
+    let library = write(&process, "library.yaml", library_text);
+    let doc = write(&process, "run.yaml", run_text);
+
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    assert_eq!(record["file"], doc.to_string_lossy().as_ref(), "{report:#}");
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!(
+        (problem["kind"].as_str(), problem["path"].as_str(), problem["line"].as_u64(), problem["column"].as_u64()),
+        (Some("kind_check"), Some("/categories"), Some(4), Some(5)),
+        "the row stays in the validated document, at its list: {problem:#}"
+    );
+    // The values host registration reports for the same failure
+    // (`host_namespaces::an_inherited_undeclared_category_is_refused_in_the_library_that_wrote_it`).
+    assert_eq!(problem["code"], "schema/unknown", "{problem:#}");
+    let detail = &problem["detail"];
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.run.count")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("run.yaml")), "{detail:#}");
+    let site = |value: &serde_json::Value| {
+        let file = value["file"].as_str().unwrap_or_else(|| panic!("a file: {value:#}"));
+        (std::path::Path::new(file).file_name().map(|name| name.to_string_lossy().into_owned()), value["line"].as_u64(), value["column"].as_u64())
+    };
+    assert_eq!(site(&problem["location"]), (Some("library.yaml".to_string()), Some(4), Some(23)), "at the annotation: {problem:#}");
+    let [related] = problem["related"].as_array().unwrap().as_slice() else { panic!("the namespace's list: {problem:#}") };
+    assert_eq!(site(related), (Some("run.yaml".to_string()), Some(4), Some(5)), "{related:#}");
+    assert_eq!(related["message"], "the namespace's `categories:` list", "{related:#}");
+
+    let plain = catalog_plain(&process, &[doc.to_str().unwrap()], 1);
+    assert!(plain.contains("library.yaml:4:23"), "the annotation: {plain}");
+    assert!(plain.contains("run.yaml:4:5"), "the namespace's list: {plain}");
+
+    assert_eq!(std::fs::read_to_string(&library).unwrap(), library_text);
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), run_text);
+}
+
 /// A checkout copy of the shipped definition `shipped` at its
 /// repository-relative path `relative`, with its root closure removed, is
 /// the selected definition: `document` passes it (exit `0`), and so does

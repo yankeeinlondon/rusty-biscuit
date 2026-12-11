@@ -191,6 +191,13 @@ pub fn validation_problem_with_supplier(
 }
 
 fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) -> (&'static str, Value) {
+    // A namespace category rule is a schema rule, whichever document it is
+    // reported in: the event is the one host registration sends for it.
+    if let Some(ValidationEvidence::NamespaceCategory(category)) = &problem.evidence {
+        let error = SchemaError::NamespaceCategory(category.clone());
+        let code = schema_classification(&error).expect("a namespace category error is classified");
+        return (code, schema_facts(&error));
+    }
     let default_failure = matches!(problem.evidence, Some(ValidationEvidence::DefaultPreparationFailed));
     let code = if default_failure { "schema/malformed" } else { match problem.code {
         ValidationProblemCode::MissingRequired => "parameters/missing",
@@ -572,6 +579,12 @@ fn schema_classification(error: &SchemaError) -> Option<&'static str> {
         Io { source, .. } => if source.kind() == std::io::ErrorKind::NotFound { "schema/missing-file" } else { "schema/not-readable" },
         BareNameSiblingExists { .. } => "schema/malformed-path",
         UnknownNamedType { .. } | UnresolvedReference { .. } => "schema/unknown",
+        NamespaceCategory(error) => match error.reason {
+            simplified_schema::NamespaceCategoryReason::BlankName
+            | simplified_schema::NamespaceCategoryReason::BlankDescription => "schema/malformed",
+            simplified_schema::NamespaceCategoryReason::DuplicateName { .. } => "schema/conflict",
+            simplified_schema::NamespaceCategoryReason::Undeclared { .. } => "schema/unknown",
+        },
         ConstraintConflict { .. } | ConflictingDefaults { .. } | HostTriggerConflict(_)
         | TriggerCaseFoldCollision { .. } | TriggerMixedMapping { .. } => "schema/conflict",
         ReferenceCycle { .. } | ImportCycle { .. } | NonDescendingCycle { .. } | RecursiveDefault { .. }
@@ -827,6 +840,26 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             reason("callable_catalog");
             detail["file"] = path(file);
             for (name, value) in catalog_facts(fault) { detail[name] = value; }
+        }
+        NamespaceCategory(error) => {
+            use simplified_schema::NamespaceCategoryReason as R;
+            reason(match &error.reason {
+                R::BlankName => "blank_category_name",
+                R::BlankDescription => "blank_category_description",
+                R::DuplicateName { .. } => "duplicate_category",
+                R::Undeclared { .. } => "undeclared_category",
+            });
+            // `property` is the entry or annotation the event is placed at.
+            detail["property"] = error.site.path.clone().into();
+            match &error.reason {
+                R::BlankName | R::BlankDescription => {}
+                R::DuplicateName { name } => detail["name"] = name.clone().into(),
+                R::Undeclared { category, property, namespace_file } => {
+                    detail["category"] = category.clone().into();
+                    detail["property"] = property.clone().into();
+                    detail["namespace_file"] = path(namespace_file);
+                }
+            }
         }
         RemoteUnsupported { reference, .. } => { reason("remote_unsupported"); detail["reference"] = reference.clone().into(); }
         BundleBoundary { reference, .. } => { reason("bundle_boundary"); detail["reference"] = reference.clone().into(); }

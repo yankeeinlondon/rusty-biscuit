@@ -29,6 +29,14 @@
 //!   unknown key the key, a value problem the value), except that a missing
 //!   required key is always an error, and a kind check
 //!   (`dm.schema.kind_check`) is ranged where the library located it.
+//! - A namespace's category failure (a kind check carrying the typed
+//!   category error) is published under its registered `schema/*` event
+//!   code, like every diagnostic carrying an event. It is ranged at the
+//!   entry or annotation this document wrote, or, for an annotation an
+//!   imported file wrote, at this document's `categories:` list with the
+//!   annotation as related information. Its
+//!   event is located at the failure's own site (the annotation, whichever
+//!   file wrote it), with the failure's other sites as related.
 //!
 //! The selected schema is the only judge of the document's shape. Only a
 //! claimed schema kind makes a document a schema document, so a root
@@ -54,16 +62,21 @@
 
 use std::sync::Arc;
 
+use biscuit_file::PathIdentity;
+use darkmatter::findings::{DiagnosticRelated, DiagnosticSource};
 use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, ValidationReport, YamlValidation};
 use lsp_types::{Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range};
 use simplified_schema::errors::CatalogRelated;
 use simplified_schema::yaml_documents::duplicate_key;
-use simplified_schema::{KindSelectionCause, SchemaError, ValidationProblemCode};
+use simplified_schema::{
+    CategorySite, KindSelectionCause, NamespaceCategoryError, NamespaceCategoryReason, SchemaError, ValidationEvidence,
+    ValidationProblem, ValidationProblemCode,
+};
 
 use crate::diagnostics::codes::{code, source};
 use crate::diagnostics::frontmatter::{
-    ProblemGrading, diagnostic, is_meta_type_problem, schema_advisory_diagnostics, schema_prepare_diagnostic,
-    schema_problem_diagnostics,
+    ProblemGrading, diagnostic, is_meta_type_problem, position_range, problem_message, schema_advisory_diagnostics,
+    schema_prepare_diagnostic, schema_problem_data, schema_problem_diagnostics,
 };
 use crate::overlay::{SuggestionState, YamlDocumentOutcome, YamlDocumentOverlay};
 use crate::providers::DocumentContext;
@@ -109,7 +122,11 @@ pub(crate) fn diagnostics(ctx: &DocumentContext, yaml: &YamlDocumentOverlay, out
             } else {
                 Vec::new()
             };
+            let (categories, problems): (Vec<_>, Vec<_>) =
+                report.problems.into_iter().partition(|problem| category_error(problem).is_some());
+            let report = ValidationReport { problems, ..report };
             schema_problem_diagnostics(ctx, ast, bundle, &report, &expressions, ProblemGrading::YamlDocument(validation), out);
+            out.extend(categories.iter().map(|problem| category_diagnostic(ctx, validation, problem)));
             list_diagnostics(ctx, validation, out);
         }
     }
@@ -150,14 +167,91 @@ pub(crate) fn reports_definition_problems(yaml: &YamlDocumentOverlay) -> bool {
 /// `report` without the problems an envelope diagnostic already reports:
 /// the meta-type problems of a published envelope error
 /// (`envelope_reported`), and the kind checks of a standalone schema's own
-/// failure (`standalone_reported`).
+/// failure (`standalone_reported`). An undeclared category is never the
+/// envelope's: a namespace envelope does not judge annotations, so that
+/// kind check stays.
 fn reported_problems(report: &ValidationReport, envelope_reported: bool, standalone_reported: bool) -> ValidationReport {
     let mut report = report.clone();
     report.problems.retain(|problem| {
+        let undeclared = category_error(problem)
+            .is_some_and(|error| matches!(error.reason, NamespaceCategoryReason::Undeclared { .. }));
         !(envelope_reported && is_meta_type_problem(problem))
-            && !(standalone_reported && problem.code == ValidationProblemCode::KindCheck)
+            && !(standalone_reported && problem.code == ValidationProblemCode::KindCheck && !undeclared)
     });
     report
+}
+
+/// The typed namespace category failure a kind check carries.
+fn category_error(problem: &ValidationProblem) -> Option<&NamespaceCategoryError> {
+    match &problem.evidence {
+        Some(ValidationEvidence::NamespaceCategory(error)) => Some(error),
+        _ => None,
+    }
+}
+
+/// A namespace category failure, published under its registered event code
+/// (the `schema/*` event it carries), ranged at its site when this document
+/// wrote it, else where the library placed the problem in this document.
+/// When the failure's site is in another file (an imported annotation),
+/// that site is the related information; otherwise the failure's own
+/// related sites are.
+fn category_diagnostic(ctx: &DocumentContext, validation: &YamlValidation, problem: &ValidationProblem) -> Diagnostic {
+    let error = category_error(problem).expect("a category problem carries its typed error");
+    let own_site = PathIdentity::new(&error.site.file) == PathIdentity::new(ctx.path);
+    // The site spans the token itself (the annotation, not the whole type
+    // string the problem's pointer names) when this document wrote it.
+    let own = error.site.position.as_ref().filter(|_| own_site).map(|position| position.span.clone());
+    let range = own
+        .or_else(|| validation.byte_range(problem))
+        .and_then(|span| ctx.source_map.byte_range_to_lsp(span))
+        .unwrap_or_default();
+    let mut out = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_KIND_CHECK, problem_message(problem));
+    let related: Vec<DiagnosticRelatedInformation> = if own_site {
+        error.related.iter().filter_map(|site| category_related(ctx, site, site.related_note())).collect()
+    } else {
+        category_related(ctx, &error.site, format!("the annotation `{}` is written here", error.site.path)).into_iter().collect()
+    };
+    out.related_information = (!related.is_empty()).then_some(related);
+    out.data = Some(schema_problem_data(problem));
+    super::document_events::project(ctx, out, |finding| {
+        // The event is placed at the failure's own site, whichever file
+        // wrote it, and relates the failure's other sites.
+        finding.source = Some(category_source(&error.site));
+        if !own_site {
+            finding.display.excerpt = None;
+        }
+        finding.related = error
+            .related
+            .iter()
+            .map(|site| DiagnosticRelated { message: site.related_note(), source: category_source(site) })
+            .collect();
+        darkmatter::user_events::document_schema::validation_problem(finding, problem, false);
+    })
+}
+
+/// A category site as related information: ranged in this document's
+/// buffer, or at its line and the column its line prefix spans in the
+/// client's encoding in another file.
+fn category_related(ctx: &DocumentContext, site: &CategorySite, message: String) -> Option<DiagnosticRelatedInformation> {
+    let position = site.position.as_ref();
+    let (uri, range) = if PathIdentity::new(&site.file) == PathIdentity::new(ctx.path) {
+        (ctx.uri.clone(), position.and_then(|position| ctx.source_map.byte_range_to_lsp(position.span.clone())))
+    } else {
+        // An editor's buffer holds no byte order mark.
+        let prefix = position.map(|position| position.line_prefix.trim_start_matches('\u{feff}'));
+        (file_path_to_uri(&site.file)?, position_range(position.map(|position| position.line), prefix, ctx.source_map.encoding()))
+    };
+    Some(DiagnosticRelatedInformation { location: Location::new(uri, range.unwrap_or_default()), message })
+}
+
+/// A category site as an event location: its line and character column,
+/// a leading byte order mark excluded, as host registration counts it.
+fn category_source(site: &CategorySite) -> DiagnosticSource {
+    let file = Some(site.file.clone());
+    match &site.position {
+        Some(position) => DiagnosticSource::at(file, position.line, position.character_column()),
+        None => DiagnosticSource::file_only(file),
+    }
 }
 
 /// Whether a schema envelope claiming the document reported its own error.

@@ -76,7 +76,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "schema_path", "field", "rule", "keys", "allowed", "missing_key", "count", "children", "failure", "glob_error", "others",
             "constraint", "chain", "limit", "suggestion", "value", "cause", "parser_message",
             "grammar", "construct", "inner", "type_name", "option", "other", "expected", "found", "position",
-            "catalog", "callable", "callable_other",
+            "catalog", "callable", "callable_other", "category", "namespace_file",
             "validator_message", "os_error", "remedy", "literal_glob", "grants_needed", "grants_needed[].kind", "grants_needed[].target",
             "grants_needed[].scope", "triggers[].file", "triggers[].name", "certain",
             "refusals[].validator_message", "refusals[].keyword.rule", "refusals[].keyword.allowed", "refusals[].keyword.expected", "refusals[].keyword.found", "refusals[].keyword.name", "refusals[].keyword.arm", "refusals[].keyword.actual_type", "refusals[].keyword.grammar", "refusals[].keyword.construct", "refusals[].keyword.inner", "refusals[].keyword.type_name", "refusals[].keyword.option", "refusals[].keyword.other", "refusals[].keyword.count", "refusals[].keyword.limit", "refusals[].keyword.position", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position"],
@@ -110,6 +110,12 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "parser_message", "rule", "number", "alias", "property", "name", "file", "certain"],
     },
     ProducerContract {
+        id: "darkmatter.validation_detail.namespace_category",
+        owner: "darkmatter/lib/src/user_events/document_schema.rs::{validation_detail,validation_summaries}",
+        codes: &["schema/conflict", "schema/malformed", "schema/unknown"],
+        supplies: &["reason", "property", "name", "category", "namespace_file", "certain"],
+    },
+    ProducerContract {
         id: "darkmatter.validation_detail.schema",
         owner: "darkmatter/lib/src/user_events/document_schema.rs::{validation_detail,validation_summaries}",
         codes: &["schema/malformed"],
@@ -135,7 +141,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     ProducerContract {
         id: "darkmatter.registration_schema",
         owner: "darkmatter/lib/src/config/registration.rs::Labeled::into_diagnostic",
-        codes: &["schema/malformed"],
+        codes: &["schema/conflict", "schema/malformed", "schema/unknown"],
         supplies: &["reference", "name", "property", "importer"],
     },
     ProducerContract {

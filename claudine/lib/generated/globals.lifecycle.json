@@ -2186,6 +2186,8 @@
         "reason",
         "name",
         "property",
+        "category",
+        "namespace_file",
         "reference",
         "schema_path",
         "file",

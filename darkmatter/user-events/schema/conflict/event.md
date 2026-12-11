@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(slot_suffix_conflict, constraint_conflict, conflicting_defaults, host_trigger_conflict, trigger_case_fold_collision, trigger_mixed_mapping, kind_duplicate, inherited_contract_changed; required) -> the failure, as a token a lifecycle handler can match
+        reason: enum(slot_suffix_conflict, constraint_conflict, conflicting_defaults, host_trigger_conflict, trigger_case_fold_collision, trigger_mixed_mapping, kind_duplicate, inherited_contract_changed, duplicate_category; required) -> the failure, as a token a lifecycle handler can match
         property: string -> the authored path of the failing declaration
         name: string -> the named type, kind, function, or trigger label involved
         file: string -> the schema file involved, when it is not the location itself
@@ -65,6 +65,10 @@ More than one schema definition claims `kind: {{ err.detail.name }}`, so none of
 
 ::block when="err.detail.reason == 'inherited_contract_changed'"
 This event template changes the detail field `{{ err.detail.property }}`{{ err.detail.name ? " (" + err.detail.name + ")" : "" }} that it inherits from its parent template. A child keeps each inherited field's type, constraints, and presence; declare the field exactly as the parent does.
+::end-block
+
+::block when="err.detail.reason == 'duplicate_category'"
+The `categories:` entry `{{ err.detail.property }}` repeats the category `{{ err.detail.name }}`, which an earlier entry already declares; names are compared after trimming. Remove one of the two entries.
 ::end-block
 
 ::block when="err.detail.file && err.detail.reason != 'trigger_case_fold_collision'"

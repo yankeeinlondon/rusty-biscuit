@@ -492,3 +492,61 @@ fn a_registration_warning_is_published_in_each_clients_position_encoding() {
         }
     }
 }
+
+/// A bundled namespace importing a library whose annotation names a category
+/// the namespace's `categories:` list does not declare refuses the host in
+/// the library, at the annotation, linked to the namespace's list, with the
+/// typed `schema/unknown` event the library's registration produced.
+#[test]
+fn an_inherited_undeclared_category_is_refused_at_the_annotation_and_linked_to_the_list() {
+    use crate::host_fixtures::{LIBRARY, catalog_hash_of, lifecycle_artifact_declaring};
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    repository(root, &[".acme"]);
+    let library = LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    widget: widget@./library.yaml\n";
+    let hash = catalog_hash_of(&[("schemas/library.yaml", &library), ("schemas/run.yaml", run)]);
+    Bundle::acme()
+        .with_member("schemas/library.yaml", &library)
+        .with_member("schemas/run.yaml", run)
+        .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_declaring("acme", &["run"], &hash))
+        .write_to(&root.join("home/.acme"));
+    let mut fixture = start(&workspace);
+    let (document, _) = open_text(&mut fixture, &workspace, "notes/notes.md", "---\ntitle: Notes\n---\n# Notes\n");
+    fixture.flush_server_with("textDocument/documentSymbol", json!({ "textDocument": { "uri": document.uri } }));
+    let published = fixture.take_latest_diagnostics_ending("home/.acme/schemas/library.yaml").expect("published on the library");
+    let refused = with_code(&published, REGISTRATION);
+    let [found] = refused.as_slice() else { panic!("one refusal: {published:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["severity"], json!(2), "a host warning: {found:#}");
+    let annotation = library[..library.find("category(pass)").unwrap()].rsplit('\n').next().unwrap().len();
+    assert_eq!(
+        found["range"]["start"],
+        json!({ "line": line_containing(&library, "category(pass)"), "character": annotation }),
+        "at the annotation: {found:#}"
+    );
+    let list = json!({ "line": 3, "character": 4 });
+    // Registration names the installed bundle by its canonical path (macOS
+    // `/var` is `/private/var`).
+    let installed = biscuit_file::canonicalize_simplified(&root.join("home/.acme/schemas/run.yaml")).unwrap();
+    let namespace = url::Url::from_file_path(installed).unwrap().to_string();
+    assert_eq!(
+        found["relatedInformation"],
+        json!([{ "location": { "uri": namespace, "range": { "start": list, "end": list } }, "message": "the namespace's `categories:` list" }]),
+        "{found:#}"
+    );
+    let event = &found["data"]["user_event"];
+    assert_eq!((event["code"].as_str(), event["detail"]["reason"].as_str()), (Some("schema/unknown"), Some("undeclared_category")), "{event:#}");
+    assert_eq!(
+        (event["detail"]["category"].as_str(), event["detail"]["property"].as_str()),
+        (Some("pass"), Some("types.widget.size")),
+        "{event:#}"
+    );
+    assert!(event["detail"]["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert!(event["location"]["file"].as_str().is_some_and(|file| file.ends_with("schemas/library.yaml")), "{event:#}");
+    let [related] = event["related"].as_array().map(Vec::as_slice).unwrap_or_default() else { panic!("the list: {event:#}") };
+    assert!(related["file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert_eq!((related["line"].as_u64(), related["column"].as_u64()), (Some(4), Some(5)), "{event:#}");
+    fixture.shutdown();
+}

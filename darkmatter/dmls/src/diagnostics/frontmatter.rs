@@ -355,7 +355,7 @@ fn registration_range(
     position_range(found.line, found.line_prefix.as_deref(), encoding)
 }
 
-fn position_range(line: Option<usize>, line_prefix: Option<&str>, encoding: PositionEncoding) -> Option<Range> {
+pub(super) fn position_range(line: Option<usize>, line_prefix: Option<&str>, encoding: PositionEncoding) -> Option<Range> {
     let line = u32::try_from(line?.saturating_sub(1)).unwrap_or(u32::MAX);
     let start = Position::new(line, line_prefix.map_or(0, |prefix| encoding.units(prefix)));
     Some(Range { start, end: start })

@@ -6,9 +6,11 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(unknown_named_type, unresolved_reference, unknown_usage_path, unknown_consumer; required) -> the failure, as a token a lifecycle handler can match
+        reason: enum(unknown_named_type, unresolved_reference, unknown_usage_path, unknown_consumer, undeclared_category; required) -> the failure, as a token a lifecycle handler can match
         name: string -> the named type, kind, function, or trigger label involved
         property: string -> the authored path of the failing declaration
+        category: string -> the category name a `category(...)` annotation gives
+        namespace_file: string -> the namespace file whose `categories:` list was checked
         reference: string -> the reference as written
         schema_path: string -> the JSON Pointer of the failing keyword in the lowered schema
         file: string -> the schema file involved, when it is not the location itself
@@ -43,6 +45,10 @@ The `detail-usage` entry `{{ err.detail.property }}` names `{{ err.detail.name }
 
 ::block when="err.detail.reason == 'unknown_consumer'"
 The `detail-usage` entry `{{ err.detail.property }}` names the consumer `{{ err.detail.name }}`; use `lifecycle` or `report`.
+::end-block
+
+::block when="err.detail.reason == 'undeclared_category'"
+The annotation `category({{ err.detail.category }})` at `{{ err.detail.property }}` names a category that the `categories:` list of `{{ err.detail.namespace_file }}` does not declare. Names match exactly, letter case included: add `{{ err.detail.category }}` to that list, or change the annotation to a name the list declares.
 ::end-block
 
 ::block when="err.detail.file"
