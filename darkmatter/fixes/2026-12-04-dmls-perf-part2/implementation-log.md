@@ -100,6 +100,53 @@ decisions-for-review:
 
         To change it: one line in the router's file-list handler, plus the
         fixture's wait for the file list.
+    - |-
+        How the server decides that a document's diagnostics are out of date.
+
+        The plan said: for each change, summarize what every open document
+        takes from other files (its links, headings, included files) before
+        and after, and refresh the documents whose summary differs.
+
+        Decided: keep one summary per open document, from the last time its
+        diagnostics were computed, and compare the newest state with that.
+        Nothing that changes between two refreshes can be missed, and each
+        change costs one summary instead of two.
+
+        Alternative: the plan's before-and-after pair. It needs no stored
+        state, but every place that changes a file must remember to take the
+        "before" summary.
+
+        To change it: `ServerState::request_affected` and the one line in
+        `refresh_one_document` that stores the summary.
+    - |-
+        Two existing tests were edited because they waited for a refresh that
+        is no longer sent.
+
+        `trigger_payload_failure_drops_the_trigger_and_warns_on_the_envelope`
+        and
+        `a_listed_target_edit_reuses_path_work_and_refreshes_its_dependents`
+        each opened a second document and expected the first, which that did
+        not affect, to be published again with the same empty list.
+        Decided: remove those two waits. Every other assertion is unchanged.
+
+        Alternative: none that keeps the goal of this phase; republishing an
+        unaffected document is what it removes.
+    - |-
+        A file a schema reads is treated as changed whenever the editor
+        reports it, even if its text is the same.
+
+        Other recorded inputs are compared by content, so a save that changes
+        nothing refreshes nothing. For schema files found while diagnostics
+        run, only the path is recorded.
+
+        Decided: refresh on every report. Comparing would need a hash taken
+        after the read, and a save landing between the two would hide a real
+        change.
+
+        Alternative: read and hash in one step, which needs a change to the
+        schema library. It saves one refresh per no-op save of a schema file.
+
+        To change it: `OverlayCache::record_schema_reads`.
 source_files_during_phase_3:
     - "darkmatter/dmls/src/diagnostics/scheduler.rs"
     - "darkmatter/dmls/src/inbox.rs"
@@ -130,42 +177,72 @@ docs_updated_during_phase_3:
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - ".claude/skills/darkmatter/dmls.md"
+source_files_during_phase_4:
+    - "darkmatter/dmls/src/graph/facts.rs"
+    - "darkmatter/dmls/src/graph/invalidate.rs"
+    - "darkmatter/dmls/src/graph/mod.rs"
+    - "darkmatter/dmls/src/overlay/hosts.rs"
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/registry.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/router/pending_refresh.rs"
+    - "darkmatter/dmls/src/router/logging_tests.rs"
+    - "darkmatter/dmls/src/slot_jobs.rs"
+    - "darkmatter/dmls/tests/common/mod.rs"
+    - "darkmatter/dmls/tests/l1/affected_refresh.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+    - "darkmatter/dmls/tests/l1/lsp_session.rs"
+    - "darkmatter/dmls/tests/l1/main.rs"
+    - "darkmatter/dmls/tests/l1/workspace_file_list.rs"
+docs_updated_during_phase_4:
+    - "darkmatter/docs/lsp/architecture.md"
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - ".claude/skills/darkmatter/dmls.md"
 message-to-agent: |-
-    Phase 3 is done. What Phase 4 needs:
+    Phase 5 is done. What Phase 6 needs:
 
-    1. Handlers no longer publish. They call `ServerState::request_refresh`
-       (one document) or `request_refresh_all`, which fill
-       `ServerState::pending` (`src/router/pending_refresh.rs`).
-       `Router::flush_if_due`, last in each loop turn, calls
-       `Router::flush_refresh`. The private `refresh_diagnostics` and
-       `refresh_all_diagnostics` run inside a flush only.
-    2. Every call site that refreshed everything still does
-       (`request_refresh_all`). Phase 4 narrows those: they are `didOpen`,
-       `didClose`, `didSave`, `apply_watched_changes`, and `apply_change`,
-       plus the shared-input causes R25 keeps.
-    3. `didChange` only stores text and marks the document edited.
-       `ServerState::commit_edits` then runs `note_schema_buffer` and
-       `index_buffer` for each edited document. That is the point to take
-       R19's before and after snapshots for edits. It is reached from
-       `dispatch`, from `commit_edits_between_messages` (background results,
-       timers, responses), and from `flush_refresh`, which takes the pending
-       set BEFORE it commits. Once `apply_change` stops requesting a full
-       refresh, two things must hold: the edited document is requested when
-       it is marked (otherwise the pending set is empty and nothing flushes),
-       and documents found affected by a commit inside `flush_refresh` must
-       join that same flush. Commit first, then take.
-    4. `PendingRefresh::closed` drops a closing document's entry. While every
-       close also requests a full refresh, no test can see it; Phase 4 makes
-       it matter.
-    5. The file-list handler flushes directly, so `FileListInstalled` still
-       follows publication. `SlotPrepared` and `RegistryPrepared` no longer
-       do: after them, use `barrier()`.
-    6. Tests: `barrier()` publishes; a request's response proves nothing about
-       publication. `barrier()` discards the startup events before its own.
+    1. `ServerState::state_changed()` retires every kept analysis. Every
+       notification, background result, timer, and `executeCommand` already
+       calls it in dispatch, so dropping a context or scanning discovery
+       inputs inside one of those needs nothing more. A new kind of timer or
+       message must call it, after committing edits.
+    2. A context rebuilt without any message is covered too: the context
+       generation is part of what a kept analysis is checked against.
+    3. Expected work after a barrier: a body edit is one overlay build and one
+       provider diagnostics run, and a request after it is none. A watched
+       Markdown update still advances the state counter, so the first request
+       after it builds the overlay again even when nothing is published.
+       Count overlay builds before sending such a request.
+    4. Still true from Phase 4: watched changes in the test workspaces drop
+       contexts and so refresh everything. Until that is narrowed, no test can
+       tell whether `changes_existence` works in `apply_watched_changes`.
 
-    Still open for Phase 5: the hover assertions in
-    `tests/l1/editor_work_counts.rs` describe today's lack of reuse and must
-    become 0.
+    For Phase 7: add the presentation revision to `InstalledStamp`
+    (`overlay/mod.rs`). The memo drops an entry's diagnostics whenever it
+    replaces the overlay, so reusing diagnostics across a presentation change
+    also needs `AnalysisMemo::keep_overlay` to carry them over.
+    `InstalledStamp` must stay `Copy`.
+source_files_during_phase_5:
+    - "darkmatter/dmls/src/overlay/mod.rs"
+    - "darkmatter/dmls/src/overlay/registry.rs"
+    - "darkmatter/dmls/src/overlay/yaml_contract.rs"
+    - "darkmatter/dmls/src/router.rs"
+    - "darkmatter/dmls/src/router/analysis_memo.rs"
+    - "darkmatter/dmls/src/router/logging_tests.rs"
+    - "darkmatter/dmls/src/validation_timing.rs"
+    - "darkmatter/dmls/tests/l1/analysis_reuse.rs"
+    - "darkmatter/dmls/tests/l1/editor_work_counts.rs"
+    - "darkmatter/dmls/tests/l1/main.rs"
+    - "darkmatter/dmls/tests/l1/recursive_schema_editor.rs"
+    - "darkmatter/dmls/tests/l1/validation_timing_log.rs"
+docs_updated_during_phase_5:
+    - "darkmatter/docs/lsp/architecture.md"
+    - "darkmatter/docs/lsp/indexing.md"
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - ".claude/skills/darkmatter/dmls.md"
 ---
 
 # Implementation Log for 2026-12-04-dmls-perf-part2 (8 phases)
@@ -377,3 +454,152 @@ The cross-OS check is left to the final phase: no OS-specific code, path
 handling, file access, or process spawning changed. The input robustness
 matrix does not apply: nothing that reads a file format or configuration
 changed.
+
+## Phase 4
+
+This phase only touches `darkmatter-lsp`, so `packages` is unchanged.
+
+### What changed
+
+- **Graph facts** (`graph/facts.rs`). One number per document for everything
+  its diagnostics take from other documents: link and heading targets, wiki
+  resolution, portability twins, the contents of included files, cycles.
+- **Owners.** Schema inputs, YAML contracts, and slots now report which
+  documents read a changed file (`InputOwners`), and whether a trigger
+  registry went stale, which still refreshes everything.
+- **Affected set** (`ServerState::request_affected`). Open, edit, close, save,
+  and watched content changes refresh the documents whose recorded inputs or
+  graph facts moved. Anything that can make a file appear or disappear, and
+  every shared cause, still refreshes all.
+- **Flush order.** `flush_refresh` commits edits, then takes the pending set.
+
+### Departures from the plan
+
+- The facts are compared with those each document's diagnostics were computed
+  from, not with a snapshot taken before the change (see
+  `decisions-for-review`).
+- A probed location a watcher reports counts as stale without comparing it:
+  the recorded presence is taken after preparation, so a file created
+  meanwhile would look unchanged.
+- The files providers read are recorded by path only.
+
+### Bug found and fixed
+
+A link to a missing heading of a *closed* file stayed broken after the heading
+was added on disk. The parse of that file was stale, and only resolved links
+named the files to parse again. `target_paths` now names those of unresolved
+fragment and wiki-heading links too. It was there before this phase.
+
+### Limits
+
+- Contexts still drop on every watched change in the test workspaces, which
+  refreshes all, so the watched-creation tests do not isolate
+  `changes_existence`. `holds_on_disk`, which it calls, has a unit test.
+
+### Validation
+
+| Requirement | Test |
+| --- | --- |
+| Facts per input: heading, wiki candidate, target, transitive include, cycle, unaffected sibling, identical snapshots | `graph::facts::tests` (10) |
+| Open, edit, and close publish that document alone | `affected_refresh::opening_editing_and_closing_a_document_publishes_it_alone`, `closing_an_unedited_buffer_publishes_none_of_its_referrers` |
+| Broken and restored heading | `a_heading_edited_away_and_back_...`, `a_reported_edit_of_a_closed_file_...` |
+| Second wiki candidate, opened or reported | `a_second_wiki_candidate_opened_...`, `a_reported_second_wiki_candidate_...` |
+| Transitive inclusion and cycle | `an_edit_publishes_every_document_that_includes_it_...` |
+| Schema edit then close | `an_unsaved_schema_edit_and_its_close_...` |
+| Slot reads a buffer; read changes mid-job | `an_unsaved_buffer_a_schema_slot_reads_...`, `a_slot_result_whose_read_changed_...` |
+| Sequence finding cleared by edit and by close | `a_sequence_finding_is_cleared_...` (2) |
+| Refresh-all cases | `a_saved_trigger_...`, `an_unsaved_kind_definition_...`, `a_reported_missing_link_target_...` |
+| Probed, unchanged, failed, and unrelated inputs | `overlay::tests` (6 new), `slot_jobs::tests` |
+
+| Run | Result |
+| --- | --- |
+| `just test --no-fail-fast` in `darkmatter/` (Linux) | 20,445 passed, 10 skipped, none slow |
+| `just lint`, `just check-tier-coverage` | pass |
+| `just cross-check darkmatter-lsp --os macos` | 2,561 passed |
+| `just cross-check darkmatter-lsp --os windows` | 2,556 passed, second run |
+| `just cross-check darkmatter-lsp --os wsl` | 2,560 passed, second run |
+
+Bracket 3 was skipped: no package depends on `darkmatter-lsp`.
+
+The macOS run came before the last edits, which touch only test code (below,
+and two Clippy fixes).
+
+Two first runs failed:
+
+- **Windows:** `an_edits_indexing_is_logged_by_the_batch_that_publishes_it`, a
+  race in a Phase 3 test. Its clock advances on every read, and startup's
+  registry worker reads it too. The test now waits for startup to end, as its
+  neighbor did.
+- **WSL2:** eight tests hit the fixture's 10 s startup limit. The Windows and
+  WSL2 checks ran at the same time, and 162 tests there took over 5 s. All
+  pass when the WSL2 check runs alone, where none is slow. Nothing was
+  changed for it. Run those two checks one after the other.
+
+## Phase 5
+
+This phase only touches `darkmatter-lsp`, so `packages` is unchanged.
+
+### What changed
+
+- **Analysis memo** (`router/analysis_memo.rs`). One entry per open document
+  holds its overlay and the provider diagnostics. All requests and refreshes
+  go through it.
+- **State counter** (`ServerState::state_changed`). Advanced at the dispatch
+  points R27 lists. A test message and a plain request never advance it.
+- **Install stamp** (`OverlayState::installed_stamp`). Counts what background
+  workers have installed, so a result the dispatch thread has not heard of
+  yet still retires the old analysis.
+- **Recorded reads.** They are now recorded wherever the providers run, so a
+  refresh that reuses a request's diagnostics keeps them. Graph facts are
+  stored by refreshes only.
+
+### Departures from the plan
+
+- **The slot part of the stamp is read after the build**, the rest before it.
+  Building an overlay can itself ask the slot worker for a job, which changes
+  that part; read before, the next request would always build again. Slot
+  state changes only on the dispatch thread, so nothing is missed.
+- **The kept graph is a weak reference** where R28 says the same `Arc`. It
+  identifies the graph as well, and frees a replaced one's contents.
+- **The context generation is also checked**, for a folder that appears
+  without any message.
+- **The slow-validation log needed work.** It only counted what a refresh
+  ran. A request that analyzed first would have hidden a slow schema, so its
+  timings are now kept and logged by the refresh that publishes them.
+
+### Tests
+
+Each new behavior's test was also run with that behavior removed, and failed,
+where the table says so.
+
+| Behavior | Test | Fails without it |
+| --- | --- | --- |
+| Five requests do no work | `analysis_reuse::requests_on_a_published_document_analyze_nothing` | not tried |
+| Parsing a target reruns diagnostics only | `a_request_that_reads_a_referenced_document_...` | yes |
+| Installed but unreported registry | `a_registry_installed_but_not_yet_reported_...` | yes |
+| A refresh publishes a request's analysis | `a_refresh_publishes_the_analysis_of_the_request_before_it` | yes |
+| Close and reopen | `a_reopened_document_is_analyzed_again` | not tried |
+| `executeCommand` | `a_command_makes_the_document_analyzed_again` | yes |
+| Waiting on a slot job | `requests_reuse_an_analysis_that_waits_for_a_schema_slot` | yes |
+| Evidence follows the snapshot (R29a) | `a_reused_finding_keeps_the_excerpt_...` | not tried |
+| Stamp per install kind | `overlay::tests::each_kind_of_install_changes_the_stamp_...` | not tried |
+| Slow-validation log | `validation_timing_log::a_validation_a_request_ran_...` | yes |
+| Updated | `editor_work_counts`, `router::logging_tests` (2), `recursive_schema_editor` (1) | |
+
+The unreported-registry test counts an overlay build caused by *another*
+scope's install. The document's own scope cannot be caught in that state: its
+worker reports as soon as it installs. The stamp counts every scope, so the
+test still exercises it.
+
+No parser or configuration reader changed, so the input robustness matrix
+does not apply.
+
+| Run | Result |
+| --- | --- |
+| `just test --no-fail-fast` in `darkmatter/` (Linux) | 20,455 passed, 10 skipped, none slow |
+| `just lint`, `just check-tier-coverage darkmatter` | pass |
+
+Bracket 1 was run as named slices of the new and edited tests, without
+`hug blast-radius`. Bracket 3 was skipped: no package depends on
+`darkmatter-lsp`. No cross-OS check was run: nothing here is OS-specific or
+changes paths, file access, or processes. That is left to the final phase.

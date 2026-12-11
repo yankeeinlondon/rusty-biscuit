@@ -3,7 +3,7 @@ kind: plan
 total-phases: 8
 created: 2026-12-04
 status: planned
-phase: 4
+phase: 6
 agent: claude/sonnet
 yolo: 'true'
 source_files_during_phase_1:
@@ -81,6 +81,48 @@ docs_updated_during_phase_3:
     - darkmatter/docs/lsp/indexing.md
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_4:
+    - darkmatter/dmls/src/graph/facts.rs
+    - darkmatter/dmls/src/graph/invalidate.rs
+    - darkmatter/dmls/src/graph/mod.rs
+    - darkmatter/dmls/src/overlay/hosts.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/registry.rs
+    - darkmatter/dmls/src/overlay/yaml_contract.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/pending_refresh.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/affected_refresh.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/workspace_file_list.rs
+docs_updated_during_phase_4:
+    - darkmatter/docs/lsp/architecture.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_5:
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/registry.rs
+    - darkmatter/dmls/src/overlay/yaml_contract.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/analysis_memo.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/src/validation_timing.rs
+    - darkmatter/dmls/tests/l1/analysis_reuse.rs
+    - darkmatter/dmls/tests/l1/editor_work_counts.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+    - darkmatter/dmls/tests/l1/validation_timing_log.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/lsp/architecture.md
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
     - .claude/skills/darkmatter/dmls.md
 ---
 
@@ -795,13 +837,13 @@ Transport behavior changes here; publication timing does not.
 
 Independent of one another.
 
-- [ ] Graph facts
+- [x] Graph facts
     - Implement R21 in `graph/facts.rs` with unit tests per input: heading broken
       and restored, second wiki candidate, target retargeted, transitive include
       content change, cycle appearing and clearing, sibling include unaffected,
       identical snapshots equal.
     - Risk: closure walks must be cycle-safe.
-- [ ] Input invalidation
+- [x] Input invalidation
     - Implement R22 in `overlay/mod.rs`, `overlay/yaml_contract.rs`, and the
       standalone cache; add the per-URI input epoch to `schema_for` and
       `standalone_named_types` keys; replace `invalidate_trigger_inputs`' contract
@@ -810,12 +852,12 @@ Independent of one another.
     - Unit tests: disk report of a probed location stamped present is stale;
       unchanged read file is not; failed contract stays conservative; unrelated
       path returns no owners.
-- [ ] Slot owners
+- [x] Slot owners
     - Implement R23 in `slot_jobs.rs`, updating its tests.
 
 ### Wave 2
 
-- [ ] Affected set
+- [x] Affected set
     - Depends on Wave 1. Implement R19, R20, R24, R25, and R26 in the router.
     - Apply per site:
 
@@ -837,7 +879,7 @@ Independent of one another.
 
 ### Wave 3
 
-- [ ] Refresh tests
+- [x] Refresh tests
     - New `tests/l1/affected_refresh.rs`.
     - Narrowed cases, each with an unrelated open control document that must
       receive no publish: broken then restored heading; a second wiki candidate
@@ -861,15 +903,15 @@ Independent of one another.
 
 ### Wave 1
 
-- [ ] Install stamp
+- [x] Install stamp
     - Add `OverlayState::installed_stamp` and the install counters (R28), with a
       unit test that each install kind changes it and a lookup does not.
-- [ ] State counter
+- [x] State counter
     - Implement R27 at the single dispatch choke points from Phase 3.
 
 ### Wave 2
 
-- [ ] Analysis memo
+- [x] Analysis memo
     - Depends on Wave 1. New `router/analysis_memo.rs`; route `with_document_over`,
       `refresh_one_document`, `hover`, and `code_action` through it (R28, R29).
     - Complexity: closures that borrow the overlay take it from the `Arc`;
@@ -881,7 +923,7 @@ Independent of one another.
 
 ### Wave 3
 
-- [ ] Reuse tests
+- [x] Reuse tests
     - Five requests (hover, completion, semantic tokens, document symbols, code
       action) after a barrier: zero `overlay_builds` and
       `provider_diagnostic_runs`.
