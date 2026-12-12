@@ -9,18 +9,19 @@
 //! [`GlobalCatalog::darkmatter`]. This makes the YAML the single source of
 //! truth so the schema and the catalog can never drift.
 //!
-//! Only two pieces of catalog metadata are not schema data and stay in Rust:
-//! the presentation grouping ([`CONTEXT_VARIABLE_GROUPING`], `category` /
-//! `subsection`) and — deferred — verified examples. Reading the catalog parses
-//! the checked-in YAML on first access but performs no host probe, no runtime
-//! context capture, and no network or filesystem I/O beyond the compiled-in
-//! schema string.
+//! Each variable's `category` is its `category(...)` annotation, and the `ctx`
+//! namespace's `categories:` list orders those headings
+//! ([`context_variable_groups`]); the built-in catalog admits `ctx` only when
+//! every member names exactly one listed category. Verified examples are
+//! deferred. Reading the catalog reads the prepared global catalog once and
+//! performs no host probe, no runtime context capture, and no network or
+//! filesystem I/O.
 use std::fmt;
 use std::sync::LazyLock;
 
 use crate::catalog::{Described, Example};
 use crate::markdown::schemas::catalog::GlobalCatalog;
-use simplified_schema::{Constraint, DefinitionTable, PropertyAtom, PropertyDef, SimplifiedType, TypeExpr};
+use simplified_schema::{Constraint, DefinitionTable, NamespaceCategory, PropertyAtom, PropertyDef, SimplifiedType, TypeExpr};
 
 /// SimplifiedSchema type of a context variable, projected from the base schema.
 ///
@@ -54,9 +55,9 @@ impl fmt::Display for ContextValueType {
 
 /// Descriptor for a single runtime context variable.
 ///
-/// The `name`, `display_type`, `description`, and the three schema flags are
-/// projected from the base schema; `category` / `subsection` come from
-/// [`CONTEXT_VARIABLE_GROUPING`]; `order` is the YAML declaration index.
+/// The `name`, `display_type`, `description`, `category`, and the three schema
+/// flags are projected from the base schema; `order` is the YAML declaration
+/// index.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextVariableDescriptor {
     /// Canonical variable name (used in `ctx.NAME`).
@@ -65,10 +66,9 @@ pub struct ContextVariableDescriptor {
     pub display_type: ContextValueType,
     /// Short description of the variable's meaning (schema `-> {description}`).
     pub description: &'static str,
-    /// Top-level grouping category (presentation-only).
+    /// The member's `category(...)`: a name of the `ctx` namespace's
+    /// `categories:` list (presentation-only).
     pub category: &'static str,
-    /// Sub-section within the category (presentation-only, may be empty).
-    pub subsection: &'static str,
     /// Stable display order: the variable's YAML declaration index (1-based).
     pub order: usize,
     /// Whether the value is host-supplied (`generated`). Uniformly `true` for
@@ -103,136 +103,6 @@ impl Described for ContextVariableDescriptor {
     }
 }
 
-/// Presentation grouping (`category`, `subsection`) for each `ctx.*` variable.
-///
-/// Deliberately kept out of the validation schema (spec D5): grouping is
-/// documentation taxonomy, not schema semantics. Ordered to mirror YAML
-/// declaration order for readability. Must stay **total** — every projected
-/// `ctx.*` key needs an entry and every entry must name a live key. The
-/// `grouping_map_is_total` test fails if the YAML adds or removes a key without
-/// a matching grouping edit.
-const CONTEXT_VARIABLE_GROUPING: &[(&str, &str, &str)] = &[
-    // ── Invocation ──────────────────────────────────────────────────
-    ("cwd", "Invocation", ""),
-    // ── Document ────────────────────────────────────────────────────
-    ("self", "Document", ""),
-    ("last_updated", "Document", ""),
-    ("hash", "Document", ""),
-    ("id", "Document", ""),
-    ("sid", "Document", ""),
-    // ── Date and Time ───────────────────────────────────────────────
-    ("now", "Date and Time", ""),
-    ("now_utc", "Date and Time", ""),
-    ("today", "Date and Time", ""),
-    ("today_utc", "Date and Time", ""),
-    ("yesterday", "Date and Time", ""),
-    ("yesterday_utc", "Date and Time", ""),
-    ("tomorrow", "Date and Time", ""),
-    ("tomorrow_utc", "Date and Time", ""),
-    ("day", "Date and Time", ""),
-    ("day_utc", "Date and Time", ""),
-    ("day_abbr", "Date and Time", ""),
-    ("day_abbr_utc", "Date and Time", ""),
-    ("year", "Date and Time", ""),
-    ("year_utc", "Date and Time", ""),
-    ("month", "Date and Time", ""),
-    ("month_name", "Date and Time", ""),
-    ("month_name_abbr", "Date and Time", ""),
-    ("day_of_month", "Date and Time", ""),
-    ("day_of_month_suffixed", "Date and Time", ""),
-    ("time", "Date and Time", ""),
-    ("time_military", "Date and Time", ""),
-    ("time_utc", "Date and Time", ""),
-    ("time_military_utc", "Date and Time", ""),
-    ("timezone", "Date and Time", ""),
-    ("timezone_offset", "Date and Time", ""),
-    ("timezone_iana", "Date and Time", ""),
-    ("start_of_week_sun", "Date and Time", ""),
-    ("end_of_week_sun", "Date and Time", ""),
-    ("start_of_week_mon", "Date and Time", ""),
-    ("end_of_week_mon", "Date and Time", ""),
-    ("start_of_week_sun_utc", "Date and Time", ""),
-    ("end_of_week_sun_utc", "Date and Time", ""),
-    ("start_of_week_mon_utc", "Date and Time", ""),
-    ("end_of_week_mon_utc", "Date and Time", ""),
-    ("season", "Date and Time", ""),
-    ("timestamp", "Date and Time", ""),
-    ("timestamp_ms", "Date and Time", ""),
-    ("utc", "Date and Time", "Aliases"),
-    ("dow", "Date and Time", "Aliases"),
-    ("dow_abbr", "Date and Time", "Aliases"),
-    // ── Repository ──────────────────────────────────────────────────
-    ("repo", "Repository", ""),
-    ("repo_root", "Repository", ""),
-    ("branch", "Repository", "Git"),
-    ("worktree", "Repository", "Git"),
-    ("recent_commits", "Repository", "Git"),
-    ("is_monorepo", "Repository", ""),
-    ("package_root", "Repository", "Packages"),
-    ("package_area_root", "Repository", "Packages"),
-    ("packages", "Repository", "Packages"),
-    ("package_areas", "Repository", "Packages"),
-    ("current_package", "Repository", "Packages"),
-    ("current_package_area", "Repository", "Packages"),
-    ("area", "Repository", "Scope"),
-    ("area_description", "Repository", "Scope"),
-    ("area_root", "Repository", "Scope"),
-    ("current_packages", "Repository", "Scope"),
-    ("depends_on", "Repository", "Scope"),
-    ("used_by", "Repository", "Scope"),
-    // ── File Changes ────────────────────────────────────────────────
-    ("dirty_files", "File Changes", ""),
-    ("merge_conflicts", "File Changes", "Conflicts"),
-    ("dirty_source_code_files", "File Changes", ""),
-    ("staged_files", "File Changes", ""),
-    ("untracked_files", "File Changes", ""),
-    ("dirty_packages", "File Changes", "Packages"),
-    ("dirty_package_areas", "File Changes", "Packages"),
-    ("staged_packages", "File Changes", "Packages"),
-    ("staged_package_areas", "File Changes", "Packages"),
-    ("current_package_has_staged_files", "File Changes", "Flags"),
-    (
-        "current_package_area_has_staged_files",
-        "File Changes",
-        "Flags",
-    ),
-    ("current_package_has_dirty_files", "File Changes", "Flags"),
-    (
-        "current_package_area_has_dirty_files",
-        "File Changes",
-        "Flags",
-    ),
-    // ── Languages ───────────────────────────────────────────────────
-    ("programming_languages_in_repo", "Languages", ""),
-    ("programming_language", "Languages", ""),
-    ("package_manager", "Languages", ""),
-    // ── Documents ───────────────────────────────────────────────────
-    ("docs_readme", "Documents", ""),
-    ("docs_blast_radius", "Documents", ""),
-    ("docs_drift", "Documents", ""),
-    ("docs_skill", "Documents", ""),
-    // ── Operating System ────────────────────────────────────────────
-    ("os", "Operating System", ""),
-    ("hostname", "Operating System", ""),
-    ("os_distro", "Operating System", ""),
-    ("os_package_manager", "Operating System", ""),
-    ("os_version", "Operating System", ""),
-    // ── Hardware ────────────────────────────────────────────────────
-    ("memory_total", "Hardware", ""),
-    ("memory_used", "Hardware", ""),
-    ("memory_avail", "Hardware", ""),
-    ("cpu_cores", "Hardware", ""),
-    ("cpu_arch", "Hardware", ""),
-    ("gpu", "Hardware", ""),
-    // ── Network ─────────────────────────────────────────────────────
-    ("tailnet", "Network", ""),
-    ("gateway", "Network", ""),
-    ("gateway_v6", "Network", ""),
-    // ── Agent ───────────────────────────────────────────────────────
-    ("agent", "Agent", ""),
-    ("model", "Agent", ""),
-];
-
 /// All context variable descriptors, projected from the base schema in YAML
 /// declaration order. Private: external consumers use
 /// [`context_variable_descriptors`]; in-crate consumers may read this static
@@ -240,9 +110,54 @@ const CONTEXT_VARIABLE_GROUPING: &[(&str, &str, &str)] = &[
 pub(crate) static CONTEXT_VARIABLE_DESCRIPTORS: LazyLock<Vec<ContextVariableDescriptor>> =
     LazyLock::new(project_descriptors);
 
-/// Returns all context variable descriptors in display order.
+/// Returns all context variable descriptors in declaration order.
 pub fn context_variable_descriptors() -> &'static [ContextVariableDescriptor] {
     &CONTEXT_VARIABLE_DESCRIPTORS
+}
+
+/// The `ctx` variables of one report heading.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextVariableGroup<'a> {
+    /// The heading: an entry of the `ctx` namespace's `categories:` list.
+    pub category: &'a NamespaceCategory,
+    /// The variables annotated with it, in declaration order.
+    pub members: Vec<&'a ContextVariableDescriptor>,
+}
+
+impl<'a> ContextVariableGroup<'a> {
+    /// One group per entry of `categories`, in list order, each holding the
+    /// `descriptors` of its name in their input order; a category no
+    /// descriptor names is omitted.
+    #[must_use]
+    pub fn from_descriptors(categories: &'a [NamespaceCategory], descriptors: &'a [ContextVariableDescriptor]) -> Vec<Self> {
+        categories
+            .iter()
+            .map(|category| Self {
+                category,
+                members: descriptors.iter().filter(|descriptor| descriptor.category == category.name).collect(),
+            })
+            .filter(|group| !group.members.is_empty())
+            .collect()
+    }
+}
+
+static CONTEXT_VARIABLE_GROUPS: LazyLock<Vec<ContextVariableGroup<'static>>> =
+    LazyLock::new(|| ContextVariableGroup::from_descriptors(ctx_categories(), context_variable_descriptors()));
+
+/// The context variables grouped for the reports: one group per nonempty
+/// category, in the `ctx` namespace's `categories:` order, each in
+/// declaration order. Every descriptor is in exactly one group.
+pub fn context_variable_groups() -> &'static [ContextVariableGroup<'static>] {
+    &CONTEXT_VARIABLE_GROUPS
+}
+
+/// The built-in `ctx` namespace's `categories:` list; the catalog admits
+/// `ctx` only with one.
+fn ctx_categories() -> &'static [NamespaceCategory] {
+    GlobalCatalog::darkmatter()
+        .global("ctx")
+        .and_then(|ctx| ctx.categories())
+        .expect("the admitted global catalog lists the `ctx` categories")
 }
 
 /// Projects the descriptor catalog from the global catalog's `ctx`
@@ -328,7 +243,14 @@ fn project_one(
         _ => None,
     });
 
-    let (category, subsection) = grouping_for(name);
+    let category = atom
+        .property_constraints()
+        .find_map(|c| match c {
+            Constraint::Category(annotation) => Some(annotation.as_str()),
+            _ => None,
+        })
+        .and_then(|name| ctx_categories().iter().find(|listed| listed.name == name))
+        .map_or("", |listed| listed.name.as_str());
 
     ContextVariableDescriptor {
         name: leak(name),
@@ -339,24 +261,12 @@ fn project_one(
         },
         description: leak(atom.description.as_deref().unwrap_or("")),
         category,
-        subsection,
         order: index + 1,
         generated,
         required,
         default,
         example: None,
     }
-}
-
-/// Looks up a variable's presentation grouping. A missing entry projects to the
-/// empty group; the `grouping_map_is_total` test — not a runtime panic — is the
-/// enforcement surface for grouping totality.
-fn grouping_for(name: &str) -> (&'static str, &'static str) {
-    CONTEXT_VARIABLE_GROUPING
-        .iter()
-        .find(|(key, _, _)| *key == name)
-        .map(|(_, category, subsection)| (*category, *subsection))
-        .unwrap_or(("", ""))
 }
 
 /// Leaks a short catalog string to `'static`. The projected catalog is built
@@ -572,44 +482,104 @@ use simplified_schema::SchemaRoot;
         assert!(descriptor.required);
     }
 
-    /// Grouping totality (spec acceptance criterion 3): every projected key has
-    /// a grouping entry, and every grouping entry names a live key.
+    /// Each descriptor's category is its member's one `category(...)` in the
+    /// prepared `ctx` declaration, a name of the `categories:` list, and the
+    /// flattened groups hold every descriptor once, in list order and then
+    /// declaration order.
     #[test]
-    fn grouping_map_is_total() {
-        let catalog_names: HashSet<&str> = context_variable_descriptors()
-            .iter()
-            .map(|d| d.name)
-            .collect();
-        let grouping_names: HashSet<&str> = CONTEXT_VARIABLE_GROUPING
-            .iter()
-            .map(|(name, _, _)| *name)
-            .collect();
-
-        let ungrouped: Vec<&&str> = catalog_names.difference(&grouping_names).collect();
-        assert!(
-            ungrouped.is_empty(),
-            "ctx keys with no grouping entry: {ungrouped:?}"
-        );
-
-        let orphan_grouping: Vec<&&str> = grouping_names.difference(&catalog_names).collect();
-        assert!(
-            orphan_grouping.is_empty(),
-            "grouping entries with no live ctx key: {orphan_grouping:?}"
-        );
-
-        // The projected category/subsection must equal the grouping map entry.
-        for d in context_variable_descriptors() {
-            let entry = CONTEXT_VARIABLE_GROUPING
-                .iter()
-                .find(|(name, _, _)| *name == d.name)
-                .unwrap();
-            assert_eq!(
-                (d.category, d.subsection),
-                (entry.1, entry.2),
-                "projected grouping mismatch for {}",
-                d.name
-            );
+    fn categories_follow_the_prepared_annotations() {
+        let ctx = GlobalCatalog::darkmatter().global("ctx").expect("ctx");
+        let listed: Vec<&str> = ctx.categories().expect("ctx lists categories").iter().map(|c| c.name.as_str()).collect();
+        let shape = ctx.shape().expect("ctx shape");
+        let descriptors = context_variable_descriptors();
+        for (descriptor, (name, def)) in descriptors.iter().zip(&shape.properties) {
+            assert_eq!(descriptor.name, name.as_str());
+            let annotations: Vec<&str> = first_atom(def)
+                .property_constraints()
+                .filter_map(|c| match c {
+                    Constraint::Category(annotation) => Some(annotation.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(annotations, [descriptor.category], "ctx.{name}");
+            assert!(listed.contains(&descriptor.category), "ctx.{name} category is listed");
         }
+
+        let flattened: Vec<&str> = context_variable_groups().iter().flat_map(|g| g.members.iter().map(|d| d.name)).collect();
+        let mut expected: Vec<&ContextVariableDescriptor> = descriptors.iter().collect();
+        expected.sort_by_key(|d| (listed.iter().position(|c| *c == d.category), d.order));
+        assert_eq!(flattened, expected.iter().map(|d| d.name).collect::<Vec<_>>());
+        for group in context_variable_groups() {
+            assert!(group.members.iter().all(|d| d.category == group.category.name));
+        }
+    }
+
+    /// The groups are the specified assignment: every heading of the `ctx`
+    /// list in order, each with its members in declaration order.
+    #[test]
+    fn groups_match_the_initial_assignment() {
+        let expected: &[(&str, &[&str])] = &[
+            ("Invocation", &["cwd"]),
+            ("Document", &["self", "last_updated", "hash", "id", "sid"]),
+            ("Date and Time", &[
+                "now", "now_utc", "today", "today_utc", "yesterday", "yesterday_utc", "tomorrow", "tomorrow_utc", "day",
+                "day_utc", "day_abbr", "day_abbr_utc", "year", "year_utc", "month", "month_name", "month_name_abbr",
+                "day_of_month", "day_of_month_suffixed", "time", "time_military", "time_utc", "time_military_utc",
+                "timezone", "timezone_offset", "timezone_iana", "start_of_week_sun", "end_of_week_sun",
+                "start_of_week_mon", "end_of_week_mon", "start_of_week_sun_utc", "end_of_week_sun_utc",
+                "start_of_week_mon_utc", "end_of_week_mon_utc", "season", "timestamp", "timestamp_ms", "utc", "dow",
+                "dow_abbr",
+            ]),
+            ("Repository", &[
+                "repo", "repo_root", "branch", "worktree", "recent_commits", "is_monorepo", "package_root",
+                "package_area_root", "packages", "package_areas", "current_package", "current_package_area", "area",
+                "area_description", "area_root", "current_packages", "depends_on", "used_by",
+            ]),
+            ("File Changes", &[
+                "dirty_files", "merge_conflicts", "dirty_source_code_files", "staged_files", "untracked_files",
+                "dirty_packages", "dirty_package_areas", "staged_packages", "staged_package_areas",
+                "current_package_has_staged_files", "current_package_area_has_staged_files",
+                "current_package_has_dirty_files", "current_package_area_has_dirty_files",
+            ]),
+            ("Languages", &["programming_languages_in_repo", "programming_language", "package_manager"]),
+            ("Documents", &["docs_readme", "docs_blast_radius", "docs_drift", "docs_skill"]),
+            ("Operating System", &["os", "hostname", "os_distro", "os_package_manager", "os_version"]),
+            ("Hardware", &["memory_total", "memory_used", "memory_avail", "cpu_cores", "cpu_arch", "gpu"]),
+            ("Network", &["tailnet", "gateway", "gateway_v6"]),
+            ("Agent", &["agent", "model"]),
+        ];
+        let actual: Vec<(&str, Vec<&str>)> = context_variable_groups()
+            .iter()
+            .map(|g| (g.category.name.as_str(), g.members.iter().map(|d| d.name).collect()))
+            .collect();
+        let expected: Vec<(&str, Vec<&str>)> = expected.iter().map(|(c, m)| (*c, m.to_vec())).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.iter().map(|(_, m)| m.len()).sum::<usize>(), 100);
+    }
+
+    /// Grouping walks the list, not the members: an interleaved member joins
+    /// its category's earlier members, and a category no member names is
+    /// omitted.
+    #[test]
+    fn groups_follow_list_order_and_omit_empty_categories() {
+        let category = |name: &str, line| NamespaceCategory { name: name.to_string(), description: None, line, column: 7 };
+        let categories = [category("Second", 1), category("Empty", 2), category("First", 3)];
+        let member = |name: &'static str, category: &'static str, order| ContextVariableDescriptor {
+            name,
+            display_type: ContextValueType { base: SimplifiedType::String, is_array: false, integer: false },
+            description: "",
+            category,
+            order,
+            generated: true,
+            required: false,
+            default: None,
+            example: None,
+        };
+        let descriptors = [member("a", "First", 1), member("b", "Second", 2), member("c", "First", 3)];
+        let groups = ContextVariableGroup::from_descriptors(&categories, &descriptors);
+        let shown: Vec<(&str, Vec<&str>)> =
+            groups.iter().map(|g| (g.category.name.as_str(), g.members.iter().map(|d| d.name).collect())).collect();
+        assert_eq!(shown, [("Second", vec!["b"]), ("First", vec!["a", "c"])]);
     }
 
     /// The Group 1 `_list` twins are dropped from the catalog (spec D6 / criterion 10).

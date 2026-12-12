@@ -11,7 +11,7 @@
 //! Boundary: the library's public API in-process (F1).
 
 use darkmatter::markdown::schemas::catalog::{
-    CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_IDENTITY, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord,
+    BuiltinCategoryFault, CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_IDENTITY, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord,
 };
 use darkmatter::markdown::schemas::{darkmatter_base_json_schema, shipped_sources};
 use serde_json::Value;
@@ -81,6 +81,7 @@ fn reason(error: &CatalogError) -> &'static str {
         CatalogErrorReason::Duplicate(_) => "Duplicate",
         CatalogErrorReason::Extension => "Extension",
         CatalogErrorReason::SlotsNotAllowed(_) => "SlotsNotAllowed",
+        CatalogErrorReason::Category(_) => "Category",
     }
 }
 
@@ -148,20 +149,136 @@ fn an_empty_root_other_than_env_is_refused() {
     for name in ["fm", "ctx", "current", "err", "timing"] {
         let (.., extends) = FILES.iter().find(|(file, ..)| *file == name).unwrap();
         let empty = edit(name, &format!("$schema:\n    $extends: {extends}"), "$schema: {}");
-        assert_refused(name, &empty, "$schema", "Empty", Some(4));
+        let line = empty.lines().position(|line| line.starts_with("$schema:")).expect("a `$schema` line") + 1;
+        assert_refused(name, &empty, "$schema", "Empty", Some(line));
     }
 }
 
 #[test]
 fn a_current_that_differs_from_ctx_is_refused() {
     for (name, line) in [("current", 5), ("ctx", 5)] {
-        let extended = format!("{}    extra: string\n", text(name));
+        // A categorized member, so `ctx` passes its own category check.
+        let extended = format!("{}    extra: \"string(category(Agent))\"\n", text(name));
         let error = load_with(name, extended).expect_err("the shapes differ");
         // `current` is the global that must match, whichever file was edited.
         assert_eq!((error.catalog.as_str(), error.field.as_str()), (path("current").as_str(), "$schema"), "{error}");
         assert!(matches!(&error.reason, CatalogErrorReason::Mismatch(other) if other == "ctx"), "{error}");
         assert_eq!(error.position.map(|at| at.line), Some(line));
     }
+}
+
+// ── ctx categories ──────────────────────────────────────────────────────────
+
+/// `ctx` and `current` with `members` added to each `$schema`, so the two
+/// shapes stay equal and only `ctx`'s category rule decides.
+fn load_ctx_with(members: &str) -> Result<GlobalCatalog, CatalogError> {
+    let mut files = files();
+    for (file, text) in &mut files {
+        if *file == path("ctx") || *file == path("current") {
+            text.push_str(members);
+        }
+    }
+    load(&files)
+}
+
+/// `ctx`'s list is kept in authored order with its positions, and only
+/// `ctx` lists categories.
+#[test]
+fn the_ctx_categories_are_kept_as_authored() {
+    let loaded = load(&files()).expect("the namespace files load");
+    let categories = loaded.global("ctx").and_then(|ctx| ctx.categories()).expect("ctx lists categories");
+    let shown: Vec<_> = categories.iter().map(|c| (c.name.as_str(), c.description.as_deref(), c.line, c.column)).collect();
+    let names = [
+        "Invocation", "Document", "Date and Time", "Repository", "File Changes", "Languages", "Documents",
+        "Operating System", "Hardware", "Network", "Agent",
+    ];
+    let expected: Vec<_> = names.iter().enumerate().map(|(index, name)| (*name, None, index + 5, 7)).collect();
+    assert_eq!(shown, expected);
+    for name in ["fm", "current", "env", "err", "timing"] {
+        assert_eq!(loaded.global(name).and_then(|global| global.categories()), None, "{name}");
+    }
+    // A categorized member of `ctx`'s own joins the inherited ones.
+    let extended = load_ctx_with("    extra: \"string(category(Agent))\"\n").expect("a categorized member loads");
+    assert!(extended.global("ctx").and_then(|ctx| ctx.member("extra")).is_some());
+}
+
+/// `ctx` and the base `current` resolve the same members side by side,
+/// categories included; only `ctx` lists them.
+#[test]
+fn ctx_and_current_resolve_the_same_categorized_members() {
+    let loaded = load(&files()).expect("the namespace files load");
+    let (ctx, current) = (loaded.global("ctx").expect("ctx"), loaded.global("current").expect("current"));
+    let (ctx_shape, current_shape) = (ctx.shape().expect("ctx shape"), current.shape().expect("current shape"));
+    assert_eq!(ctx_shape.properties.len(), 100);
+    assert_eq!(ctx_shape.properties.keys().collect::<Vec<_>>(), current_shape.properties.keys().collect::<Vec<_>>());
+    for (name, member) in &ctx_shape.properties {
+        let other = &current_shape.properties[name];
+        assert!(
+            simplified_schema::resolve::same_resolved_value(member, ctx.definitions(), other, current.definitions()),
+            "ctx.{name} and current.{name} resolve alike"
+        );
+        let category = |definition: &simplified_schema::PropertyDef| match definition {
+            simplified_schema::PropertyDef::Single(atom) => atom
+                .property_constraints()
+                .find_map(|constraint| match constraint {
+                    simplified_schema::Constraint::Category(category) => Some(category.as_str().to_string()),
+                    _ => None,
+                }),
+            simplified_schema::PropertyDef::Union(_) => None,
+        };
+        assert!(category(member).is_some() && category(member) == category(other), "ctx.{name}");
+    }
+    assert!(ctx.categories().is_some() && current.categories().is_none());
+}
+
+/// The built-in `ctx` is refused without a list (omitted or null), at its
+/// `namespace`.
+#[test]
+fn a_ctx_without_categories_is_refused_at_its_namespace() {
+    let block = text("ctx");
+    let start = block.find("categories:\n").expect("a list");
+    let end = block.find("$schema:").expect("a payload");
+    for list in ["", "categories:\n", "categories: null\n"] {
+        let edited = format!("{}{list}{}", &block[..start], &block[end..]);
+        let error = assert_refused("ctx", &edited, "", "Category", Some(2));
+        assert!(matches!(&error.reason, CatalogErrorReason::Category(fault) if **fault == BuiltinCategoryFault::MissingList), "{error}");
+        assert!(error.to_string().contains("categories:"), "{error}");
+    }
+}
+
+/// Each direct `ctx` member needs exactly one category on its own atom,
+/// reported at the member's key; an annotation repeated through a named
+/// scalar and its use site counts twice, and one written only inside the
+/// member's value or on a union alternative counts for nothing.
+#[test]
+fn a_ctx_member_without_exactly_one_category_is_refused_at_its_key() {
+    let uncategorized = |member: &str| BuiltinCategoryFault::Uncategorized { member: member.to_string() };
+    for (members, fault, line) in [
+        ("    extra: string\n", uncategorized("extra"), 18),
+        (
+            "    extra: \"stamp(category(Agent))\"\ntypes:\n    stamp: \"string(category(Agent))\"\n",
+            BuiltinCategoryFault::Repeated { member: "extra".into(), count: 2 },
+            18,
+        ),
+        ("    nested: \"{ inner: string(category(Agent)) }\"\n", uncategorized("nested"), 18),
+        ("    either: \"string(category(Agent)) | number(category(Agent))\"\n", uncategorized("either"), 18),
+    ] {
+        let error = load_ctx_with(members).expect_err("refused");
+        assert!(matches!(&error.reason, CatalogErrorReason::Category(found) if **found == fault), "{members}: {error}");
+        assert_eq!(error.catalog, path("ctx"), "{error}");
+        assert_eq!(error.position.as_ref().map(|at| (at.line, at.column)), Some((line, 5)), "{members}: {error}");
+        assert_eq!(error.position.as_ref().map(|at| at.line_prefix.as_str()), Some("    "), "{error}");
+    }
+}
+
+/// An annotation the list does not name is the shared namespace
+/// preparation's refusal, before the built-in rule is consulted.
+#[test]
+fn an_undeclared_ctx_category_is_the_shared_refusal() {
+    let error = load_ctx_with("    extra: \"string(category(agent))\"\n").expect_err("refused");
+    let CatalogErrorReason::Resolve(cause) = &error.reason else { panic!("{error}") };
+    assert!(matches!(**cause, simplified_schema::SchemaError::NamespaceCategory(_)), "{error}");
+    assert_eq!(error.catalog, path("ctx"), "{error}");
 }
 
 // ── provenance ──────────────────────────────────────────────────────────────
@@ -229,15 +346,21 @@ fn provenance_round_trips_through_a_record() {
     let again = GlobalCatalog::from_record(read, DARKMATTER_GLOBALS).expect("accepted");
     assert_eq!(again, loaded);
     assert!(again.globals().all(|global| global.provenance().is_some()));
+    assert_eq!(again.global("ctx").and_then(|ctx| ctx.categories()), loaded.global("ctx").and_then(|ctx| ctx.categories()));
+    assert!(again.global("ctx").and_then(|ctx| ctx.categories()).is_some_and(|categories| categories.len() == 11));
     let rewritten = serde_json::to_string(&GlobalCatalogRecord::of(DARKMATTER_CATALOG_IDENTITY, &again)).expect("encodes");
     assert_eq!(rewritten, written);
 
-    let mut aggregate: Value =
+    let aggregate: Value =
         serde_json::to_value(GlobalCatalogRecord::of("host/globals.yaml", &custom_catalog())).expect("encodes");
     assert_eq!(aggregate["globals"][0]["provenance"], Value::Null, "{aggregate}");
-    aggregate["globals"][0].as_object_mut().expect("a global").remove("provenance");
-    let error = serde_json::from_value::<GlobalCatalogRecord>(aggregate).expect_err("the member is always written");
-    assert!(error.to_string().contains("provenance"), "{error}");
+    assert_eq!(aggregate["globals"][0]["categories"], Value::Null, "{aggregate}");
+    for member in ["provenance", "categories"] {
+        let mut without = aggregate.clone();
+        without["globals"][0].as_object_mut().expect("a global").remove(member);
+        let error = serde_json::from_value::<GlobalCatalogRecord>(without).expect_err("the member is always written");
+        assert!(error.to_string().contains(member), "{error}");
+    }
 }
 
 /// A caller's own aggregate catalog.

@@ -3053,41 +3053,38 @@ fn function_call_hover_known_and_unknown() {
 
 #[test]
 fn git_catalog_descriptors_reach_lsp_completion_and_hover() {
-    let git_context: Vec<_> = expressions::context_descriptors()
-        .iter()
-        .filter(|descriptor| {
-            (descriptor.category == "Repository" && descriptor.subsection == "Git")
-                || (descriptor.category == "File Changes" && descriptor.subsection == "Conflicts")
-        })
-        .collect();
-    assert_eq!(
-        git_context.len(),
-        4,
-        "the shipped Git context descriptor set changed"
-    );
-    assert_eq!(
-        git_context
-            .iter()
-            .filter(|descriptor| {
-                !descriptor.required
-                    && !descriptor.display_type.is_array
-                    && descriptor.display_type.to_string() == "string"
-            })
-            .count(),
-        2,
-        "Git context must expose two nullable scalar strings"
-    );
+    // A sample of the Git-derived context, each with the category its
+    // `category(...)` annotation in `context-variables.yaml` names.
+    let git_context: Vec<_> = [
+        ("branch", "Repository"),
+        ("recent_commits", "Repository"),
+        ("merge_conflicts", "File Changes"),
+    ]
+    .into_iter()
+    .map(|(name, category)| {
+        let descriptor = expressions::ctx_descriptor(name)
+            .unwrap_or_else(|| panic!("the shipped context lost `{name}`"));
+        assert_eq!(descriptor.category, category, "category of `ctx.{name}`");
+        descriptor
+    })
+    .collect();
     assert_eq!(
         git_context
             .iter()
-            .filter(|descriptor| {
-                descriptor.required
-                    && descriptor.display_type.is_array
-                    && descriptor.display_type.to_string() == "string[]"
+            .map(|descriptor| {
+                (
+                    descriptor.required,
+                    descriptor.display_type.is_array,
+                    descriptor.display_type.to_string(),
+                )
             })
-            .count(),
-        2,
-        "Git context must expose two required string arrays (merge_conflicts, recent_commits)"
+            .collect::<Vec<_>>(),
+        [
+            (false, false, "string".to_string()),
+            (true, true, "string[]".to_string()),
+            (true, true, "string[]".to_string()),
+        ],
+        "branch is a nullable scalar string; recent_commits and merge_conflicts are required string arrays"
     );
 
     let git_functions: Vec<_> = expressions::function_descriptors()
@@ -3147,6 +3144,14 @@ fn git_catalog_descriptors_reach_lsp_completion_and_hover() {
         text.push('\n');
         function_positions.push((*function, hover_line, completion_line, completion_character));
     }
+    let mut root_positions = Vec::new();
+    for root in ["ctx", "current"] {
+        let line = text.lines().count() as u32;
+        let source = format!("Members: {{{{ {root}.");
+        root_positions.push((root, line, source.len() as u32));
+        text.push_str(&source);
+        text.push('\n');
+    }
 
     let workspace = LspWorkspace::new();
     let path = workspace.path().join("doc.md");
@@ -3196,6 +3201,11 @@ fn git_catalog_descriptors_reach_lsp_completion_and_hover() {
             hover_text.contains(&expressions::format_ctx_hover_block(descriptor)),
             "context hover must use the shipped descriptor: {hover_text}"
         );
+        // The category annotation groups reports; it is not part of the type.
+        assert!(
+            !hover_text.contains("category(") && !item.to_string().contains("category("),
+            "`{label}` shows no category annotation: {hover_text} / {item}"
+        );
     }
 
     for (function, hover_line, completion_line, completion_character) in function_positions {
@@ -3244,6 +3254,80 @@ fn git_catalog_descriptors_reach_lsp_completion_and_hover() {
             "function hover must use the shipped descriptor: {hover_text}"
         );
     }
+
+    // `ctx` and `current` share the context type: completion after either
+    // root offers every member in declaration order.
+    let declared: Vec<&str> = expressions::context_descriptors()
+        .iter()
+        .map(|descriptor| descriptor.name)
+        .collect();
+    for (root, line, character) in root_positions {
+        let completion = fixture
+            .request(
+                "textDocument/completion",
+                json!({
+                    "textDocument": { "uri": uri.as_str() },
+                    "position": { "line": line, "character": character }
+                }),
+            )
+            .result
+            .expect("member completion");
+        let prefix = format!("{root}.");
+        let members: Vec<&str> = completion
+            .as_array()
+            .expect("completion array")
+            .iter()
+            .filter_map(|item| item["label"].as_str()?.strip_prefix(prefix.as_str()))
+            .collect();
+        assert_eq!(
+            members, declared,
+            "`{root}.` completion follows the declaration order"
+        );
+    }
+
+    // A typed read checks the same through either root: `branch` is a
+    // string, so `min` refuses it; the integer `timestamp` is accepted.
+    let typed = "# Typed reads\n\n\
+        {{ min(ctx.branch, 5) }}\n\n\
+        {{ min(current.branch, 5) }}\n\n\
+        {{ min(ctx.timestamp, 5) }}\n\n\
+        {{ min(current.timestamp, 5) }}\n\n\
+        {{ current.branch }}\n";
+    let typed_path = workspace.path().join("typed.md");
+    std::fs::write(&typed_path, typed).unwrap();
+    let typed_uri = url::Url::from_file_path(&typed_path).unwrap();
+    open(&fixture, typed_uri.as_str(), typed);
+    let diagnostics = fixture.wait_for_diagnostics(typed_uri.as_str());
+    let refused: Vec<u64> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("min"))
+        })
+        .filter_map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64())
+        .collect();
+    assert_eq!(refused, [2, 4], "only the string reads are refused: {diagnostics:#?}");
+
+    let branch = expressions::ctx_descriptor("branch").expect("branch");
+    let hover = fixture
+        .request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": typed_uri.as_str() },
+                "position": { "line": 10, "character": 13 }
+            }),
+        )
+        .result
+        .expect("current member hover");
+    let hover_text = hover["contents"]["value"].as_str().unwrap_or_default();
+    assert!(
+        hover_text.contains("current.branch")
+            && hover_text.contains(&branch.display_type.to_string())
+            && hover_text.contains(branch.description),
+        "`current.branch` hover shows the shared member: {hover_text}"
+    );
+    assert!(!hover_text.contains("category("), "{hover_text}");
 
     fixture.shutdown();
 }

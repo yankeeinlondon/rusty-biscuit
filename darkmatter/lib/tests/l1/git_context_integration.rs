@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use darkmatter::markdown::compose::expression::is_truthy;
-use darkmatter::markdown::compose::context::context_variable_descriptors;
+use darkmatter::markdown::compose::context::{context_variable_descriptors, context_variable_groups};
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
 use darkmatter::markdown::Markdown;
 use simplified_schema::SimplifiedType;
@@ -137,7 +137,6 @@ fn shipped_schema_exposes_exact_git_context_descriptors_in_declaration_order() {
     assert!(!selected[0].display_type.is_array);
     assert!(!selected[0].required);
     assert_eq!(selected[0].category, "Repository");
-    assert_eq!(selected[0].subsection, "Git");
     assert_eq!(
         selected[0].description,
         "Current local Git branch name, or null outside a repository or at detached HEAD."
@@ -146,7 +145,6 @@ fn shipped_schema_exposes_exact_git_context_descriptors_in_declaration_order() {
     assert!(!selected[1].display_type.is_array);
     assert!(!selected[1].required);
     assert_eq!(selected[1].category, "Repository");
-    assert_eq!(selected[1].subsection, "Git");
     assert_eq!(
         selected[1].description,
         "Current linked Git worktree name, or null in the main worktree or outside a repository."
@@ -155,11 +153,27 @@ fn shipped_schema_exposes_exact_git_context_descriptors_in_declaration_order() {
     assert!(selected[2].display_type.is_array);
     assert!(selected[2].required);
     assert_eq!(selected[2].category, "File Changes");
-    assert_eq!(selected[2].subsection, "Conflicts");
     assert_eq!(
         selected[2].description,
         "Repository-relative paths currently in an unresolved Git index state."
     );
+
+    // `merge_conflicts` is listed in the one File Changes group, between
+    // the dirty-file members declared around it.
+    let file_changes = context_variable_groups()
+        .iter()
+        .find(|group| group.category.name == "File Changes")
+        .expect("a File Changes group");
+    assert_eq!(
+        file_changes.members.iter().take(3).map(|descriptor| descriptor.name).collect::<Vec<_>>(),
+        ["dirty_files", "merge_conflicts", "dirty_source_code_files"]
+    );
+    let repository = context_variable_groups()
+        .iter()
+        .find(|group| group.category.name == "Repository")
+        .expect("a Repository group");
+    assert!(repository.members.iter().any(|descriptor| descriptor.name == "branch"));
+    assert!(repository.members.iter().any(|descriptor| descriptor.name == "worktree"));
 }
 
 #[test]

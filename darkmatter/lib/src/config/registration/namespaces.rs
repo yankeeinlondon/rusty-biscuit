@@ -429,7 +429,8 @@ fn prepare_one(
         array_constraints: Vec::new(),
         description: document.description.clone(),
     });
-    Ok((member, GlobalDeclaration::new(name, definition, resolved.definitions)))
+    let declaration = GlobalDeclaration::new(name, definition, resolved.definitions).with_categories(document.categories);
+    Ok((member, declaration))
 }
 
 /// The declaration of `member`, an extension (`extend: true`): only of
@@ -502,7 +503,8 @@ fn prepare_extension(
         array_constraints: Vec::new(),
         description: prepared.document.description.clone(),
     });
-    let declaration = GlobalDeclaration::new(name.clone(), definition, prepared.resolved.definitions);
+    let declaration = GlobalDeclaration::new(name.clone(), definition, prepared.resolved.definitions)
+        .with_categories(prepared.document.categories);
     if let Err(message) = check_current_extension(&declaration) {
         return Err((Some(member), vec![(here(position("$schema")), RegistrationReason::ExtensionNotByName, message)]));
     }

@@ -82,8 +82,13 @@ fn the_shared_type_resolves_to_a_string_list_for_both_consumers() {
     let ctx = GlobalCatalog::darkmatter().global("ctx").and_then(|ctx| ctx.shape()).expect("ctx is a shape");
     let variable = single(ctx.properties.get("recent_commits").expect("ctx.recent_commits"));
     // The same shape the former inline `string[](generated; required)` had:
-    // the use-site markers bind to the list, not to its items.
+    // the use-site markers, and the report category, bind to the list, not
+    // to its items.
     assert!(variable.is_array && variable.ty == TypeExpr::Primitive(SimplifiedType::String), "{variable:?}");
     assert!(variable.constraints.is_empty(), "{variable:?}");
-    assert_eq!(variable.array_constraints, [Constraint::Generated, Constraint::Required], "{variable:?}");
+    assert_eq!(
+        variable.array_constraints,
+        [Constraint::Generated, Constraint::Required, Constraint::Category("Repository".into())],
+        "{variable:?}"
+    );
 }

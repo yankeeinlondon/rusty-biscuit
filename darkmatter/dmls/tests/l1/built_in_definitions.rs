@@ -16,7 +16,7 @@ const READS: &str = concat!(
     "---\n",
     "title: \"On {{ ctx.today }}\"\n",
     "---\n\n",
-    "{{ ctx.time }} {{ current.time }} {{ fm.style }} {{ fm.title }} {{ err.code }} {{ timing.step_ms }}\n\n",
+    "{{ ctx.time }} {{ current.time }} {{ ctx.branch }} {{ current.branch }} {{ fm.style }} {{ fm.title }} {{ err.code }} {{ timing.step_ms }}\n\n",
     "{{ ctx }} {{ env }} {{ env.HOME }}\n",
 );
 
@@ -61,6 +61,8 @@ fn built_in_globals_define_in_the_files_of_a_matching_checkout() {
             ("ctx.today", keyed("context-variables.yaml", context, "today")),
             ("ctx.time", keyed("context-variables.yaml", context, "time")),
             ("current.time", keyed("context-variables.yaml", context, "time")),
+            ("ctx.branch", keyed("context-variables.yaml", context, "branch")),
+            ("current.branch", keyed("context-variables.yaml", context, "branch")),
             ("fm.style", keyed("fm.yaml", fm, "style")),
             ("fm.title", keyed("reads.md", READS, "title")),
             ("err.code", keyed("error.yaml", error, "code")),
@@ -92,12 +94,13 @@ fn an_unrelated_file_at_the_same_path_is_no_definition() {
         write(&workspace.path().join(CONTEXT), text);
         let mut fixture = session(&workspace, &host(false));
         let (document, _) = open_text(&mut fixture, &workspace, "reads.md", READS);
-        for read in ["ctx.time", "current.time"] {
+        for read in ["ctx.time", "current.time", "ctx.branch", "current.branch"] {
             let at = offset_of(READS, &format!("{{{{ {read}"), false) + 3 + read.len() - 1;
             let found = request(&mut fixture, "textDocument/definition", &document, at);
             assert_eq!(defined_at(&found), None, "{read}: {found}");
             let shown = hover(&mut fixture, &document, read);
             assert!(shown.contains(&format!("Declared in `{CONTEXT}`.")), "{read}: {shown}");
+            assert!(!shown.contains("category("), "{read}: {shown}");
         }
         fixture.shutdown();
     }

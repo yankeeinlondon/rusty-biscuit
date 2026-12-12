@@ -1691,7 +1691,18 @@ the `catalog_hash` digest map is unchanged in form. `current_members()`/
 `check_current_extension` is the shared invariant. The shipped record's
 `current_extension` field is always written (`null` without one):
 `GlobalCatalog::from_record` (built-in catalogs) refuses a non-null one,
-`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it. DMLS hovers and completes host globals from the
+`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it.
+Every declaration record also always writes `categories`
+(`GlobalDeclaration::categories()`: the namespace file's `categories:` list,
+line and column in that file; `null` without one). Both readers admit a stored
+list with `catalog::admit_categories` (nonempty, trimmed unique names,
+nonblank descriptions, positive coordinates, and every annotation the
+definition reaches named, walked by
+`simplified_schema::resolve::visit_category_annotations`). The built-in `ctx`
+must list categories and give each direct member exactly one on its own atom
+(`builtin_namespaces::category_verdict`, applied at source assembly at the
+member's key and in `shipped.rs::accept_catalog` before `current` is
+compared); `context::context_variable_groups()` is the report view of it. DMLS hovers and completes host globals from the
 selected registered host's namespace catalog (`RegisteredHostProfile::globals`),
 treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an

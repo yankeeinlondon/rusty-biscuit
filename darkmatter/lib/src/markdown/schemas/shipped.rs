@@ -63,7 +63,7 @@ pub const OWNER: &str = "darkmatter";
 /// what the shipped sources prepare to (catalog resolution, baseline
 /// lowering, kind-definition or function-catalog loading, a record's shape),
 /// then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 9;
+pub const PREPARATION_REVISION: u32 = 10;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "darkmatter/lib/generated/shipped.json";
@@ -484,6 +484,20 @@ fn accept_named_types(acceptance: &Acceptance<'_>, named_types: NamedTypesRecord
 fn accept_catalog(_: &Acceptance<'_>, catalog: GlobalCatalogRecord) -> Result<GlobalCatalog, RecordError> {
     if catalog.identity != DARKMATTER_CATALOG_IDENTITY {
         return Err(RecordError::new("/identity", format!("`{}` is not the global catalog", catalog.identity)));
+    }
+    // Decided before `from_record` compares `current` with `ctx`, so a bad
+    // `ctx` annotation is reported at its member, not as a shape mismatch;
+    // the stored list itself is admitted first.
+    for (index, global) in catalog.globals.iter().enumerate() {
+        super::catalog::admit_categories(global, &format!("/globals/{index}"))?;
+        let shape = super::catalog::shape_of(&global.definition, &global.definitions);
+        super::builtin_namespaces::category_verdict(&global.name, shape, global.categories.as_deref()).map_err(|fault| {
+            let at = match fault.member() {
+                Some(_) => format!("/globals/{index}/definition"),
+                None => format!("/globals/{index}/categories"),
+            };
+            RecordError::new(at, format!("`{}` {fault}", global.name))
+        })?;
     }
     GlobalCatalog::from_record(catalog, DARKMATTER_GLOBALS)
 }

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::markdown::compose::context::context_variable_descriptors;
+use crate::markdown::compose::context::context_variable_groups;
 use crate::markdown::compose::expression::expression_function_catalog;
 use crate::markdown::schemas::{
     coercion_rule_descriptors, inline_object_rule_descriptors, match_safe_constraint_descriptors, schema_constraint_descriptors,
@@ -174,8 +174,9 @@ impl AboutData {
                     id: "context_variables",
                     title: "Context Variables",
                     description: "`ctx.*` variables available in `{{ }}` interpolation and expressions.",
-                    entries: context_variable_descriptors()
+                    entries: context_variable_groups()
                         .iter()
+                        .flat_map(|group| group.members.iter())
                         .map(|descriptor| {
                             AboutEntry::new(format!("ctx.{}", descriptor.name), descriptor.description)
                                 .with_detail("type", descriptor.display_type.to_string())

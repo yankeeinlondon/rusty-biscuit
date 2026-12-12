@@ -23,7 +23,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 use simplified_schema::expression::scan::expression_region_at;
 use simplified_schema::simplified::serialize_property_atom;
-use simplified_schema::{PropertyDef, TypeExpr};
+use simplified_schema::{Constraint, PropertyDef, TypeExpr};
 use simplified_schema::{DecodedScalar, decode_scalar, decode_scalar_node};
 use darkmatter::markdown::span::SourceSpan;
 use serde::{Deserialize, Serialize};
@@ -1214,6 +1214,10 @@ fn member_summary(def: &PropertyDef) -> String {
             _ => {
                 let mut bare = (*atom).clone();
                 bare.description = None;
+                // A `category(...)` only places the member under a report
+                // heading; it is not part of the type a reader writes against.
+                bare.constraints.retain(|constraint| !matches!(constraint, Constraint::Category(_)));
+                bare.array_constraints.retain(|constraint| !matches!(constraint, Constraint::Category(_)));
                 serialize_property_atom(&bare)
             }
         })

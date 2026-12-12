@@ -54,6 +54,7 @@ use thiserror::Error;
 use super::embedded::{self, EmbeddedDocument};
 use crate::config::load::SourcePosition;
 use simplified_schema::errors::SchemaError;
+use simplified_schema::NamespaceCategory;
 use super::resolve;
 use simplified_schema::resolve::describe_yaml;
 use super::{
@@ -142,6 +143,9 @@ pub enum CatalogErrorReason {
     /// (`extend: true`).
     #[error("is not accepted: a built-in namespace declares its root")]
     Extension,
+    /// The built-in `ctx` does not give each member one listed category.
+    #[error("{0}")]
+    Category(Box<BuiltinCategoryFault>),
     /// The definition holds `{{ … }}` schema slots (directly or through an
     /// import). A catalog declares globals, which apply before any slot
     /// could be resolved, so it never holds one.
@@ -199,6 +203,33 @@ pub struct GlobalDeclaration {
     definition: PropertyDef,
     definitions: Arc<DefinitionTable>,
     provenance: Option<GlobalProvenance>,
+    categories: Option<Vec<NamespaceCategory>>,
+}
+
+/// Why the built-in `ctx` declaration's categories are refused: every direct
+/// member is presented under exactly one heading of the namespace's
+/// `categories:` list.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BuiltinCategoryFault {
+    #[error("declares no `categories:` list; every built-in `ctx` member is listed under one of its categories")]
+    MissingList,
+    #[error("`{member}` has no `category(...)`; give it one of the namespace's categories")]
+    Uncategorized { member: String },
+    #[error("`{member}` has {count} `category(...)` annotations; give it exactly one")]
+    Repeated { member: String, count: usize },
+    #[error("`{member}` has `category({category})`, which the namespace's `categories:` does not list")]
+    Undeclared { member: String, category: String },
+}
+
+impl BuiltinCategoryFault {
+    /// The direct member the fault is written on; `None` for a missing list.
+    #[must_use]
+    pub fn member(&self) -> Option<&str> {
+        match self {
+            Self::MissingList => None,
+            Self::Uncategorized { member } | Self::Repeated { member, .. } | Self::Undeclared { member, .. } => Some(member),
+        }
+    }
 }
 
 /// Where a built-in global and its members are authored, as positions in the
@@ -237,7 +268,12 @@ impl GlobalDeclaration {
     /// `kind: namespace-schema` file
     /// ([`crate::config::registration::namespaces`]).
     pub(crate) fn new(name: String, definition: PropertyDef, definitions: Arc<DefinitionTable>) -> Self {
-        Self { name, definition, definitions, provenance: None }
+        Self { name, definition, definitions, provenance: None, categories: None }
+    }
+
+    /// This declaration, with its namespace file's `categories:` list.
+    pub(crate) fn with_categories(self, categories: Option<Vec<NamespaceCategory>>) -> Self {
+        Self { categories, ..self }
     }
 
     /// This declaration, authored at `provenance`.
@@ -268,6 +304,14 @@ impl GlobalDeclaration {
         self.provenance.as_ref()
     }
 
+    /// The namespace file's `categories:` list, in authored order; `None` for
+    /// a namespace that omits it and for a catalog document's global. Each
+    /// entry's line and column are in the declaring file: the built-in
+    /// [`GlobalProvenance::source`], or a host's namespace member location.
+    pub fn categories(&self) -> Option<&[NamespaceCategory]> {
+        self.categories.as_deref()
+    }
+
     /// The catalog's `-> description` of the global, or its namespace file's
     /// `description`.
     pub fn description(&self) -> Option<&str> {
@@ -281,10 +325,7 @@ impl GlobalDeclaration {
     /// typed by a stored object type yields that type's body; members typed
     /// by stored types still reference [`Self::definitions`].
     pub fn shape(&self) -> Option<&SchemaShape> {
-        match &resolved_atom(&self.definition, &self.definitions)?.ty {
-            TypeExpr::InlineObject(shape) => Some(shape),
-            _ => None,
-        }
+        shape_of(&self.definition, &self.definitions)
     }
 
     /// The declared member's definition.
@@ -638,12 +679,8 @@ impl GlobalCatalog {
         let extension = record.current_extension.take();
         let mut catalog = Self::from_globals_record(record, requirements)?;
         if let Some(extension) = extension {
-            let declaration = GlobalDeclaration {
-                name: extension.name,
-                definition: extension.definition,
-                definitions: Arc::new(extension.definitions),
-                provenance: extension.provenance,
-            };
+            admit_categories(&extension, "/current_extension")?;
+            let declaration = GlobalDeclaration::from(extension);
             check_current_extension(&declaration).map_err(|message| RecordError::new("/current_extension", message))?;
             catalog.current_extension = Some(declaration);
         }
@@ -668,6 +705,7 @@ impl GlobalCatalog {
             }
             check_kind(requirement, &global.definition, &global.definitions)
                 .map_err(|reason| RecordError::new(at.clone(), format!("`{}` {reason}", global.name)))?;
+            admit_categories(&global, &at)?;
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
@@ -678,15 +716,7 @@ impl GlobalCatalog {
                     return Err(RecordError::new(at, format!("`{}` must declare the same shape as `{other}`", global.name)));
                 }
             }
-            globals.insert(
-                global.name.clone(),
-                GlobalDeclaration {
-                    name: global.name,
-                    definition: global.definition,
-                    definitions: Arc::new(global.definitions),
-                    provenance: global.provenance,
-                },
-            );
+            globals.insert(global.name.clone(), GlobalDeclaration::from(global));
         }
         Ok(Self { description: record.description, globals, current_extension: None })
     }
@@ -764,6 +794,11 @@ pub struct GlobalDeclarationRecord {
     /// any catalog but Darkmatter's built-in one.
     #[serde(deserialize_with = "simplified_schema::shipped::present")]
     pub provenance: Option<GlobalProvenance>,
+    /// The namespace file's `categories:` list
+    /// ([`GlobalDeclaration::categories`]); always written, `null` for a
+    /// namespace without one.
+    #[serde(deserialize_with = "simplified_schema::shipped::present")]
+    pub categories: Option<Vec<NamespaceCategory>>,
 }
 
 impl GlobalDeclarationRecord {
@@ -773,7 +808,68 @@ impl GlobalDeclarationRecord {
             definition: global.definition.clone(),
             definitions: global.definitions.as_ref().clone(),
             provenance: global.provenance.clone(),
+            categories: global.categories.clone(),
         }
+    }
+}
+
+impl From<GlobalDeclarationRecord> for GlobalDeclaration {
+    fn from(record: GlobalDeclarationRecord) -> Self {
+        Self {
+            name: record.name,
+            definition: record.definition,
+            definitions: Arc::new(record.definitions),
+            provenance: record.provenance,
+            categories: record.categories,
+        }
+    }
+}
+
+/// Whether `record`'s stored `categories:` list is one a namespace file could
+/// have prepared to: nonempty, with unique trimmed nonblank names, trimmed
+/// nonblank descriptions, positive coordinates, and naming every
+/// `category(...)` its definition reaches. `at` points at the record.
+pub(super) fn admit_categories(record: &GlobalDeclarationRecord, at: &str) -> Result<(), RecordError> {
+    let Some(categories) = &record.categories else {
+        return Ok(());
+    };
+    let at = format!("{at}/categories");
+    if categories.is_empty() {
+        return Err(RecordError::new(at, "a recorded `categories:` list is never empty; an omitted list is `null`"));
+    }
+    for (index, category) in categories.iter().enumerate() {
+        let entry = format!("{at}/{index}");
+        let trimmed = |text: &str| !text.trim().is_empty() && text.trim() == text;
+        if !trimmed(&category.name) {
+            return Err(RecordError::new(format!("{entry}/name"), "a category name is nonblank and trimmed"));
+        }
+        if category.description.as_deref().is_some_and(|description| !trimmed(description)) {
+            return Err(RecordError::new(format!("{entry}/description"), "a category description is nonblank and trimmed"));
+        }
+        if let Some(first) = categories[..index].iter().position(|earlier| earlier.name == category.name) {
+            return Err(RecordError::new(
+                format!("{entry}/name"),
+                format!("`{}` is already listed at `{at}/{first}`", category.name),
+            ));
+        }
+        for (field, value) in [("line", category.line), ("column", category.column)] {
+            if value == 0 {
+                return Err(RecordError::new(format!("{entry}/{field}"), "a source coordinate is 1-based"));
+            }
+        }
+    }
+    let mut undeclared = None;
+    simplified_schema::resolve::visit_category_annotations(&record.definition, &record.definitions, |name, path| {
+        if undeclared.is_none() && !categories.iter().any(|category| category.name == name) {
+            undeclared = Some((name.to_string(), path.to_string()));
+        }
+    });
+    match undeclared {
+        None => Ok(()),
+        Some((category, path)) => Err(RecordError::new(
+            at,
+            format!("`{}.{path}` has `category({category})`, which the list does not name", record.name),
+        )),
     }
 }
 
@@ -947,6 +1043,15 @@ fn resolved_atom<'a>(definition: &'a PropertyDef, definitions: &'a DefinitionTab
         }
     }
     None
+}
+
+/// The member shape `definition` resolves to in `definitions`; `None` for
+/// anything but one object.
+pub(super) fn shape_of<'a>(definition: &'a PropertyDef, definitions: &'a DefinitionTable) -> Option<&'a SchemaShape> {
+    match &resolved_atom(definition, definitions)?.ty {
+        TypeExpr::InlineObject(shape) => Some(shape),
+        _ => None,
+    }
 }
 
 /// Whether `shape` is an object any key may join: it declares no member and

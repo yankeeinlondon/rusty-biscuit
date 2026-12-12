@@ -526,7 +526,7 @@ fn context_block(texts: &Texts, name: &str, member: impl Fn(&str) -> String) -> 
     let members: String = body
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.replacen("recent-commits(generated; required) ->", "recent-commits(generated; required)@./partials/context-variables.yaml ->", 1))
+        .map(|line| line.replacen("recent-commits(generated; required; category(Repository)) ->", "recent-commits(generated; required; category(Repository))@./partials/context-variables.yaml ->", 1))
         .map(|line| format!("{}\n", member(&line)))
         .collect();
     format!("    {name}:\n{members}")
@@ -696,6 +696,55 @@ matrix! {
     timing_empty: "timing" / "empty", Timing, |_, t| tail(t, "    timing:\n", "    timing: {}\n") => Expect::Empty("$schema.timing");
     timing_duplicate: "timing" / "duplicate", Timing, |_, t| format!("{t}        step_ms: number\n") => Expect::Resolve("$schema.timing");
     timing_trailing: "timing" / "trailing", Timing, |_, t| format!("{t}  : [\n") => Expect::Resolve("$schema.timing");
+}
+
+/// `text` with every `; category(…)` annotation removed: the shared context
+/// type as it was written before the `ctx` categories.
+fn without_categories(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("; category(") {
+        let end = start + rest[start..].find(')').expect("a closed annotation") + 1;
+        out.push_str(&rest[..start]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes every `key` member below `value`; how many were removed.
+fn erase(value: &mut serde_json::Value, key: &str) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let own = usize::from(map.shift_remove(key).is_some());
+            own + map.values_mut().map(|child| erase(child, key)).sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter_mut().map(|child| erase(child, key)).sum(),
+        _ => 0,
+    }
+}
+
+/// The `ctx` categories change the validation baseline only by their
+/// `x-darkmatter-category` annotations: with those erased, the baseline
+/// lowered from the shipped shared type equals the one lowered from it
+/// without its `category(…)` constraints, member for member.
+#[test]
+fn categories_change_the_baseline_only_by_their_annotation() {
+    let lower = |texts: &Texts| {
+        let catalog = texts.load().expect("the catalog loads");
+        let (schema, definitions) = catalog.baseline().expect("`fm` is declared");
+        to_json_schema_with_definitions(&schema, &definitions).expect("lowers")
+    };
+    let shipped = shipped!();
+    let mut before = shipped!();
+    before.0[3] = without_categories(&before.0[3]);
+    assert_eq!(before.0[3].matches("; category(").count(), 0);
+    assert_eq!(shipped.0[3].matches("; category(").count(), 100);
+
+    let mut categorized = lower(&shipped);
+    assert_eq!(categorized, darkmatter_base_json_schema(), "the fixture lowers to the shipped baseline");
+    assert_eq!(erase(&mut categorized, "x-darkmatter-category"), 100);
+    assert_eq!(categorized, lower(&before));
 }
 
 /// `current` declared with a valid shape that differs from `ctx` fails on the

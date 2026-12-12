@@ -21,7 +21,7 @@ pub(crate) mod runtime;
 pub(crate) mod shared_frontmatter;
 
 pub use authority::{ContextAuthority, ContextExtension};
-pub use catalog::{context_variable_descriptors, ContextValueType, ContextVariableDescriptor};
+pub use catalog::{context_variable_descriptors, context_variable_groups, ContextValueType, ContextVariableDescriptor, ContextVariableGroup};
 pub use capture::{ContextCaptureEvidence, ContextGroup, ContextRequirements, DeferredCapabilities};
 pub use current::{CurrentAuthority, CurrentProvider, CurrentRefresh};
 pub(crate) use current::CurrentScope;

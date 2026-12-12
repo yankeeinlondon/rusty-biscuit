@@ -20,7 +20,7 @@ use biscuit_terminal::discovery::detection::ColorMode as TerminalColorMode;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::layout::WordWrap;
 use color_eyre::eyre::Result;
-use darkmatter::markdown::compose::context::context_variable_descriptors;
+use darkmatter::markdown::compose::context::context_variable_groups;
 use darkmatter::markdown::compose::expression::expression_function_catalog;
 use darkmatter::markdown::highlighting::CodeBlockMode;
 use darkmatter::markdown::highlighting::ColorMode as MarkdownColorMode;
@@ -93,6 +93,10 @@ fn about_markdown(data: &AboutData, verbose: bool) -> String {
     let mut out = String::from("# SimplifiedSchema Language Reference\n");
     for section in data.sections.iter().filter(|section| verbose || SUMMARY_SECTIONS.contains(&section.id)) {
         out.push_str(&format!("\n## {}\n\n{}\n\n", section.title, section.description));
+        if section.id == "context_variables" {
+            out.push_str(&context_catalog_markdown());
+            continue;
+        }
         for entry in &section.entries {
             out.push_str(&format!("- {} — {}\n", code_span(&entry.name), entry.description.replace('\n', " ")));
             if let Some(example) = &entry.example {
@@ -547,36 +551,24 @@ In this example, constraints are added to a string, a number, and an array of st
     }
 }
 
-/// Renders the derived `ctx.*` catalog as a Markdown reference.
-///
-/// Descriptors arrive in YAML declaration order; each `category` (and its
-/// `subsection`) runs contiguously, so a running boundary check groups them
-/// without buffering. The type comes from the descriptor's `Display`
-/// (`datetime`, `string[]`, `number(integer)`, …).
+/// Renders the derived `ctx.*` catalog as a Markdown reference: one
+/// level-three heading per category of the `ctx` namespace, in its
+/// `categories:` order, over a flat list of that category's members in
+/// declaration order. Both the terminal report and the Markdown/HTML outputs
+/// use it, and the context-variables topic page embeds its exact output.
 fn context_catalog_markdown() -> String {
     let mut out = String::new();
-    let mut current_category = "";
-    let mut current_subsection = "";
-    for descriptor in context_variable_descriptors() {
-        if descriptor.category != current_category {
-            out.push_str(&format!("\n**{}**\n\n", escape_markdown(descriptor.category)));
-            current_category = descriptor.category;
-            current_subsection = "";
+    for group in context_variable_groups() {
+        out.push_str(&format!("\n### {}\n\n", escape_markdown(&group.category.name)));
+        for descriptor in &group.members {
+            let optionality = if descriptor.required { "" } else { " _(optional)_" };
+            out.push_str(&format!(
+                "- **ctx.{}** — `{}`{optionality} — {}\n",
+                escape_markdown(descriptor.name),
+                descriptor.display_type,
+                descriptor.description,
+            ));
         }
-        if descriptor.subsection != current_subsection {
-            current_subsection = descriptor.subsection;
-            if !current_subsection.is_empty() {
-                out.push_str(&format!("- _{}_\n", escape_markdown(current_subsection)));
-            }
-        }
-        let indent = if descriptor.subsection.is_empty() { "" } else { "  " };
-        let optionality = if descriptor.required { "" } else { " _(optional)_" };
-        out.push_str(&format!(
-            "{indent}- **ctx.{}** — `{}`{optionality} — {}\n",
-            escape_markdown(descriptor.name),
-            descriptor.display_type,
-            descriptor.description,
-        ));
     }
     out
 }
@@ -1098,6 +1090,47 @@ mod tests {
              ===== BEGIN REGENERATED BLOCK =====\n{}\n===== END REGENERATED BLOCK =====",
             generated.trim(),
         );
+    }
+
+    #[test]
+    fn context_catalog_has_one_heading_and_flat_list_per_category() {
+        let catalog = context_catalog_markdown();
+
+        let headings: Vec<&str> = catalog.lines().filter_map(|line| line.strip_prefix("### ")).collect();
+        let categories: Vec<&str> =
+            context_variable_groups().iter().map(|group| group.category.name.as_str()).collect();
+        assert_eq!(headings, categories);
+        assert_eq!(headings.first(), Some(&"Invocation"));
+        assert_eq!(headings.last(), Some(&"Agent"));
+        for line in catalog.lines().filter(|line| !line.is_empty() && !line.starts_with("### ")) {
+            assert!(line.starts_with("- **ctx."), "every item is a top-level member: {line:?}");
+        }
+
+        let file_changes = catalog
+            .split("### File Changes\n")
+            .nth(1)
+            .and_then(|after| after.split("\n### ").next())
+            .expect("File Changes group");
+        let members: Vec<String> = file_changes
+            .lines()
+            .filter_map(|line| line.strip_prefix("- **ctx.")?.split_once("**").map(|(name, _)| name.replace("\\_", "_")))
+            .collect();
+        assert_eq!(&members[..3], ["dirty_files", "merge_conflicts", "dirty_source_code_files"]);
+    }
+
+    #[test]
+    fn about_markdown_renders_the_grouped_catalog_only_when_verbose() {
+        let data = AboutData::catalog();
+
+        let verbose = about_markdown(&data, true);
+        let expected = format!(
+            "\n## Context Variables\n\n`ctx.*` variables available in `{{{{ }}}}` interpolation and expressions.\n\n{}\n## Expression Functions",
+            context_catalog_markdown()
+        );
+        assert!(verbose.contains(&expected), "{verbose}");
+
+        let quiet = about_markdown(&data, false);
+        assert!(!quiet.contains("Context Variables") && !quiet.contains("ctx."), "{quiet}");
     }
 
     #[test]

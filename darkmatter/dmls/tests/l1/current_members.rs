@@ -3,7 +3,8 @@
 //! that host identifies: completion, hover, the call diagnostic, and the
 //! definition of an extension member all read the selected catalog. The same
 //! Markdown unidentified, or under a host that adds nothing, has no such
-//! member, and Darkmatter's own members are offered everywhere.
+//! member, and Darkmatter's own members are offered everywhere. `ctx` never
+//! gains a host's `current` member.
 
 use serde_json::Value;
 
@@ -115,6 +116,17 @@ fn an_identified_document_sees_the_hosts_current_members() {
         seen.hover
     );
     assert!(names_keys(&seen.misuse), "the misuse is refused: {:?}", seen.misuse);
+
+    // The host extends `current` only: `ctx` offers and describes no PID.
+    let text = marked("---\ntitle: pids\n---\n\n{{ ctx.c }}\n\n{{ ctx.claudine_pid }} {{ ctx.agent_pid }}\n");
+    let (document, _) = open_text(&mut fixture, &workspace, "ctx-pids.md", &text);
+    let offered = labels(&request(&mut fixture, "textDocument/completion", &document, offset_of(&text, "ctx.c", true)));
+    assert!(offered.contains(&"ctx.cwd".to_string()), "{offered:?}");
+    assert!(!offered.iter().any(|label| label.contains("_pid")), "{offered:?}");
+    for (member, description) in [("claudine_pid }}", "The Claudine process."), ("agent_pid }}", "The agent process")] {
+        let shown = hover_text(&request(&mut fixture, "textDocument/hover", &document, offset_of(&text, member, false)));
+        assert!(!shown.contains(description) && !shown.contains("Darkmatter-owned"), "{member}: {shown}");
+    }
 
     // The same Markdown, identified by no host: no such member.
     let unseen = views(&mut fixture, &workspace, false);

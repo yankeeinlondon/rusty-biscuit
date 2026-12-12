@@ -151,19 +151,19 @@ failure message prints the up-to-date block to paste back.
 > [magic paths](./magic-paths.md).
 
 <!-- BEGIN GENERATED: ctx catalog (source: md schema about / context_catalog_markdown) -->
-**Invocation**
+### Invocation
 
 - **ctx.cwd** — `string` _(optional)_ — Absolute launch directory captured when the composition request began, or null when ambient capture failed.
 
-**Document**
+### Document
 
 - **ctx.self** — `string` _(optional)_ — Absolute canonical native path of the root document, or null for URL and in-memory roots.
 - **ctx.last\_updated** — `datetime` _(optional)_ — Filesystem modification time of the root document, or null when unavailable or for URL and in-memory roots.
-- **ctx.hash** — `string` _(optional)_ — The root document's '<frontmatter>-<body>' xxHash of its source as loaded, matching `md hash`, or null for URL and in-memory roots.
+- **ctx.hash** — `string` _(optional)_ — The root document's `<frontmatter>-<body>` xxHash of its source as loaded, matching `md hash`, or null for URL and in-memory roots.
 - **ctx.id** — `string` — xxHash identifying this execution of the root document: its source, ctx.timestamp_ms, host name, repository name, and a per-execution random nonce.
 - **ctx.sid** — `string` — Full hexadecimal BLAKE3 digest of the same inputs as ctx.id. A cryptographic digest, not a secret.
 
-**Date and Time**
+### Date and Time
 
 - **ctx.now** — `datetime` — Local date and time in ISO-8601 format.
 - **ctx.now\_utc** — `datetime` — UTC date and time in ISO-8601 format.
@@ -202,68 +202,61 @@ failure message prints the up-to-date block to paste back.
 - **ctx.season** — `string` — Current meteorological season.
 - **ctx.timestamp** — `number(integer)` — Current Unix timestamp in seconds.
 - **ctx.timestamp\_ms** — `number(integer)` — Current Unix timestamp in milliseconds.
-- _Aliases_
-  - **ctx.utc** — `datetime` — Alias for now_utc.
-  - **ctx.dow** — `string` — Alias for day.
-  - **ctx.dow\_abbr** — `string` — Alias for day_abbr.
+- **ctx.utc** — `datetime` — Alias for now_utc.
+- **ctx.dow** — `string` — Alias for day.
+- **ctx.dow\_abbr** — `string` — Alias for day_abbr.
 
-**Repository**
+### Repository
 
 - **ctx.repo** — `string` _(optional)_ — Repository name from the preferred remote URL, or null when unavailable.
 - **ctx.repo\_root** — `string` _(optional)_ — Absolute repository root path, or null when unavailable.
-- _Git_
-  - **ctx.branch** — `string` _(optional)_ — Current local Git branch name, or null outside a repository or at detached HEAD.
-  - **ctx.worktree** — `string` _(optional)_ — Current linked Git worktree name, or null in the main worktree or outside a repository.
-  - **ctx.recent\_commits** — `string[]` — Recent commits of the captured repository, newest first. Each element is one commit rendered exactly as `sniff repo recent-commits --plain` renders it (a multi-line block). `ctx.recent_commits` holds the last 10, captured at the start of execution; `recent_commits(count)` returns the newest `count`, evaluated at call time. Empty outside a repository.
+- **ctx.branch** — `string` _(optional)_ — Current local Git branch name, or null outside a repository or at detached HEAD.
+- **ctx.worktree** — `string` _(optional)_ — Current linked Git worktree name, or null in the main worktree or outside a repository.
+- **ctx.recent\_commits** — `string[]` — Recent commits of the captured repository, newest first. Each element is one commit rendered exactly as `sniff repo recent-commits --plain` renders it (a multi-line block). `ctx.recent_commits` holds the last 10, captured at the start of execution; `recent_commits(count)` returns the newest `count`, evaluated at call time. Empty outside a repository.
 - **ctx.is\_monorepo** — `boolean` — Whether the current repository is a monorepo.
-- _Packages_
-  - **ctx.package\_root** — `string` _(optional)_ — Absolute current package root path, or null when unavailable.
-  - **ctx.package\_area\_root** — `string` _(optional)_ — Absolute current package area root path, or null when unavailable.
-  - **ctx.packages** — `string[]` _(optional)_ — Package names, or null when unavailable.
-  - **ctx.package\_areas** — `string[]` _(optional)_ — Package area names, or null when unavailable.
-  - **ctx.current\_package** — `string` _(optional)_ — Current package name, or null when unavailable.
-  - **ctx.current\_package\_area** — `string` _(optional)_ — Current package area, or null when unavailable.
-- _Scope_
-  - **ctx.area** — `string` — Scoped area name.
-  - **ctx.area\_description** — `string` — Human-readable scoped area description.
-  - **ctx.area\_root** — `string` — Absolute scoped area root path.
-  - **ctx.current\_packages** — `string[]` — Packages under the current directory.
-  - **ctx.depends\_on** — `object[]` — Workspace-internal package dependencies. Each item is an object with a `package` (string) field and a `dependencies` (string[]) field listing the packages it depends on.
-  - **ctx.used\_by** — `object[]` — Workspace-internal package reverse dependencies. Each item is an object with a `package` (string) field and a `users` (string[]) field listing the packages that depend on it.
+- **ctx.package\_root** — `string` _(optional)_ — Absolute current package root path, or null when unavailable.
+- **ctx.package\_area\_root** — `string` _(optional)_ — Absolute current package area root path, or null when unavailable.
+- **ctx.packages** — `string[]` _(optional)_ — Package names, or null when unavailable.
+- **ctx.package\_areas** — `string[]` _(optional)_ — Package area names, or null when unavailable.
+- **ctx.current\_package** — `string` _(optional)_ — Current package name, or null when unavailable.
+- **ctx.current\_package\_area** — `string` _(optional)_ — Current package area, or null when unavailable.
+- **ctx.area** — `string` — Scoped area name.
+- **ctx.area\_description** — `string` — Human-readable scoped area description.
+- **ctx.area\_root** — `string` — Absolute scoped area root path.
+- **ctx.current\_packages** — `string[]` — Packages under the current directory.
+- **ctx.depends\_on** — `object[]` — Workspace-internal package dependencies. Each item is an object with a `package` (string) field and a `dependencies` (string[]) field listing the packages it depends on.
+- **ctx.used\_by** — `object[]` — Workspace-internal package reverse dependencies. Each item is an object with a `package` (string) field and a `users` (string[]) field listing the packages that depend on it.
 
-**File Changes**
+### File Changes
 
 - **ctx.dirty\_files** — `string[]` — Dirty file paths.
-- _Conflicts_
-  - **ctx.merge\_conflicts** — `string[]` — Repository-relative paths currently in an unresolved Git index state.
+- **ctx.merge\_conflicts** — `string[]` — Repository-relative paths currently in an unresolved Git index state.
 - **ctx.dirty\_source\_code\_files** — `string[]` — Dirty source-code file paths.
 - **ctx.staged\_files** — `string[]` — Staged file paths.
 - **ctx.untracked\_files** — `string[]` — Untracked file paths.
-- _Packages_
-  - **ctx.dirty\_packages** — `string[]` — Dirty package names.
-  - **ctx.dirty\_package\_areas** — `string[]` — Dirty package area names.
-  - **ctx.staged\_packages** — `string[]` — Staged package names.
-  - **ctx.staged\_package\_areas** — `string[]` — Staged package area names.
-- _Flags_
-  - **ctx.current\_package\_has\_staged\_files** — `boolean` — Whether the current package has staged files.
-  - **ctx.current\_package\_area\_has\_staged\_files** — `boolean` — Whether the current package area has staged files.
-  - **ctx.current\_package\_has\_dirty\_files** — `boolean` — Whether the current package has dirty files.
-  - **ctx.current\_package\_area\_has\_dirty\_files** — `boolean` — Whether the current package area has dirty files.
+- **ctx.dirty\_packages** — `string[]` — Dirty package names.
+- **ctx.dirty\_package\_areas** — `string[]` — Dirty package area names.
+- **ctx.staged\_packages** — `string[]` — Staged package names.
+- **ctx.staged\_package\_areas** — `string[]` — Staged package area names.
+- **ctx.current\_package\_has\_staged\_files** — `boolean` — Whether the current package has staged files.
+- **ctx.current\_package\_area\_has\_staged\_files** — `boolean` — Whether the current package area has staged files.
+- **ctx.current\_package\_has\_dirty\_files** — `boolean` — Whether the current package has dirty files.
+- **ctx.current\_package\_area\_has\_dirty\_files** — `boolean` — Whether the current package area has dirty files.
 
-**Languages**
+### Languages
 
 - **ctx.programming\_languages\_in\_repo** — `string[]` _(optional)_ — Programming languages in the repository, or null when unavailable.
 - **ctx.programming\_language** — `string` _(optional)_ — Context-sensitive primary programming language, or null when unavailable.
 - **ctx.package\_manager** — `string` _(optional)_ — Context-sensitive package manager, or null when unavailable.
 
-**Documents**
+### Documents
 
 - **ctx.docs\_readme** — `string[]` — README paths, scope-filtered.
 - **ctx.docs\_blast\_radius** — `string[]` — Docs with blast_radius frontmatter, scope-filtered.
 - **ctx.docs\_drift** — `string[]` — Docs at risk of drift from source changes.
 - **ctx.docs\_skill** — `string` _(optional)_ — Repo-relative path to the best matching skill file, or null when unavailable.
 
-**Operating System**
+### Operating System
 
 - **ctx.os** — `string` _(optional)_ — Operating system name, or null when unavailable.
 - **ctx.hostname** — `string` _(optional)_ — Host name reported by the operating system, or null when unavailable.
@@ -271,7 +264,7 @@ failure message prints the up-to-date block to paste back.
 - **ctx.os\_package\_manager** — `string` _(optional)_ — Primary system package manager, or null when unavailable.
 - **ctx.os\_version** — `string` — Operating system version.
 
-**Hardware**
+### Hardware
 
 - **ctx.memory\_total** — `string` _(optional)_ — Total system memory in bytes, or null when unavailable.
 - **ctx.memory\_used** — `string` _(optional)_ — Percentage of memory currently used, or null when unavailable.
@@ -280,13 +273,13 @@ failure message prints the up-to-date block to paste back.
 - **ctx.cpu\_arch** — `string` _(optional)_ — CPU architecture, or null when unavailable.
 - **ctx.gpu** — `string` _(optional)_ — GPU device names, or null when unavailable.
 
-**Network**
+### Network
 
 - **ctx.tailnet** — `boolean` — Whether any host interface has an address in the CGNAT range 100.64.0.0/10 (Tailscale). Other VPNs and CGNAT ISPs using that range also report true.
 - **ctx.gateway** — `string` _(optional)_ — Primary IPv4 gateway address, or null without a default route or when the default route has no gateway address.
 - **ctx.gateway\_v6** — `string` _(optional)_ — Primary IPv6 gateway address, with a %scope suffix for link-local gateways, or null without a default route or when the default route has no gateway address.
 
-**Agent**
+### Agent
 
 - **ctx.agent** — `string` — The agentic CLI provider being used in the current session.
 - **ctx.model** — `string` — Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.

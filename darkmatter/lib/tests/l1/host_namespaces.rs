@@ -834,6 +834,30 @@ fn a_namespace_with_categories_loads_like_one_without() {
     assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
     let global = loaded.profiles[0].globals().global("run").expect("the `run` global");
     assert!(global.member("count").is_some(), "{:?}", global.definition());
+    // The list is kept as authored, its positions in `run.yaml`.
+    let categories: Vec<_> = global
+        .categories()
+        .expect("the list is stored")
+        .iter()
+        .map(|category| (category.name.as_str(), category.description.as_deref(), category.line, category.column))
+        .collect();
+    assert_eq!(categories, [("Pass", Some("Iteration counters."), 4, 7), ("Spare", None, 5, 7)]);
+
+    // Write, read, write, read: the host record keeps the list.
+    use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord, GlobalRequirement};
+    let value = serde_json::to_value(GlobalCatalogRecord::of("acme", loaded.profiles[0].globals())).unwrap();
+    assert_eq!(value["globals"][0]["categories"][0]["description"], "Iteration counters.");
+    let read = |value: &serde_json::Value| {
+        GlobalCatalog::from_host_record(serde_json::from_value(value.clone()).unwrap(), &[GlobalRequirement::shape("run")])
+    };
+    let catalog = read(&value).expect("accepted");
+    assert_eq!(catalog.global("run").and_then(|run| run.categories()), global.categories());
+    assert_eq!(serde_json::to_value(GlobalCatalogRecord::of("acme", &catalog)).unwrap(), value);
+    // A stored list that no longer names the member's annotation is refused.
+    let mut unnamed = value.clone();
+    unnamed["globals"][0]["categories"][0]["name"] = serde_json::json!("Other");
+    let error = read(&unnamed).expect_err("`count` is annotated `Pass`");
+    assert_eq!(error.pointer, "/globals/0/categories", "{error:?}");
 }
 
 /// A repeated entry is refused at the second entry, linked to the first, in
@@ -918,6 +942,21 @@ fn a_current_extension_checks_its_members_against_its_own_list() {
     let (_fixture, loaded) = load(&bundle);
     assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
     assert!(loaded.profiles[0].globals().current_member("acme_pid").is_some());
+    // The extension keeps its own list through the host record.
+    {
+        use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord, GlobalRequirement};
+        let globals = loaded.profiles[0].globals();
+        let listed = |catalog: &GlobalCatalog| {
+            catalog.current_extension().and_then(|extension| extension.categories()).map(|list| list.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(listed(globals), Some(vec!["Acme".to_string()]));
+        let mut value = serde_json::to_value(GlobalCatalogRecord::of("acme", globals)).unwrap();
+        let again = GlobalCatalog::from_host_record(serde_json::from_value(value.clone()).unwrap(), &[GlobalRequirement::shape("run")]).expect("accepted");
+        assert_eq!(listed(&again), listed(globals));
+        value["current_extension"]["categories"] = serde_json::json!([]);
+        let error = GlobalCatalog::from_host_record(serde_json::from_value(value).unwrap(), &[GlobalRequirement::shape("run")]).expect_err("an empty list");
+        assert_eq!(error.pointer, "/current_extension/categories", "{error:?}");
+    }
 
     let refusals = extension_refusals(&extension.replace("category(Acme)", "category(Git)"));
     let [(line, column, message)] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };

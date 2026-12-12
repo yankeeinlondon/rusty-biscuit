@@ -16,10 +16,10 @@ use serde_yaml_ng::Value as YamlValue;
 use simplified_schema::resolve::{NamespaceDocumentError, PreparedNamespaceDocument, Sharing, prepare_embedded_namespace_document};
 use simplified_schema::shipped::PreparationMode;
 use simplified_schema::yaml_documents::{LoadedYaml, declaration_segments, load_yaml_document};
-use simplified_schema::{SchemaError, SchemaReferenceSite, SchemaSourceId};
+use simplified_schema::{Constraint, NamespaceCategory, SchemaError, SchemaReferenceSite, SchemaSourceId};
 
 use super::catalog::{
-    CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_IDENTITY, DARKMATTER_GLOBALS, GlobalCatalog, GlobalDeclaration,
+    BuiltinCategoryFault, CatalogError, CatalogErrorReason, DARKMATTER_CATALOG_IDENTITY, DARKMATTER_GLOBALS, GlobalCatalog, GlobalDeclaration,
     GlobalProvenance, MemberOrigin, check_kind, expect_mapping, is_open_object, required, same_shape, wrong_type,
 };
 use super::embedded::{self, EmbeddedDocument, SHIPPED_SOURCES};
@@ -51,6 +51,9 @@ pub(super) fn assemble(
             return Err(file.error("namespace", CatalogErrorReason::Duplicate(first.path.to_string())));
         }
         let provenance = origins.provenance(&file, &prepared.shape);
+        let categories = prepared.document.categories;
+        category_verdict(&name, Some(&prepared.shape), categories.as_deref())
+            .map_err(|fault| file.category_error(fault, &provenance, documents))?;
         let description = prepared.document.description;
         let open = is_open_object(&prepared.shape);
         let mut definition = object_of(prepared.shape, description.clone());
@@ -60,7 +63,9 @@ pub(super) fn assemble(
             definition = open_object(description);
         }
         let declaration =
-            GlobalDeclaration::new(name.clone(), definition, prepared.resolved.definitions).with_provenance(provenance);
+            GlobalDeclaration::new(name.clone(), definition, prepared.resolved.definitions)
+                .with_provenance(provenance)
+                .with_categories(categories);
         declared.insert(name, (file, declaration));
     }
     let mut globals: IndexMap<&str, GlobalDeclaration> = IndexMap::with_capacity(DARKMATTER_GLOBALS.len());
@@ -85,6 +90,51 @@ pub(super) fn assemble(
         globals.insert(name, declaration);
     }
     Ok(GlobalCatalog::from_declarations(globals.into_values(), None))
+}
+
+/// The built-in global that presents its members by category: its namespace
+/// file's `categories:` list orders the report headings, and each member
+/// names its heading.
+pub(crate) const CATEGORIZED_GLOBAL: &str = "ctx";
+
+/// Whether the built-in global `name`, of member `shape`, may be published
+/// with `categories`: [`CATEGORIZED_GLOBAL`] lists its categories and gives
+/// each direct member exactly one of them, counted on the member's own atom
+/// (both sides of an array suffix). A category written only on a nested
+/// member or a union alternative assigns none to the member. Every other
+/// built-in global passes. Source preparation and shipped-artifact admission
+/// both decide with this.
+pub(super) fn category_verdict(
+    name: &str,
+    shape: Option<&SchemaShape>,
+    categories: Option<&[NamespaceCategory]>,
+) -> Result<(), BuiltinCategoryFault> {
+    if name != CATEGORIZED_GLOBAL {
+        return Ok(());
+    }
+    let Some(categories) = categories else {
+        return Err(BuiltinCategoryFault::MissingList);
+    };
+    for (member, definition) in shape.map(|shape| &shape.properties).into_iter().flatten() {
+        let PropertyDef::Single(atom) = definition else {
+            return Err(BuiltinCategoryFault::Uncategorized { member: member.clone() });
+        };
+        let mut annotations = atom.property_constraints().filter_map(|constraint| match constraint {
+            Constraint::Category(annotation) => Some(annotation.as_str()),
+            _ => None,
+        });
+        let Some(category) = annotations.next() else {
+            return Err(BuiltinCategoryFault::Uncategorized { member: member.clone() });
+        };
+        let more = annotations.count();
+        if more > 0 {
+            return Err(BuiltinCategoryFault::Repeated { member: member.clone(), count: more + 1 });
+        }
+        if !categories.iter().any(|listed| listed.name == category) {
+            return Err(BuiltinCategoryFault::Undeclared { member: member.clone(), category: category.to_string() });
+        }
+    }
+    Ok(())
 }
 
 /// The built-in `fm` as a definition-free schema: every acyclic use written
@@ -164,6 +214,40 @@ impl<'a> Namespace<'a> {
         let value = required(root, "$schema").map_err(|reason| self.error("$schema", reason))?;
         expect_mapping(value, "a mapping of members").map_err(|reason| self.error("$schema", reason))?;
         Ok(())
+    }
+
+    /// `fault` where it is written: a member's at its declaration (in the
+    /// library it is inherited from), a missing list at the namespace value.
+    fn category_error(
+        &self,
+        fault: BuiltinCategoryFault,
+        provenance: &GlobalProvenance,
+        documents: &[EmbeddedDocument<'_>],
+    ) -> CatalogError {
+        let origin = fault.member().and_then(|member| provenance.members.get(member));
+        let Some(origin) = origin else {
+            return CatalogError {
+                catalog: self.path.to_string(),
+                field: String::new(),
+                position: self.position("namespace"),
+                reason: CatalogErrorReason::Category(Box::new(fault)),
+            };
+        };
+        let text = if origin.source == self.path {
+            Some(self.text)
+        } else {
+            embedded::find(documents, &origin.source).map(|document| document.text)
+        };
+        let line_prefix = text
+            .and_then(|text| text.lines().nth(origin.line - 1))
+            .map(|line| line.chars().take(origin.column - 1).collect())
+            .unwrap_or_default();
+        CatalogError {
+            catalog: origin.source.clone(),
+            field: String::new(),
+            position: Some(SourcePosition { line: origin.line, column: origin.column, line_prefix }),
+            reason: CatalogErrorReason::Category(Box::new(fault)),
+        }
     }
 
     /// The failure of `field`, at its value; at the file alone when it has none.

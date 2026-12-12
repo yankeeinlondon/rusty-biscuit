@@ -249,6 +249,8 @@ fn cold_accepted_lookups_prepare_nothing_and_skip_the_baseline_check() {
     let _ = darkmatter::markdown::schemas::darkmatter_base_json_schema_ref();
     let _ = darkmatter::markdown::schemas::darkmatter_base_schema();
     let _ = GlobalCatalog::darkmatter();
+    // The report groups read the accepted catalog's `ctx` list.
+    assert_eq!(darkmatter::markdown::compose::context::context_variable_groups().len(), 11);
     let kinds = darkmatter::markdown::schemas::shipped_kind_registry();
     assert!(kinds.claim("schema-trigger").is_some());
     assert!(!darkmatter::markdown::compose::expression::expression_function_catalog().descriptors.is_empty());
@@ -516,6 +518,106 @@ fn a_recorded_position_is_served_and_a_null_one_is_none() {
 fn an_unreadable_provenance_falls_back() {
     let bytes = edited(|value| remove(value, "/payload/catalog/globals/1/provenance"));
     assert_falls_back(Some(&bytes), current_lower(), FallbackReason::MalformedArtifact, "/payload/catalog/globals/1");
+}
+
+// ── The `ctx` categories record ─────────────────────────────────────────────
+
+const CTX: &str = "/payload/catalog/globals/1";
+
+/// The checked-in artifact with `edit` applied to the `ctx` record's
+/// `categories`.
+fn with_categories(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    edited(|value| edit(value.pointer_mut(&format!("{CTX}/categories")).expect("ctx records categories")))
+}
+
+/// The `ctx` member `name`'s recorded constraints.
+fn ctx_constraints<'v>(value: &'v mut Value, name: &str) -> &'v mut Vec<Value> {
+    value
+        .pointer_mut(&format!("{CTX}/definition/Single/ty/InlineObject/properties/{name}/Single/constraints"))
+        .and_then(Value::as_array_mut)
+        .unwrap_or_else(|| panic!("ctx.{name} records constraints"))
+}
+
+/// The accepted record serves `ctx`'s list as the sources prepare it: the
+/// fallback catalog's categories, positions, and members equal the
+/// accepted ones for a missing, stale, and invalid-category artifact, and the
+/// report groups are the accepted catalog's.
+#[test]
+fn accepted_and_fallback_catalogs_serve_the_same_categories() {
+    let accepted = Registry::load(Some(CHECKED_IN));
+    let ctx = accepted.global_catalog().global("ctx").expect("ctx");
+    let categories = ctx.categories().expect("ctx lists categories");
+    assert_eq!(categories.first().map(|c| (c.name.as_str(), c.line, c.column)), Some(("Invocation", 5, 7)));
+    assert_eq!(accepted.global_catalog().global("current").and_then(|current| current.categories()), None);
+
+    let stale = edited(|value| value["header"]["preparation_revision"] = json!(shipped::PREPARATION_REVISION + 1));
+    let invalid = with_categories(|categories| categories[0]["name"] = json!("Start"));
+    for bytes in [None, Some(stale.as_slice()), Some(invalid.as_slice())] {
+        let fallback = Registry::load(bytes);
+        assert!(fallback.check_all().is_err());
+        let served = fallback.global_catalog().global("ctx").expect("ctx");
+        assert_eq!(served.categories(), ctx.categories());
+        assert_eq!(served.provenance(), ctx.provenance());
+        assert_eq!(compact(served.definition()), compact(ctx.definition()));
+    }
+
+    // The process's report rows are a projection of the accepted `ctx`.
+    let groups = darkmatter::markdown::compose::context::context_variable_groups();
+    let names: Vec<&str> = groups.iter().map(|group| group.category.name.as_str()).collect();
+    assert_eq!(names, categories.iter().map(|c| c.name.as_str()).collect::<Vec<_>>());
+    for group in groups {
+        for descriptor in &group.members {
+            let member = ctx.member(descriptor.name).expect("a ctx member");
+            let simplified_schema::PropertyDef::Single(atom) = member else { panic!("{}", descriptor.name) };
+            let annotated = atom.property_constraints().any(|constraint| {
+                matches!(constraint, simplified_schema::Constraint::Category(category) if category.as_str() == group.category.name)
+            });
+            assert!(annotated, "ctx.{} is annotated with its group", descriptor.name);
+        }
+    }
+}
+
+/// A `ctx` categories record that cannot be admitted falls back to the
+/// compiled sources, whose catalog equals the accepted one.
+#[test]
+fn an_inadmissible_categories_record_falls_back() {
+    assert_falls_back(Some(&with_categories(|categories| *categories = json!([]))), current_lower(), FallbackReason::UnusableRecord, &format!("{CTX}/categories"));
+    let bytes = with_categories(|categories| *categories = json!("Invocation"));
+    assert_falls_back(Some(&bytes), current_lower(), FallbackReason::MalformedArtifact, &format!("{CTX}/categories"));
+}
+
+/// An explicit null is an uncategorized namespace (`current`'s control);
+/// for the built-in `ctx` it is a refusal.
+#[test]
+fn a_null_categories_list_is_valid_except_for_ctx() {
+    let current = Registry::load(Some(&edited(|value| value["payload"]["catalog"]["globals"][2]["categories"] = Value::Null)));
+    assert_eq!(current.check_all(), Ok(()));
+    assert_record_refused(with_categories(|categories| *categories = Value::Null), FallbackReason::UnusableRecord, &format!("{CTX}/categories"));
+}
+
+refused! {
+    // `ctx`'s categories: always written, a closed record per entry.
+    an_absent_categories_list: |value| remove(value, &format!("{CTX}/categories")) => MalformedArtifact at CTX;
+    a_categories_list_of_the_wrong_type: |value| value.pointer_mut(&format!("{CTX}/categories")).map(|list| *list = json!({})).unwrap() => MalformedArtifact at "/payload/catalog/globals/1/categories";
+    a_mixed_categories_list: |value| value.pointer_mut(&format!("{CTX}/categories")).and_then(Value::as_array_mut).unwrap().push(json!(5)) => MalformedArtifact at "/payload/catalog/globals/1/categories";
+    a_categories_list_of_only_invalid_entries: |value| value.pointer_mut(&format!("{CTX}/categories")).map(|list| *list = json!([5, null])).unwrap() => MalformedArtifact at "/payload/catalog/globals/1/categories";
+    an_empty_categories_list: |value| value.pointer_mut(&format!("{CTX}/categories")).map(|list| *list = json!([])).unwrap() => UnusableRecord at "/payload/catalog/globals/1/categories";
+    a_category_without_a_line: |value| remove(value, &format!("{CTX}/categories/0/line")) => MalformedArtifact at "/payload/catalog/globals/1/categories/0";
+    a_category_without_a_description: |value| remove(value, &format!("{CTX}/categories/0/description")) => MalformedArtifact at "/payload/catalog/globals/1/categories/0";
+    a_category_with_an_unknown_field: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["extra"] = json!(1) => MalformedArtifact at "/payload/catalog/globals/1/categories/0";
+    a_category_name_of_the_wrong_type: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["name"] = json!(5) => MalformedArtifact at "/payload/catalog/globals/1/categories/0/name";
+    a_category_column_of_the_wrong_type: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["column"] = json!("seven") => MalformedArtifact at "/payload/catalog/globals/1/categories/0/column";
+    a_blank_category_name: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["name"] = json!("  ") => UnusableRecord at "/payload/catalog/globals/1/categories/0/name";
+    an_untrimmed_category_name: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["name"] = json!(" Invocation") => UnusableRecord at "/payload/catalog/globals/1/categories/0/name";
+    a_blank_category_description: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["description"] = json!(" ") => UnusableRecord at "/payload/catalog/globals/1/categories/0/description";
+    a_duplicate_category_name: |value| value.pointer_mut(&format!("{CTX}/categories/1")).unwrap()["name"] = json!("Invocation") => UnusableRecord at "/payload/catalog/globals/1/categories/1/name";
+    a_zero_category_line: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["line"] = json!(0) => UnusableRecord at "/payload/catalog/globals/1/categories/0/line";
+    a_zero_category_column: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["column"] = json!(0) => UnusableRecord at "/payload/catalog/globals/1/categories/0/column";
+    a_category_made_unknown_by_the_list: |value| value.pointer_mut(&format!("{CTX}/categories/0")).unwrap()["name"] = json!("Start") => UnusableRecord at "/payload/catalog/globals/1/categories";
+    a_ctx_member_without_a_category: |value| ctx_constraints(value, "cwd").retain(|constraint| constraint.get("Category").is_none()) => UnusableRecord at "/payload/catalog/globals/1/definition";
+    a_ctx_member_with_two_categories: |value| ctx_constraints(value, "cwd").push(json!({"Category": "Invocation"})) => UnusableRecord at "/payload/catalog/globals/1/definition";
+    // `current` is uncategorized; a list it records must still name its annotations.
+    an_uncategorized_namespace_list_missing_an_annotation: |value| value["payload"]["catalog"]["globals"][2]["categories"] = json!([{"name": "Agent", "description": null, "line": 1, "column": 1}]) => UnusableRecord at "/payload/catalog/globals/2/categories";
 }
 
 refused! {
