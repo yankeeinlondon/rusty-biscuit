@@ -216,29 +216,6 @@ docs_updated_during_phase_3:
     - darkmatter/dmls/docs/diagnostics.md
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
-message-to-agent: |-
-    Phase 5 moved every report and editor consumer to the category groups,
-    and the descriptor's `subsection` field, the private subsection table, and
-    every reader of them are gone. For the Phase 6 docs:
-    (1) `claudine context` and `claudine context --values` print one
-    heading and one table per nonempty category in the `ctx` list order,
-    with members in authored order. There are no subsections any more.
-    (2) `md schema about -v` (terminal, Markdown, HTML) renders each category
-    as a `###` heading over a flat list from `context_catalog_markdown`.
-    JSON, JSON5, YAML and TOML always carry `context_variables`, flattened in
-    group order, with unchanged entry keys. The generated block in
-    `darkmatter/docs/topics/state-management/context-variables.md` has already
-    been regenerated; edit only the prose around it.
-    (3) The `ctx.hash` description in `registration/partials/context-variables.yaml`
-    now writes `<frontmatter>-<body>` in backticks, because the raw form was
-    parsed as HTML and broke every Markdown rendering of the catalog. The
-    shipped artifacts and goldens were regenerated for it.
-    (4) DMLS hover and completion for `current.<member>` and host namespace
-    members no longer show `category(...)`. `member_summary` in
-    `dmls/src/overlay/expressions.rs` strips it.
-    (5) Known gap, not fixed: DMLS reports no diagnostic for an unknown `ctx`
-    member such as `ctx.claudine_pid`, while it does report unknown
-    `current` members. Do not document such a diagnostic.
 source_files_during_phase_4:
     - simplified-schema/lib/src/resolve.rs
     - simplified-schema/lib/src/resolve/namespace_categories.rs
@@ -302,6 +279,142 @@ docs_updated_during_phase_5:
     - darkmatter/docs/topics/state-management/context-variables.md
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6: []
+docs_updated_during_phase_6:
+    - claudine/docs/topics/state-management/context-variables.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/README.md
+    - simplified-schema/docs/topics/custom-vocabulary.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language/schema-documents.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/library-surfaces.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/simplified-schema/SKILL.md
+    - .claude/skills/simplified-schema/schema-documents.md
+source-code:
+    - simplified-schema/lib/src/envelope.rs
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/namespace_categories.rs
+    - simplified-schema/lib/src/shipped/registry.rs
+    - simplified-schema/lib/src/simplified/convert.rs
+    - simplified-schema/lib/src/simplified/grammar.rs
+    - simplified-schema/lib/src/simplified/mod.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/simplified/types.rs
+    - simplified-schema/lib/src/triggers/finding.rs
+    - simplified-schema/lib/src/yaml_documents/load.rs
+    - simplified-schema/lib/src/yaml_documents/mod.rs
+    - simplified-schema/schemas/namespace-schema.yaml
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/namespace_categories.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/user-events/schema/conflict/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - darkmatter/user-events/schema/unknown/event.md
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - simplified-schema/lib/src/validation.rs
+    - simplified-schema/lib/src/yaml_documents/semantic.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/locate.rs
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/tests/l1/embedded_registration.rs
+    - darkmatter/lib/tests/l1/host_namespaces.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/schemas/output/schema-validate.yaml
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/yaml_document.rs
+    - darkmatter/dmls/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/yaml_document_session.rs
+    - darkmatter/registration/ctx.yaml
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/git_context_integration.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - simplified-schema/lib/src/simplified/narrowing.rs
+    - darkmatter/lib/tests/l1/recent_commits_shared_type.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - claudine/cli/src/commands/context/mod.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/tests/l1/context_command.rs
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/tests/l1/schema_about.rs
+    - darkmatter/lib/src/markdown/output/command/schema_about.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/built_in_definitions.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+documentation:
+    - simplified-schema/docs/topics/language/schema-documents.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - claudine/docs/topics/state-management/context-variables.md
+    - .claude/skills/darkmatter/schema.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/README.md
+    - simplified-schema/docs/topics/custom-vocabulary.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language/types.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/library-surfaces.md
+    - .claude/skills/simplified-schema/SKILL.md
+    - .claude/skills/simplified-schema/schema-documents.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implementation Log for 2026-12-05-ctx-namespace (6 phases)
@@ -570,13 +683,38 @@ the typed failure with Darkmatter's user events.
   `resolve_namespace_document` (hence `prepare_namespace_document`) and
   `prepare_embedded_namespace_document` call the one
   `finish_namespace_categories`.
-- Sites are positioned from text resolution already read: the disk path
-  wraps resolution in `buffers::recording` (so unsaved `SourceBuffers` are
-  what is located), and the embedded path reads the supplied documents and
-  shipped sources. An inherited annotation relates to the namespace's
-  `categories:` list. An atom nested inside a type string with no spans of
-  its own (a union arm inside a list) is located by searching its nearest
-  enclosing declaration for the same `category(Name)`.
+- Sites for local-file imports are positioned from text resolution already
+  read: the disk path wraps resolution in `buffers::recording` (so unsaved
+  `SourceBuffers` are what is located), and the embedded preparation path
+  reads the supplied documents and shipped sources. Disk-based preparation
+  also looks up shipped-source text to locate its imported annotations. An
+  inherited annotation relates to the namespace's `categories:` list. An atom
+  nested inside a type string with no spans of its own (a union arm inside a
+  list) is located by searching its nearest enclosing declaration for the
+  same `category(Name)`.
+
+  **Review correction — 2026-12-11:** the original wording implied that
+  disk-based preparation positions every imported annotation. A namespace
+  with `categories: [Pass]` and `$extends:
+  context@darkmatter:context-variables` was refused for `Invocation`, but,
+  before the repair, `md schema validate --output json` reported a null annotation line and
+  column and `context.cwd` rather than the authored `types.context.cwd`.
+  Temporary L1 probes through the public preparation and registration APIs
+  and a DMLS protocol session confirmed the missing position across those
+  disk-based paths; embedded-source preparation retains the position. The
+  probes were removed after verification. The implementation defect is
+  recorded in the review; this note corrects the earlier record's claim.
+
+  **Review 2 correction — 2026-12-11:** the paragraph still described the
+  pre-repair failure as current behavior. The repaired disk resolver serves
+  shipped text, and the CLI now reports `types.context.cwd` in
+  `darkmatter/registration/partials/context-variables.yaml` at line 19,
+  column 33, related to the importing namespace's list. Verified on Linux
+  with `namespace_categories::files::a_shipped_import_refusal_is_located_in_the_shipped_text`,
+  `namespace_categories::files::disk_and_embedded_preparation_locate_a_shipped_annotation_alike`,
+  and `schema_validate_yaml::an_undeclared_category_inherited_from_a_shipped_type_is_located_in_the_shipped_partial`
+  through the canonical area test recipes. Installed and embedded host
+  namespace and extension cases, and DMLS protocol cases, passed too.
 
 **Typed error and registration (rule 8, Phase 2 part).**
 
@@ -1087,3 +1225,182 @@ Retained and run: `projected_descriptors_match_base_schema`,
 - **Cross-OS:** this phase adds no `#[cfg]` code and changes no path
   handling, file-system access or process spawning, so the check is left to
   the final phase.
+
+## Phase 6
+
+### Wave 3: documentation
+
+Phase 6 changed no source code. Earlier phases had already written part of
+the reference (the `md schema validate` category output, the host
+registration rule, the DMLS diagnostic, and the Claudine implementation
+reference). This phase filled the remaining gaps, using three parallel
+documentation subagents with disjoint files:
+
+- **Document Claudine Context**
+  - `claudine/docs/topics/state-management/context-variables.md`: the reports
+    now print one table per category in list order, with members in
+    declaration order and empty categories omitted; a table lists all eleven
+    categories. A note says categories do not change what is captured: a
+    document that reads only `ctx.branch` collects no commit history.
+  - Caller skill `use-claudine/{cli,composition}.md`: the same facts.
+  - Repo skills `claudine/{cli-reference,cli-commands}.md`: removed "and
+    subsection" and named the list order and `context_variable_groups()`.
+- **Document Darkmatter Contracts**
+  - Prose outside the generated block of
+    `darkmatter/docs/topics/state-management/context-variables.md`: where
+    heading order and member declarations live, and how display categories
+    differ from capture groups.
+  - `docs/cli/schema.md` `md schema about`:
+    - formatted outputs show the section only with `-v`;
+    - data outputs always include `context_variables`, flat and ordered by
+      category, then by declaration;
+    - an example entry and a `jq` lookup by `name`.
+  - `host-registration.md`: the repair in each of the two places, plus the
+    lifecycle guard.
+  - `schemas/definition.md`: the quoted `ctx.yaml` was missing its
+    `categories:` list (drift, now fixed); added the shared-member
+    explanation and a wrong-case import example.
+  - `errors/user-events.md`: a table of the four category reasons, with a
+    `failure` handler example.
+  - Repo skills `darkmatter/{schema,library-surfaces,dmls}.md`: the codes,
+    the editor ranges, and the descriptor API.
+  - Caller skills `use-darkmatter/{authoring,cli}.md` and
+    `use-dmls/features.md`: the category declaration, the about ordering,
+    and the editor diagnostic. As the Phase 5 handoff asked, nothing
+    documents a diagnostic for an unknown `ctx` member.
+- **Document Schema Categories**
+  - `schema-documents.md`: an exact-match example
+    (`Repository`/`repository`), the recursive-visit and `extend: true` notes,
+    and the two-location paragraph.
+  - `types.md`: a `category(Repository)` example, and the difference between
+    the non-asserting annotation and the list's validation role.
+  - `custom-vocabulary.md`: a cross-reference.
+  - `diagnostics.md`: a new section on `SchemaError::NamespaceCategory`, and
+    a row in the error model.
+  - `README.md`: one overview sentence.
+  - Repo skills `simplified-schema/{SKILL,schema-documents}.md`.
+
+### After Wave 3
+
+- **Publish Caller Skills.** `just publish-skills` exited 0 in `claudine/`
+  and in `darkmatter/`. The published copies of
+  `~/.claude/skills/use-claudine/{cli,composition}.md`,
+  `use-darkmatter/{authoring,cli}.md`, and `use-dmls/features.md` show the
+  category text and lifecycle guards verbatim. The YAML example in
+  `authoring.md` survived as a fenced block. No `{{ }}` was interpolated,
+  because the new caller text has no braces outside fences.
+- **Verify Required Checks** (Linux):
+  - `just shipped-schemas --check` in `simplified-schema/`, `darkmatter/`,
+    `claudine/`: exit 0 each.
+  - `just user-event-catalog --check` (darkmatter): exit 0 ("Verified 158
+    embedded user-event templates and 172 active classifications").
+  - `just lint` in all three areas: exit 0.
+  - `just test --no-fail-fast`:
+    - claudine: 17853 passed, 16 skipped, 0 slow (11m24s);
+    - darkmatter: 20729 passed, 10 skipped, 0 slow (2m11s);
+    - simplified-schema: 2368 passed, 0 skipped.
+  - `just check-tier-coverage` for all three areas: exit 0.
+  - `git diff --check`: clean.
+  - Searching code, docs, and skills (outside feature/fix specs) for
+    `CONTEXT_VARIABLE_GROUPING`, `descriptor.subsection`, and `.subsection`
+    finds nothing.
+  - Input-path audit:
+    - Grepped `resolve/namespace_categories.rs` and `builtin_namespaces.rs`
+      for `.ok()`, `unwrap_or_default`, and `filter_map`.
+    - The hits only make a source position fall back to an unlocated site
+      (`namespace_categories.rs:331`, `builtin_namespaces.rs:244,333`), or
+      select `Constraint::Category` from a parsed constraint list
+      (`builtin_namespaces.rs:122`).
+    - None reads a load-bearing field, and the list's own shape is validated
+      before coercion (Phase 2).
+- **Test scope brackets:**
+  - Bracket 1 does not apply, since no symbol changed in this phase.
+  - Bracket 2 is the three full area suites above. The darkmatter suite
+    includes `context_variables_doc_matches_generated_catalog`, the one test
+    that reads an edited doc page (the generated block was left untouched).
+  - Bracket 3 was skipped, because the seam is unchanged: this phase changed
+    no code, signature, diagnostic, or artifact, and `shipped-schemas --check`
+    confirms the artifacts are unchanged.
+- **Comment review.** Phase 6 touched no symbol. The `md schema about -v`
+  intro still says the types are "projected from the base frontmatter schema".
+  That is still true, because the frontmatter `ctx` property and the `ctx`
+  namespace share one type, so it was left as is.
+
+Note from the Simplified Schema subagent: `simplified-schema/docs/topics/diagnostics.md`
+(around line 91) says a malformed `categories` entry "has no `span`". That
+sentence is about `SchemaDocument` failures in other schema kinds and is
+still true there. It was left unchanged.
+
+### Cross-OS check (whole plan)
+
+The cross-OS criteria apply to the plan as a whole:
+
+- earlier phases added path comparisons (whole-file "is the site in this
+  file") and diagnostics whose text holds file paths;
+- the blast radius is more than three packages.
+
+`just cross-check <pkg> --os <os>` ran simplified-schema, darkmatter,
+darkmatter-cli, darkmatter-lsp, claudine, and claudine-cli in turn, as one
+process per OS, with the three processes running at the same time. Every
+package passed every test on every OS. No fix rounds were needed.
+
+| OS | simplified-schema | darkmatter | darkmatter-cli | darkmatter-lsp | claudine | claudine-cli |
+| --- | --- | --- | --- | --- | --- | --- |
+| Windows (build-win) | 2848 passed | 14545 passed | 3378 passed | 2688 passed | 8133 passed | 7898 passed |
+| WSL2 (build-wsl) | 2849 passed | 14612 passed | 3400 passed | 2694 passed | 8232 passed | 9300 passed |
+| macOS (bolt) | 2849 passed | 14613 passed | 3402 passed | 2695 passed | 8232 passed | 9299 passed |
+
+**Slow tests.**
+
+- **Linux:** none in any of the three areas.
+- **Overlapped Windows/WSL runs.** Both legs recorded many tests at 5 s or
+  more:
+  - Windows: darkmatter 4, darkmatter-cli 3, darkmatter-lsp 22,
+    claudine-cli 883.
+  - WSL: darkmatter 6, darkmatter-cli 1, claudine 4, claudine-cli 1176.
+- **Why the lists are inflated.** The phase instructions asked for the OSes
+  to run at the same time. But the `os` skill (`build-hosts.md`) records
+  that build-win and build-wsl are usually one machine, so the two legs
+  overlapped and competed for it. The skill documents the same inflation
+  (531/228 slow claudine-cli tests on 2026-12-10).
+- **Measured alone**, one leg at a time with a positional filter:
+  - The three worst Windows claudine-cli entries went from 10.9 s, 10.9 s,
+    and 10.8 s to 4.5–4.9 s: `dry_run_body_mode::rejected_group_of_referenced_sequence_does_not_register`,
+    `…rejected_group_from_selected_rows_does_not_register`, and
+    `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events::*`.
+  - The three worst WSL entries went from 17.8 s, 16.4 s, and 15.4 s to
+    3.5–4.97 s: `dry_run_body_mode::rejected_selected_catalog_group_does_not_register`,
+    `dry_run_task_turn_writes::a_leg_of_a_task_file_group_reads_its_entry_events::*`,
+    and `…a_task_file_group_s_events_reach_the_following_sibling::*`.
+- **Nothing changed in code.** No speed change was made: no slow test is in
+  code this plan touched, and the samples run under 5 s alone. The
+  per-test lists are in each host's
+  `~/.rusty-biscuit/test-timings/…/slow-tests.jsonl`.
+- **macOS:** one test, `claudine-cli::l1 registrations_command::configured_startup_never_reads_the_published_bundle::case_1_errors`,
+  took 5.23 s in the package run and 3.49 s alone.
+  - Diagnosis, the one attempt made: the case spawns `claudine errors`,
+    which takes about 1.4 s on Linux, and also with `--json`, against
+    0.01 s for `completions bash`. So the cost is in rendering the
+    `claudine errors` catalog, in code this plan does not touch.
+  - No change was made. The test is under 5 s alone and slow only under
+    package load.
+
+### Scope calculator
+
+`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+reports `packages: [darkmatter, darkmatter-cli]` and `change_class: package`.
+Compiled code reads the edited Darkmatter docs (the generated-block parity
+test), so the gates were required, and all of them ran (see above).
+
+### Requirement-to-test mapping (Phase 6)
+
+Phase 6 changed only docs and skills.
+
+- The page that compiled code reads,
+  `darkmatter/docs/topics/state-management/context-variables.md`, is covered
+  by `context_variables_doc_matches_generated_catalog` (darkmatter-cli
+  suite, passing). Its generated block is untouched.
+- The published caller skills were checked by inspecting the published
+  output.
+
+No test was added or skipped. There were no pre-existing failures.

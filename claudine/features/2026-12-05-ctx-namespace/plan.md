@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 6
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -144,6 +144,142 @@ docs_updated_during_phase_5:
     - darkmatter/docs/topics/state-management/context-variables.md
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5: []
+source_files_during_phase_6: []
+docs_updated_during_phase_6:
+    - claudine/docs/topics/state-management/context-variables.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/README.md
+    - simplified-schema/docs/topics/custom-vocabulary.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language/schema-documents.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/library-surfaces.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/simplified-schema/SKILL.md
+    - .claude/skills/simplified-schema/schema-documents.md
+source-code:
+    - simplified-schema/lib/src/envelope.rs
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/namespace_categories.rs
+    - simplified-schema/lib/src/shipped/registry.rs
+    - simplified-schema/lib/src/simplified/convert.rs
+    - simplified-schema/lib/src/simplified/grammar.rs
+    - simplified-schema/lib/src/simplified/mod.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/simplified/types.rs
+    - simplified-schema/lib/src/triggers/finding.rs
+    - simplified-schema/lib/src/yaml_documents/load.rs
+    - simplified-schema/lib/src/yaml_documents/mod.rs
+    - simplified-schema/schemas/namespace-schema.yaml
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/namespace_categories.rs
+    - darkmatter/lib/src/markdown/schemas/yaml_documents/mod.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/user-events/schema/conflict/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - darkmatter/user-events/schema/unknown/event.md
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/lib/tests/l1/yaml_kind_registry.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - simplified-schema/lib/src/validation.rs
+    - simplified-schema/lib/src/yaml_documents/semantic.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/locate.rs
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/tests/l1/embedded_registration.rs
+    - darkmatter/lib/tests/l1/host_namespaces.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/schemas/output/schema-validate.yaml
+    - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/yaml_document.rs
+    - darkmatter/dmls/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/yaml_document_session.rs
+    - darkmatter/registration/ctx.yaml
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/git_context_integration.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - simplified-schema/lib/src/simplified/narrowing.rs
+    - darkmatter/lib/tests/l1/recent_commits_shared_type.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - claudine/cli/src/commands/context/mod.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/tests/l1/context_command.rs
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/tests/l1/schema_about.rs
+    - darkmatter/lib/src/markdown/output/command/schema_about.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/built_in_definitions.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+documentation:
+    - simplified-schema/docs/topics/language/schema-documents.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - claudine/docs/topics/state-management/context-variables.md
+    - .claude/skills/darkmatter/schema.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/README.md
+    - simplified-schema/docs/topics/custom-vocabulary.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language/types.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/library-surfaces.md
+    - .claude/skills/simplified-schema/SKILL.md
+    - .claude/skills/simplified-schema/schema-documents.md
+completed-phase: 6
+implemented: true
 ---
 
 # Derive context report categories from the namespace schema
@@ -745,7 +881,7 @@ validator at its public result.
 
 ### Wave 3
 
-- [ ] **Document Claudine Context**
+- [x] **Document Claudine Context**
   - Own `claudine/docs/topics/state-management/context-variables.md`,
     `claudine/docs/use-skills/use-claudine/{cli,composition}.md`, and
     `.claude/skills/claudine/{cli-reference,cli-commands}.md`. Replace
@@ -754,7 +890,7 @@ validator at its public result.
     Document one table per category, authored member order, and
     demand-driven capture.
 
-- [ ] **Document Darkmatter Contracts**
+- [x] **Document Darkmatter Contracts**
   - Own the prose outside the generated block in
     `darkmatter/docs/topics/state-management/context-variables.md`, and
     update `darkmatter/docs/cli/schema.md`,
@@ -770,7 +906,7 @@ validator at its public result.
     `darkmatter/docs/use-skills/use-dmls/features.md` with the category
     declaration, navigation or diagnostics appropriate to each audience.
 
-- [ ] **Document Schema Categories**
+- [x] **Document Schema Categories**
   - Own `simplified-schema/docs/topics/language/{schema-documents,types}.md`,
     `simplified-schema/docs/topics/{custom-vocabulary,diagnostics}.md`,
     `simplified-schema/README.md`, and
@@ -782,13 +918,13 @@ validator at its public result.
 
 ### After Wave 3
 
-- [ ] **Publish Caller Skills**
+- [x] **Publish Caller Skills**
   - Run `just publish-skills` in `darkmatter/` and `claudine/`.
     Inspect the published category and lifecycle examples for unintentional
     interpolation. Use fenced examples or the repository's literal
     interpolation syntax in caller sources to preserve the intended text.
 
-- [ ] **Verify Required Checks**
+- [x] **Verify Required Checks**
   - From each of `simplified-schema/`, `darkmatter/`, and `claudine/`,
     run `just shipped-schemas --check`, `just test`, and `just lint`.
     From `darkmatter/` also run `just user-event-catalog --check`.
@@ -801,7 +937,7 @@ validator at its public result.
     collapsed nulls, and filtered malformed entries. Run `git diff --check`
     and inspect the generated catalog and reference diff.
 
-- [ ] **Record Completion**
+- [x] **Record Completion**
   - Record acceptance evidence and any departures in
     `implementation-log.md`, including the exact commands and their
     results. Mark each finished task. After all checks pass, set

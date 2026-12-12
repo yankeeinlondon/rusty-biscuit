@@ -8,8 +8,9 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-06
-review-iterations: 0
-implemented: false
+review-iterations: 2
+implemented: true
+implemented-by: claude/opus
 depends-on:
     - 2026-12-05-built-in-schema-registration
 related:
@@ -36,6 +37,8 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+ready: true
+human-review: false
 ---
 
 # Derive `ctx` categories from its namespace schema
