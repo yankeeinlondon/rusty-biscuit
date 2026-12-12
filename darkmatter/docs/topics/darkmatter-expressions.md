@@ -217,18 +217,37 @@ or caller binds a concrete non-null value. A property with a non-null literal
 default into a missing or `null` value, so `log: file(default(log.md))`
 makes `::file {{log}}` safe. (A default written as a `{{ }}` template does not
 count.) Otherwise use `required`, provide a concrete binding, or guard the
-directive:
+directive. A guard can be the directive's own `when=` or an enclosing
+`::block`:
 
 ```md
+::file "{{ log }}" when="log && file_exists(log)"
+
 ::block when="file_exists(log)"
 ::file {{log}}
 ::end-block
 ```
 
-For a whole-value `::file`, `::code`, or `::url` target, quoted or not,
-evaluation to `null` or `""` skips the directive with a compose warning. The guard above is applied
-before body interpolation, so it removes the directive and suppresses that
-warning. DMLS warns on statically nullable unguarded targets without executing
+For a whole-value `::file`, `::code`, or `::url` target, the single
+`{{ … }}` expression is the whole target, quoted or not. When it evaluates to
+`null` or `""`, the directive is skipped with one `transclude/missing`
+warning (`detail.reason` is `absent_target`, and `detail.failure` is
+`null_target` or `empty_target`). A target that
+mixes an expression with text, such as `"{{ dir }}/log.md"`, is a path
+template instead: a `null` `dir` gives `/log.md`, which is resolved like any
+path. The result of the expression is data, so a value that contains quotes,
+spaces, or `when=` cannot add an option or a directive.
+
+Every guard on the directive is decided before its target: each enclosing
+`::block`, `::map`, or `::filter` condition, a collection's item selection,
+and then the directive's own `when=`. A guard that does not hold removes the
+directive before its target is evaluated, so a `null` value or a missing file
+behind it produces no warning, even under `--deny all`. Both forms above
+therefore compose silently when `log` is unset or names no file. See
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the full order and the warning a constant-false guard gives.
+
+DMLS warns on statically nullable unguarded targets without executing
 the expression; unsupported expression or schema shapes remain unknown rather
 than being guessed nullable or safe. Any enclosing `when` that proves the
 target's property present on its true side counts as its guard (`log`,
@@ -238,7 +257,10 @@ same rules that excuse a missing shell placeholder (see
 [Guarded values](../inline/preflight-checks.md#guarded-values)); `!log`,
 `log || other`, `log != ''`, and a guard on a member such as `log.path` do
 not. A missing `log` is `null`, and `null != ''` is true, so `log != ''` lets
-a missing value through.
+a missing value through. The editor's check reads only enclosing regions, so
+it can still warn on a target guarded by its own `when=` that composition
+skips silently; wrap the directive in a `::block` with the same condition if
+you want the editor quiet as well.
 
 ## Operator Precedence
 

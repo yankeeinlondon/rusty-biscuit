@@ -64,6 +64,88 @@ command fails as not pre-approved, and nothing about it runs:
 Pre-flight sees `… r.v 1`; the second command runs as `… r.v 2`. Approve it
 with `exact git config --file result.toml r.v 2` or with its template shape.
 
+### Guarded inclusions
+
+An inclusion (`::file`, `::code`, `::url`) can sit behind guards: its own
+`when=`, the `when=` of an enclosing `::block`, `::map`, or `::filter`, and a
+collection's item selection (a `::filter` predicate, `filter=`, `while=`, or
+`until=`). The approval walk and composition treat those guards differently.
+
+```mermaid
+flowchart TD
+    A["approval walk (discovery):<br/>every branch and every<br/>candidate collection item"] --> B{"target of the<br/>inclusion"}
+    B -->|"guarded, and absent or<br/>no local file matches"| C["skipped, no error"]
+    B -->|"an existing local child,<br/>or an allowed remote Markdown child"| D["child read;<br/>its commands collected"]
+    B -->|"unguarded and missing"| E["ordinary missing-target failure"]
+    D --> F["command approval boundary:<br/>one prompt, before anything runs"]
+    C --> F
+    F --> G["composition reaches the inclusion:<br/>enclosing guards, selection,<br/>then its own when="]
+    G -->|"a guard does not hold"| H["inclusion removed:<br/>target never evaluated"]
+    G -->|"all guards hold"| I["evaluate the target now,<br/>resolve it, read the child"]
+    I --> J["each command it runs:<br/>approved set, or ordinary<br/>shell authorization"]
+```
+
+**The approval walk ignores guards.** It visits every branch and every
+candidate copy of a collection body, evaluates targets, probes paths, and
+reads each available Markdown child, so that a command in that child is
+approved before anything runs, even if a guard will leave the child out. A
+guarded site whose target is `null` or `""`, or whose local lookup finds no
+file, has nothing to inspect and is skipped without an error or a warning.
+An unguarded missing target keeps its ordinary failure. For example, with
+`focus` unset, the walk skips the first line below, and it still reads
+`./setup.md` and offers its commands even though `full` is `false`:
+
+```md
+---
+full: false
+---
+::file "{{ focus }}" when="focus && file_exists(focus)"
+::file ./setup.md when="full"
+```
+
+The same applies to the copies of a selecting collection. Declare `paths`
+as `string[](required)` in `$schema`, and the walk reads each path that
+exists and skips each one that does not; composition then includes only the
+paths the predicate keeps:
+
+```md
+::filter paths "path => file_exists(path)"
+::file "{{path}}"
+::end-filter
+```
+
+**Remote children are inspected under a false guard too.** A remote
+Markdown child (`::url`, or `::file https://…`) is inspected even when a
+guard would leave it out: with `docs.example.test` allowed, discovery
+requests `notes.md` for `::url https://docs.example.test/notes.md when="false"`,
+and any command it holds joins the approval prompt. Composition then omits
+the inclusion and reports only the `condition/always-false` warning for the
+literal `false`. Discovery keeps the run's network permissions. It never
+contacts a host the configuration denies or that still needs approval, and
+it never reads a remote `::code` target; that content is fetched only when
+composition includes it. When
+discovery cannot obtain a remote child (a refused host, or a failed fetch
+such as an HTTP 500), it moves on without an error; composition reports the
+failure with its usual network diagnostic only if it reaches that
+inclusion. Discovery and composition fetch through one runtime per prepared
+request, so the child is requested once across both.
+
+**Composition decides the guards.** It checks them outside in, and only
+when every guard holds does it evaluate the target, at the point the
+inclusion is reached. A file an earlier approved `::shell` command created
+is therefore visible to both the guard and the target, even though the
+walk did not see it. A child that appears only after the walk still meets
+the approval checks: each command it runs must be in the approved set or
+pass ordinary shell authorization, and one that does not never runs. A copy
+repeated by `::map` or `::filter` must match the target the walk discovered
+for it; a target the walk did not see is refused, even when the walk found
+no children at all.
+
+**A dry run that cannot decide a guard** (for example, one that reads a
+command's output) keeps the directive or region as written and records it
+as deferred, with the reason; see [Dry runs](#dry-runs). Its target is not
+evaluated, so it adds no warning and makes no request.
+
 ### Missing values
 
 A shell command never runs with a missing value. A placeholder is missing
@@ -102,18 +184,6 @@ overlay on top, and the same replace settings. So a partial's
 whether that value was a parent default, derived from another key, or supplied
 by the caller. A remote (`::url`, `https://`) child composes with its parent's
 options only, and is collected the same way.
-
-A remote child is inspected even when a guard would leave it out: with
-`docs.example.test` allowed, discovery requests `notes.md` for
-`::url https://docs.example.test/notes.md when="false"`, and any command it
-holds joins the approval prompt. Discovery keeps the run's network
-permissions. It never contacts a host the configuration denies or that still
-needs approval, and it never reads a remote `::code` target. When it cannot
-obtain the child (a refused host, or a failed fetch such as an HTTP 500), it
-moves on without an error; composition reports the failure with its usual
-network diagnostic only if it reaches that inclusion. Discovery and
-composition fetch through one runtime per prepared request, so the child is
-requested once across both.
 
 A miss surfaces as `NotPreApproved`, which after collection is purely a bug
 sentinel. It always fails the composition: the transclusion stage does not

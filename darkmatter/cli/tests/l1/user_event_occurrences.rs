@@ -654,3 +654,87 @@ fn schema_error_entries_keep_document_and_property_descriptions_at_their_sites()
         assert!(!entry.lines().any(|line| line.trim() == format!("┃ {other}")), "{entry}");
     }
 }
+
+/// The `condition/always-false` warnings of `envelope` as
+/// `(directive, line, column)`, after checking each names `doc` at warn grade.
+fn constant_false_warnings(envelope: &Value, doc: &std::path::Path) -> Vec<(String, u64, u64)> {
+    let file = biscuit_file::canonicalize_simplified(doc).unwrap().display().to_string();
+    envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|diagnostic| diagnostic["code"] == "condition/always-false")
+        .map(|diagnostic| {
+            assert_eq!(diagnostic["severity"], "warn", "{diagnostic:#}");
+            // The root keeps the spelling it was opened with (`/var/…` on macOS).
+            let reported = std::path::Path::new(diagnostic["location"]["file"].as_str().unwrap());
+            assert_eq!(biscuit_file::canonicalize_simplified(reported).unwrap().display().to_string(), file, "{diagnostic:#}");
+            let location = &diagnostic["location"];
+            (
+                diagnostic["detail"]["directive"].as_str().unwrap().to_string(),
+                location["line"].as_u64().unwrap(),
+                location["column"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A reached constant-false inclusion guard composes with one located
+/// warning; denying exactly that code stops the run, and the `failed`
+/// handler receives the same occurrence, `at` included.
+#[test]
+fn constant_false_guard_is_a_located_warning_that_its_exact_denial_shares_with_failed() {
+    let fixture = CliProcessFixture::named("event-constant-false-guard");
+    // Line 8; the condition value `false` starts at column 26.
+    let doc = fixture.write_file("cwd/doc.md", &format!("---\nfailed:\n{OBSERVE}---\nIntro\n\n::file ./absent.md when=\"false\"\n\nOutro\n"));
+    let run = |args: &[&str]| fixture.command_builder().plain_terminal(160, 40).build()
+        .args(["compose", "doc.md"]).args(args).output().unwrap();
+
+    let allowed = run(&["--output", "json"]);
+    assert_eq!(allowed.status.code(), Some(0), "{}", String::from_utf8_lossy(&allowed.stderr));
+    let envelope: Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(envelope["diagnostics"].as_array().unwrap().len(), 1, "{envelope:#}");
+    assert_eq!(constant_false_warnings(&envelope, &doc), [("file".to_string(), 8, 26)], "{envelope:#}");
+    let document = envelope["document"].as_str().unwrap();
+    assert!(document.contains("Intro") && document.contains("Outro"), "{envelope:#}");
+    assert!(envelope["lifecycle_output"].as_array().unwrap().iter().all(|step| step["stage"] != "failed"), "{envelope:#}");
+
+    let envelope = assert_observed_failure(run, &["--deny", "condition/always-false"], "failed", "condition/always-false", 0);
+    assert_eq!(envelope["diagnostics"].as_array().unwrap().len(), 1, "{envelope:#}");
+    assert_eq!(constant_false_warnings(&envelope, &doc), [("file".to_string(), 8, 26)], "{envelope:#}");
+}
+
+/// A constant guard repeated by a `::map` body warns once, and one behind a
+/// false outer `::block` is never reached: only the outer guard warns.
+#[test]
+fn constant_false_guard_warns_once_per_reached_authored_guard() {
+    let fixture = CliProcessFixture::named("event-constant-false-counts");
+    let run = |name: &str, content: &str| {
+        let doc = fixture.write_file(format!("cwd/{name}"), content);
+        let output = fixture.command_builder().build().args(["compose", "--output", "json"]).arg(&doc).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+        let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(envelope["diagnostics"].as_array().unwrap().len(), 1, "{envelope:#}");
+        constant_false_warnings(&envelope, &doc)
+    };
+
+    let repeated = run(
+        "map.md",
+        "---\n$schema:\n  items: string[](required)\nitems: [a, b, c]\n---\n::map items \"item => item\"\n- {{ item }}\n\n::file ./absent.md when=\"false\"\n::end-map\n",
+    );
+    assert_eq!(repeated, [("file".to_string(), 9, 26)]);
+
+    let nested = run("nested.md", "Intro\n\n::block when=\"false\"\n::file ./x.md when=\"false\"\n::end-block\n\nOutro\n");
+    assert_eq!(nested, [("block".to_string(), 3, 15)]);
+}
+
+/// A false guard that reads the file system is not constant: the reachable
+/// document composes with no warning even under `--deny all`.
+#[test]
+fn guarded_inclusion_with_a_nonconstant_false_guard_passes_deny_all() {
+    let fixture = CliProcessFixture::named("event-nonconstant-guard");
+    let doc = fixture.write_file("cwd/doc.md", "Intro\n\n::file ./absent.md when=\"file_exists('./absent.md')\"\n\nOutro\n");
+    let output = fixture.command_builder().build().args(["compose", "--deny", "all", "--output", "json"]).arg(&doc).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["diagnostics"], serde_json::json!([]), "{envelope:#}");
+    let document = envelope["document"].as_str().unwrap();
+    assert!(document.contains("Intro") && document.contains("Outro"), "{envelope:#}");
+}

@@ -1275,7 +1275,12 @@ Shell approval and shell execution are separate concerns:
 - Nullable whole-value directive targets are evaluated during the recursive
   approval walk. An absent target contributes no child edge, but concrete
   siblings in any branch remain discoverable because the walk does not
-  evaluate page-block conditions.
+  evaluate page-block conditions. A guarded local `NoMatch` is skipped too
+  (see "Discovery tolerates an unreadable guarded target"); an unguarded
+  miss keeps its failure. A permitted remote Markdown child is requested even
+  under `when="false"`; remote `::code` is never fetched by discovery, and a
+  discovery fetch failure is left for composition to report when reached.
+  Public contract: `darkmatter/docs/inline/preflight-checks.md#guarded-inclusions`.
 - **Execution is condition-aware.** The inline shell stages run only the
   commands whose branch is reached, gated by
   `ComposeOptions::with_pre_approved_commands(set)`. The invariant

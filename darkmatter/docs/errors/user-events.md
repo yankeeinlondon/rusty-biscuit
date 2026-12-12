@@ -80,7 +80,7 @@ does not imply that a command already produces the code.
 used by the shipped schema resolver. Its five named types, `code`, `type`,
 `subtype`, `kind`, and `prefix`, describe the codes a producer can report
 today, each of their segments, and every matchable node. A planned code, such
-as `condition/always-false`, is only a `prefix` node until a producer reports
+as `condition/always-true`, is only a `prefix` node until a producer reports
 it: a property typed `user_event@darkmatter:user-event` neither accepts nor
 completes it.
 
@@ -554,6 +554,7 @@ Classification follows the checker that established the problem. For example:
 | `::file ./gone.md` | `transclude/missing-file` | inclusion location and supplier |
 | `::file ./child.md mystery=true` | `directive/invalid-option` | directive and ignored option |
 | `::file {{ optional_target }}` with a null target | `transclude/missing` | skipped directive and target expression |
+| `::file ./notes.md when="false"` | `condition/always-false` | the condition's directive in `detail.directive` |
 | `::file-links ./none-*.md` with no matches in permissive mode | `transclude/missing` | skipped directive and search pattern |
 | A list row without its required name | `list/missing` | row, key, and list property pointer |
 | Multiple H1 headings | `heading/conflict` | heading and source line |
@@ -568,6 +569,36 @@ failed:
       then:
           - info: "Check the option {{ err.detail.option }}."
 ```
+
+A `when=` that can never be true on an inclusion, or on a `::block`,
+`::map`, or `::filter` that holds one, is the warning
+`condition/always-false`. It is placed at the condition as written, and
+`err.detail.directive` names the directive that owns it: `file`, `code`,
+`url`, `block`, `map`, or `filter`. A condition is constant only when it
+reads no property or global, calls no function, and is not built by
+interpolation, such as `false` or `1 > 2`. Composition reports it once per
+authored condition and leaves the inclusion out; see
+[Conditions that are always false](../transclusion/block-transclusion.md#conditions-that-are-always-false).
+
+The warning keeps a successful exit. To stop on it instead, deny its code:
+
+```sh
+md compose doc.md --deny condition/always-false
+```
+
+The denied run fails with the same classified warning and location, and the
+document's `failed` handler receives it:
+
+```yaml
+failed:
+    - when: "err.code == 'condition/always-false'"
+      then:
+          - warn: "Remove the dead {{ err.detail.directive }} guard; it is always false."
+```
+
+`failed` is the event `md compose` raises. In a document Claudine runs, the
+same handler is written under `failure:`, Claudine's name for that event,
+with the same `when:` condition.
 
 One validation problem produces one event, in the validator's existing order.
 `detail.via` retains a proven `frontmatter`, `with`, `setter`, `directive_set`,

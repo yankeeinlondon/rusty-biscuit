@@ -295,14 +295,14 @@ Read the specification and any supplied design document, then review the impleme
 - functionality the spec asks for which is light on test coverage
 - are there any changes which would make the code more ergonomic, more performant, or both?
 
-::block when="focus"
+::block when="focus && file_exists(focus)"
 ### Review focus for this spec
 
 The author wrote this brief for the review of this spec. Cover everything in
 it as well as the general review above; it does not narrow the review.
-
-::file {{focus}}
 ::end-block
+
+::file "{{focus}}" when="focus && file_exists(focus)"
 
 ## What blocks readiness
 

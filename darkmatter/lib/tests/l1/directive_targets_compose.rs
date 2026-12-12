@@ -55,6 +55,16 @@ fn at(file: &Path, line: usize, column: usize) -> Option<DiagnosticSource> {
     Some(DiagnosticSource::at(Some(biscuit_file::canonicalize_simplified(file).unwrap()), line, column))
 }
 
+/// The reported source with its file canonicalized: the root document keeps
+/// the spelling it was opened with, which on macOS is `/var/…` while the
+/// canonical temp path is `/private/var/…`.
+fn reported(source: Option<DiagnosticSource>) -> Option<DiagnosticSource> {
+    source.map(|mut source| {
+        source.file = source.file.map(|file| biscuit_file::canonicalize_simplified(&file).unwrap());
+        source
+    })
+}
+
 #[test]
 fn a_null_or_empty_whole_target_is_skipped_in_every_quoting_form() {
     let repo = repository(&[]);
@@ -80,7 +90,7 @@ fn a_null_or_empty_whole_target_is_skipped_in_every_quoting_form() {
                     "{case}"
                 );
                 // Line 6 of the file; the target token starts after `::{directive} `.
-                assert_eq!(record.source, at(&path, 6, directive.len() + 4), "{case}");
+                assert_eq!(reported(record.source), at(&path, 6, directive.len() + 4), "{case}");
             }
         }
     }

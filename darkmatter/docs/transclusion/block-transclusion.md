@@ -304,6 +304,131 @@ in this example:
 
 For the full grammar, truthiness rules, supported operators, functions, and edge cases, see [Darkmatter Expressions](../topics/darkmatter-expressions.md).
 
+##### Including a file only when it exists
+
+A guard is decided before the target is read. That lets you write an
+optional inclusion in one line: with `focus` unset, or naming a file that
+does not exist, the directive is removed without an error or a warning.
+
+```md
+::file "{{ focus }}" when="focus && file_exists(focus)"
+```
+
+An inclusion can be guarded by several conditions. Darkmatter checks them
+from the outside in, and the first one that does not hold removes the
+inclusion:
+
+1. the `when=` of every enclosing `::block`, `::map`, or `::filter`;
+2. a collection's item selection: a `::filter` predicate, or `filter=`,
+   `while=`, or `until=` on a `::map` or `::filter`;
+3. the directive's own `when=`, evaluated for each repeated copy with that
+   copy's item in scope.
+
+```mermaid
+flowchart LR
+    A["enclosing block, map,<br/>or filter when="] -->|holds| B["collection selection<br/>for this item"]
+    B -->|keeps the item| C["directive's own when="]
+    C -->|holds| D["evaluate the target,<br/>resolve and read it"]
+    A -->|false| X["inclusion removed:<br/>target never evaluated"]
+    B -->|item dropped| X
+    C -->|false| X
+```
+
+Until every guard holds, nothing about the target happens: its expression
+is not evaluated, its path is not resolved, no file is opened, and no URL is
+requested. Once they all hold, the target follows the ordinary rules, so a
+missing file there is the usual `transclude/missing-file` error, and
+`--allow missing-transclusions` recovers it as it would an unguarded one.
+
+A guarded target is evaluated when composition reaches the inclusion. An
+earlier `::shell` command that writes a file is therefore visible to both
+the guard and the target:
+
+```md
+::shell touch ./notes.md
+::file ./notes.md when="file_exists('./notes.md')"
+```
+
+A target that is a single `{{ … }}` expression, quoted or not, and yields
+`null` or `""` is skipped with one `transclude/missing` warning when it is
+reached; a guard that already rules the value out avoids that warning. A
+target that mixes text and an expression, such as `"{{ dir }}/log.md"`, is a
+path template and is resolved as written. Quote a target that holds an
+expression; the quotes keep the whole target together. See
+[Nullable directive targets](../topics/darkmatter-expressions.md#nullable-directive-targets).
+
+The authored target text itself is still checked: `::file "" when="false"`
+is `directive/malformed`, because the empty target is what was written.
+
+##### Selecting existing files from a collection
+
+A typed list of paths can be narrowed to the files that exist. Only the
+paths the predicate keeps reach `::file`:
+
+```md
+---
+$schema:
+    paths: string[](required)
+paths:
+    - ./intro.md
+    - ./maybe-missing.md
+---
+::filter paths "path => file_exists(path)"
+::file "{{path}}"
+::end-filter
+```
+
+A `::map` without a selection option repeats its body for every item, so a
+missing path in it is an error, as it would be without the map. See
+[Filter Directive](../inline/filter.md) and [Map Directive](../inline/map.md).
+
+##### Guards do not hide commands from approval
+
+Before anything runs, `md compose` walks every inclusion it can inspect,
+whatever its condition, and collects the shell commands they hold for
+approval. A child behind a false guard is still read if it exists, and its
+commands still appear in the approval prompt; a guarded target that names
+no file is skipped by that walk without an error. See
+[Approval vs Execution](../inline/preflight-checks.md#approval-vs-execution).
+
+The reference checks (`md validate refs`, the check `md compose` runs
+before composing, and `md graph --follow --validate`) answer a different
+question: which references are reached. They leave out an inclusion whose
+guard is known to be false and check the ones that are active.
+
+A dry run that cannot decide a guard yet, for example because it reads the
+output of a command, keeps the directive or region as written and records
+why it was not checked. Its target adds no warning of its own. See
+[Dry runs](../inline/preflight-checks.md#dry-runs).
+
+##### Conditions that are always false
+
+A `when=` that can never be true usually means a guard was left behind by
+mistake. When composition or a dry-run preview reaches such a guard on an
+inclusion, or on a `::block`, `::map`, or `::filter` whose body holds an
+inclusion, it reports the warning `condition/always-false` at the condition:
+
+```md
+::file ./draft-notes.md when="false"
+::block when="1 > 2"
+::code ./example.rs
+::end-block
+```
+
+A condition counts as constant only when it reads no property or global,
+calls no function, and is not built by interpolation. `false` and `1 > 2`
+are constant; `draft`, `env.CI`, and `file_exists('./x.md')` are not. The
+warning is reported once per authored condition in each composition of a
+document, however many times a collection repeats it, and a guard inside a
+region that is already removed is never reached. `err.detail.directive`
+names the directive that owns the condition: `file`, `code`, `url`,
+`block`, `map`, or `filter`.
+
+The document still composes. To make the warning fail the run, use
+`md compose doc.md --deny condition/always-false`; see
+[Classified user-event records](../errors/user-events.md#read-document-diagnostic-occurrences)
+for a lifecycle handler that reacts to it.
+
 ### When an Included File Fails
 
 An included file is composed as part of the same composition, so what happens when it fails depends on why it failed.

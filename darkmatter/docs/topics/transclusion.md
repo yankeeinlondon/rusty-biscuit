@@ -45,3 +45,21 @@ behavior with `--remote-freshness`, `--remote-ttl`, and `--remote-refresh`.
 See [Remote URL References](../topics/remote-url-references.md) for details.
 
 To make this transclusion grammar more powerful, **Darkmatter** adds in _conditional_ logic and other parameters the allow you to fine tune the operations effect based on the state of Frontmatter, ENV variables or other context variables.
+
+A condition is decided before the target is read, so an optional file needs
+only one line. With `focus` unset, or naming a file that does not exist, the
+inclusion is left out without an error or a warning:
+
+```md
+::file "{{ focus }}" when="focus && file_exists(focus)"
+```
+
+The same holds for an inclusion inside a `::block`, `::map`, or `::filter`
+whose condition or item selection leaves it out. Shell approval is the
+exception: before anything runs, Darkmatter still reads every child that
+exists, behind a false condition too, so that its commands can be approved
+up front. See
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the order of guards, empty targets, and the `condition/always-false`
+warning, and [Approval vs Execution](../inline/preflight-checks.md#approval-vs-execution)
+for what the approval walk reads.

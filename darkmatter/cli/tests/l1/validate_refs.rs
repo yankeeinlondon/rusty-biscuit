@@ -940,3 +940,32 @@ fn commands_report_an_unreadable_toc_target_at_its_directive() {
         assert_eq!(json["diagnostics"].as_array().map_or(0, Vec::len), 0, "{args:?}: {stdout}");
     }
 }
+
+/// `md validate refs` omits the targets of inclusions whose guard is known to
+/// be false (an own `when="false"`, a `::block when="false"` region, and a
+/// quoted null target behind `file_exists`), keeps a concrete active
+/// reference, and still reports a missing active sibling.
+#[test]
+fn guarded_inclusion_targets_are_omitted_while_active_references_are_checked() {
+    let fixture = CliProcessFixture::named("validate_refs_guarded_inclusion");
+    assert!(fixture.initialize_repository());
+    fixture.write_file("cwd/present.md", "# Present\n");
+    let inactive = "---\nfocus: null\n---\n# Doc\n\n::file ./gone-own.md when=\"false\"\n\n::block when=\"false\"\n::file ./gone-block.md\n::end-block\n\n::file \"{{focus}}\" when=\"file_exists(focus)\"\n\n::file ./present.md\n";
+    let validate = |name: &str, content: &str| {
+        let input = fixture.write_file(format!("cwd/{name}"), content);
+        let output = fixture.command().args(["validate", "refs"]).arg(&input).args(["--output", "json"]).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+
+    let (status, stdout) = validate("inactive.md", inactive);
+    assert_eq!(status, Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((&report["references_scanned"], &report["references_valid"]), (&1.into(), &1.into()), "{report:#}");
+
+    let (status, stdout) = validate("active.md", &format!("{inactive}\n::file ./gone-active.md when=\"true\"\n"));
+    assert_eq!(status, Some(1), "{stdout}");
+    assert_eq!(missing_references(&stdout), vec!["./gone-active.md"], "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((&report["references_scanned"], &report["references_valid"]), (&2.into(), &1.into()), "{report:#}");
+    assert!(!stdout.contains("gone-own") && !stdout.contains("gone-block"), "{stdout}");
+}

@@ -26,7 +26,9 @@ fn repository(files: &[(&str, &str)]) -> TempDir {
     let repo = TempDir::new().unwrap();
     std::fs::create_dir_all(repo.path().join(".git")).unwrap();
     for (name, content) in files {
-        std::fs::write(repo.path().join(name), content).unwrap();
+        let path = repo.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
     }
     repo
 }
@@ -44,6 +46,13 @@ fn request(root: &Path, change: impl FnOnce(ComposeOptions) -> ComposeOptions) -
 
 /// `content` written as `doc.md` in `repo`, composed after the approval
 /// walk, as `md compose` runs them.
+/// Both spellings of a file canonicalized: the root document keeps the
+/// spelling it was opened with, which on macOS is `/var/…` while the
+/// canonical temp path is `/private/var/…`.
+fn canonical(path: Option<&Path>) -> Option<PathBuf> {
+    path.map(|path| biscuit_file::canonicalize_simplified(path).unwrap())
+}
+
 fn compose(repo: &TempDir, content: &str) -> (PathBuf, Result<(String, ComposeReport), MarkdownError>) {
     compose_with(repo, content, |options| options)
 }
@@ -106,7 +115,7 @@ fn guarded_inclusion_a_guard_that_does_not_hold_never_reads_a_missing_target() {
     }
 }
 
-/// Rows 2 to 4: a whole-value target a guard keeps from being reached is
+/// Rows 1 to 4: a whole-value target a guard keeps from being reached is
 /// never evaluated, so a null or empty value there warns about nothing, in
 /// either quoting form and for every directive.
 #[test]
@@ -119,6 +128,7 @@ fn guarded_inclusion_a_guarded_null_or_empty_target_composes_without_a_warning()
                 ("\"{{ focus }}\"", "::{d} {t} when=\"file_exists(focus)\""),
                 ("'{{ focus }}'", "::{d} {t} when=\"focus\""),
                 ("\"{{ focus }}\"", "::block when=\"file_exists(focus)\"\n::{d} {t}\n::end-block"),
+                ("{{ focus }}", "::block when=\"focus\"\n::{d} {t}\n::end-block"),
             ] {
                 let body = guard.replace("{d}", directive).replace("{t}", token);
                 let case = format!("{body} with focus: {value}");
@@ -165,30 +175,37 @@ fn guarded_inclusion_a_target_is_evaluated_only_once_its_guards_hold() {
     let error = composed.expect_err("a reached target is evaluated");
     let [record] = error_diagnostics(&error).try_into().expect("one record");
     let source = record.source.as_ref().expect("a located failure");
-    assert_eq!(source.file.as_deref(), Some(biscuit_file::canonicalize_simplified(&path).unwrap().as_path()));
+    assert_eq!(canonical(source.file.as_deref()), canonical(Some(&path)));
     assert_eq!((source.line, source.column), (Some(3), Some(8)), "{record:?}");
 }
 
-/// A reached guarded target that is still missing keeps the ordinary
-/// failure at its authored directive, and the ordinary recovery.
+/// Row 11 and the true-guard controls: a reached missing target, guarded
+/// by a guard that holds or by none, keeps the ordinary failure at its
+/// authored directive, and the ordinary recovery.
 #[test]
 fn guarded_inclusion_a_reached_missing_target_keeps_its_failure_and_recovery() {
     let repo = repository(&[]);
     for body in [
+        "::file ./absent.md",
+        "::code ./absent.rs",
         "::file ./absent.md when=\"true\"",
+        "::code ./absent.rs when=\"file_exists('./doc.md')\"",
         "---\nfocus: ./absent.md\n---\n::file \"{{ focus }}\" when=\"focus\"",
         "---\nfocus: ./absent.md\n---\n::block when=\"focus\"\n::file {{ focus }}\n::end-block",
     ] {
         let content = if body.starts_with("---") { body.replacen("---\n::", "---\nBefore\n\n::", 1) } else { format!("Before\n\n{body}") };
         let content = format!("{content}\n\nAfter\n");
-        let line = content.lines().position(|line| line.starts_with("::file")).unwrap() + 1;
+        let line = content.lines().position(|line| line.starts_with("::file") || line.starts_with("::code")).unwrap() + 1;
         let (path, composed) = compose(&repo, &content);
         let error = composed.expect_err(body);
         let [record] = error_diagnostics(&error).try_into().expect("one record");
         assert_eq!(record.user_event().unwrap().facts().classification.as_str(), "transclude/missing-file", "{body}");
         let source = record.source.expect("a located failure");
-        assert_eq!(source.file.as_deref(), Some(biscuit_file::canonicalize_simplified(&path).unwrap().as_path()), "{body}");
+        assert_eq!(canonical(source.file.as_deref()), canonical(Some(&path)), "{body}");
         assert_eq!(source.line, Some(line), "{body}");
+        // A missing file is placed at its directive, as an unguarded one
+        // always was.
+        assert_eq!(source.column, Some(1), "{body}");
 
         let (_, recovered) = compose_with(&repo, &content, |options| options.with_allow_missing_transclusions(true));
         let (document, report) = recovered.unwrap_or_else(|error| panic!("{body}: {error}"));
@@ -455,4 +472,293 @@ fn constant_false_guard_is_denied_by_its_code_and_previewed() {
     let request = request(repo.path(), |options| options.with_source_file(&path).with_dry_run());
     let (_, report) = Markdown::try_from(path.as_path()).unwrap().compose_with(&request).unwrap();
     assert_eq!(constant_false(&report, "doc.md"), [("file".to_string(), line, column)]);
+}
+
+/// The `transclude/missing` warnings of `report` as their detail and
+/// authored line and column.
+fn missing_targets(report: &ComposeReport) -> Vec<(serde_json::Value, Option<usize>, Option<usize>)> {
+    report
+        .warnings
+        .iter()
+        .filter_map(|warning| {
+            let record = warning_diagnostic(warning);
+            let event = record.user_event()?;
+            (event.facts().classification.as_str() == "transclude/missing").then(|| {
+                let source = record.source.clone().expect("a located warning");
+                (event.facts().detail().clone(), source.line, source.column)
+            })
+        })
+        .collect()
+}
+
+/// Row 10: with no guard, a whole-value target that is null or empty
+/// composes with the nullable-target warning once, at the authored target
+/// token, exactly as under a guard that holds, in every quoting form and
+/// for every directive.
+#[test]
+fn guarded_inclusion_an_unguarded_null_or_empty_target_warns_as_under_a_true_guard() {
+    let repo = repository(&[]);
+    for directive in ["file", "code", "url"] {
+        for (value, failure) in [("null", "null_target"), ("\"\"", "empty_target")] {
+            let mut seen = Vec::new();
+            for token in ["{{ focus }}", "\"{{ focus }}\"", "'{{ focus }}'"] {
+                for guard in ["", " when=\"true\""] {
+                    let case = format!("::{directive} {token}{guard} with focus: {value}");
+                    let content = format!("---\nfocus: {value}\n---\nBefore\n\n::{directive} {token}{guard}\n\nAfter\n");
+                    let (_, composed) = compose(&repo, &content);
+                    let (document, report) = composed.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    assert_eq!(words(&document), ["Before", "After"], "{case}");
+                    assert_eq!(report.warnings.len(), 1, "{case}: {:?}", report.warnings);
+                    let [(detail, line, column)] = missing_targets(&report).try_into().unwrap_or_else(|_| panic!("{case}"));
+                    assert_eq!(detail["failure"], failure, "{case}: {detail}");
+                    assert_eq!(detail["directive"], directive, "{case}: {detail}");
+                    assert_eq!((line, column), (Some(6), Some(directive.len() + 4)), "{case}");
+                    seen.push(detail);
+                }
+            }
+            assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "::{directive} with {value}: {seen:#?}");
+        }
+    }
+}
+
+/// Row 9: a missing link and a missing image inside a false block compose
+/// as before, without a warning.
+#[test]
+fn guarded_inclusion_a_missing_link_and_image_in_a_false_block_compose_unchanged() {
+    let repo = repository(&[]);
+    let body = "::block when=\"false\"\n[Gone](./absent.md)\n\n![Gone](./absent.png)\n::end-block";
+    let (_, composed) = compose(&repo, &format!("Before\n\n{body}\n\nAfter\n"));
+    let (document, report) = composed.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(words(&document), ["Before", "After"]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// Target forms under a guard: a concrete quoted path with spaces is one
+/// target, an empty quoted literal stays `directive/malformed` even under a
+/// false guard, and a path template is read only where its guard holds.
+#[test]
+fn guarded_inclusion_authored_target_forms_keep_their_rules() {
+    let repo = repository(&[("my notes.md", "SPACED\n"), ("logs/log.md", "LOG\n")]);
+    for (frontmatter, body, expected) in [
+        ("", "::file \"./my notes.md\" when=\"file_exists('./my notes.md')\"", &["Before", "SPACED", "After"][..]),
+        ("", "::file \"./my absent notes.md\" when=\"file_exists('./my absent notes.md')\"", &["Before", "After"][..]),
+        ("dir: ./logs", "::file \"{{ dir }}/log.md\" when=\"dir\"", &["Before", "LOG", "After"][..]),
+        // A null `dir` renders `logs/.md`, a relative miss on every OS; a
+        // template rendering `/log.md` is a foreign absolute path on Windows,
+        // which approval discovery reports even under a false guard.
+        ("dir: log", "::file \"logs/{{ dir }}.md\" when=\"dir\"", &["Before", "LOG", "After"][..]),
+        ("dir: null", "::file \"logs/{{ dir }}.md\" when=\"dir\"", &["Before", "After"][..]),
+        ("dir: null", "::block when=\"dir\"\n::code \"logs/{{ dir }}.md\"\n::end-block", &["Before", "After"][..]),
+    ] {
+        let (_, composed) = compose(&repo, &format!("---\n{frontmatter}\n---\nBefore\n\n{body}\n\nAfter\n"));
+        let (document, report) = composed.unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert_eq!(words(&document), expected, "{body}");
+        assert!(report.warnings.is_empty(), "{body}: {:?}", report.warnings);
+    }
+
+    // A reached template naming a missing file fails at its directive.
+    let content = "---\ndir: ./nowhere\n---\nBefore\n\n::file \"{{ dir }}/log.md\" when=\"dir\"\n\nAfter\n";
+    let (path, composed) = compose(&repo, content);
+    let error = composed.expect_err("the reached template names a missing file");
+    let [record] = error_diagnostics(&error).try_into().expect("one record");
+    assert_eq!(record.user_event().unwrap().facts().classification.as_str(), "transclude/missing-file");
+    let source = record.source.expect("a located failure");
+    assert_eq!(canonical(source.file.as_deref()), canonical(Some(&path)));
+    assert_eq!((source.line, source.column), (Some(6), Some(1)));
+
+    for directive in ["file", "code", "url"] {
+        let (_, composed) = compose(&repo, &format!("Before\n\n::{directive} \"\" when=\"false\"\n\nAfter\n"));
+        let error = composed.expect_err("an empty target as written is malformed");
+        let codes: Vec<_> = error_diagnostics(&error)
+            .iter()
+            .filter_map(|record| record.user_event().map(|event| event.facts().classification.as_str().to_string()))
+            .collect();
+        assert_eq!(codes, ["directive/malformed"], "::{directive}");
+    }
+}
+
+/// In a transcluded child the same rules hold at the child's authored
+/// sites: guards that do not hold read nothing, an unguarded null target
+/// warns at the child's token, and a reached missing target composes as an
+/// unguarded one does, recovered at the child's directive.
+#[test]
+fn guarded_inclusion_a_transcluded_child_keeps_its_guards_and_locations() {
+    let quiet = "---\nfocus: null\n---\nChild\n\n\
+                 ::file \"{{ focus }}\" when=\"focus\"\n\n\
+                 ::code ./absent.rs when=\"file_exists('./absent.rs')\"\n\n\
+                 ::block when=\"focus\"\n::url {{ focus }}\n::end-block\n";
+    let warns = "---\nfocus: null\n---\nChild\n\n::code \"{{ focus }}\"\n";
+    let fails = "Child\n\n::file ./absent.md when=\"true\"\n";
+    let repo = repository(&[("sub/quiet.md", quiet), ("sub/warns.md", warns), ("sub/fails.md", fails)]);
+
+    let (_, composed) = compose(&repo, "Before\n\n::file ./sub/quiet.md\n\nAfter\n");
+    let (document, report) = composed.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(words(&document), ["Before", "Child", "After"]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let (_, composed) = compose(&repo, "Before\n\n::file ./sub/warns.md\n\nAfter\n");
+    let (document, report) = composed.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(words(&document), ["Before", "Child", "After"]);
+    let [(detail, line, column)] = missing_targets(&report).try_into().unwrap_or_else(|_| panic!("{:?}", report.warnings));
+    assert_eq!((detail["failure"].as_str(), line, column), (Some("null_target"), Some(6), Some(8)));
+    let file = warning_diagnostic(&report.warnings[0]).source.and_then(|source| source.file).expect("a file");
+    assert!(file.ends_with("sub/warns.md"), "{}", file.display());
+
+    // Composition handles a reached missing target in the child as an
+    // unguarded one there: the parent's inclusion recovers it, placed at the
+    // child's directive. Approval discovery alone tells them apart: it skips
+    // a guarded site's local miss and fails at an unguarded one.
+    let expected = biscuit_file::canonicalize_simplified(&repo.path().join("sub/fails.md")).unwrap();
+    std::fs::write(repo.path().join("doc.md"), "Before\n\n::file ./sub/fails.md\n\nAfter\n").unwrap();
+    let parent = Markdown::try_from(repo.path().join("doc.md").as_path()).unwrap();
+    let request = request(repo.path(), |options| options);
+    for (child, discovered) in [(fails, true), ("Child\n\n::file ./absent.md\n", false)] {
+        std::fs::write(repo.path().join("sub/fails.md"), child).unwrap();
+        assert_eq!(parent.compose_preflight(&request).is_ok(), discovered, "{child}");
+        let (document, report) = parent.compose_with(&request).unwrap_or_else(|error| panic!("{child}: {error}"));
+        assert_eq!(words(document.content()), ["Before", "_Could", "not", "transclude", "`fails.md`_", "After"], "{child}");
+        assert_eq!(codes(&report), ["transclude/missing-file"], "{child}");
+        let source = warning_diagnostic(&report.warnings[0]).source.expect("a located warning");
+        assert_eq!(source.file.as_deref(), Some(expected.as_path()), "{child}");
+        assert_eq!((source.line, source.column), (Some(3), Some(1)), "{child}");
+    }
+}
+
+/// In a collection, a copy's target is evaluated only for the items its
+/// guards reach: an own `when=`, an enclosing block, a positional
+/// `::filter` predicate, and a `::map` `filter=` each keep the excluded
+/// item's target (which fails when evaluated, because its data file does
+/// not exist) unread. Reaching that item instead fails at the authored
+/// target token in the body, and so does an unrestricted `::map`.
+#[test]
+fn guarded_inclusion_a_collection_reads_only_the_targets_of_items_it_reaches() {
+    let repo = repository(&[("ok.json", "{\"name\": \"./child.md\"}"), ("child.md", "CHILD\n")]);
+    let schema = "---\nnames: [ok, bad]\n$schema:\n  names: string[](required)\n---\n";
+    let target = |name: &str| format!("\"{{{{ load_data('./' + {name} + '.json').name }}}}\"");
+    let bodies = |keep: &str| {
+        [
+            format!("::map names\n::file {} when=\"i == '{keep}'\"\n::end-map", target("i")),
+            format!("::map names\n::block when=\"i == '{keep}'\"\n::file {}\n::end-block\n::end-map", target("i")),
+            format!("::filter names \"n => n == '{keep}'\"\n::file {}\n::end-filter", target("n")),
+            format!("::map names filter=\"n => n == '{keep}'\"\n::file {}\n::end-map", target("i")),
+        ]
+    };
+    for body in bodies("ok") {
+        let (_, composed) = compose(&repo, &format!("{schema}Before\n\n{body}\n\nAfter\n"));
+        let (document, report) = composed.unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert_eq!(words(&document), ["Before", "CHILD", "After"], "{body}");
+        assert!(report.warnings.is_empty(), "{body}: {:?}", report.warnings);
+    }
+
+    let unrestricted = format!("::map names\n::file {}\n::end-map", target("i"));
+    for body in bodies("bad").into_iter().chain([unrestricted]) {
+        let content = format!("{schema}Before\n\n{body}\n\nAfter\n");
+        let line = content.lines().position(|line| line.starts_with("::file")).unwrap() + 1;
+        let (path, composed) = compose(&repo, &content);
+        let error = composed.expect_err(&body);
+        let [record] = error_diagnostics(&error).try_into().unwrap_or_else(|records: Vec<_>| panic!("{body}: {records:?}"));
+        let source = record.source.unwrap_or_else(|| panic!("{body}: a located failure: {error}"));
+        assert_eq!(canonical(source.file.as_deref()), canonical(Some(&path)), "{body}");
+        assert_eq!((source.line, source.column), (Some(line), Some(8)), "{body}: {error}");
+    }
+}
+
+/// A selection that excludes the items whose file is missing composes, by
+/// positional `::filter` or by a `::map` `filter=`; an unrestricted `::map`
+/// over the same items fails at the body's target for the missing file, and
+/// recovers under `missing-transclusions`.
+#[test]
+fn guarded_inclusion_an_unrestricted_map_missing_a_file_fails_where_a_selection_skips_it() {
+    let repo = repository(&[("ok.md", "OK\n")]);
+    let schema = "---\nnames: [ok, bad]\n$schema:\n  names: string[](required)\n---\n";
+    for body in [
+        "::filter names \"n => file_exists('./' + n + '.md')\"\n::file \"./{{ n }}.md\"\n::end-filter",
+        "::map names filter=\"n => file_exists('./' + n + '.md')\"\n::file \"./{{ i }}.md\"\n::end-map",
+    ] {
+        let (_, composed) = compose(&repo, &format!("{schema}Before\n\n{body}\n\nAfter\n"));
+        let (document, report) = composed.unwrap_or_else(|error| panic!("{body}: {error}"));
+        assert_eq!(words(&document), ["Before", "OK", "After"], "{body}");
+        assert!(report.warnings.is_empty(), "{body}: {:?}", report.warnings);
+    }
+
+    let content = format!("{schema}Before\n\n::map names\n::file \"./{{{{ i }}}}.md\"\n::end-map\n\nAfter\n");
+    let (path, composed) = compose(&repo, &content);
+    let error = composed.expect_err("the unrestricted map reaches the missing file");
+    let [record] = error_diagnostics(&error).try_into().expect("one record");
+    assert_eq!(record.user_event().unwrap().facts().classification.as_str(), "transclude/missing-file");
+    let source = record.source.expect("a located failure");
+    assert_eq!(canonical(source.file.as_deref()), canonical(Some(&path)));
+    assert_eq!((source.line, source.column), (Some(9), Some(1)));
+
+    let (_, recovered) = compose_with(&repo, &content, |options| options.with_allow_missing_transclusions(true));
+    let (document, report) = recovered.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(words(&document), ["Before", "OK", "After"]);
+    assert_eq!(codes(&report), ["transclude/missing-file"]);
+}
+
+/// A dry run that cannot decide a guard (it reads a typed value a command
+/// produces) requests nothing for the target behind it, whether the target
+/// is a remote inclusion or an expression that reads a URL; it keeps the
+/// authored directive or region and the guard's own deferral. With the
+/// guard decided, the same target is requested.
+#[test]
+fn guarded_inclusion_a_dry_run_requests_no_target_behind_an_undecided_guard() {
+    use crate::network_approval::Responder;
+    use darkmatter::markdown::compose::RequestSnapshot;
+
+    let branch = DeferralReason::DependsOn { name: "branch".into() };
+    for guard in ["branch == 'main'", "true"] {
+        let server = Responder::start();
+        let dir = TempDir::new().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("home")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("home/.darkmatter.yaml"), "permissions:\n  network: allow\n").unwrap();
+        std::fs::write(root.join("work/local.md"), "LOCAL\n").unwrap();
+        let own = format!("::url {} when=\"{guard}\"", server.url("/child.md"));
+        let region = format!(
+            "::block when=\"{guard}\"\n::file \"{{{{ frontmatter('{}', 'path') }}}}\"\n::end-block",
+            server.url("/target.md")
+        );
+        let path = root.join("work/doc.md");
+        std::fs::write(
+            &path,
+            format!("---\n$schema:\n  branch: string\nbranch: $(touch marker)\n---\nBefore\n\n{own}\n\n{region}\n\nAfter\n"),
+        )
+        .unwrap();
+        let snapshot = RequestSnapshot::new(root.join("work")).with_home(Some(root.join("home")));
+        let options = ComposeOptions::new()
+            .with_source_file(&path)
+            .with_allow_remote_transclusion(true)
+            .with_cache_root(root.join("cache"))
+            .with_dry_run();
+        let session = options.passive_session().cloned().expect("a dry run has a session");
+        let request = ComposeRequest::prepare(options, &snapshot).expect("a request");
+        let (composed, _) = Markdown::try_from(path.as_path())
+            .unwrap()
+            .compose_with(&request)
+            .unwrap_or_else(|error| panic!("{guard}: the dry run failed: {error}"));
+        let body = composed.content().to_string();
+        assert!(!root.join("work/marker").exists(), "a dry run ran the command");
+
+        if guard == "true" {
+            assert!(body.contains("Remote child.") && body.contains("LOCAL"), "{body}");
+            assert!(server.requests() >= 2, "the decided targets are requested: {}", server.requests());
+            continue;
+        }
+        assert_eq!(server.requests(), 0, "{body}");
+        assert!(body.contains(&own) && body.contains(&region), "{body}");
+        let deferrals = session.deferrals();
+        let mut ours: Vec<_> = deferrals
+            .iter()
+            .filter(|deferral| matches!(deferral.construct, DeferredConstruct::Transclusion | DeferredConstruct::BlockCondition))
+            .map(|deferral| (deferral.line, deferral.construct, &deferral.reason))
+            .collect();
+        ours.sort_by_key(|(line, _, _)| *line);
+        assert_eq!(
+            ours,
+            [(Some(8), DeferredConstruct::Transclusion, &branch), (Some(10), DeferredConstruct::BlockCondition, &branch)],
+            "{deferrals:#?}"
+        );
+    }
 }

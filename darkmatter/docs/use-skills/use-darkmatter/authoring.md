@@ -311,6 +311,7 @@ Internal-only text. Blocks nest.
 ::file child.md set='{name: "Bob", age: 42}'
 ::file &docs/shared/intro.md disclosure="Click to expand"
 ::file {{ maybe_path }}                  <!-- null/"" target: skipped, with a warning -->
+::file "{{ focus }}" when="focus && file_exists(focus)"   <!-- optional file: skipped silently -->
 ::code ./snippet.rs                      <!-- fenced code block; language from the extension -->
 ::code ./demo.rs disclosure=true
 ::file https://example.com/x.md          <!-- needs --allow host=example.com -->
@@ -342,6 +343,26 @@ Internal-only text. Blocks nest.
   setting. A value other than a boolean word or unquoted `null` is an error.
 - A target may use any file-reference form: `./`, bare, `&`, `^`, `@`, `~`,
   `{{{VAR}}}`, an absolute path, or `https://`.
+- Guards are decided before the target: every enclosing `::block`, `::map`,
+  or `::filter` `when=`, a collection's selection (`::filter` predicate,
+  `filter=`, `while=`, `until=`), then the directive's own `when=`. A guard
+  that does not hold removes the inclusion before its target is evaluated,
+  so an unset value or a missing file there gives no error and no warning.
+  A reached target that is one `{{{ … }}}` expression (quoted or not) and
+  yields `null` or `""` is skipped with one `transclude/missing` warning;
+  `"{{{ dir }}}/log.md"` is a path template. Quote a target that holds an
+  expression.
+- To include only the paths that exist, declare `paths: string[](required)`
+  in `$schema` and select them: `::filter paths "path => file_exists(path)"`,
+  then `::file "{{{path}}}"`, then `::end-filter`.
+- Shell approval ignores guards: before anything runs, `md compose` reads
+  every existing child, and every allowed remote Markdown child, even behind
+  `when="false"`, and offers its commands for approval. A guarded target that
+  names no file is skipped there without an error.
+- A constant-false guard on an inclusion (`when="false"`, `when="1 > 2"`)
+  warns `condition/always-false` at the condition;
+  `--deny condition/always-false` makes it fail. See
+  [Conditional Transclusion](darkmatter/docs/transclusion/block-transclusion.md#conditional-transclusion).
 
 The other transclusion directives:
 

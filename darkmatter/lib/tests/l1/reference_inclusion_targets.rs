@@ -639,7 +639,9 @@ mod guarded_targets {
             let (path, md) = document(repo.path(), &format!("Before.\n\n{directive}\n\nAfter.\n"));
             let composed = md.compose_with(&request).expect_err("composition fails");
             let expected = location(&composed);
-            assert_eq!(expected.0.as_deref(), Some(biscuit_file::canonicalize_simplified(&path).unwrap().as_path()), "{directive}");
+            // The root keeps the spelling it was opened with (`/var/…` on macOS).
+            let canonical = |path: &Path| biscuit_file::canonicalize_simplified(path).unwrap();
+            assert_eq!(expected.0.as_deref().map(canonical), Some(canonical(&path)), "{directive}");
             assert_eq!(expected.1, Some(3), "{directive}");
 
             let graph = md.reference_graph(ReferenceGraphOptions::with_compose(&request)).expect_err("the graph fails");

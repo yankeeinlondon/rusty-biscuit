@@ -603,6 +603,31 @@ discovered graph for its iteration scope; a newly encountered target fails
 without late approval. Retaining the target graph does not promise to cache
 arbitrary callback results.
 
+### Including only the files that exist
+
+A selection option decides which copies reach an inclusion. With `paths`
+declared as `string[](required)` in `$schema`, this map includes each path
+that exists and leaves out the rest without an error:
+
+```md
+::map paths filter="path => file_exists(path)"
+::file "{{i}}"
+::end-map
+```
+
+Preflight still inspects every candidate: it reads each path that exists,
+so a command in any of those files is approved up front, and it skips a path
+that names no file without an error. Composition then evaluates the target
+only for the copies the selection keeps. A map without `filter=`, `while=`,
+or `until=` keeps every item, so when it renders, a missing path in it is a
+missing-target error, as it would be outside the map. An inclusion's own
+`when=` is evaluated for each copy with that copy's item in scope, and works
+the same way. See
+[Guarded inclusions](./preflight-checks.md#guarded-inclusions) for the
+approval walk and
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the order in which guards are checked.
+
 ## Failures, Limits, and Diagnostics
 
 | Situation | Behavior |

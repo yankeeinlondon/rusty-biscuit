@@ -1289,3 +1289,183 @@ fn a_host_without_an_inventory_judges_no_code_or_member() {
     lsp.shutdown();
     assert_eq!(ranges(&list, UNKNOWN_CODE), [range_of(&text, "dm.list.requirment")], "{list:#?}");
 }
+
+/// `condition/always-false`, the warning for an inclusion whose `when=` guard
+/// is always false, read from a lifecycle handler under both built-in hosts:
+/// Claudine's `failure` stack and `md compose`'s `failed` stack.
+mod constant_false_guard {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const CODE: &str = "condition/always-false";
+    const VALID: &str = "err.code == 'condition/always-false' && err.detail.directive == 'file'";
+    const DIRECTIVES: [&str; 6] = ["file", "code", "url", "block", "map", "filter"];
+    const UNKNOWN_VALUE: &str = "unknown_event_value";
+    const TEMPLATE: &str = include_str!("../../../user-events/condition/always-false/event.md");
+
+    /// A body whose inclusion is guarded by a constant-false `when=` and names
+    /// a file that does not exist. DMLS evaluates no guard, so its passive
+    /// target analysis still reports the missing file.
+    const BODY: &str = "\n::file ./absent.md when=\"false\"\n";
+
+    /// One editor session over a built-in host, with that host's handler
+    /// stack: Claudine's `failure` with [`HANDLER`]'s action, or a plain
+    /// repository's `failed` with a passive `info` action.
+    struct Editor<'w> {
+        host: &'static str,
+        lsp: LspFixture<'w>,
+        dir: PathBuf,
+        template: String,
+    }
+
+    impl<'w> Editor<'w> {
+        fn claudine(workspace: &'w LspWorkspace) -> Self {
+            let Session { fixture, lsp } = Session::start(workspace);
+            let template = HANDLER.replace("\nBody\n", BODY);
+            Self { host: "claudine", lsp, dir: fixture.repo().join("claudine/lib/tasks"), template }
+        }
+
+        fn md(workspace: &'w LspWorkspace) -> Self {
+            crate::registered_host_views::repository(workspace.path(), &[]);
+            let mut lsp = LspFixture::start(workspace);
+            lsp.initialize(initialize_params(workspace.path()));
+            let template = format!("---\nfailed:\n  - when: \"{{GUARD}}\"\n    then:\n      - info: \"{{{{ {{READ}} }}}}\"\n---\n{BODY}");
+            Self { host: "md", lsp, dir: workspace.path().join("notes"), template }
+        }
+
+        fn handler(&self, guard: &str, read: &str) -> String {
+            self.template.replace("{GUARD}", guard).replace("{READ}", read)
+        }
+
+        fn open(&mut self, name: &str, text: &str) -> (Document, Vec<Value>) {
+            let path = self.dir.join(name);
+            std::fs::create_dir_all(&self.dir).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let uri = uri_of(&path);
+            open(&self.lsp, &uri, text);
+            let diagnostics = self.lsp.wait_for_diagnostics(&uri);
+            (Document { uri, text: text.to_string() }, diagnostics)
+        }
+
+        /// The completion items at the end of the first `after` in `text`.
+        fn items(&mut self, name: &str, text: &str, after: &str) -> Vec<Value> {
+            let (document, _) = self.open(name, text);
+            let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in {text:?}")) + after.len();
+            let result = request(&mut self.lsp, "textDocument/completion", &document, at);
+            result.get("items").unwrap_or(&result).as_array().cloned().unwrap_or_default()
+        }
+
+        fn labels(&mut self, name: &str, text: &str, after: &str) -> Vec<String> {
+            let items = self.items(name, text, after);
+            items.iter().filter_map(|item| item["label"].as_str().map(str::to_string)).collect()
+        }
+
+        fn hover(&mut self, name: &str, text: &str, read: &str) -> String {
+            let (document, _) = self.open(name, text);
+            let at = text.rfind(read).unwrap() + read.len() - 1;
+            let hover = request(&mut self.lsp, "textDocument/hover", &document, at);
+            hover["contents"]["value"].as_str().unwrap_or_default().to_string()
+        }
+    }
+
+    /// Runs `check` against each built-in host's editor and fails with every
+    /// host's failures at once.
+    fn in_both_hosts(check: impl Fn(&mut Editor<'_>, &mut Vec<String>)) {
+        let claudine = LspWorkspace::new();
+        let plain = LspWorkspace::new();
+        let mut failures = Vec::new();
+        for mut editor in [Editor::claudine(&claudine), Editor::md(&plain)] {
+            let mut found = Vec::new();
+            check(&mut editor, &mut found);
+            failures.extend(found.into_iter().map(|failure| format!("{}: {failure}", editor.host)));
+            editor.lsp.shutdown();
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The completion item labelled `label`, if offered.
+    fn item<'a>(items: &'a [Value], label: &str) -> Option<&'a Value> {
+        items.iter().find(|item| item["label"] == label)
+    }
+
+    /// The code completes in an `err.code == '…'` position, its guard
+    /// completes both declared detail fields with their types, and a
+    /// comparison with `err.detail.directive` completes every listed value.
+    #[test]
+    fn constant_false_guard_code_detail_and_directive_values_complete_in_both_hosts() {
+        in_both_hosts(|editor, failures| {
+            let text = editor.handler(VALID, "err.detail.directive");
+            let codes = editor.labels("code.md", &text, "'condition/always-f");
+            if !codes.iter().any(|label| label == CODE) {
+                failures.push(format!("`{CODE}` not offered: {codes:?}"));
+            }
+            let fields = editor.items("fields.md", &text, "{{ err.detail.");
+            for (field, shape) in [("err.detail.directive", "enum(file, code, url, block, map, filter)"), ("err.detail.certain", "boolean")] {
+                let detail = item(&fields, field).and_then(|item| item["detail"].as_str());
+                if !detail.is_some_and(|detail| detail.contains(shape) && detail.contains(CODE)) {
+                    failures.push(format!("{field} is not typed `{shape}`: {fields:#?}"));
+                }
+            }
+            let values = editor.labels("values.md", &text, "directive == '");
+            if values != DIRECTIVES {
+                failures.push(format!("directive values: {values:?}"));
+            }
+        });
+    }
+
+    /// A handler proving the code and reading its directive is clean, and
+    /// the guarded body keeps its passive missing-target report without any
+    /// editor verdict on the guard. A misspelled code, an undeclared detail
+    /// member, and an unlisted directive are each flagged on their text.
+    #[test]
+    fn constant_false_guard_handler_is_accepted_and_misspellings_are_flagged_in_both_hosts() {
+        in_both_hosts(|editor, failures| {
+            let valid = editor.handler(VALID, "err.detail.directive + err.detail.certain");
+            let (_, clean) = editor.open("valid.md", &valid);
+            for reason in [UNKNOWN_CODE, UNDECLARED, UNKNOWN_VALUE] {
+                if !ranges(&clean, reason).is_empty() {
+                    failures.push(format!("valid handler: {reason} in {clean:#?}"));
+                }
+            }
+            let codes: Vec<&str> = clean.iter().filter_map(|row| row["data"]["user_event"]["code"].as_str()).collect();
+            if codes != ["transclude/missing-file"] {
+                failures.push(format!("passive target analysis changed: {codes:?}"));
+            }
+
+            for (name, guard, read, reason, needle) in [
+                ("code-typo.md", "err.code == 'condition/always-flase'", "err.message", UNKNOWN_CODE, "condition/always-flase"),
+                ("detail-typo.md", "err.code == 'condition/always-false'", "err.detail.directiv", UNDECLARED, "directiv"),
+                ("value-typo.md", "err.code == 'condition/always-false' && err.detail.directive == 'fil'", "err.message", UNKNOWN_VALUE, "fil"),
+            ] {
+                let text = editor.handler(guard, read);
+                let (_, flagged) = editor.open(name, &text);
+                if ranges(&flagged, reason) != [range_of(&text, needle)] {
+                    failures.push(format!("{name}: expected one {reason} on `{needle}`: {flagged:#?}"));
+                }
+            }
+        });
+    }
+
+    /// The template declares `directive` a required enum and `certain` an
+    /// optional boolean, and the host projection carries that shape: the
+    /// required enum is typed without `null`, the optional field with it.
+    #[test]
+    fn constant_false_guard_directive_is_the_templates_required_enum_in_both_hosts() {
+        let frontmatter = TEMPLATE.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).unwrap().0;
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(frontmatter).unwrap();
+        let declared = parsed["$schema"]["detail"]["directive"].as_str().unwrap();
+        assert!(declared.starts_with("enum(file, code, url, block, map, filter; required)"), "{declared}");
+        in_both_hosts(|editor, failures| {
+            let text = editor.handler(VALID, "err.detail.directive + err.detail.certain");
+            let directive = editor.hover("directive.md", &text, "err.detail.directive");
+            if !directive.contains("enum(file, code, url, block, map, filter)") || directive.contains("null") {
+                failures.push(format!("directive hover: {directive}"));
+            }
+            let certain = editor.hover("certain.md", &text, "err.detail.certain");
+            if !certain.contains("boolean") || !certain.contains("null") {
+                failures.push(format!("certain hover: {certain}"));
+            }
+        });
+    }
+}

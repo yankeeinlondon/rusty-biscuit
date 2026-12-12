@@ -343,6 +343,36 @@ discovered graph for its iteration scope; a newly encountered target fails
 without late approval. Retaining the target graph does not promise to cache
 arbitrary callback results.
 
+### Including only the files that exist
+
+The predicate decides which copies reach an inclusion, so a filter can
+include a list of optional files. Declare the list's type in `$schema`:
+
+```md
+---
+$schema:
+    paths: string[](required)
+paths:
+    - ./intro.md
+    - ./maybe-missing.md
+---
+::filter paths "path => file_exists(path)"
+::file "{{path}}"
+::end-filter
+```
+
+Only `./intro.md` is included when `./maybe-missing.md` does not exist, and
+nothing is reported for the missing one. Preflight still inspects every
+candidate: it reads each path that exists, so a command in any of those
+files is approved up front, even one the predicate would exclude for another
+reason, and it skips a path that names no file without an error.
+Composition evaluates the target only for the items the predicate keeps.
+`filter=`, `while=`, and `until=` select copies the same way. See
+[Guarded inclusions](./preflight-checks.md#guarded-inclusions) for the
+approval walk and
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the order in which guards are checked.
+
 ## Failures, Limits, and Diagnostics
 
 Source, predicate, pattern, sort, and stopping-expression failures fail
