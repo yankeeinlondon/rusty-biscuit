@@ -68,6 +68,7 @@ const INVENTORY: &[(&str, &str, Coverage)] = &[
     ("Json", "markdown/compose/expression/absence.rs", Coverage::Fixture),
     ("FixtureLookup", "markdown/compose/expression/semantics.rs", Coverage::Fixture),
     ("FixtureLookup", "markdown/compose/expression/catalog/tests.rs", Coverage::Fixture),
+    ("LateLookup", "markdown/compose/directive_targets.rs", Coverage::Fixture),
 ];
 
 /// Every `impl … EvaluationLookup for <Type>` outside a comment, as

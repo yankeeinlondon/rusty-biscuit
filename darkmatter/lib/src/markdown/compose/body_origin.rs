@@ -520,6 +520,9 @@ impl DataRanges {
 pub(crate) struct AuthoredBody {
     text: std::sync::Arc<str>,
     map: BodyOrigin,
+    /// The inclusion index of `text`, scanned on first use and shared by
+    /// every later version of this body.
+    inclusions: std::sync::Arc<std::sync::OnceLock<super::directive_targets::InclusionSites>>,
 }
 
 impl AuthoredBody {
@@ -527,7 +530,28 @@ impl AuthoredBody {
         Self {
             text: text.into(),
             map: BodyOrigin::identity(text),
+            inclusions: Default::default(),
         }
+    }
+
+    /// The authored inclusions of [`text`](Self::text) and the guards around
+    /// each.
+    #[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
+    pub(crate) fn inclusion_sites(&self) -> &super::directive_targets::InclusionSites {
+        self.inclusions.get_or_init(|| super::directive_targets::InclusionSites::scan(&self.text))
+    }
+
+    /// The authored inclusion a directive of `current` was copied from, given
+    /// the span of its keyword. `None` for a directive inserted as data and
+    /// when this map no longer describes `current`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
+    pub(crate) fn inclusion_at(
+        &self,
+        current: &str,
+        keyword: &Range<usize>,
+    ) -> Option<&super::directive_targets::InclusionSite> {
+        let authored = self.project(current, keyword)?;
+        self.inclusion_sites().at_keyword(authored.start)
     }
 
     /// The body before any stage rewrote it.
@@ -573,6 +597,7 @@ impl AuthoredBody {
         self.map.describes(before).then(|| Self {
             map: self.map.after_splices(splices, after),
             text: self.text,
+            inclusions: self.inclusions,
         })
     }
 
@@ -582,6 +607,7 @@ impl AuthoredBody {
         self.map.describes(before).then(|| Self {
             map: self.map.after_edits(edits, after),
             text: self.text,
+            inclusions: self.inclusions,
         })
     }
 }

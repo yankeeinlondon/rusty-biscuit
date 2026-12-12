@@ -15,10 +15,14 @@ use crate::markdown::compose::collection_blocks::BodyScopes;
 use crate::markdown::compose::pipeline::operations::ComposeOperationSet;
 use crate::markdown::compose::expression::absence;
 use crate::markdown::compose::expression::lint::whole_value_span;
-use crate::markdown::compose::interpolation::rewrite::{BeforeEval, interpolate_value_guarded, reborrow, show_new_warnings};
-use crate::markdown::compose::interpolation::{
-    Evaluator, ExpressionFailurePolicy, LocatedInterpolationError,
+use crate::markdown::compose::expression::ExpressionFinder;
+use crate::markdown::compose::interpolation::rewrite::{
+    BeforeEval, interpolate_text_deferring, interpolate_value_deferring, reborrow, show_new_warnings,
 };
+use crate::markdown::compose::interpolation::{
+    Evaluator, ExpressionFailurePolicy, LocatedInterpolationError, ScanMode,
+};
+use crate::markdown::span::Spanned;
 use crate::markdown::schemas::EffectiveSchema;
 use crate::markdown::span::SourceSpan;
 use crate::user_events::{Classification, classification::Transclude};
@@ -240,7 +244,7 @@ impl AbsentTargetReason {
     }
 }
 
-/// The typed result of evaluating one whole-value directive target.
+/// The typed result of evaluating one directive target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvaluatedDirectiveTarget {
     /// A target that remains eligible for ordinary directive parsing.
@@ -252,6 +256,9 @@ pub enum EvaluatedDirectiveTarget {
         /// The referenced expression path when the expression is a property path.
         root: Option<String>,
     },
+    /// A dry run could not produce the target without an effect, so it stays
+    /// as written.
+    Deferred(crate::markdown::compose::passive::DeferralReason),
 }
 
 /// One evaluated target with its authored directive identity and source span.
@@ -265,22 +272,208 @@ pub struct DirectiveTargetEvaluation {
     pub target: EvaluatedDirectiveTarget,
 }
 
+/// One scanned `::file`, `::code`, or `::url` target.
+pub(crate) struct InclusionTarget<'a> {
+    pub kind: DirectiveKind,
+    /// The decoded target (quotes removed, escapes resolved) and the span of
+    /// its token in the scanned text, quotes included.
+    pub token: &'a Spanned<String>,
+    /// The directive's line, for a warning no later stage places.
+    pub line: usize,
+}
+
+/// What [`evaluate_inclusion_target`] produced for one target.
+pub(crate) struct InclusionTargetValue {
+    pub target: EvaluatedDirectiveTarget,
+    pub replacements: usize,
+    pub warnings: Vec<ComposeWarning>,
+}
+
+/// Evaluates the target slot of one inclusion directive.
+///
+/// The decoded token is read the same way for both quoting forms: a single
+/// `{{ … }}` occupying the whole value is a typed value, so `null` and `""`
+/// are [`EvaluatedDirectiveTarget::Absent`] with one `transclude/missing`
+/// warning, and anything else is a path template whose `{{{ … }}}` literals
+/// become text. `None` for a target with no expression, which is a literal
+/// path and is never rewritten.
+///
+/// A whole value fails under either `policy`; a template follows `policy`.
+/// Every failure is located at the token's span except a policy stop, which
+/// is about no one target. A value a dry run cannot produce leaves the
+/// whole target [`EvaluatedDirectiveTarget::Deferred`] with its reason, even
+/// when other holes of a template could be evaluated.
+pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
+    target: &InclusionTarget<'_>,
+    evaluator: &Evaluator<L>,
+    policy: ExpressionFailurePolicy,
+    mut before_eval: BeforeEval<'_>,
+    site: Option<&dyn SiteHook>,
+) -> Result<Option<InclusionTargetValue>, LocatedInterpolationError> {
+    let decoded = target.token.value.as_str();
+    let span = target.token.span.clone();
+    let whole = whole_value_span(decoded);
+    if whole.is_none() && ExpressionFinder::scan_plain(decoded).expressions.is_empty() {
+        return Ok(None);
+    }
+    if let Some(site) = site {
+        site.enter(span.start);
+    }
+    let deferred = std::cell::RefCell::new(None);
+    let on_unavailable = |reason: &crate::markdown::compose::passive::DeferralReason| {
+        deferred.borrow_mut().get_or_insert_with(|| reason.clone());
+    };
+    let at_token = |failure: LocatedInterpolationError| LocatedInterpolationError {
+        // A policy stop is about no one target.
+        span: (!matches!(*failure.error, crate::markdown::types::MarkdownError::BlockedDiagnostics { .. }))
+            .then(|| span.clone()),
+        ..failure
+    };
+    let (value, replacements, mut warnings) = match &whole {
+        Some(_) => {
+            let (value, count, warnings, _) = interpolate_value_deferring(
+                decoded,
+                evaluator,
+                policy,
+                "interpolation",
+                reborrow(&mut before_eval),
+                None,
+                Some(&on_unavailable),
+            )
+            .map_err(at_token)?;
+            (value, count, warnings)
+        }
+        None => {
+            let rewrite = interpolate_text_deferring(
+                decoded,
+                None,
+                evaluator,
+                ScanMode::Plain,
+                policy,
+                "interpolation",
+                reborrow(&mut before_eval),
+                None,
+                None,
+                Some(&on_unavailable),
+            )
+            .map_err(at_token)?;
+            (serde_json::Value::String(rewrite.output), rewrite.replacements, rewrite.warnings)
+        }
+    };
+    if let Some(reason) = deferred.into_inner() {
+        return Ok(Some(InclusionTargetValue {
+            target: EvaluatedDirectiveTarget::Deferred(reason),
+            replacements: 0,
+            warnings,
+        }));
+    }
+    let root = || {
+        whole
+            .as_ref()
+            .and_then(|location| parse(&location.expression).ok())
+            .as_ref()
+            .and_then(expression_root)
+    };
+    let evaluated = match value {
+        // Only a whole value is typed; a template's text is a path even when
+        // it renders empty.
+        serde_json::Value::Null if whole.is_some() => {
+            EvaluatedDirectiveTarget::Absent { reason: AbsentTargetReason::Null, root: root() }
+        }
+        serde_json::Value::String(ref value) if value.is_empty() && whole.is_some() => {
+            EvaluatedDirectiveTarget::Absent { reason: AbsentTargetReason::EmptyString, root: root() }
+        }
+        value => EvaluatedDirectiveTarget::Concrete(scalar_string(&value)),
+    };
+    match &evaluated {
+        EvaluatedDirectiveTarget::Concrete(value) => {
+            crate::markdown::compose::interpolation::rewrite::charge(site, span.start, value.len(), Some(span.clone()))?;
+        }
+        EvaluatedDirectiveTarget::Absent { reason, root } => {
+            let expression = whole.as_ref().map_or("", |location| location.expression.trim());
+            warnings.push(absent_target_warning(target.kind, *reason, root.as_deref().unwrap_or(expression), target.line));
+        }
+        EvaluatedDirectiveTarget::Deferred(_) => {}
+    }
+    Ok(Some(InclusionTargetValue { target: evaluated, replacements, warnings }))
+}
+
+/// The `transclude/missing` warning for a target that evaluated to `reason`.
+fn absent_target_warning(kind: DirectiveKind, reason: AbsentTargetReason, name: &str, line: usize) -> ComposeWarning {
+    let directive_name = kind.keyword();
+    let message = format!(
+        "nullable target `{name}` for {directive_name} evaluated to {}; directive skipped",
+        reason.description(),
+    );
+    let failure = match reason {
+        AbsentTargetReason::Null => "null_target",
+        AbsentTargetReason::EmptyString => "empty_target",
+    };
+    let detail = serde_json::json!({
+        "reason": "absent_target", "name": name,
+        "directive": directive_name.trim_start_matches("::"), "failure": failure,
+    });
+    ComposeWarning::new("interpolation", message)
+        .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
+        .at_line(line)
+}
+
+/// `value` as one directive target token that every directive reader decodes
+/// back to `value`.
+///
+/// A value the bare-token grammar reads back unchanged is written as is, so
+/// an ordinary path keeps its bytes. Anything else (whitespace, a leading
+/// quote or bracket, the empty string) is double-quoted with `\\`, `\"`, and
+/// line-break escapes: the quoted grammar of
+/// [`Cursor::read_quoted_value_mapped`](super::parse_utils::Cursor) closes
+/// only on an unescaped quote, so nothing inside can end the token or start
+/// an option.
+pub(crate) fn encode_target_token(value: &str) -> String {
+    let bare = !value.is_empty()
+        && !value.starts_with(['"', '\'', '{', '['])
+        && !value.chars().any(char::is_whitespace);
+    if bare {
+        return value.to_string();
+    }
+    let mut token = String::with_capacity(value.len() + 2);
+    token.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => token.push_str("\\\\"),
+            '"' => token.push_str("\\\""),
+            '\n' => token.push_str("\\n"),
+            '\r' => token.push_str("\\r"),
+            '\t' => token.push_str("\\t"),
+            other => token.push(other),
+        }
+    }
+    token.push('"');
+    token
+}
+
 pub(crate) struct DirectiveTargetRewrite {
     pub output: String,
     pub replacements: usize,
     pub warnings: Vec<ComposeWarning>,
     /// The edits that turned `source` into `output`, in source order.
     pub edits: Vec<TextEdit>,
+    /// Each absent-target warning (an index into `warnings`) with the span of
+    /// the authored target token in `source` it is about.
+    pub absent_targets: Vec<(usize, SourceSpan)>,
 }
 
 /// Evaluates whole-value `::file`, `::code`, and `::url` targets before the
 /// ordinary body interpolation pass consumes their typed values.
 ///
-/// A target is part of a full document, so every expression failure is fatal
-/// and located at the target's span in `source`.
+/// A whole value is a single `{{ … }}` filling the token, quoted or not; a
+/// path template is left to the body pass. A target is part of a full
+/// document, so every expression failure is fatal and located at the
+/// target's span in `source`.
 ///
 /// Only authored directives are considered, and only a target that lies wholly
-/// in authored text is evaluated; its value is data.
+/// in authored text is evaluated. A concrete value is written back as one
+/// token ([`encode_target_token`]) and is data, so it can add no option or
+/// directive.
 ///
 /// `before_eval` is checked before each target is evaluated and after the
 /// last (see [`BeforeEval`]). `select`, given a target's span and expression,
@@ -300,6 +493,7 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
     let mut warnings = Vec::new();
     let mut shown = 0;
     let mut edits = Vec::new();
+    let mut absent_targets = Vec::new();
 
     // Every failure below keeps the warnings reported before it.
     let rewritten = (|| {
@@ -308,14 +502,13 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
             {
                 continue;
             }
-            let Some(target) = directive.target else {
+            let Some(target) = directive.target.as_ref() else {
                 continue;
             };
             if data.is_some_and(|data| data.intersects(&target.span)) {
                 continue;
             }
-            let raw = &source[target.span.clone()];
-            let Some(location) = whole_value_span(raw) else {
+            let Some(location) = whole_value_span(&target.value) else {
                 continue;
             };
 
@@ -323,80 +516,38 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
                 continue;
             }
             show_new_warnings(&mut before_eval, &warnings, &mut shown)?;
-            if let Some(site) = site {
-                site.enter(target.span.start);
-            }
-            let expression = parse(&location.expression).ok();
-            let (value, count, target_warnings) = interpolate_value_guarded(
-                raw,
+            let inclusion = InclusionTarget { kind: directive.kind, token: target, line: directive.line + line_offset };
+            let Some(value) = evaluate_inclusion_target(
+                &inclusion,
                 evaluator,
                 ExpressionFailurePolicy::Strict,
-                "interpolation",
                 reborrow(&mut before_eval),
-            )
-            .map_err(|failure| LocatedInterpolationError {
-                // A policy stop is about no one target.
-                span: (!matches!(*failure.error, crate::markdown::types::MarkdownError::BlockedDiagnostics { .. }))
-                    .then(|| target.span.clone()),
-                ..failure
-            })?;
-            replacements += count;
-            warnings.extend(target_warnings);
+                site,
+            )?
+            else {
+                continue;
+            };
+            replacements += value.replacements;
+            warnings.extend(value.warnings);
             shown = warnings.len();
 
-            let evaluated_target = match value {
-                serde_json::Value::Null => EvaluatedDirectiveTarget::Absent {
-                    reason: AbsentTargetReason::Null,
-                    root: expression.as_ref().and_then(expression_root),
-                },
-                serde_json::Value::String(ref value) if value.is_empty() => {
-                    EvaluatedDirectiveTarget::Absent {
-                        reason: AbsentTargetReason::EmptyString,
-                        root: expression.as_ref().and_then(expression_root),
-                    }
-                }
-                value => EvaluatedDirectiveTarget::Concrete(scalar_string(&value)),
-            };
-            let evaluation = DirectiveTargetEvaluation {
-                kind: directive.kind,
-                span: target.span.clone(),
-                target: evaluated_target,
-            };
-
-            match &evaluation.target {
+            match value.target {
                 EvaluatedDirectiveTarget::Concrete(value) => {
-                    crate::markdown::compose::interpolation::rewrite::charge(
-                        site,
-                        evaluation.span.start,
-                        value.len(),
-                        Some(evaluation.span.clone()),
-                    )?;
-                    output.replace_range(evaluation.span.clone(), value);
-                    edits.push(TextEdit::data(evaluation.span.clone(), value.len()));
+                    let token = encode_target_token(&value);
+                    output.replace_range(target.span.clone(), &token);
+                    edits.push(TextEdit::data(target.span.clone(), token.len()));
                 }
-                EvaluatedDirectiveTarget::Absent { reason, root } => {
-                    let expression_name = root.as_deref().unwrap_or(location.expression.trim());
-                    let directive_name = evaluation.kind.keyword();
-                    let message = format!(
-                        "nullable target `{expression_name}` for {directive_name} evaluated to {}; directive skipped",
-                        reason.description(),
-                    );
-                    let failure = match reason {
-                        AbsentTargetReason::Null => "null_target",
-                        AbsentTargetReason::EmptyString => "empty_target",
-                    };
-                    let detail = serde_json::json!({
-                        "reason": "absent_target", "name": expression_name,
-                        "directive": directive_name.trim_start_matches("::"), "failure": failure,
-                    });
-                    warnings.push(
-                        ComposeWarning::new("interpolation", message)
-                            .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
-                            .at_line(directive.line + line_offset),
-                    );
+                EvaluatedDirectiveTarget::Absent { .. } => {
+                    // The warning was pushed last.
+                    absent_targets.push((warnings.len() - 1, target.span.clone()));
                     let line = directive.span.start..line_end_including_terminator(source, directive.span.end);
                     output.replace_range(line.clone(), "");
                     edits.push(TextEdit::authored(line, 0));
+                }
+                // The token stays as written, and as data, so the body pass
+                // does not defer it a second time.
+                EvaluatedDirectiveTarget::Deferred(_) => {
+                    edits.push(TextEdit::data(target.span.clone(), target.span.len()));
                 }
             }
         }
@@ -413,7 +564,246 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
         replacements,
         warnings,
         edits,
+        absent_targets,
     })
+}
+
+#[allow(unused_imports, reason = "guarded inclusion sequencing names the guard facts")]
+pub(crate) use inclusion_sites::{GuardOwner, GuardRegion, InclusionSite, InclusionSites};
+
+/// The authored inclusion index ([`InclusionSites`]).
+#[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
+mod inclusion_sites {
+    use super::*;
+
+    /// The construct that owns a guard around a body inclusion.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum GuardOwner {
+        File,
+        Code,
+        Url,
+        Block,
+        Map,
+        Filter,
+    }
+
+    impl GuardOwner {
+        fn of_inclusion(kind: DirectiveKind) -> Option<Self> {
+            match kind {
+                DirectiveKind::File => Some(Self::File),
+                DirectiveKind::Code => Some(Self::Code),
+                DirectiveKind::Url => Some(Self::Url),
+                _ => None,
+            }
+        }
+    }
+
+    /// A `::block`, `::map`, or `::filter` that can leave out the inclusions in
+    /// its body: it has a `when=`, or (a collection) a predicate that selects
+    /// which copies of its body are composed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct GuardRegion {
+        pub owner: GuardOwner,
+        /// The region's body in the authored text, both wrapper lines excluded.
+        pub body: SourceSpan,
+        /// The authored `when=` value, delimiters excluded.
+        pub when: Option<SourceSpan>,
+        /// Whether a `::filter` predicate, `filter=`, `while=`, or `until=`
+        /// selects the copies. A `::map` transform and `sort=` select nothing.
+        pub selects: bool,
+    }
+
+    /// One authored `::file`, `::code`, or `::url` directive with the guards
+    /// around it. Spans index the authored text.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct InclusionSite {
+        pub kind: DirectiveKind,
+        pub keyword: SourceSpan,
+        /// The target token, quotes included.
+        pub target: Option<SourceSpan>,
+        /// The value of its own winning (last) `when=`, delimiters excluded.
+        pub when: Option<SourceSpan>,
+        /// Indexes into [`InclusionSites::regions`] of every enclosing guard
+        /// region, outermost first.
+        regions: Vec<usize>,
+    }
+
+    /// Every authored body inclusion of one text and the guards around each.
+    ///
+    /// Built once from the text before any stage rewrote it (see
+    /// [`AuthoredBody::inclusion_sites`](super::body_origin::AuthoredBody::inclusion_sites)),
+    /// so a copy of a directive in an expanded, pruned, or interpolated body is
+    /// found by projecting its keyword back. Directives in code regions are not
+    /// sites. The index is structural: it knows nothing of what a guard or target
+    /// evaluates to. A region is recorded whatever operations are enabled; a
+    /// query names the operations whose regions take effect.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(crate) struct InclusionSites {
+        /// Sorted by keyword offset.
+        pub(super) sites: Vec<InclusionSite>,
+        regions: Vec<GuardRegion>,
+    }
+
+    impl InclusionSites {
+        /// Scans `authored` for its inclusions and their guards.
+        ///
+        /// Regions are paired as composition pairs them. A text whose blocks do
+        /// not pair has no region facts (composition rejects it), and a
+        /// collection header that does not validate contributes no region.
+        pub(crate) fn scan(authored: &str) -> Self {
+            if !authored.contains("::") {
+                return Self::default();
+            }
+            let directives = scan_darkmatter_directives(authored);
+            let mut regions = Vec::new();
+            let context = biscuit_terminal::errors::SourceContext::new(Default::default(), Default::default(), "");
+            if let Ok(blocks) = crate::markdown::compose::page_blocks::parser::parse_page_blocks(authored, context) {
+                collect_page_guards(authored, &blocks, &directives, &mut regions);
+            }
+            collect_collection_guards(
+                &crate::markdown::compose::collection_blocks::scan_collection_regions_lenient(authored).regions,
+                &mut regions,
+            );
+            // Enclosing regions are listed outermost first.
+            regions.sort_by_key(|region| (region.body.start, std::cmp::Reverse(region.body.end)));
+
+            let sites = directives
+                .into_iter()
+                .filter_map(|directive| {
+                    GuardOwner::of_inclusion(directive.kind)?;
+                    let when = directive
+                        .options
+                        .iter()
+                        .rev()
+                        .find(|option| option.key.value == "when")
+                        .and_then(|option| option.value.as_ref())
+                        .map(|value| unquoted(authored, &value.span));
+                    let enclosing = regions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, region)| region.body.start <= directive.keyword_span.start
+                            && directive.keyword_span.start < region.body.end)
+                        .map(|(index, _)| index)
+                        .collect();
+                    Some(InclusionSite {
+                        kind: directive.kind,
+                        keyword: directive.keyword_span,
+                        target: directive.target.map(|target| target.span),
+                        when,
+                        regions: enclosing,
+                    })
+                })
+                .collect();
+            Self { sites, regions }
+        }
+
+        /// The site whose keyword starts at authored byte `keyword`.
+        pub(crate) fn at_keyword(&self, keyword: usize) -> Option<&InclusionSite> {
+            let index = self.sites.binary_search_by_key(&keyword, |site| site.keyword.start).ok()?;
+            self.sites.get(index)
+        }
+
+        /// The regions around `site` that `operations` enables, outermost first.
+        pub(crate) fn guards_of<'s>(
+            &'s self,
+            site: &'s InclusionSite,
+            operations: &'s ComposeOperationSet,
+        ) -> impl Iterator<Item = &'s GuardRegion> + 's {
+            site.regions
+                .iter()
+                .filter_map(|index| self.regions.get(*index))
+                .filter(|region| region_enabled(region.owner, operations))
+        }
+
+        /// Whether a guard can leave `site` out before its target is read: its
+        /// own `when=`, or an enabled region around it with a `when=` or a
+        /// selecting predicate.
+        pub(crate) fn is_guarded(&self, site: &InclusionSite, operations: &ComposeOperationSet) -> bool {
+            site.when.is_some()
+                || self.guards_of(site, operations).any(|region| region.when.is_some() || region.selects)
+        }
+
+        /// Whether an authored inclusion lies in `body`.
+        pub(crate) fn has_inclusion_in(&self, body: &SourceSpan) -> bool {
+            let first = self.sites.partition_point(|site| site.keyword.start < body.start);
+            self.sites.get(first).is_some_and(|site| site.keyword.start < body.end)
+        }
+    }
+
+    fn region_enabled(owner: GuardOwner, operations: &ComposeOperationSet) -> bool {
+        use crate::markdown::compose::pipeline::operations::ComposeOperation;
+        match owner {
+            GuardOwner::Block => operations.contains(ComposeOperation::PageBlocks),
+            GuardOwner::Map | GuardOwner::Filter => operations.contains(ComposeOperation::CollectionBlocks),
+            GuardOwner::File | GuardOwner::Code | GuardOwner::Url => true,
+        }
+    }
+
+    /// `span` of `text` without its surrounding quotes, when it has them.
+    fn unquoted(text: &str, span: &SourceSpan) -> SourceSpan {
+        let token = &text[span.clone()];
+        match token.as_bytes() {
+            [open @ (b'"' | b'\''), .., close] if token.len() >= 2 && open == close => span.start + 1..span.end - 1,
+            _ => span.clone(),
+        }
+    }
+
+    /// Pre-order, so a parent precedes its children.
+    fn collect_page_guards(
+        authored: &str,
+        blocks: &[crate::markdown::compose::page_blocks::PageBlockRegion],
+        directives: &[crate::markdown::compose::directives_api::ParsedDirective],
+        regions: &mut Vec<GuardRegion>,
+    ) {
+        for block in blocks {
+            let when = directives
+                .iter()
+                .find(|directive| {
+                    directive.kind == DirectiveKind::Block
+                        && block.span.start <= directive.keyword_span.start
+                        && directive.keyword_span.start < block.body_span.start
+                })
+                .and_then(|opener| opener.options.iter().rev().find(|option| option.key.value == "when"))
+                .and_then(|option| option.value.as_ref())
+                .map(|value| unquoted(authored, &value.span));
+            if block.options.when_expr.is_some() {
+                regions.push(GuardRegion {
+                    owner: GuardOwner::Block,
+                    body: block.body_span.clone(),
+                    when,
+                    selects: false,
+                });
+            }
+            collect_page_guards(authored, &block.children, directives, regions);
+        }
+    }
+
+    fn collect_collection_guards(
+        collections: &[crate::markdown::compose::collection_blocks::CollectionRegion],
+        regions: &mut Vec<GuardRegion>,
+    ) {
+        use crate::markdown::compose::collection_blocks::CollectionKind;
+        for collection in collections {
+            let header = &collection.header;
+            let selects = (collection.kind == CollectionKind::Filter && header.callback.is_some())
+                || header.filter.is_some()
+                || header.while_predicate.is_some()
+                || header.until_predicate.is_some();
+            let when = header.when.as_ref().and_then(|when| when.authored_range(0..when.text.len()));
+            if when.is_some() || selects {
+                regions.push(GuardRegion {
+                    owner: match collection.kind {
+                        CollectionKind::Map => GuardOwner::Map,
+                        CollectionKind::Filter => GuardOwner::Filter,
+                    },
+                    body: collection.body_span.clone(),
+                    when,
+                    selects,
+                });
+            }
+            collect_collection_guards(&collection.children, regions);
+        }
+    }
 }
 
 fn expression_root(expression: &Expr) -> Option<String> {
@@ -429,5 +819,348 @@ fn line_end_including_terminator(source: &str, line_end: usize) -> usize {
         Some([b'\r', b'\n', ..]) => line_end + 2,
         Some([b'\n', ..]) => line_end + 1,
         _ => line_end,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::compose::ComposeContext;
+    use crate::markdown::compose::EffectiveStateBuilder;
+    use crate::markdown::compose::expression::{ExpressionError, ResolvedBinding};
+    use crate::markdown::compose::passive::DeferralReason;
+    use crate::markdown::compose::pipeline::operations::ComposeOperation;
+    use serde_json::{Value, json};
+
+    fn text_of<'t>(text: &'t str, span: &SourceSpan) -> &'t str {
+        &text[span.clone()]
+    }
+
+    fn only_site(sites: &InclusionSites) -> &InclusionSite {
+        assert_eq!(sites.sites.len(), 1, "{sites:#?}");
+        &sites.sites[0]
+    }
+
+    // ── Index ────────────────────────────────────────────────────────
+
+    #[test]
+    fn index_records_the_target_token_and_own_when_value() {
+        for (body, target, when) in [
+            ("::file \"{{ a }}\" when=\"x\"\n", "\"{{ a }}\"", Some("x")),
+            ("::code './a b.rs' when='file_exists(\"a\")'\n", "'./a b.rs'", Some("file_exists(\"a\")")),
+            ("::url {{ u }} when=x\n", "{{ u }}", Some("x")),
+            ("::file ./a.md\n", "./a.md", None),
+        ] {
+            let sites = InclusionSites::scan(body);
+            let site = only_site(&sites);
+            assert_eq!(text_of(body, site.target.as_ref().unwrap()), target, "{body}");
+            assert_eq!(site.when.as_ref().map(|when| text_of(body, when)), when, "{body}");
+            assert_eq!(&body[site.keyword.clone()], site.kind.keyword());
+            assert_eq!(sites.is_guarded(site, &ComposeOperationSet::all()), when.is_some(), "{body}");
+        }
+    }
+
+    #[test]
+    fn index_keeps_an_escaped_condition_as_authored_and_the_last_when() {
+        let body = "::file ./a.md when=\"first\" when=\"a == \\\"b\\\"\"\n";
+        let sites = InclusionSites::scan(body);
+        let site = only_site(&sites);
+        assert_eq!(text_of(body, site.when.as_ref().unwrap()), "a == \\\"b\\\"");
+    }
+
+    #[test]
+    fn index_spans_come_from_tokens_not_text_search() {
+        // The target's text also appears in the keyword's line as the
+        // condition and inside an earlier option-like word.
+        let body = "intro x\n::file x when=\"x\"\n";
+        let sites = InclusionSites::scan(body);
+        let site = only_site(&sites);
+        let target = site.target.clone().unwrap();
+        let when = site.when.clone().unwrap();
+        assert_eq!((&body[target.clone()], &body[when.clone()]), ("x", "x"));
+        assert_eq!(target.start, body.find("::file").unwrap() + "::file ".len());
+        assert_eq!(when.start, body.rfind('x').unwrap());
+    }
+
+    #[test]
+    fn index_lists_mixed_nested_guards_outermost_first() {
+        let body = concat!(
+            "::block when=\"outer\"\n",
+            "::filter items \"item => item.on\"\n",
+            "::block\n",
+            "::map item.paths \"path => path\" when=\"inner\"\n",
+            "::file \"{{ path }}\"\n",
+            "::end-map\n",
+            "::end-block\n",
+            "::end-filter\n",
+            "::end-block\n",
+            "::file ./after.md\n",
+        );
+        let sites = InclusionSites::scan(body);
+        assert_eq!(sites.sites.len(), 2);
+        let all = ComposeOperationSet::all();
+        let inner = &sites.sites[0];
+        let guards: Vec<_> = sites
+            .guards_of(inner, &all)
+            .map(|guard| (guard.owner, guard.when.as_ref().map(|when| &body[when.clone()]), guard.selects))
+            .collect();
+        // The `::block` with no `when=` is no guard.
+        assert_eq!(
+            guards,
+            [(GuardOwner::Block, Some("outer"), false), (GuardOwner::Filter, None, true), (GuardOwner::Map, Some("inner"), false)]
+        );
+        assert!(sites.is_guarded(inner, &all));
+        let after = &sites.sites[1];
+        assert_eq!(sites.guards_of(after, &all).count(), 0);
+        assert!(!sites.is_guarded(after, &all));
+    }
+
+    #[test]
+    fn index_skips_inclusions_in_code_regions() {
+        let body = "::block when=\"false\"\n```md\n::file ./sample.md\n```\n::end-block\n";
+        let sites = InclusionSites::scan(body);
+        assert!(sites.sites.is_empty());
+        let block_body = body.find("```").unwrap()..body.rfind("::end-block").unwrap();
+        assert!(!sites.has_inclusion_in(&block_body));
+
+        let body = "::block when=\"false\"\n::code ./a.rs\n::end-block\n";
+        let sites = InclusionSites::scan(body);
+        let block_body = body.find("::code").unwrap()..body.rfind("::end-block").unwrap();
+        assert!(sites.has_inclusion_in(&block_body));
+        assert!(!sites.has_inclusion_in(&(0..body.find("::code").unwrap())));
+    }
+
+    #[test]
+    fn index_honors_disabled_region_stages() {
+        let body = "::map items \"item => item\" when=\"on\"\n::file ./a.md\n::end-map\n::block when=\"on\"\n::url ./b.md\n::end-block\n";
+        let sites = InclusionSites::scan(body);
+        let [in_map, in_block] = &sites.sites[..] else { panic!("{sites:#?}") };
+        let all = ComposeOperationSet::all();
+        assert!(sites.is_guarded(in_map, &all) && sites.is_guarded(in_block, &all));
+
+        let mut no_collections = all;
+        no_collections.remove(ComposeOperation::CollectionBlocks);
+        assert!(!sites.is_guarded(in_map, &no_collections));
+        assert!(sites.is_guarded(in_block, &no_collections));
+
+        let mut no_blocks = all;
+        no_blocks.remove(ComposeOperation::PageBlocks);
+        assert!(sites.is_guarded(in_map, &no_blocks));
+        assert!(!sites.is_guarded(in_block, &no_blocks));
+    }
+
+    #[test]
+    fn index_treats_only_selection_as_a_collection_guard() {
+        let all = ComposeOperationSet::all();
+        for (header, guarded) in [
+            ("::map items \"item => item.path\"", false),
+            ("::map items \"item => item\" sort=\"item => item.path\"", false),
+            ("::map items", false),
+            ("::filter items \"item => file_exists(item)\"", true),
+            ("::map items \"item => item\" filter=\"item => item.on\"", true),
+            ("::map items while=\"item => item.on\"", true),
+            ("::filter items \"item => true\" until=\"item => item.done\"", true),
+        ] {
+            let closer = if header.starts_with("::map") { "::end-map" } else { "::end-filter" };
+            let body = format!("{header}\n::file \"{{{{ item }}}}\"\n{closer}\n");
+            let sites = InclusionSites::scan(&body);
+            let site = only_site(&sites);
+            assert_eq!(sites.is_guarded(site, &all), guarded, "{header}");
+        }
+    }
+
+    #[test]
+    fn index_spans_locate_with_crlf_and_multibyte_columns() {
+        let body = "é intro\r\n::block when=\"ünï\"\r\n  ::file \"ö {{ p }}\" when=\"ä\"\r\n::end-block\r\n";
+        let sites = InclusionSites::scan(body);
+        let site = only_site(&sites);
+        let at = |span: &SourceSpan| {
+            let located = crate::markdown::AuthoredSpan::locate(body, span.clone()).unwrap();
+            (located.line(), located.column())
+        };
+        assert_eq!(text_of(body, site.target.as_ref().unwrap()), "\"ö {{ p }}\"");
+        assert_eq!(at(site.target.as_ref().unwrap()), (3, 10));
+        assert_eq!(at(site.when.as_ref().unwrap()), (3, 28));
+        let all = ComposeOperationSet::all();
+        let [block] = &sites.guards_of(site, &all).collect::<Vec<_>>()[..] else {
+            panic!("one guard");
+        };
+        assert_eq!(text_of(body, block.when.as_ref().unwrap()), "ünï");
+        assert_eq!(at(block.when.as_ref().unwrap()), (2, 15));
+    }
+
+    #[test]
+    fn a_copied_keyword_finds_its_authored_site_and_data_finds_none() {
+        use crate::markdown::compose::body_origin::{BodyProvenance, TextEdit};
+        let authored = "::block when=\"on\"\n::file \"{{ p }}\"\n::end-block\n";
+        let markdown = crate::markdown::Markdown::from(authored.to_string());
+        let body = BodyProvenance::capture(&markdown);
+        let authored_body = body.authored.clone().unwrap();
+        // An earlier stage rewrote the opener line away and inserted a
+        // directive line as data in front.
+        let inserted = "::file ./data.md\n";
+        let after = format!("{inserted}::file \"{{{{ p }}}}\"\n::end-block\n");
+        let edits = [TextEdit::data(0..0, inserted.len()), TextEdit::authored(0.."::block when=\"on\"\n".len(), 0)];
+        let advanced = authored_body.clone().advanced(authored, &edits, &after).unwrap();
+
+        let copied = after.rfind("::file").unwrap();
+        let site = advanced.inclusion_at(&after, &(copied..copied + "::file".len())).unwrap();
+        assert_eq!(site.keyword.start, authored.find("::file").unwrap());
+        assert!(advanced.inclusion_sites().is_guarded(site, &ComposeOperationSet::all()));
+        assert!(advanced.inclusion_at(&after, &(0.."::file".len())).is_none());
+        // Every version of the body shares the one scan.
+        assert!(std::ptr::eq(advanced.inclusion_sites(), authored_body.inclusion_sites()));
+    }
+
+    // ── Target values ────────────────────────────────────────────────
+
+    fn state(frontmatter: Value) -> crate::markdown::compose::EffectiveState {
+        let Value::Object(map) = frontmatter else { panic!("object") };
+        EffectiveStateBuilder::new()
+            .with_frontmatter(map.into_iter().collect())
+            .with_context(ComposeContext::fixed_for_testing())
+            .build()
+            .unwrap()
+    }
+
+    fn evaluate_token(
+        token: &str,
+        lookup: &impl EvaluationLookup,
+        policy: ExpressionFailurePolicy,
+    ) -> Result<Option<InclusionTargetValue>, LocatedInterpolationError> {
+        let line = format!("::file {token}");
+        let directive = scan_darkmatter_directives(&line).pop().unwrap();
+        let target = directive.target.unwrap();
+        let evaluator = Evaluator::new(lookup);
+        evaluate_inclusion_target(&InclusionTarget { kind: DirectiveKind::File, token: &target, line: 4 }, &evaluator, policy, None, None)
+    }
+
+    fn value_of(token: &str, frontmatter: Value) -> InclusionTargetValue {
+        evaluate_token(token, &state(frontmatter), ExpressionFailurePolicy::Strict).unwrap().expect("an evaluated target")
+    }
+
+    #[test]
+    fn a_whole_value_is_typed_in_either_quoting_form() {
+        for token in ["{{ focus }}", "\"{{ focus }}\"", "'{{ focus }}'", "\"{{focus}}\""] {
+            let null = value_of(token, json!({ "focus": null }));
+            assert_eq!(null.target, EvaluatedDirectiveTarget::Absent { reason: AbsentTargetReason::Null, root: Some("focus".into()) }, "{token}");
+            let [warning] = &null.warnings[..] else { panic!("{token}: one warning") };
+            let detail = warning.event.pending_facts().unwrap().detail().clone();
+            assert_eq!(detail, json!({"reason": "absent_target", "name": "focus", "directive": "file", "failure": "null_target"}));
+            assert_eq!(warning.line_number, Some(4));
+
+            let empty = value_of(token, json!({ "focus": "" }));
+            assert_eq!(empty.target, EvaluatedDirectiveTarget::Absent { reason: AbsentTargetReason::EmptyString, root: Some("focus".into()) }, "{token}");
+            assert_eq!(empty.warnings[0].event.pending_facts().unwrap().detail()["failure"], "empty_target");
+
+            let concrete = value_of(token, json!({ "focus": "my notes/a b.md" }));
+            assert_eq!(concrete.target, EvaluatedDirectiveTarget::Concrete("my notes/a b.md".into()), "{token}");
+            assert!(concrete.warnings.is_empty());
+            assert_eq!(concrete.replacements, 1);
+        }
+    }
+
+    #[test]
+    fn a_template_renders_text_and_keeps_literal_braces() {
+        let frontmatter = json!({ "dir": "docs", "empty": "" });
+        for (token, rendered) in [
+            ("\"{{ dir }}/log.md\"", "docs/log.md"),
+            // Unquoted, a token that opens with `{` is read as one balanced
+            // value, so a bare template starts with path text.
+            ("./{{dir}}/{{dir}}.md", "./docs/docs.md"),
+            ("\"{{ dir }}/{{{ raw }}}.md\"", "docs/{{ raw }}.md"),
+            // A template is a path even when it renders empty; the parser
+            // rejects the empty target.
+            ("\"{{ empty }}{{ empty }}\"", ""),
+        ] {
+            let value = value_of(token, frontmatter.clone());
+            assert_eq!(value.target, EvaluatedDirectiveTarget::Concrete(rendered.into()), "{token}");
+            assert!(value.warnings.is_empty(), "{token}");
+        }
+    }
+
+    #[test]
+    fn a_literal_target_is_not_evaluated() {
+        for token in ["./a.md", "\"./a b.md\"", "\"\"", "\"{{{ literal }}}\""] {
+            assert!(evaluate_token(token, &state(json!({})), ExpressionFailurePolicy::Strict).unwrap().is_none(), "{token}");
+        }
+    }
+
+    #[test]
+    fn a_failure_is_located_at_the_whole_token() {
+        for (token, policy) in [
+            ("\"{{ > bad }}\"", ExpressionFailurePolicy::Strict),
+            // A whole value fails under either policy.
+            ("'{{ > bad }}'", ExpressionFailurePolicy::Lenient),
+            ("\"{{ dir }}/{{ > bad }}\"", ExpressionFailurePolicy::Strict),
+        ] {
+            let Err(failure) = evaluate_token(token, &state(json!({ "dir": "d" })), policy) else {
+                panic!("{token} must fail");
+            };
+            let at = "::file ".len();
+            assert_eq!(failure.span, Some(at..at + token.len()), "{token}");
+        }
+        // A template follows the lenient policy: the hole stays as written.
+        let value = evaluate_token("\"{{ dir }}/{{ > bad }}\"", &state(json!({ "dir": "d" })), ExpressionFailurePolicy::Lenient)
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.target, EvaluatedDirectiveTarget::Concrete("d/{{ > bad }}".into()));
+        assert_eq!(value.warnings.len(), 1);
+    }
+
+    /// A lookup whose `late` value only a command could produce.
+    struct LateLookup;
+
+    impl EvaluationLookup for LateLookup {
+        fn get(&self, path: &str) -> Option<Value> {
+            (path == "dir").then(|| json!("docs"))
+        }
+
+        fn resolve(&self, path: &str) -> Result<ResolvedBinding, ExpressionError> {
+            if path == "late" {
+                return Err(ExpressionError::Unavailable(Box::new(DeferralReason::Command { command: "make-path".into() })));
+            }
+            Ok(ResolvedBinding::classify(path, self.get(path)))
+        }
+    }
+
+    #[test]
+    fn an_unavailable_value_defers_the_whole_target_with_its_reason() {
+        let reason = DeferralReason::Command { command: "make-path".into() };
+        for token in ["{{ late }}", "\"{{ late }}\"", "\"{{ dir }}/{{ late }}.md\""] {
+            let value = evaluate_token(token, &LateLookup, ExpressionFailurePolicy::Strict).unwrap().unwrap();
+            assert_eq!(value.target, EvaluatedDirectiveTarget::Deferred(reason.clone()), "{token}");
+            assert!(value.warnings.is_empty(), "{token}");
+        }
+    }
+
+    // ── Target tokens ────────────────────────────────────────────────
+
+    #[test]
+    fn an_encoded_target_reads_back_as_one_token() {
+        for value in [
+            "./a.md",
+            "C:\\docs\\a.md",
+            "my notes/a b.md",
+            "a.md\" when=\"false",
+            "a.md when=false",
+            "a.md\n::file ./secret.md",
+            "tab\there\r\n",
+            "{\"not\": \"json\"}",
+            "[x]",
+            "'quoted'",
+            "back\\slash \"q\"",
+            "",
+        ] {
+            let token = encode_target_token(value);
+            let line = format!("{token} when=\"keep\"");
+            let mut cursor = crate::markdown::compose::parse_utils::Cursor::new(&line);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "{token}");
+            assert_eq!(&line[cursor.pos()..], " when=\"keep\"", "{token}");
+            assert!(!token.contains('\n') && !token.contains('\r'), "{token}");
+        }
+        // An ordinary path keeps its bytes.
+        assert_eq!(encode_target_token("./docs/a.md"), "./docs/a.md");
+        assert_eq!(encode_target_token("a b"), "\"a b\"");
     }
 }

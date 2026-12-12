@@ -122,14 +122,13 @@ pub(crate) fn parse_directives_deferring(
                     line_number += 1;
                     continue;
                 }
-                let (kind, raw_target, mut options) =
+                let (kind, raw_target, target_end, mut options) =
                     parse_directive_line(trimmed, line_number, &ctx)?;
                 if let Some(data) = data {
-                    let after_keyword = first_non_ws + keyword_len;
-                    let options_start = content[after_keyword..line_end]
-                        .find(raw_target.as_str())
-                        .filter(|_| !raw_target.is_empty())
-                        .map_or(after_keyword, |at| after_keyword + at + raw_target.len());
+                    // The target token ends where the cursor stopped reading
+                    // it; its decoded text can differ from its bytes and can
+                    // also occur in the keyword or an option.
+                    let options_start = first_non_ws + target_end;
                     if data.intersects(&(options_start..line_end)) {
                         options.values_origin = crate::markdown::compose::OverrideOrigin::Data;
                     }
@@ -239,11 +238,13 @@ fn parse_reference_field(
     }
 }
 
+/// Parses one trimmed directive line into its kind, decoded target, the byte
+/// offset in `input` just past the target token, and its options.
 fn parse_directive_line(
     input: &str,
     line: usize,
     ctx: &SourceContext,
-) -> Result<(DirectiveKind, String, BlockOptions), TransclusionError> {
+) -> Result<(DirectiveKind, String, usize, BlockOptions), TransclusionError> {
     let mut cursor = Cursor::new(input);
 
     cursor
@@ -275,6 +276,7 @@ fn parse_directive_line(
     let raw_target = cursor
         .read_value(line)
         .map_err(|e| e.for_target().into_transclusion_error(ctx.clone()))?;
+    let target_end = cursor.pos();
     if raw_target.is_empty() {
         return Err(TransclusionError::ParseDirective {
             ctx: Box::new(ctx.clone()),
@@ -322,7 +324,7 @@ fn parse_directive_line(
         apply_option(&mut options, &key, &value, line, ctx)?;
     }
 
-    Ok((kind, raw_target, options))
+    Ok((kind, raw_target, target_end, options))
 }
 
 /// Parses an `interpolate=<value>` clause on `::file` or `::url`.

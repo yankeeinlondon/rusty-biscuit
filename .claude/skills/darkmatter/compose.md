@@ -680,6 +680,23 @@ message). The moving parts:
   rewriting the body. Frontmatter reads locate at their top-level key.
 - Directive targets are not observed. A null `::file {{ x }}` target already
   warns as a skipped nullable target, and a second warning would duplicate it.
+- **One target evaluator.** `directive_targets::evaluate_inclusion_target`
+  owns a `::file`/`::code`/`::url` target slot: it reads the quote-decoded
+  token, so `"{{ x }}"` is a typed whole value like `{{ x }}`; a template is
+  rendered as text; a dry-run-unavailable value is
+  `EvaluatedDirectiveTarget::Deferred(reason)`. A concrete value is written
+  back as one data token (`encode_target_token`), and the strict parser takes
+  the options' start from the cursor's target end, so a value cannot add an
+  option or directive. The skipped-target warning is placed at the authored
+  token.
+- **Authored inclusion index.** `AuthoredBody::inclusion_sites()` (lazy, one
+  scan per authored text, shared by every body version) lists each authored
+  inclusion's target and own `when=` spans and its enclosing guard regions
+  (`when=`, or a selecting `::filter` predicate / `filter=` / `while=` /
+  `until=`). `inclusion_at(current, keyword)` finds a copy's site; query with
+  `ComposeOptions::inclusion_operations()`, which keeps the composing
+  request's operations when discovery (`BodyInclusionMode::Discovery`) or
+  reference preparation (`References`) narrows its own.
 
 ### Undeclared members (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 

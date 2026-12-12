@@ -298,9 +298,33 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
     scan_mode: ScanMode,
     policy: ExpressionFailurePolicy,
     warning_stage: &'static str,
+    before_eval: BeforeEval<'_>,
+    site: Option<&dyn SiteHook>,
+    select: SpanSelection<'_>,
+) -> Result<InterpolationRewrite, LocatedInterpolationError> {
+    interpolate_text_deferring(input, data, evaluator, scan_mode, policy, warning_stage, before_eval, site, select, None)
+}
+
+/// Told the reason each time a dry run leaves a value as written because
+/// producing it needs an effect (see
+/// [`ExpressionError::unavailable_reason`]). The span is still recorded on
+/// the evaluator's passive session as before.
+pub(crate) type OnUnavailable<'s> = Option<&'s dyn Fn(&crate::markdown::compose::passive::DeferralReason)>;
+
+/// [`interpolate_text_selected`], telling `on_unavailable` about each span a
+/// dry run leaves as written.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn interpolate_text_deferring<L: EvaluationLookup>(
+    input: &str,
+    data: Option<&DataRanges>,
+    evaluator: &Evaluator<L>,
+    scan_mode: ScanMode,
+    policy: ExpressionFailurePolicy,
+    warning_stage: &'static str,
     mut before_eval: BeforeEval<'_>,
     site: Option<&dyn SiteHook>,
     select: SpanSelection<'_>,
+    on_unavailable: OnUnavailable<'_>,
 ) -> Result<InterpolationRewrite, LocatedInterpolationError> {
     let strict = policy == ExpressionFailurePolicy::Strict;
     // Fast path (F14): a `{{ … }}` expression and a `{{{ … }}}` literal both
@@ -426,6 +450,9 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                         // A dry run could not produce this value without an
                         // effect: the span stays as written.
                         EvalResult::Error { error, .. } if error.unavailable_reason().is_some() => {
+                            if let (Some(on_unavailable), Some(reason)) = (on_unavailable, error.unavailable_reason()) {
+                                on_unavailable(reason);
+                            }
                             if let (Some(session), Some(reason)) = (evaluator.passive_session(), error.unavailable_reason()) {
                                 session.record(crate::markdown::compose::passive::Deferral {
                                     construct: crate::markdown::compose::passive::DeferredConstruct::Interpolation,
@@ -564,8 +591,22 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
     evaluator: &Evaluator<L>,
     policy: ExpressionFailurePolicy,
     warning_stage: &'static str,
+    before_eval: BeforeEval<'_>,
+    select: SpanSelection<'_>,
+) -> Result<(Value, usize, Vec<ComposeWarning>, Option<WholeValueTrace>), LocatedInterpolationError> {
+    interpolate_value_deferring(input, evaluator, policy, warning_stage, before_eval, select, None)
+}
+
+/// [`interpolate_value_traced`], telling `on_unavailable` about each value a
+/// dry run leaves as written.
+pub(crate) fn interpolate_value_deferring<L: EvaluationLookup>(
+    input: &str,
+    evaluator: &Evaluator<L>,
+    policy: ExpressionFailurePolicy,
+    warning_stage: &'static str,
     mut before_eval: BeforeEval<'_>,
     select: SpanSelection<'_>,
+    on_unavailable: OnUnavailable<'_>,
 ) -> Result<(Value, usize, Vec<ComposeWarning>, Option<WholeValueTrace>), LocatedInterpolationError> {
     if is_whole_value_literal(input) {
         let result = interpolate_text_located(input, evaluator, ScanMode::Plain, policy, warning_stage)?;
@@ -593,6 +634,9 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
             // A dry run could not produce this value without an effect: the
             // value stays as written.
             Err(cause) if cause.unavailable_reason().is_some() => {
+                if let (Some(on_unavailable), Some(reason)) = (on_unavailable, cause.unavailable_reason()) {
+                    on_unavailable(reason);
+                }
                 if let (Some(session), Some(reason)) = (evaluator.passive_session(), cause.unavailable_reason()) {
                     session.record(crate::markdown::compose::passive::Deferral {
                         construct: crate::markdown::compose::passive::DeferredConstruct::Interpolation,
@@ -609,8 +653,18 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
         show_new_warnings(&mut before_eval, &warnings, &mut shown).map_err(|failure| failure.after(warnings.clone()))?;
         return Ok((value, 1, warnings, Some(WholeValueTrace { span: loc.start..loc.end, load })));
     }
-    let result =
-        interpolate_text_selected(input, None, evaluator, ScanMode::Plain, policy, warning_stage, before_eval, None, select)?;
+    let result = interpolate_text_deferring(
+        input,
+        None,
+        evaluator,
+        ScanMode::Plain,
+        policy,
+        warning_stage,
+        before_eval,
+        None,
+        select,
+        on_unavailable,
+    )?;
     Ok((Value::String(result.output), result.replacements, result.warnings, None))
 }
 

@@ -1545,7 +1545,10 @@ fn prepare_content(
     // composition never produces. Shell expansion is left out of such a
     // document, so the check never runs a command a copy repeats.
     let repeats_bodies = md.content().contains("::map") || md.content().contains("::filter");
-    let inline_pre_options = options.compose.clone().derive(|compose| {
+    let inline_pre_options = options.compose.clone().derive(|mut compose| {
+        compose.body_inclusion_mode = crate::markdown::compose::context::options::BodyInclusionMode::References {
+            operations: compose.inclusion_operations(),
+        };
         let expands_bodies = repeats_bodies && compose.is_enabled(ComposeOperation::CollectionBlocks);
         let enabled: Vec<ComposeOperation> = [
             // A schema and a condition judge the resolved values.

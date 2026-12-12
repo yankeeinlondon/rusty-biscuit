@@ -20,11 +20,26 @@ One kind of expression waits: one that reads a file and comes after a `::shell` 
 ### Nullable directive targets
 
 A whole-value `{{ ... }}` target on `::file`, `::code`, or `::url` has special
-absence semantics. If it evaluates to `null` or the empty string, Darkmatter
-skips that directive and records a compose warning instead of turning the
-value into an authored empty target. Literal missing targets, `::file ""`, and
-mixed targets such as `::file "{{dir}}/log.md"` keep their ordinary syntax and
-path behavior.
+absence semantics, with or without quotes around it: `::file "{{log}}"` and
+`::file {{log}}` behave the same. If it evaluates to `null` or the empty
+string, Darkmatter skips that directive and records a `transclude/missing`
+warning at the target instead of turning the value into an authored empty
+target. Literal missing targets, `::file ""`, and mixed targets such as
+`::file "{{dir}}/log.md"` keep their ordinary syntax and path behavior.
+
+Any other value becomes exactly one target. A path with spaces, quotes, or a
+line break stays one path, and text in it that looks like an option or a
+directive is part of the path:
+
+```md
+---
+log: notes/build log.md
+---
+::file {{log}} when="file_exists('notes')"
+```
+
+includes `notes/build log.md` when the condition holds, and its `when=` is
+the one written on the line.
 
 Page blocks run before body interpolation, so the recommended optional-file
 form removes the directive before its target is evaluated and suppresses the

@@ -420,7 +420,20 @@ fn rewrite_targets_guarded<L: EvaluationLookup>(
         select,
     );
     drop(guard);
-    rewrite.map_err(|failure| anchor_authored_failure(markdown, origin, ranges, report, failure))
+    let mut rewrite = rewrite.map_err(|failure| anchor_authored_failure(markdown, origin, ranges, report, failure))?;
+    // A skipped target's warning is about the authored token, quotes included.
+    if let Some(context) = markdown.loaded_source_context_for_errors() {
+        for (index, span) in std::mem::take(&mut rewrite.absent_targets) {
+            if let Some(authored) = origin
+                .and_then(|origin| origin.project(&span))
+                .and_then(|range| AuthoredSpan::locate(&context.content, range))
+            {
+                let warning = rewrite.warnings[index].clone();
+                rewrite.warnings[index] = warning.at_authored(Some(context.display.clone()), &authored);
+            }
+        }
+    }
+    Ok(rewrite)
 }
 
 /// Anchors a body failure to its authored span when `origin` proves one, and

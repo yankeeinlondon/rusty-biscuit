@@ -206,6 +206,29 @@ pub(crate) fn source_derivation_for(
     }
 }
 
+/// Which reader prepares a document's body inclusions (`::file`, `::code`,
+/// `::url`), and so how a guarded inclusion's target is reached.
+///
+/// A reader that narrows the inline operations keeps the operation set the
+/// document is composed with, so the authored guards around an inclusion are
+/// the ones composition would evaluate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BodyInclusionMode {
+    /// Composition and the dry-run preview: a guard decides whether its
+    /// inclusion is reached.
+    Compose,
+    /// Reference-graph preparation, which walks the inclusions itself.
+    References {
+        /// The operations the referencing request enabled before narrowing.
+        operations: ComposeOperationSet,
+    },
+    /// Approval discovery, which inspects every candidate child.
+    Discovery {
+        /// The operations the composing request enabled.
+        operations: ComposeOperationSet,
+    },
+}
+
 /// Configuration for the compose pipeline.
 ///
 /// Controls which operations run, how transclusion resolves references,
@@ -641,6 +664,10 @@ pub struct ComposeOptions {
     /// report the warnings before) the same call the terminal pass would.
     /// Default: `None`, the enabled operations.
     pub(crate) call_check_operations: Option<ComposeOperationSet>,
+
+    /// Which reader prepares this document's body inclusions. Default:
+    /// [`BodyInclusionMode::Compose`].
+    pub(crate) body_inclusion_mode: BodyInclusionMode,
 
     /// The warnings a failed discovery-pass document had reported before its
     /// failure, shared by every clone of the request; see
@@ -1238,6 +1265,7 @@ impl ComposeOptions {
             defer_expression_failures: false,
             defer_inclusion_parse_failures: false,
             call_check_operations: None,
+            body_inclusion_mode: BodyInclusionMode::Compose,
             preflight_failure_warnings: Default::default(),
             suppress_shell_probes: false,
             nested_compose: Default::default(),
@@ -1300,6 +1328,15 @@ impl ComposeOptions {
     pub fn is_enabled(&self, op: ComposeOperation) -> bool {
         self.enabled_operations.contains(op)
             && !(self.passive.is_some() && matches!(op, ComposeOperation::ShellExpansion | ComposeOperation::ShellBlocks))
+    }
+
+    /// The operations whose regions guard a body inclusion: the composing
+    /// request's, even when this reader narrowed its own.
+    pub(crate) fn inclusion_operations(&self) -> ComposeOperationSet {
+        match self.body_inclusion_mode {
+            BodyInclusionMode::Compose => self.enabled_operations,
+            BodyInclusionMode::References { operations } | BodyInclusionMode::Discovery { operations } => operations,
+        }
     }
 
     /// Whether the passive call check covers `op`'s surface: an enabled
@@ -3920,6 +3957,7 @@ impl ComposeOptions {
             defer_expression_failures,
             defer_inclusion_parse_failures,
             call_check_operations,
+            body_inclusion_mode,
             // A warning sink: it changes the report, never a composed result.
             preflight_failure_warnings: _,
             suppress_shell_probes,
@@ -4383,6 +4421,20 @@ impl ComposeOptions {
                 }
             }
             None => enc.tag(0),
+        }
+        enc.field("body_inclusion_mode");
+        let (tag, operations) = match body_inclusion_mode {
+            BodyInclusionMode::Compose => (0, None),
+            BodyInclusionMode::References { operations } => (1, Some(operations)),
+            BodyInclusionMode::Discovery { operations } => (2, Some(operations)),
+        };
+        enc.tag(tag);
+        if let Some(operations) = operations {
+            let indices: Vec<usize> = operations.iter().map(|op| op.index()).collect();
+            enc.count(indices.len());
+            for index in indices {
+                enc.u64(index as u64);
+            }
         }
         enc.field("suppress_shell_probes");
         enc.bool(*suppress_shell_probes);

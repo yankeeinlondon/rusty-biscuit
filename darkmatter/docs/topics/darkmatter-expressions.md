@@ -225,8 +225,8 @@ directive:
 ::end-block
 ```
 
-For a whole-value `::file`, `::code`, or `::url` target, evaluation to `null`
-or `""` skips the directive with a compose warning. The guard above is applied
+For a whole-value `::file`, `::code`, or `::url` target, quoted or not,
+evaluation to `null` or `""` skips the directive with a compose warning. The guard above is applied
 before body interpolation, so it removes the directive and suppresses that
 warning. DMLS warns on statically nullable unguarded targets without executing
 the expression; unsupported expression or schema shapes remain unknown rather

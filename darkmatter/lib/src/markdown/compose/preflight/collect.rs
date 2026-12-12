@@ -543,6 +543,9 @@ fn collect_document(
         // The call check covers what the terminal pass composes, so a rejection
         // here is the one that pass would raise, with the same earlier warnings.
         inline_options.call_check_operations = Some(discovery.enabled_operations);
+        inline_options.body_inclusion_mode = crate::markdown::compose::context::options::BodyInclusionMode::Discovery {
+            operations: discovery.inclusion_operations(),
+        };
         inline_options
     };
     let inline_options = inline_options_for(&inline_ops);

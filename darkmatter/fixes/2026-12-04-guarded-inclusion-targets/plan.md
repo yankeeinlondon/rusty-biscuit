@@ -3,9 +3,29 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 1
-agent: "codex/gpt-6.2-sol"
-yolo: "true"
+phase: 2
+agent: codex/gpt-6.2-sol
+yolo: 'true'
+source_files_during_phase_1:
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/body_origin.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/parser.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/tests/l1/directive_targets_compose.rs
+    - darkmatter/lib/tests/l1/main.rs
+docs_updated_during_phase_1:
+    - darkmatter/docs/inline/interpolation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/darkmatter/compose.md
+packages:
+    - darkmatter
 ---
 
 # Plan for guarded inclusion targets
@@ -66,11 +86,11 @@ stale.
 
 15. **Use regression tests rather than a spike.** The specification already has a baseline behavior table from two builds. The scanner, target, guard, resolver, graph, and event paths are traceable in the repository, and the specification sets no throughput threshold. Run no benchmark spike or wider performance study. The input robustness matrix is outside this plan because the only parser work affects the Markdown grammar and uses the existing event-template loader.
 
-- [ ] **Index authored sites**
+- [x] **Index authored sites**
   - Implement Rules 2 and 4's span contract with `directives_api`, `BodyProvenance`, and the strict transclusion parser. Provide the same index to body interpolation, discovery, reference analysis, and prefetch. Scan once per prepared body version and use a range lookup for each copy. Keep the index ignorant of guard values and resolver state.
   - Add narrow tests for the token and guard span contracts, including an escaped condition, a target equal to text in another token, mixed nesting, Markdown code fences, and a disabled collection stage. Verify `sort=` and map transforms leave targets unrestricted. Include CRLF and multibyte columns in the location assertions.
 
-- [ ] **Unify target values**
+- [x] **Unify target values**
   - Implement Rules 3–4 in `directive_targets.rs`, `inline/interpolation.rs`, and `interpolation/rewrite.rs`. Introduce Rule 5's request/provenance handoff, with existing target timing through this checkpoint. Activate guarded target reservation in Phase 2. Keep early target warnings, counters, original root handling, and budget charges in the shared evaluator. Preserve `BodyOrigin` and data ranges through quoted rewrites. Prevent an evaluated token from being interpreted a second time as a template, an option, or a directive.
   - Run `just test-slice 'test(directive_targets) | test(directive_target_analysis) | test(whole_value)'` from `darkmatter/`. Cover both quote delimiters, null and empty string, an authored empty literal, mixed paths and braces, a quoted concrete path with spaces, and an expression value containing quotes, line breaks, and option-like text. Assert the parsed directive's real `when=` and other options survive the evaluated target.
 
