@@ -37,9 +37,33 @@ fn context_default_exits_zero_and_produces_stdout() {
         stdout.contains("Description"),
         "should have Description column; got: {stdout}"
     );
-    assert!(
-        stdout.contains("Date and Time"),
-        "should have category grouping; got: {stdout}"
+
+    // One heading per `ctx` category, in the namespace's `categories:` order.
+    let headings: Vec<String> = strip_ansi(&stdout)
+        .lines()
+        .filter(|line| {
+            !line.trim().is_empty()
+                && !line.starts_with(' ')
+                && !line.chars().any(|ch| ('\u{2500}'..='\u{257F}').contains(&ch))
+        })
+        .map(|line| line.trim().to_string())
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "Invocation",
+            "Document",
+            "Date and Time",
+            "Repository",
+            "File Changes",
+            "Languages",
+            "Documents",
+            "Operating System",
+            "Hardware",
+            "Network",
+            "Agent",
+        ],
+        "default report headings; got: {stdout}"
     );
 }
 
@@ -91,8 +115,8 @@ fn context_values_exits_zero_and_produces_stdout() {
 
 /// Verify that the canonical keys behind the date aliases render with real
 /// values. The aliases (`ctx.utc`/`ctx.dow`/`ctx.dow_abbr`) are themselves
-/// first-class descriptor rows in the `Date and Time → Aliases` subsection, but
-/// their canonical counterparts must also resolve to non-null values.
+/// first-class descriptor rows in the `Date and Time` category, but their
+/// canonical counterparts must also resolve to non-null values.
 ///
 /// Absorbs the former `context_values_renders_non_null_for_canonical_keys`,
 /// which asked the identical question of `ctx.today` through a second launch of

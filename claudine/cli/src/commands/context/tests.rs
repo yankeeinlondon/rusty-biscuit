@@ -9,7 +9,7 @@ use super::format::{
 use super::*;
 use darkmatter::catalog::Described;
 use crate::commands::context_render::{
-    configure_shared_table, context_column_widths, function_first_column_width, inline_code_text,
+    configure_shared_table, function_first_column_width, inline_code_text,
     render_context_section, render_table_resilient, render_table_within_contract, report_column,
     value_column_budget,
     TableLayout,
@@ -170,48 +170,24 @@ fn values_report_wraps_windows_paths_at_minimum_supported_width() {
 /// The widths are derived from the complete catalog and reused per section.
 #[test]
 fn shared_property_type_widths_across_sections() {
+    use biscuit_terminal::utils::block_constraint::visible_width;
+
     let term = Terminal::new_optimistic(200);
-    let groups = group_context_descriptors();
+    let groups = context_variable_groups();
 
-    let all_properties: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| vars.iter().map(|v| format!("ctx.{}", v.name)))
-        .collect();
-    let all_types: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, vars)| {
-            vars.iter()
-                .map(|v| format_context_value_type(&v.display_type, &term))
-        })
-        .collect();
+    let (property_width, type_width) = shared_column_widths(groups, &term);
 
-    let property_labels: Vec<&str> = all_properties.iter().map(|s| s.as_str()).collect();
-    let type_labels: Vec<&str> = all_types.iter().map(|s| s.as_str()).collect();
-    let (property_width, type_width) =
-        context_column_widths(&property_labels, &type_labels);
-
-    // Widths must be positive and independently computed.
-    assert!(
-        property_width > 0,
-        "Property width must be positive; got {property_width}"
-    );
-    assert!(
-        type_width > 0,
-        "Type width must be positive; got {type_width}"
-    );
-
-    // Verify the widths cover the longest entries in the catalog.
-    let max_property = property_labels
-        .iter()
-        .map(|s| biscuit_terminal::utils::block_constraint::visible_width(s) as usize)
+    let rows = || groups.iter().flat_map(|group| group.members.iter());
+    let max_property = rows()
+        .map(|desc| visible_width(&format!("ctx.{}", desc.name)) as usize)
         .max()
         .unwrap_or(0);
-    let max_type = type_labels
-        .iter()
-        .map(|s| biscuit_terminal::utils::block_constraint::visible_width(s) as usize)
+    let max_type = rows()
+        .map(|desc| visible_width(&format_context_value_type(&desc.display_type, &term)) as usize)
         .max()
         .unwrap_or(0);
 
+    assert!(max_property > 0 && max_type > 0, "the catalog has rows");
     assert!(
         property_width >= max_property,
         "Property width ({property_width}) must cover longest property ({max_property})"
@@ -219,6 +195,186 @@ fn shared_property_type_widths_across_sections() {
     assert!(
         type_width >= max_type,
         "Type width ({type_width}) must cover longest type ({max_type})"
+    );
+}
+
+/// The eleven `ctx` categories, in the namespace's `categories:` order.
+const CTX_HEADINGS: [&str; 11] = [
+    "Invocation",
+    "Document",
+    "Date and Time",
+    "Repository",
+    "File Changes",
+    "Languages",
+    "Documents",
+    "Operating System",
+    "Hardware",
+    "Network",
+    "Agent",
+];
+
+/// A colorless terminal wide enough that no `ctx.NAME` cell wraps.
+fn plain_terminal() -> Terminal {
+    let mut term = Terminal::new_optimistic(200);
+    term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+    term.is_tty = false;
+    term
+}
+
+/// One heading of a rendered context report and the tables beneath it, each
+/// table as its de-styled first-column data cells (the `Property` header and
+/// wrapped continuation rows excluded).
+#[derive(Debug)]
+struct ReportSection {
+    heading: String,
+    tables: Vec<Vec<String>>,
+}
+
+/// Splits a rendered context report at its headings (unindented lines with
+/// no box drawing) and its tables (contiguous runs of box-drawing lines).
+fn parse_report(rendered: &str) -> Vec<ReportSection> {
+    use biscuit_terminal::utils::escape_codes::strip_escape_codes;
+
+    let is_box = |line: &str| line.chars().any(|ch| ('\u{2500}'..='\u{257F}').contains(&ch));
+    let mut sections: Vec<ReportSection> = Vec::new();
+    let mut in_table = false;
+    for line in strip_escape_codes(rendered).lines() {
+        if is_box(line) {
+            let section = sections
+                .last_mut()
+                .unwrap_or_else(|| panic!("a table precedes every heading:\n{rendered}"));
+            if !in_table {
+                section.tables.push(Vec::new());
+                in_table = true;
+            }
+            let cell = line.split('│').nth(1).map(str::trim).unwrap_or_default();
+            if !cell.is_empty() && cell != "Property" {
+                section.tables.last_mut().expect("table opened above").push(cell.to_string());
+            }
+            continue;
+        }
+        in_table = false;
+        if !line.trim().is_empty() {
+            assert!(!line.starts_with(' '), "unexpected indented line {line:?}:\n{rendered}");
+            sections.push(ReportSection { heading: line.trim().to_string(), tables: Vec::new() });
+        }
+    }
+    sections
+}
+
+/// A fixture whose list order (`Second`, `Empty`, `First`) differs from its
+/// members' interleaved declaration order (`First.a`, `Second.b`, `First.c`).
+fn interleaved_categories() -> Vec<simplified_schema::NamespaceCategory> {
+    ["Second", "Empty", "First"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| simplified_schema::NamespaceCategory {
+            name: name.to_string(),
+            description: None,
+            line: index + 1,
+            column: 7,
+        })
+        .collect()
+}
+
+fn interleaved_descriptors() -> Vec<ContextVariableDescriptor> {
+    let real = &darkmatter::markdown::compose::context::context_variable_descriptors()[0];
+    [("a", "First"), ("b", "Second"), ("c", "First")]
+        .into_iter()
+        .map(|(name, category)| {
+            let mut descriptor = real.clone();
+            descriptor.name = name;
+            descriptor.category = category;
+            descriptor
+        })
+        .collect()
+}
+
+fn assert_interleaved_layout(report: &str, rendered: &str) {
+    let sections = parse_report(rendered);
+    let shown: Vec<(&str, &Vec<Vec<String>>)> =
+        sections.iter().map(|s| (s.heading.as_str(), &s.tables)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("Second", &vec![vec!["ctx.b".to_string()]]),
+            ("First", &vec![vec!["ctx.a".to_string(), "ctx.c".to_string()]]),
+        ],
+        "{report} report must render one table per listed, nonempty category:\n{rendered}"
+    );
+}
+
+/// Both catalog reports render the group view: one heading and one table
+/// per nonempty category in list order, a category's interleaved members
+/// together in one table, and an empty category absent.
+#[test]
+fn context_reports_render_one_table_per_category_in_list_order() {
+    use std::cell::Cell;
+
+    let term = plain_terminal();
+    let categories = interleaved_categories();
+    let descriptors = interleaved_descriptors();
+    let groups = ContextVariableGroup::from_descriptors(&categories, &descriptors);
+
+    assert_interleaved_layout("default", &default_report_text(&groups, &term));
+
+    let calls = Cell::new(0u32);
+    let values = values_report_text(&groups, &term, || {
+        calls.set(calls.get() + 1);
+        ComposeContext::capture_for_dir(&std::env::temp_dir())
+    });
+    assert_eq!(calls.get(), 1, "the values report captures once");
+    assert_interleaved_layout("values", &values);
+    assert_eq!(
+        parse_report(&values).iter().map(|s| s.tables.len()).sum::<usize>(),
+        2,
+        "exactly two tables:\n{values}"
+    );
+    for row in values.lines().filter(|line| line.contains("ctx.")) {
+        assert!(row.contains("null"), "an uncaptured name renders `null`: {row:?}");
+    }
+}
+
+/// Against the real catalog, the default report shows the eleven `ctx`
+/// categories once each in list order, one table under each, one row per
+/// descriptor, and keeps the `File Changes` members in declaration order
+/// within a single table.
+#[test]
+fn default_report_renders_the_real_categories_in_list_order() {
+    let rendered = default_report_text(context_variable_groups(), &plain_terminal());
+    let sections = parse_report(&rendered);
+
+    let headings: Vec<&str> = sections.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(headings, CTX_HEADINGS, "{rendered}");
+    for section in &sections {
+        assert_eq!(section.tables.len(), 1, "`{}` has one table:\n{rendered}", section.heading);
+    }
+
+    let mut rows: Vec<&str> =
+        sections.iter().flat_map(|s| s.tables.iter().flatten()).map(String::as_str).collect();
+    let mut expected: Vec<String> = darkmatter::markdown::compose::context::context_variable_descriptors()
+        .iter()
+        .map(|desc| format!("ctx.{}", desc.name))
+        .collect();
+    rows.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(rows, expected, "one row per descriptor");
+
+    let file_changes = &sections
+        .iter()
+        .find(|s| s.heading == "File Changes")
+        .expect("a File Changes section")
+        .tables[0];
+    let position = |name: &str| {
+        file_changes
+            .iter()
+            .position(|cell| cell == name)
+            .unwrap_or_else(|| panic!("`{name}` in the File Changes table: {file_changes:?}"))
+    };
+    assert!(
+        position("ctx.dirty_files") < position("ctx.merge_conflicts")
+            && position("ctx.merge_conflicts") < position("ctx.dirty_source_code_files"),
+        "File Changes keeps declaration order: {file_changes:?}"
     );
 }
 
