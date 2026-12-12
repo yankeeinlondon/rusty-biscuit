@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: 'true'
 source_files_during_phase_1:
@@ -102,12 +102,136 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/user-events.md
     - .claude/skills/darkmatter/compose.md
+source_files_during_phase_4:
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/tests/l1/dry_run_group_scope.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+    - claudine/cli/tests/l1/dry_run_shared_observations.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/graph.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/load_data_runtime.rs
+    - prompts/_reviews/feature-review.md
+docs_updated_during_phase_4:
+    - darkmatter/README.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/filter.md
+    - darkmatter/docs/inline/map.md
+    - darkmatter/docs/inline/preflight-checks.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/transclusion/block-transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/cli/sequence.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/compose.md
 packages:
     - darkmatter
     - darkmatter-cli
     - darkmatter-lsp
     - claudine
     - claudine-cli
+source_files_during_phase_5:
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/directive_targets_compose.rs
+    - darkmatter/lib/tests/l1/reference_inclusion_targets.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+docs_updated_during_phase_5: []
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/os/windows-paths.md
+source-code:
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/body_origin.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/parser.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/tests/l1/directive_targets_compose.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/inline/collection_blocks.rs
+    - darkmatter/lib/src/markdown/compose/inline/page_blocks.rs
+    - darkmatter/lib/src/markdown/compose/page_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/phases.rs
+    - darkmatter/lib/src/markdown/compose/preflight/lifecycle.rs
+    - darkmatter/lib/src/markdown/compose/preflight/mod.rs
+    - darkmatter/lib/src/markdown/compose/remote.rs
+    - darkmatter/lib/src/markdown/compose/remote_fetch.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/tests/l1/collection_discovery.rs
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/network_approval.rs
+    - darkmatter/lib/tests/l1/semantic_results_never_persist.rs
+    - darkmatter/cli/src/commands/compose/combined.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/fixtures/findings/changes.md
+    - darkmatter/cli/tests/fixtures/findings/notes.md
+    - darkmatter/cli/tests/fixtures/findings/notes_json.json
+    - darkmatter/cli/tests/fixtures/findings/notes_plain.txt
+    - claudine/lib/tests/l1/network_transclusion.rs
+    - darkmatter/lib/src/markdown/compose/conditions.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/policy.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/user-events/condition/always-false/event.md
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/lib/generated/shipped.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_migration.rs
+    - darkmatter/lib/tests/l1/reference_inclusion_targets.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/tests/l1/dry_run_group_scope.rs
+    - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+    - claudine/cli/tests/l1/dry_run_shared_observations.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/graph.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/lib/tests/l1/load_data_runtime.rs
+    - prompts/_reviews/feature-review.md
+documentation:
+    - darkmatter/docs/inline/interpolation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - .claude/skills/darkmatter/compose.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/inline/preflight-checks.md
+    - .claude/skills/darkmatter/user-events.md
+    - darkmatter/README.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/filter.md
+    - darkmatter/docs/inline/map.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/transclusion/block-transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/cli/sequence.md
+    - .claude/skills/os/windows-paths.md
+completed-phase: 5
+implemented: true
 ---
 
 # Plan for guarded inclusion targets
@@ -206,18 +330,18 @@ The two tasks have separate file ownership after Phase 2. Subagents work in the 
 
 ### Wave 2
 
-- [ ] **Cover composition matrix**
+- [x] **Cover composition matrix**
   - Extend the Darkmatter library composition tests with all eleven spec rows, including true missing-path controls with and without `missing-transclusions` recovery, matched quoted and unquoted null/empty cases for `::file`, `::code`, and `::url`, and retained text outside the tested directive. Assert authored path, line, and target or condition column as appropriate. Cover top-level, transcluded, map, and filter bodies. Include a selected item and an excluded item with observable target reads and correct authored item evidence. Exercise positional `::filter` and option selection on a map, and contrast an unrestricted map missing the same file.
   - Extend `lib/tests/l1/load_data_runtime.rs::a_transclusion_target_after_a_command_sees_its_write` with a guarded whole and mixed target. Its approved `git config --file d.toml a.b 2` changes which child the `load_data` target points to, with a positive control for the initial value. Add a separate `::code ./created.toml when="file_exists('./created.toml')"` immediately after the approved command that creates that file. The inclusion adds its newly available content, and discovery retains its earlier view. Add a dry-run fixture whose guard reads a typed late value and whose target would make an observable request. The preview keeps exactly the existing unchecked reason, the request count stays zero, and its output still contains the authored region or directive. Count effects at the evaluator boundary or on the loopback server. A read set alone cannot prove a lookup or fetch was avoided.
 
-- [ ] **Verify command surfaces**
+- [x] **Verify command surfaces**
   - Add representative fixtures to `claudine/cli/tests/l1/entry_point_parity.rs` using the existing `check` helper for quoted null, guarded missing targets, active missing targets, and preview deferral. Exercise live Claudine composition on the same inputs with `claudine-fake-goose` installed as `goose` via `CliProcessFixture`, following `claudine/cli/tests/l1/guarded_shell_values.rs::Run`. Invoke `compose --goose` with `FAKE_DIR` set to the fixture's records directory and use its `launch-1.txt` as the live body. Assert body and classified output, including one warning for a repeated reached condition. Preserve the parity matrix's scheduled-row invariant. Keep internal prompts outside CI by using self-contained fixtures.
   - Extend `darkmatter/cli/tests/l1/validate_refs.rs`, `graph.rs`, and `user_event_occurrences.rs` using `CliProcessFixture`. Verify omitted inactive and retained active references, JSON `code`, `severity`, `detail.directive`, and authored file/line/column, then deny only `condition/always-false`. On the blocked run, compare the warning and lifecycle `failed` handler record, including `at`. Verify ordinary success without denial and successful `--deny all` for reachable documents whose nonconstant false guard produces no target warning. Keep positive and negative CLI process rows representative. The full matrix lives at the library API.
 
-- [ ] **Verify editor contract**
+- [x] **Verify editor contract**
   - Extend `darkmatter/dmls/tests/l1/registered_error_codes.rs` with both built-in `md` and Claudine lifecycle handler contexts. Assert completion of `condition/always-false`, typed completion of `err.detail.directive`, acceptance of a valid owner, rejection of misspelled code and unknown detail, and the declared enum's required shape via the template/host projection. Preserve passive target analysis and use a no-runtime fixture. Active event metadata supplies the result through `providers/frontmatter.rs` and `diagnostics/frontmatter.rs`.
 
-- [ ] **Update author guidance**
+- [x] **Update author guidance**
   - Update `darkmatter/docs/topics/transclusion.md`, `docs/transclusion/block-transclusion.md`, `docs/topics/darkmatter-expressions.md`, `docs/inline/{preflight-checks,map,filter}.md`, and the overview in `darkmatter/README.md`. Show the optional-file idiom and a typed collection selecting existing paths. Use a Mermaid flow in the approval guide to show candidate discovery, the command approval boundary, and reached target evaluation. Explain permitted remote Markdown under a false guard, unfetched remote code, and deferred preview behavior. Preserve each doc's existing examples of command authorization and reference recovery.
   - Add the exact denial and `err.code == 'condition/always-false'` handler example to `darkmatter/docs/errors/user-events.md`, using `failed` for `md compose` and explaining the matching `failure` handler in Claudine's lifecycle vocabulary. Update `.claude/skills/darkmatter/{compose,testing,user-events,dmls}.md` where their current descriptions cover this path, and `darkmatter/docs/use-skills/use-darkmatter/authoring.md`. Link the canonical guide and keep composed example braces literal. Apply Rule 14 to the live prompt and report the audited candidates in the implementation log.
 
@@ -225,10 +349,10 @@ Assign the wave by library tests, CLI tests, editor tests, and documentation. Ea
 
 ## Phase 5 — Verify the integrated change
 
-- [ ] **Run package gates**
+- [x] **Run package gates**
   - Run `just user-event-catalog --check` in `darkmatter/` and `just shipped-schemas --check` through the Darkmatter and Claudine package recipes. Run `just test --no-fail-fast` and `just lint` from `darkmatter/`, then `just test --no-fail-fast` and `just lint` from `claudine/`. Run the full L1 suites from one coordinator. Keep the repository's nextest tier and package scope and use the canonical recipes for any focused reruns. Check `git diff --check` and preserve unrelated worktree edits. Record command results and the environment that produced them.
 
-- [ ] **Verify live prompts**
+- [x] **Verify live prompts**
   - Build the current `claudine` with `cargo build --color=never -p claudine-cli --bin claudine`. Set `claudine_bin` to the absolute debug binary under the target directory reported by `cargo metadata --format-version 1 --no-deps` (with `.exe` on native Windows). Run the commands from the repository root. The second spec, `2026-11-30-log-entries`, is found by its directory name because it has left the active features directory.
 
     ```sh
@@ -240,5 +364,5 @@ Assign the wave by library tests, CLI tests, editor tests, and documentation. Ea
   - The first command exits successfully, without a `Review focus for this spec` heading or a target warning. The second exits successfully with the heading and the included brief, including `Run the suites once, first`. Keep both prompt commands out of L1 fixtures.
   - Run `just publish-skills` in `darkmatter/`. Inspect the published `use-darkmatter/authoring.md` for literal interpolation syntax and the working guarded example. Publication uses the current repository build and `--deny all`, as defined by `just/skills.just::_publish_use_skills`.
 
-- [ ] **Record implementation evidence**
+- [x] **Record implementation evidence**
   - Record completed tasks, the two prompt results, event generation, and verification in the fix's implementation log. Record any implementation departure from the spec there and explain the behavior in the relevant canonical docs. Check off every completed task and set `implemented: true` in the plan and spec at completion, as required by `prompts/_implement/implement-plan.md`. Leave the fix active and ready for the review cycle. All five phases run unattended in the original worktree. Use the Darkmatter, biscuit-file, rust-testing, and just skills for the shared implementation and package checks.

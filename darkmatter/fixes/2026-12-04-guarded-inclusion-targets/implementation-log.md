@@ -199,6 +199,60 @@ decisions-for-review:
         The reference walker evaluates a reached guarded target into a throwaway
         report, so the null/empty `transclude/missing` warning for such a target is
         not repeated by reference checks; composition still reports it once.
+    - |-
+        Claudine's dry run now checks inclusions through their guards, like
+        `md validate refs`, instead of ignoring conditions. Before, its
+        reference check turned off `::block` handling on purpose so that a
+        broken inclusion inside `::block when="false"` was still an error,
+        "as the real run's pre-flight refuses it". After this fix the real
+        run composes that case (spec row 7), so the dry run would have
+        reported an error the real run never hits. The spec's Requirement 1
+        asks the dry run to match `claudine compose`. Alternative: keep the
+        dry run condition-blind as a stricter lint; that contradicts the
+        spec's table. Undoing it means restoring
+        `.disable(ComposeOperation::PageBlocks)` in
+        `claudine/lib/src/composition/prepare.rs::unresolved_inclusions` and
+        the old expectations in `dry_run_independent_references.rs`
+        (`an_inclusion_in_an_excluded_block_follows_the_real_run`) and
+        `dry_run_group_scope.rs`.
+    - |-
+        A missing file behind a guard that reads a group value (known only
+        at launch) is now `not checked` in a Claudine dry run instead of
+        a `transclude/missing-file` refusal
+        (`dry_run_group_scope::a_missing_static_inclusion_guarded_by_group_is_not_checked`).
+        The real run still fails before launch when the guard holds. This
+        follows the spec's rule that a dry run preserves the authored
+        directive and its not-checked reason when it cannot decide the
+        guard. Alternative: have the dry run still flag a literal missing
+        path under any undecided guard; that would mean a second,
+        guard-blind reference pass just for that case.
+    - |-
+        The editor (DMLS) still warns about a nullable target guarded only
+        by the inclusion's own `when=` (for example
+        `::file "{{ focus }}" when="focus && file_exists(focus)"`, now used in
+        `prompts/_reviews/feature-review.md`), because its passive check
+        reads only enclosing regions. The spec's non-goals rule out editor
+        diagnostics for guarded missing targets but do not mention this
+        nullable-target hint. I left the editor unchanged and documented the
+        limit in `darkmatter/docs/topics/darkmatter-expressions.md`.
+        Alternative: teach DMLS's nullable-target check to read a directive's
+        own `when=` (a contained change in its directive-target analysis).
+    - |-
+        A test row assumed a path template under a false guard is harmless on
+        every OS: `::file "{{ dir }}/log.md" when="dir"` with `dir: null`.
+        It composes silently on Linux and macOS but fails on Windows, where
+        the rendered `/log.md` is an absolute path of another operating system
+        (`transclude/malformed-path`). Approval discovery evaluates a target
+        even under a false guard and excuses only a lookup miss, and the spec
+        says other resolution failures keep their current handling; the
+        pre-fix `md` fails the same way. I changed the test row to
+        `"logs/{{ dir }}.md"` (a relative miss on every OS) and left the
+        product unchanged. Alternative: excuse every resolution failure of a
+        guarded target whose authored token holds an expression, so the
+        common template idiom behaves the same on Windows; that departs from
+        the spec's wording, touches `guarded_miss` in
+        `darkmatter/lib/src/markdown/compose/preflight/collect.rs`, and would
+        need a Windows-shaped regression test (a `C:` template on Unix).
 source_files_during_phase_1:
     - darkmatter/lib/src/markdown/compose/directive_targets.rs
     - darkmatter/lib/src/markdown/compose/body_origin.rs
@@ -295,39 +349,136 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/user-events.md
     - .claude/skills/darkmatter/compose.md
+source_files_during_phase_4:
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/tests/l1/dry_run_group_scope.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+    - claudine/cli/tests/l1/dry_run_shared_observations.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/graph.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/load_data_runtime.rs
+    - prompts/_reviews/feature-review.md
+docs_updated_during_phase_4:
+    - darkmatter/README.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/filter.md
+    - darkmatter/docs/inline/map.md
+    - darkmatter/docs/inline/preflight-checks.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/transclusion/block-transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/cli/sequence.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/compose.md
 packages:
     - darkmatter
     - darkmatter-cli
     - darkmatter-lsp
     - claudine
     - claudine-cli
-message-to-agent: |-
-    Phase 3 activated `condition/always-false` and moved reference analysis
-    onto late guarded targets. What Phase 4 starts from:
-    - Emitter: `conditions.rs::ConditionSite::evaluate_gate` with
-      `AuthoredGuards` (Compose mode only, so reference and discovery walks
-      never deliver); dedup set and cache-hit reissue live in
-      `context/report.rs` (`add_constant_false_condition`,
-      `reissue_constant_false_conditions`); replay helpers in
-      `user_events/catalog.rs`. Detail is `{directive}` plus the shared
-      `certain` stamp. Library tests are in `lib/tests/l1/guarded_inclusion.rs`
-      (`constant_false_guard_*`).
-    - Reference walker: `reference/graph.rs::build_node` skips unchecked
-      ranges, guards reading pending outputs, then own `when=`, then reads a
-      Late target with `evaluate_late_target`. Tests:
-      `lib/tests/l1/reference_inclusion_targets.rs` module `guarded_targets`.
-    - Claudine `--dry-run` still reports `transclude/missing-file` for
-      `::file ./missing.md` inside `::block when="false"` (pinned by
-      `claudine/cli/tests/l1/dry_run_independent_references.rs::an_inclusion_in_an_excluded_block_keeps_the_real_runs_rule`,
-      which now also expects the preview's `condition/always-false`, exit 1
-      when it is the only finding). Spec row 7 and Requirement 1 say the
-      dry run should compose that row like `md compose`; decide this in the
-      "Verify command surfaces" task and update that test.
-    - Not yet done (Phase 4 scope): docs (`docs/errors/user-events.md`
-      denial example, topic pages), the DMLS `registered_error_codes` tests
-      for the new code/detail, CLI tests for `--deny condition/always-false`.
-    - Rule 5's per-reach delivery of guarded-target call advisories is still
-      not done (passive precheck still reports them up front).
+source_files_during_phase_5:
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/directive_targets_compose.rs
+    - darkmatter/lib/tests/l1/reference_inclusion_targets.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+docs_updated_during_phase_5: []
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/os/windows-paths.md
+source-code:
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/body_origin.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/parser.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/tests/l1/directive_targets_compose.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/inline/collection_blocks.rs
+    - darkmatter/lib/src/markdown/compose/inline/page_blocks.rs
+    - darkmatter/lib/src/markdown/compose/page_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/phases.rs
+    - darkmatter/lib/src/markdown/compose/preflight/lifecycle.rs
+    - darkmatter/lib/src/markdown/compose/preflight/mod.rs
+    - darkmatter/lib/src/markdown/compose/remote.rs
+    - darkmatter/lib/src/markdown/compose/remote_fetch.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/tests/l1/collection_discovery.rs
+    - darkmatter/lib/tests/l1/guarded_inclusion.rs
+    - darkmatter/lib/tests/l1/network_approval.rs
+    - darkmatter/lib/tests/l1/semantic_results_never_persist.rs
+    - darkmatter/cli/src/commands/compose/combined.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/fixtures/findings/changes.md
+    - darkmatter/cli/tests/fixtures/findings/notes.md
+    - darkmatter/cli/tests/fixtures/findings/notes_json.json
+    - darkmatter/cli/tests/fixtures/findings/notes_plain.txt
+    - claudine/lib/tests/l1/network_transclusion.rs
+    - darkmatter/lib/src/markdown/compose/conditions.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/policy.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/user-events/condition/always-false/event.md
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/lib/generated/shipped.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_migration.rs
+    - darkmatter/lib/tests/l1/reference_inclusion_targets.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/tests/l1/dry_run_group_scope.rs
+    - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+    - claudine/cli/tests/l1/dry_run_shared_observations.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/graph.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/lib/tests/l1/load_data_runtime.rs
+    - prompts/_reviews/feature-review.md
+documentation:
+    - darkmatter/docs/inline/interpolation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - .claude/skills/darkmatter/compose.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/inline/preflight-checks.md
+    - .claude/skills/darkmatter/user-events.md
+    - darkmatter/README.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/filter.md
+    - darkmatter/docs/inline/map.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/transclusion/block-transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - claudine/docs/cli/sequence.md
+    - .claude/skills/os/windows-paths.md
+completed-phase: 5
+implemented: true
 ---
 
 # Implementation Log for 2026-12-04-guarded-inclusion-targets (5 phases)
@@ -681,3 +832,297 @@ configuration or file-format reader changed).
   `.claude/skills/darkmatter/user-events.md` gained the producer index entry,
   and `.claude/skills/darkmatter/compose.md` now describes the reference
   walker's late targets and the constant-false emitter.
+
+## Phase 4
+
+- Started 2026-12-11. Work split across five parallel subagents by file
+  ownership: Darkmatter library tests, `md` CLI tests, Claudine (CLI tests and
+  the dry-run reference walk), DMLS tests, and documentation/skills/prompt.
+- Decision (from Phase 3's handoff): Claudine's `--dry-run` independent
+  reference walk (`claudine/lib/src/composition/prepare.rs::unresolved_inclusions`)
+  disabled `PageBlocks` to stay condition-blind "as the real run's pre-flight".
+  The real run's pre-flight now tolerates a guarded local miss, so the dry
+  run follows the reference walker's guards instead (spec row 7, Requirement 1).
+
+### Cover composition matrix (library)
+
+Requirement-to-test mapping, `darkmatter/lib/tests/l1/guarded_inclusion.rs`:
+
+- Rows 1–4 (guarded null/empty, all three directives, both quotings):
+  `guarded_inclusion_a_guarded_null_or_empty_target_composes_without_a_warning`
+  (now includes row 1's `::block when="focus"` form).
+- Rows 5–8 and collection forms:
+  `guarded_inclusion_a_guard_that_does_not_hold_never_reads_a_missing_target`.
+- Row 9: `guarded_inclusion_a_missing_link_and_image_in_a_false_block_compose_unchanged`.
+- Row 10 (unguarded and true-guarded null/empty, unquoted, `"…"`, `'…'`,
+  one `transclude/missing` at the target token with identical detail):
+  `guarded_inclusion_an_unguarded_null_or_empty_target_warns_as_under_a_true_guard`.
+- Row 11 and true-guard missing controls, with and without
+  `missing-transclusions` recovery, at authored file/line/column:
+  `guarded_inclusion_a_reached_missing_target_keeps_its_failure_and_recovery`.
+- Quoted path with spaces, mixed template, empty quoted literal stays
+  `directive/malformed`: `guarded_inclusion_authored_target_forms_keep_their_rules`.
+- Transcluded child: `guarded_inclusion_a_transcluded_child_keeps_its_guards_and_locations`.
+- Selected vs excluded item with an observable target read (`load_data` of a
+  missing file), own `when=`, `::block`, positional `::filter`, `::map filter=`,
+  and an unrestricted `::map`:
+  `guarded_inclusion_a_collection_reads_only_the_targets_of_items_it_reaches`,
+  `guarded_inclusion_an_unrestricted_map_missing_a_file_fails_where_a_selection_skips_it`.
+- Dry run with a typed late guard and a loopback-counted target (0 requests,
+  authored text kept, exact `Transclusion`/`BlockCondition` deferrals, positive
+  control fetches): `guarded_inclusion_a_dry_run_requests_no_target_behind_an_undecided_guard`.
+- `load_data_runtime.rs`: `guarded_inclusion_target_after_a_command_sees_its_write`
+  (whole, mixed, and block-guarded targets after an approved
+  `git config --file d.toml a.b 2`, with initial-value control) and
+  `guarded_inclusion_of_a_file_an_earlier_command_creates` (`::code ./created.toml
+  when="file_exists('./created.toml')"`).
+- Observed: a reached missing file is located at column 1 (the directive),
+  guarded or not; value failures and the nullable warning are at the target
+  token. Tests pin the existing locations.
+
+### Verify command surfaces
+
+- `md` CLI (`darkmatter/cli/tests/l1/`):
+  `validate_refs::guarded_inclusion_targets_are_omitted_while_active_references_are_checked`,
+  `graph::graph_follow_validate_omits_guarded_inclusion_targets`,
+  `user_event_occurrences::constant_false_guard_is_a_located_warning_that_its_exact_denial_shares_with_failed`
+  (JSON code/severity/`detail.directive`/file:line:column; `--deny
+  condition/always-false` blocks and the `failed` record equals the diagnostic
+  including `at`), `user_event_occurrences::constant_false_guard_warns_once_per_reached_authored_guard`
+  (`::map` × 3 → one; false outer block → only the outer),
+  `user_event_occurrences::guarded_inclusion_with_a_nonconstant_false_guard_passes_deny_all`.
+- Claudine dry run: removed the `PageBlocks` disable in
+  `claudine/lib/src/composition/prepare.rs::unresolved_inclusions` (see
+  decisions-for-review); fixed drifted comments in `document_check/preview.rs`,
+  the module docs of `dry_run_independent_references.rs`,
+  `dry_run_group_scope.rs`, `dry_run_shared_observations.rs`,
+  `dry_run_one_row_per_cause.rs`, and `claudine/docs/cli/sequence.md`.
+  Tests: `dry_run_independent_references::an_inclusion_in_an_excluded_block_follows_the_real_run`
+  (renamed; only `condition/always-false`, exit 1; active control still
+  `transclude/missing-file`), `…::an_inclusion_in_an_undecided_block_is_not_checked`,
+  and `dry_run_group_scope::a_missing_static_inclusion_guarded_by_group_is_not_checked`
+  (was `…_is_still_reported`; the dry run cannot decide a `group` guard, so it
+  is `not checked`; the real run still fails before launch).
+- Claudine parity and live compose (`entry_point_parity.rs`, dry run via
+  `check`, live via fake goose `launch-1.txt`):
+  `guarded_inclusion_an_unguarded_quoted_null_target_warns_nullable`,
+  `guarded_inclusion_a_guarded_quoted_null_target_is_silent`,
+  `guarded_inclusion_missing_targets_behind_false_guards_compose`,
+  `guarded_inclusion_an_active_missing_target_fails`,
+  `guarded_inclusion_a_preview_defers_an_undecided_guard`,
+  `constant_false_guard_repeated_in_a_map_body_warns_once`. The scheduled-row
+  invariant is untouched.
+
+### Verify editor contract
+
+`darkmatter/dmls/tests/l1/registered_error_codes.rs` module
+`constant_false_guard` (both `md` `failed` and Claudine `failure` contexts,
+no runtime): code and `err.detail.directive` completion with its six enum
+values; a valid handler is accepted; misspelled code, unknown detail member,
+and unlisted value are each flagged once at their range; the template's
+`directive` is the required enum (hover shows no `null`). No production change.
+
+### Update author guidance
+
+Docs listed in `docs_updated_during_phase_4`; Mermaid flow added to
+`darkmatter/docs/inline/preflight-checks.md` (`#guarded-inclusions`);
+user-events guide has the denial and `failed` handler example and the stale
+"planned `condition/always-false`" example became `condition/always-true`.
+Repo skills: `compose.md` updated; `testing.md`, `dmls.md`, `user-events.md`
+already accurate. `just publish-skills` is Phase 5's step.
+
+Rule 14 prompt audit: `prompts/_reviews/feature-review.md` changed to the
+spec's form. Kept (no workaround): `prompts/slow.md` (`has-summary` gates
+heading and metadata reads), `prompts/_reviews/suggestion-review.md`
+(required eager `review`), `prompts/commit.md` (tracked default),
+`prompts/_add/add-context-variables.md` and `add-expressions.md` (required
+root paths), `prompts/_interactive-prompting.md` (option value, not a
+target), `prompts/_implement/implement-plan.md` and
+`implement-suggestions.md` (fixed partials, content guards),
+`claudine/docs/use-skills/use-claudine/composition.md` (literal conditional
+include), `use-darkmatter/authoring.md` (doc example, guarded form added).
+`darkmatter/prompts/` and `claudine/prompts/` had no candidates.
+
+### Noted, not changed
+
+- `md graph --output json` reports a transclusion `line` counted after false
+  `::block` regions are removed; the installed pre-fix `md` does the same.
+- DMLS keeps the passive `transclude/missing-file` for `::file ./absent.md
+  when="false"` (spec non-goal) and the nullable-target hint under an own
+  `when=` (decisions-for-review).
+- Live Claudine output prints a `::block` constant-false warning before an
+  earlier `::file` one (not source order); tests count only.
+
+### Gates (Linux)
+
+- Bracket 1: per-subagent slices — library `guarded_inclusion|constant_false_guard`
+  (32) and `load_data_runtime::` (53); CLI `validate_refs|graph|user_event_occurrences`
+  (82); DMLS `registered_error_codes::` (63); Claudine `dry_run_independent_references`,
+  `entry_point_parity` (81), `dry_run_group_scope`, `dry_run_one_row_per_cause`
+  (98), plus `composition::prepare`/`document_check` (169), `guarded_shell_values`
+  etc. (51) and every `dry_run_*` module in ≤200 slices. All pass.
+- Bracket 2: `just test --no-fail-fast` in `darkmatter/`: 20805 passed, 10
+  skipped, none slow. In `claudine/`: 17860 passed, 16 skipped, none slow.
+  `just lint` passes in both (after fixing two `needless_borrow` in
+  `entry_point_parity.rs`; the parity module was re-run, 81/81). `just
+  check-tier-coverage` darkmatter and claudine: 0 stranded. `git diff --check`
+  clean.
+- Bracket 3: the only production change is in `claudine` (lib), whose sole
+  dependent in scope is `claudine-cli`, covered by the full Claudine run.
+  Darkmatter changed only tests and docs this phase.
+- Scope calculator: `packages: [claudine, claudine-cli, darkmatter,
+  darkmatter-cli, darkmatter-lsp, test-toolkit]`, `change_class: package`;
+  gates ran.
+- Cross-OS: no `#[cfg]`, path handling, file-system access, or process
+  spawning changed in production code; left to the final phase.
+
+## Phase 5
+
+- Started 2026-12-11 on Linux (this host). Phase 4's edits were still
+  uncommitted in the worktree; they are kept as-is. This phase changes no
+  production code.
+
+### Catalog, schemas, and live prompts (Linux)
+
+- `just user-event-catalog --check` (darkmatter): 159 embedded templates and
+  173 active classifications verified. `just shipped-schemas --check` in
+  `darkmatter/` and `claudine/`: both exit 0.
+- Built `claudine` with `cargo build --color=never -p claudine-cli --bin
+  claudine` (target dir from `cargo metadata`: `<repo>/target`).
+- Live prompt 1 (`spec=…/2026-12-04-guarded-inclusion-targets/spec.md
+  --dry-run`): exit 0, no `Review focus for this spec` heading, no
+  `condition/always-false` or `transclude/missing` warning; "0 errors and 0
+  warnings".
+- Live prompt 2 (`spec="$(git ls-files 'darkmatter/features/*2026-11-30-log-entries/spec.md')"`,
+  which resolves to the `_completed` copy): exit 0, the heading at output
+  line 129 and the included brief with `Run the suites once, first` at line
+  149; "0 errors and 0 warnings".
+- `just publish-skills` (darkmatter): published `use-darkmatter` and
+  `use-dmls`. The installed `authoring.md` shows the guarded example
+  `::file "{{ focus }}" when="focus && file_exists(focus)"` literally inside
+  its fence, and the prose examples (`{{ … }}`, `"{{ dir }}/log.md"`,
+  `"{{path}}"`) publish as double braces. Observation, not changed: the
+  repo-root link to `darkmatter/docs/transclusion/block-transclusion.md` is
+  published as `./darkmatter/docs/…`, relative to the installed skill, so it
+  does not resolve there. The existing `fm-transclusion.md` link a few lines
+  above publishes the same way; it is the publisher's handling of
+  repo-root links, not something this fix introduced.
+
+### Package gates (Linux, first pass)
+
+- `just test --no-fail-fast` in `darkmatter/`: 20805 passed, 10 skipped, no
+  slow tests. `just lint`: pass.
+- `just test --no-fail-fast` in `claudine/`: 17860 passed, 16 skipped, no
+  slow tests. `just lint`: pass.
+- `just check-tier-coverage darkmatter` and `claudine`: 0 stranded.
+- `git diff --check`: clean. Scope calculator over the working tree:
+  `packages: [claudine, claudine-cli, darkmatter, darkmatter-cli,
+  darkmatter-lsp, test-toolkit]`, `change_class: package`; gates required.
+
+### Cross-OS check
+
+Required: across all phases the plan changed file-system access (target
+reads, approval discovery), diagnostics that carry paths, and five packages
+(`darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`,
+`claudine-cli`). Ran `just cross-check <pkg> --os <os>` for each package,
+one process per OS, concurrently.
+
+Round 1 failures, grouped by cause:
+
+1. **macOS `/var` vs `/private/var` (8 tests).** The root document keeps the
+   spelling it was opened with (`/var/folders/…`); the tests compared it with
+   `canonicalize_simplified` (`/private/var/…`). darkmatter:
+   `guarded_inclusion::{guarded_inclusion_a_target_is_evaluated_only_once_its_guards_hold,
+   guarded_inclusion_a_reached_missing_target_keeps_its_failure_and_recovery,
+   guarded_inclusion_authored_target_forms_keep_their_rules,
+   guarded_inclusion_a_collection_reads_only_the_targets_of_items_it_reaches,
+   guarded_inclusion_an_unrestricted_map_missing_a_file_fails_where_a_selection_skips_it}`,
+   `directive_targets_compose::a_null_or_empty_whole_target_is_skipped_in_every_quoting_form`,
+   `reference_inclusion_targets::guarded_targets::keep_a_located_guard_or_target_failure`;
+   darkmatter-cli: `user_event_occurrences::constant_false_guard_warns_once_per_reached_authored_guard`.
+   Fix: canonicalize both sides (helpers `canonical` / `reported` in the test
+   files). Verified on Linux with the `os` skill's `TMPDIR` symlink
+   reproduction (`TMPDIR=/tmp/p5link`, 30 + 2 tests).
+2. **Windows JSON path separators (2 darkmatter-cli tests).**
+   `user_event_occurrences::constant_false_guard_is_a_located_warning_that_its_exact_denial_shares_with_failed`
+   and `…warns_once_per_reached_authored_guard`: JSON `location.file` is
+   `C:/Users/…`, the expectation `C:\Users\…`. The same canonicalize-both-sides
+   change in `constant_false_warnings` fixes it.
+3. **Windows foreign-absolute template (1 darkmatter test).**
+   `guarded_inclusion_authored_target_forms_keep_their_rules`: the row
+   `dir: null` + `::file "{{ dir }}/log.md" when="dir"` renders `/log.md`,
+   which Windows file references reject as an absolute path of another OS
+   (`transclude/malformed-path`). Approval discovery evaluates targets even
+   under a false guard and excuses only a lookup miss (spec: "Other
+   resolution failures … retain their current handling"), so the row
+   depended on Unix rooting. Reproduced on Linux with `"C:{{ dir }}/log.md"`;
+   the pre-fix installed `md` fails the same way. The row now uses
+   `"logs/{{ dir }}.md"` (and a `dir: log` positive control), a relative miss
+   on every OS. Recorded in decisions-for-review and in the `os` skill
+   (`windows-paths.md` item 21).
+4. **Windows `echo` (1 claudine-cli test).**
+   `entry_point_parity::guarded_inclusion_a_preview_defers_an_undecided_guard`
+   used `branch: $(echo main)`; frontmatter commands run the program
+   directly and Windows has no `echo` executable (`shell/failed`). It now
+   reads `host: $(hostname)` with `when="host != ''"`, keeping a guard that
+   depends on a command's output.
+5. **Infrastructure.** WSL claudine-cli never reached its tests: the rig was
+   out of disk (4 GiB free; its scheduled sweep fails because its runner
+   path is missing). Ran `just sweep build-wsl` (incremental caches, 34 GiB
+   free after) and reran. The macOS darkmatter round-2 leg lost SSH to
+   `bolt` mid-run (`Connection reset by peer`) and was rerun.
+
+Round 2 (after the fixes), full package runs unless noted:
+
+| OS | darkmatter | darkmatter-cli | darkmatter-lsp | claudine | claudine-cli |
+| --- | --- | --- | --- | --- | --- |
+| macOS (`bolt`) | 14677/14677 (round 3; round 2 lost SSH) | 3409/3409 | 2700/2700 (round 1) | 8232/8232 (round 1) | 9306/9306 (round 1); edited test alone: pass, 1.7 s |
+| Windows (`build-win`) | 14609/14609 | 3385/3385 | 2693/2693 (round 1) | 8133/8133 (round 1) | 7905/7905 |
+| WSL (`build-wsl`) | 14676/14676 (round 1) | 3407/3407 (round 1) | 2699/2699 (round 1) | 8232/8232 (round 1) | 9306/9307; the failure below passes alone; edited test alone: pass, 3.3 s |
+
+- WSL and macOS legs marked "round 1" ran before the test-only edits; on
+  those OSes the edits either do not change what is compared (WSL has no
+  `/var` symlink and uses `/` separators) or were rerun (macOS darkmatter,
+  darkmatter-cli, and the edited claudine-cli test).
+- Load-sensitive, not related to this fix:
+  `claudine-cli::l1 sequence_containers::sibling_failure_terminates_an_opted_prompt_and_refuses_its_finalize_retry`
+  failed once on WSL in the 38-minute full run (exit `None`, expected 1,
+  5.2 s) and passed alone on WSL (3.2 s).
+
+### Package gates (Linux, final tree)
+
+- After the test edits: `just test --no-fail-fast` in `darkmatter/`: 20805
+  passed, 10 skipped, no slow tests; `just lint`: pass. In `claudine/`:
+  17860 passed, 16 skipped, no slow tests; `just lint`: pass.
+- Focused: `TMPDIR=/tmp/p5link just test-slice 'test(/^guarded_inclusion::/) |
+  test(/^directive_targets_compose::/) |
+  test(/^reference_inclusion_targets::guarded_targets::/)'` (30 pass),
+  `test(/^user_event_occurrences::constant_false/)` (2 pass),
+  `test(/^entry_point_parity::guarded_inclusion/)` in claudine (5 pass).
+- Brackets: 1 = the focused slices above; 2 = the full darkmatter and
+  claudine areas (both packages-of-change, all green); 3 = no further
+  dependents needed: this phase changed only test files, no exported
+  signature, type, diagnostic, or output.
+
+### Slow tests
+
+- Linux (this host): none, in either area, in either pass.
+- macOS: 1 of 9306 in claudine-cli; none elsewhere.
+- Windows and WSL: many, mostly in modules this plan did not touch, and the
+  counts swing with rig load (Windows claudine-cli 506 then 157 of 7905;
+  WSL claudine-cli 1254 of 9307 right after the cache sweep; Windows
+  darkmatter 1 then 32 of 14609). The WSL darkmatter-lsp group
+  (`claudine_editor_parity`, `affected_refresh`, `claudine_task_guards`,
+  `claudine_schema_discovery`) is slow even in a 119-test run (16 at or
+  above 5 s, up to 16 s), so it is slow on WSL in itself; it is not slow on
+  Linux or macOS. This plan's own tests appear only in the Windows/WSL lists
+  (for example `entry_point_parity::guarded_inclusion_*` ≈6.2 s,
+  `validate_refs::compose_and_reference_commands_report_inclusion_failures_alike`
+  5.6 s, several `dry_run_group_scope::*` 5–12 s on WSL), alongside hundreds
+  of untouched tests with the same per-spawn cost. No speed attempts were
+  made in this phase; these are reported for the review.
+
+### Outcome
+
+- All three plan tasks are done. Implementation complete, ready for review.
+- `os-failing` is not set: every package passes on macOS, Windows, and WSL.
