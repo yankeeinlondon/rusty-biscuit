@@ -8471,6 +8471,7 @@ mod recursive;
 pub use inspect::{SchemaTargetFormat, SchemaTargetInspection, inspect_schema_target};
 pub use select::{SchemaFileSelection, SelectionFailure, SelectionOutcome, is_bare_name, select_schema_file};
 pub use recursive::{same_resolved_value, substitute_acyclic_definitions};
+pub use namespace_categories::visit_category_annotations;
 
 #[cfg(test)]
 mod embedded_recursion {

@@ -165,7 +165,8 @@ pub(crate) fn is_exact_fact_type(atom: &PropertyAtom) -> bool {
 }
 
 /// Constraints that restrict values beyond the type identity. Markers and
-/// annotations (`required`, defaults, suggestions, examples) do not.
+/// annotations (`required`, defaults, suggestions, examples, categories) do
+/// not.
 pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
     atom.constraints.iter().chain(&atom.array_constraints).any(|constraint| {
         !matches!(
@@ -177,6 +178,7 @@ pub fn has_ordinary_constraints(atom: &PropertyAtom) -> bool {
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
+                | Constraint::Category(_)
                 | Constraint::Members(_)
                 | Constraint::LiteralValue(_)
                 | Constraint::Dynamic(_)
@@ -203,6 +205,7 @@ pub fn type_identity(mut atom: PropertyAtom) -> PropertyAtom {
                 | Constraint::Eager
                 | Constraint::Suggest(_)
                 | Constraint::Example(_)
+                | Constraint::Category(_)
                 | Constraint::Dynamic(DynamicList {
                     kind: DynamicKind::Suggest,
                     ..

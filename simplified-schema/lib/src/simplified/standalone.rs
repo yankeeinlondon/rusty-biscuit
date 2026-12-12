@@ -184,11 +184,16 @@ pub struct SchemaCategory {
 /// One entry of a `kind: namespace-schema` document's `categories:` list,
 /// as authored: the [`SchemaCategory`] reading of the entry and where it is
 /// written in [`NamespaceSchemaDocument::path`]'s text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Serialized as a closed record with every key written (`description` is
+/// `null` when absent): a prepared global catalog stores the list this way.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamespaceCategory {
     /// The trimmed text before `->`; case-sensitive.
     pub name: String,
     /// The trimmed text after `->`.
+    #[serde(deserialize_with = "crate::shipped::present")]
     pub description: Option<String>,
     /// One-based line of the entry.
     pub line: usize,

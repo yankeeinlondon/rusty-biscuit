@@ -178,6 +178,25 @@ pub(super) fn verdict(
 
 type Visit<'v> = dyn FnMut(&crate::simplified::CategoryAnnotation, &SchemaSourcePath) + 'v;
 
+/// Visits each `category(...)` annotation reachable from `def`, in the
+/// traversal order of a namespace's membership check, with its effective
+/// path below `def` (`branch`, `items[0]`, …): both constraint lists of
+/// every atom, object members and patterns, list and tuple children, union
+/// alternatives, and each stored definition of `definitions` a reference
+/// reaches (a recursive one once).
+///
+/// A prepared catalog re-checks a stored declaration with it, so admitting a
+/// record applies the same membership walk as preparing the namespace.
+pub fn visit_category_annotations(
+    def: &PropertyDef,
+    definitions: &DefinitionTable,
+    mut visit: impl FnMut(&str, &SchemaSourcePath),
+) {
+    walk_def(def, &SchemaSourcePath::root(), Some(definitions), &mut HashSet::new(), &mut |annotation, path| {
+        visit(annotation.as_str(), path);
+    });
+}
+
 fn walk_shape(
     shape: &SchemaShape,
     path: &SchemaSourcePath,
