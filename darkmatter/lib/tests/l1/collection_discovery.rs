@@ -461,3 +461,127 @@ mod reference_validation {
         assert!(!root.join("ran-a.md").exists() && !root.join("ran-b.md").exists());
     }
 }
+
+// ── guarded targets read late ────────────────────────────────────────────
+
+/// A guarded target is read when composition reaches it, so it can name a
+/// child that did not exist when discovery walked the document. Such a child
+/// gets no approval it was never offered.
+mod late_repeated_target {
+    use super::*;
+
+    /// Writes a `git config` file, so the sentinel exists only if the command
+    /// ran.
+    const SENTINEL: &str = "::shell git config --file marker.toml a.b 1\n";
+
+    fn names_doc(body: &str, names: &str) -> String {
+        format!("---\n$schema:\n  names: string[](required)\nnames: {names}\n---\n{body}")
+    }
+
+    fn compose_after(
+        root: &Path,
+        path: &Path,
+        report: ComposePreflightReport,
+        change: impl FnOnce(ComposeOptions) -> ComposeOptions,
+    ) -> Result<String, MarkdownError> {
+        let options = change(options_for(root, path).with_preflight_graph(report.preflight_graph));
+        Markdown::try_from(path)
+            .unwrap()
+            .compose_with(&crate::request_support::request(options))
+            .map(|(composed, _)| composed.content().to_string())
+    }
+
+    fn is_not_pre_approved(error: &MarkdownError) -> bool {
+        matches!(error.without_iteration(), MarkdownError::ShellExpansion(inner) if matches!(**inner, ShellExpansionError::NotPreApproved { .. }))
+    }
+
+    #[test]
+    fn a_zero_edge_graph_refuses_a_repeated_target_created_after_discovery() {
+        let (_guard, root) = root();
+        let path = write(&root, "doc.md", &names_doc("::map names\n::file {{ i }} when=\"file_exists(i)\"\n::end-map\n", "[a.md]"));
+        let report = preflight(&root, &path).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.preflight_graph.edges.is_empty(), "{:?}", report.preflight_graph);
+        assert!(report.preflight_graph.targets.is_empty(), "{:?}", report.preflight_graph);
+
+        write(&root, "a.md", "plain a\n");
+        let error = compose_after(&root, &path, report, |options| options).expect_err("a.md was never discovered");
+        assert!(is_not_pre_approved(&error), "{error}");
+        let [record] = error_diagnostics(&error).try_into().expect("one record");
+        assert_eq!(record.iteration_path().to_string(), "names[0]", "{record:?}");
+        let source = record.source.as_ref().expect("a located refusal");
+        assert_eq!(source.line, Some(7), "{record:?}");
+    }
+
+    #[test]
+    fn an_ordinary_late_child_without_commands_composes() {
+        let (_guard, root) = root();
+        let path = write(&root, "doc.md", "Before\n\n::file ./late.md when=\"file_exists('./late.md')\"\n\nAfter\n");
+        let report = preflight(&root, &path).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.preflight_graph.edges.is_empty(), "{:?}", report.preflight_graph);
+
+        write(&root, "late.md", "LATE\n");
+        let output = compose_after(&root, &path, report, |options| options).unwrap_or_else(|error| panic!("{error}"));
+        let words: Vec<_> = output.split_whitespace().collect();
+        assert_eq!(words, ["Before", "LATE", "After"], "{output}");
+    }
+
+    #[test]
+    fn an_ordinary_late_child_never_runs_a_command_it_was_not_approved_for() {
+        let document = "Before\n\n::file ./late.md when=\"file_exists('./late.md')\"\n\nAfter\n";
+
+        let (_guard, root) = root();
+        let path = write(&root, "doc.md", document);
+        let report = preflight(&root, &path).unwrap_or_else(|error| panic!("{error}"));
+        assert!(report.entries.is_empty(), "no command was offered: {:?}", report.entries);
+        write(&root, "late.md", SENTINEL);
+        let error = compose_after(&root, &path, report, |options| options).expect_err("the command was never approved");
+        assert!(
+            matches!(error.without_iteration(), MarkdownError::ShellExpansion(inner) if matches!(**inner, ShellExpansionError::ApprovalRequired { ref command, .. } if command == "git config --file marker.toml a.b 1")),
+            "{error}"
+        );
+        assert!(!root.join("marker.toml").exists(), "the unapproved command ran");
+
+        // Control: the same child discovered before composition is offered
+        // its command, and the approved command writes the sentinel.
+        let (_control_guard, control) = super::root();
+        write(&control, "late.md", SENTINEL);
+        let path = write(&control, "doc.md", document);
+        let report = preflight(&control, &path).unwrap_or_else(|error| panic!("{error}"));
+        let normalized: Vec<_> = report.entries.iter().map(|entry| entry.normalized.as_str()).collect();
+        assert_eq!(normalized, ["git config --file marker.toml a.b 1"]);
+        let approvals = Arc::new(Approve::default());
+        compose_after(&control, &path, report, |options| options.with_shell_approval_handler(approvals.clone()))
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(control.join("marker.toml").exists(), "the approved command did not run");
+    }
+
+    #[test]
+    fn a_true_guard_on_a_still_missing_repeated_target_fails_and_recovers_as_usual() {
+        let (_guard, root) = root();
+        let path = write(
+            &root,
+            "doc.md",
+            &names_doc("Before\n\n::map names\n::file {{ i }} when=\"true\"\n::end-map\n\nAfter\n", "[a.md]"),
+        );
+        let report = preflight(&root, &path).unwrap_or_else(|error| panic!("{error}"));
+        let error = compose_after(&root, &path, report.clone(), |options| options).expect_err("a.md is missing");
+        let [record] = error_diagnostics(&error).try_into().expect("one record");
+        assert_eq!(record.user_event().unwrap().facts().classification.as_str(), "transclude/missing-file", "{record:?}");
+        assert_eq!(record.iteration_path().to_string(), "names[0]", "{record:?}");
+
+        let output = compose_after(&root, &path, report, |options| options.with_allow_missing_transclusions(true))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let words: Vec<_> = output.split_whitespace().collect();
+        assert_eq!(words, ["Before", "After"], "{output}");
+    }
+
+    #[derive(Default)]
+    struct Approve(Mutex<Vec<String>>);
+
+    impl ShellApprovalHandler for Approve {
+        fn approve(&self, request: ShellApprovalRequest) -> Result<ShellApprovalDecision, ShellExpansionError> {
+            self.0.lock().unwrap().push(request.normalized_exact);
+            Ok(ShellApprovalDecision::AllowOnce)
+        }
+    }
+}

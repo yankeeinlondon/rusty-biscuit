@@ -340,14 +340,19 @@ impl SlotGrants {
     /// A remote runtime for slot reads under [`Self::fetch_policy`], with
     /// the command's concurrency, freshness, and transport cache when the
     /// command has a remote runtime (`document`), else the defaults with no
-    /// cache. Build it after pre-flight's approvals are applied; a URL
-    /// approved later in the run is fetched by a runtime built after that
-    /// approval.
+    /// cache. Either way it carries the `network` permission its policy was
+    /// projected from, so a dry run's passes share one runtime for the same
+    /// decision whether or not they hold the command's. Build it after
+    /// pre-flight's approvals are applied; a URL approved later in the run is
+    /// fetched by a runtime built after that approval.
     pub(crate) fn remote_runtime(&self, document: Option<&RemoteFetchRuntime>) -> RemoteFetchRuntime {
         let policy = self.fetch_policy();
         match document {
             Some(document) => document.with_other_policy(policy),
-            None => RemoteFetchRuntime::with_store(&Default::default(), None).with_other_policy(policy),
+            None => {
+                let network = self.book.lock().unwrap_or_else(PoisonError::into_inner).network().clone();
+                RemoteFetchRuntime::with_store_and_network(&Default::default(), None, network).with_other_policy(policy)
+            }
         }
     }
 

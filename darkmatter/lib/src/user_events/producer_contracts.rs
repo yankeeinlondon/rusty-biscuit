@@ -370,6 +370,12 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["name", "suggestion", "member", "declared_type", "site", "consequence", "certain"],
     },
     ProducerContract {
+        id: "darkmatter.constant_false_condition",
+        owner: "darkmatter/lib/src/markdown/compose/conditions.rs::ConditionSite::evaluate_gate",
+        codes: &["condition/always-false"],
+        supplies: &["directive", "certain"],
+    },
+    ProducerContract {
         id: "darkmatter.collection_recovered",
         owner: "darkmatter/lib/src/markdown/compose/call_precheck.rs::advisory_warnings",
         codes: &["collection/untyped-source"],

@@ -386,7 +386,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   md compose doc.md --allow missing-hyperlinks > output.md
   ```
 
-- **`--deny` selections** make diagnostics blocking. One found by passive analysis (the call check, reference validation, the lifecycle call check) stops compose before anything runs; one found by shell preparation, which walks every transcluded document whatever its `when=` (such as an invalid schema trigger only a skipped child holds), stops compose before any shell command is approved or runs; one found while composing stops compose before the document is written, without undoing effects that already ran. See [Policy Flags](./policy.md).
+- **`--deny` selections** make diagnostics blocking. One found by passive analysis (the call check, reference validation, the lifecycle call check) stops compose before anything runs; one found by shell preparation, which walks every existing transcluded document whatever its `when=` (such as an invalid schema trigger only a skipped child holds), stops compose before any shell command is approved or runs; one found while composing stops compose before the document is written, without undoing effects that already ran. See [Policy Flags](./policy.md).
 
 - **Schema templates.** A document whose `$schema` (or matching trigger payload) holds `{{ … }}` [slots](../topics/schemas/schema-slots.md) is validated against the resolved schema. A data file committed, unchanged, in the schema's repository is read without asking; on a terminal, any other read whose target is written in the slot is asked about before anything runs, in the same batch as shell commands and before them (and on its own when no shell operation is enabled), with a numbered prompt offering this file or its folder, for this run or always, or a denial (see [Prompts](../topics/schemas/schema-slots.md#prompts)). A read whose target is computed (from `env`, say) is asked about when its slot evaluates. `--allow host=HOST` also allows a slot's reads of `http` and `https` URLs on that host for the run, unless a deny grant covers them. A data output never asks: an unapproved read fails the run (exit 1) with `schema/not-approved/non-interactive`, whose `grants_needed` names the grants that would allow it. The data files a slot read are in the envelope's `read_set`.
 - **List documents.** A `load_data` call that reads a [list document](../topics/list-documents.md) (`kind: list`, or a registered list kind such as Claudine's `kind: sequence`) returns its rendered rows, rendered for that call with the document's values and the run's read permissions; its templates run no shell command and no effect. A list that cannot be rendered fails the run (exit 1) with the list failure's classification, such as `list/invalid-type`, `location` at the call, and `detail.data_location` at the offending list declaration or value, and runs the `failed` event, where `err.code` and `err.detail` identify it (see [Handling a list failure](../topics/list-documents.md#handling-a-list-failure)). The list file and everything its templates read are in the envelope's `read_set`.
@@ -424,8 +424,7 @@ as a symbolic link and its target, share that identity. The report keeps
 the source paths supplied by each check, including Windows share paths.
 Two directives that include the same child each retain their own finding.
 
-Given `notes.md`, whose only block is excluded and includes a file that does
-not exist:
+Given `notes.md`, whose only block is excluded and includes `changes.md`:
 
 ```markdown
 ---
@@ -433,20 +432,28 @@ title: Release notes
 draft: false
 ---
 ::block when="draft"
-::file ./missing.md
+::file ./changes.md
 ::end-block
 ```
 
-`md compose notes.md` prints, on stderr:
+and `changes.md`, which includes a file that does not exist:
+
+```markdown
+::file ./missing.md
+```
+
+`md compose notes.md` prints, on stderr, and exits 1:
 
 ```text
 notes.md
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ notes.md:6:1
+  ┃ changes.md:1:1
   ┃ ▶ ::file ./missing.md
   ┃   ^
+  ┃
+  ┃ included from notes.md:6
 
   ■ Warning: Empty Document Body (body/empty)
   ┃ The body would be empty, so there is nothing to render or send.
@@ -458,19 +465,63 @@ notes.md
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
   ┃ notes.md:5:1
+  ┃ ▶ ::block when="draft"
+  ┃   ^
+  ┃   ::file ./changes.md
+  ┃   ::end-block
 
 Checked notes.md: 1 error, 1 warning
 ```
 
-Each finding is a log entry under the document's heading.
+Each finding is a log entry under the document's heading. The error is placed
+in the file that holds the broken directive, with the inclusion that reached
+it below. With `--output json`, that error's `location` is
+`{"file": ".../changes.md", "line": 1, "column": 1}`, its `trail` is
+`[{"frame": "included", "file": ".../notes.md", "line": 6}]`, and its
+`detail.reason` is `missing_local_target`.
 
-The missing file is found by the walk that prepares shell approval, which
-reads every block whatever its `when=` condition. The condition still decides
-what the body holds: a block whose condition is known to be false is left
-out, even when its own reference is broken, and that is what proves the body
-empty here. With `draft: true` the block, and so the broken inclusion, would
-be the body; nothing but the reference is wrong, and compose prints the
-reference report alone.
+Two walks read inclusions, and they treat conditions differently:
+
+- **The approval walk** runs before anything else, to collect every shell
+  command for approval up front. It reads every child that exists, whatever
+  its condition, so it reads `changes.md` and finds its missing file. It skips
+  a guarded target that names no file, and one whose expression cannot be
+  evaluated yet.
+- **Composition** reads a *guarded* inclusion (one with its own `when=`, or
+  inside a `::block when=…`, or inside a `::filter` or `::map` with a
+  selection: a `::filter` predicate, `filter=`, `while=`, or `until=`) only
+  when it reaches it with every guard holding. A guard that does not hold
+  means the target is never read, so a missing file there is not an error.
+  A child that only exists after the approval walk ran still composes when a
+  guard reaches it; its shell commands are approved as they run, since they
+  were never offered up front.
+
+So had the block named `./missing.md` directly, neither walk would read it:
+compose would print only the `body/empty` warning ("The body is empty…") and
+exit 0. The condition also decides what the body holds: a block whose
+condition is known to be false is left out, and that is what proves the body
+empty here.
+
+With `draft: true` the block, and so the broken inclusion, would be the body;
+nothing but the reference is wrong, and compose prints the reference report
+alone, with exit status 1:
+
+```text
+Broken references in notes.md
+
+changes.md (transcluded at notes.md:6)
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
+  ┃
+  ┃ changes.md:1:1
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
+
+Checked 2 references across 2 documents: 1 ok, 1 broken
+```
+
+With `--allow missing-transclusions`, the `draft: false` document composes
+and stderr carries only the empty-body warning.
 
 How each check is decided:
 

@@ -202,7 +202,7 @@ fn a_record_property_completes_no_planned_classification() {
         ("user_event@darkmatter:user-event", "agent/missing"), ("user_event_cause@darkmatter:user-event", "agent/missing"),
         ("err@darkmatter:error", "agent/missing"),
     ].into_iter().enumerate() {
-        for (member, active, planned) in [("code", active, "condition/always-false"), ("subtype", "missing", "always-false"), ("kind", "weekly", "critical")] {
+        for (member, active, planned) in [("code", active, "condition/always-true"), ("subtype", "missing", "never-runs"), ("kind", "weekly", "critical")] {
             let text = format!("---\n$schema:\n  event: {ty}\nevent:\n  {member}: \n---\nBody\n");
             let (document, _) = union_item_editor::open_text(&mut lsp, &workspace, &format!("record-{index}-{member}.md"), &text);
             let labels: Vec<String> = union_item_editor::completion(&mut lsp, &document, &format!("\n  {member}: ")).into_iter().map(|(label, _, _)| label).collect();

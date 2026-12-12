@@ -5,8 +5,10 @@ use darkmatter::user_events::migration::{CROSSWALK, replacement};
 #[test]
 fn live_compose_render_finding_and_list_codes_have_exact_replacements() {
     use darkmatter::markdown::compose::policy::{COMPOSE_DIAGNOSTIC_CODES, RENDER_DIAGNOSTIC_CODES};
+    use darkmatter::user_events::catalog::ACTIVE_CLASSIFICATIONS;
     for (code, _) in COMPOSE_DIAGNOSTIC_CODES.iter().chain(RENDER_DIAGNOSTIC_CODES).chain(darkmatter::findings::FINDING_CODES) {
-        assert!(replacement(code).is_some(), "unmapped live diagnostic: {code}");
+        // A diagnostic added after the switch is listed by its classification.
+        assert!(replacement(code).is_some() || ACTIVE_CLASSIFICATIONS.contains(code), "unmapped live diagnostic: {code}");
     }
     for code in darkmatter::markdown::lists::ListErrorCode::ALL {
         assert!(replacement(code.as_str()).is_some(), "unmapped list verdict: {}", code.as_str());

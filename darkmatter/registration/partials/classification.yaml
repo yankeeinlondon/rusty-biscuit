@@ -31,6 +31,7 @@ types:
         command/invalid-value,
         command/malformed,
         command/malformed-url,
+        condition/always-false,
         condition/undefined-untyped,
         config/invalid-value,
         config/malformed,
@@ -212,6 +213,7 @@ types:
     subtype: |-
         enum(
         allowlist,
+        always-false,
         always-true,
         ambiguous,
         arguments,

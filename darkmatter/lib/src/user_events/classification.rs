@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(Classification::as_schema(), shipped);
         let active: Vec<Classification> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().map(|code| code.parse().unwrap()).collect();
         let planned: Vec<&Classification> = Classification::all().iter().filter(|code| !active.contains(code)).collect();
-        assert!(planned.iter().any(|code| code.as_str() == "condition/always-false"));
+        assert!(planned.iter().any(|code| code.as_str() == "condition/always-true"));
         let values = |segment: fn(Classification) -> Option<&'static str>| active.iter().filter_map(|code| segment(*code)).map(str::to_owned).collect::<BTreeSet<_>>();
         assert_eq!(schema_values(shipped, "code"), values(|code| Some(code.as_str())));
         assert_eq!(schema_values(shipped, "type"), values(|code| Some(code.type_segment())));

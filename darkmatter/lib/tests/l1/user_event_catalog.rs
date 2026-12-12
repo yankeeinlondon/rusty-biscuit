@@ -316,12 +316,29 @@ fn launch_setting_origins_admit_only_located_keys_or_named_suppliers() {
 
 #[test]
 fn execution_coverage_keeps_future_detectors_inactive() {
-    for code in ["system/cpu/high", "system/cpu/critical", "system/cpu/unstable", "system/storage/low", "system/storage/full", "condition/always-true", "condition/always-false", "loop/never-runs", "shell/allowlist/missing-file", "integration/not-approved", "integration/not-approved/non-interactive", "integration/not-approved/rejected"] {
+    for code in ["system/cpu/high", "system/cpu/critical", "system/cpu/unstable", "system/storage/low", "system/storage/full", "condition/always-true", "loop/never-runs", "shell/allowlist/missing-file", "integration/not-approved", "integration/not-approved/non-interactive", "integration/not-approved/rejected"] {
         assert!(code.parse::<Classification>().is_ok(), "future code is registered: {code}");
         assert!(!ACTIVE_CLASSIFICATIONS.contains(&code), "no producer was added for {code}");
     }
     assert!(ACTIVE_CLASSIFICATIONS.contains(&"loop/never-ends"));
     assert!(ACTIVE_CLASSIFICATIONS.contains(&"integration/always-true"));
+}
+
+/// A constant-false guard is the one condition detector with a producer;
+/// its `always-true` sibling stays reserved.
+#[test]
+fn condition_always_false_is_the_only_newly_active_condition_detector() {
+    let conditions: Vec<_> = ACTIVE_CLASSIFICATIONS.iter().filter(|code| code.starts_with("condition/")).copied().collect();
+    assert_eq!(conditions, ["condition/always-false", "condition/undefined-untyped"]);
+    let template = embedded_catalog().unwrap().select("condition/always-false".parse().unwrap()).unwrap();
+    assert_eq!(template.prefix(), "condition/always-false");
+    let rendered = template.render(&facts("condition/always-false", json!({"directive": "block"}))).unwrap();
+    assert_eq!(
+        rendered.message,
+        "The `block` condition is always false, so composition skips the inclusion or region it guards."
+    );
+    assert!(template.render(&facts("condition/always-false", json!({"directive": "shell"}))).is_err());
+    assert!(template.render(&facts("condition/always-false", json!({}))).is_err());
 }
 
 #[test]

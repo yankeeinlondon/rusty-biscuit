@@ -471,6 +471,8 @@ pub(crate) struct TransclusionEngine<'a> {
     /// The map of the body to its loaded file, which places a tolerated
     /// directive failure on the line it was written on.
     origin: Option<&'a crate::markdown::compose::body_origin::BodyOrigin>,
+    /// The body as authored, which proves a reached condition always false.
+    authored: Option<&'a crate::markdown::compose::body_origin::AuthoredBody>,
 }
 
 /// `warning`, about the directive at `site`, at its authored opener when
@@ -490,6 +492,7 @@ impl<'a> TransclusionEngine<'a> {
             markdown,
             heading_starts: std::sync::OnceLock::new(),
             origin: None,
+            authored: None,
         }
     }
 
@@ -514,6 +517,13 @@ impl<'a> TransclusionEngine<'a> {
     #[must_use]
     pub(crate) fn with_origin(mut self, origin: Option<&'a crate::markdown::compose::body_origin::BodyOrigin>) -> Self {
         self.origin = origin;
+        self
+    }
+
+    /// This engine, whose body was `authored` before any stage rewrote it.
+    #[must_use]
+    pub(crate) fn with_authored(mut self, authored: Option<&'a crate::markdown::compose::body_origin::AuthoredBody>) -> Self {
+        self.authored = authored;
         self
     }
 
@@ -556,7 +566,7 @@ impl<'a> TransclusionEngine<'a> {
         options: &crate::markdown::compose::ComposeRequest,
         transclusion_opts: &crate::markdown::compose::context::options::TransclusionOptions,
     ) -> MarkdownResult<Option<crate::markdown::compose::preflight::PreflightResolvedTarget>> {
-        use crate::markdown::compose::preflight::{PreflightResolvedTarget, parameters_identity};
+        use crate::markdown::compose::preflight::{PreflightResolvedTarget, PreflightTargetKind, parameters_identity};
         let refuse = |why: &str| -> crate::markdown::types::MarkdownError {
             crate::markdown::compose::shell_expansion::types::ShellExpansionError::NotPreApproved {
                 ctx: Box::new(self.markdown.source_context_for_errors()),
@@ -578,10 +588,17 @@ impl<'a> TransclusionEngine<'a> {
                 self.markdown.source_context_for_errors(),
             )
         };
+        // A remote Markdown child discovery could not read is matched as one
+        // it walked; reading it is left to the copy that reaches it, which
+        // reports its own network failure.
         let discovered = if directive.kind == transclusion::DirectiveKind::Code {
-            graph.scoped_target(site).map(|target| (target.resolved_target.clone(), 0))
+            graph.scoped_target(site, PreflightTargetKind::Code).map(|target| (target.resolved_target.clone(), 0))
         } else {
-            graph.scoped_edge(site).map(|edge| (edge.resolved_target.clone(), edge.parameters))
+            graph.scoped_edge(site).map(|edge| (edge.resolved_target.clone(), edge.parameters)).or_else(|| {
+                graph
+                    .scoped_target(site, PreflightTargetKind::UnreadRemoteMarkdown)
+                    .and_then(|target| Some((target.resolved_target.clone(), target.parameters?)))
+            })
         };
         let Some((discovered, parameters)) = discovered else {
             // Pre-flight never walks a copy that does not resolve: one
@@ -640,10 +657,20 @@ impl<'a> TransclusionEngine<'a> {
         scopes: &crate::markdown::compose::body_origin::ScopeRanges,
         origin: Option<&crate::markdown::compose::body_origin::BodyOrigin>,
         sites: &[Option<crate::markdown::compose::preflight::ScopedSite>],
+        reach: &[crate::markdown::compose::directive_targets::InclusionReach],
+        iteration: &crate::markdown::compose::expression::iteration::IterationBudget,
     ) -> MarkdownResult<()> {
+        use crate::markdown::compose::directive_targets::{EvaluatedDirectiveTarget, InclusionReach};
         let ignore_invalid = self.resolve_ignore_invalid(options);
         let transclusion_opts = options.transclusion_options();
-        for (directive, site) in directives.iter().zip(sites).filter(|(directive, _)| match kind {
+        let ordinary = InclusionReach::Ordinary;
+        let reach_of = |index: usize| reach.get(index).unwrap_or(&ordinary);
+        for ((directive, site), reach) in directives
+            .iter()
+            .zip(sites)
+            .enumerate()
+            .map(|(index, pair)| (pair, reach_of(index)))
+            .filter(|((directive, _), _)| match kind {
             transclusion::DirectiveKind::Code => {
                 directive.kind == transclusion::DirectiveKind::Code
             }
@@ -736,6 +763,22 @@ impl<'a> TransclusionEngine<'a> {
                 }
             }
 
+            // Inside a block a dry run could not decide, the directive stays
+            // as written: neither its condition nor its target is read, and
+            // the block's own deferral is its only record.
+            if matches!(reach, InclusionReach::Unchecked(_)) {
+                let mut fixed_report = ComposeReport::new();
+                fixed_report.skip_unread_transclusion();
+                prepared.push(PreparedTransclusion::FixedReplace {
+                    order: *next_order,
+                    span: directive.span.clone(),
+                    replacement: self.markdown.content()[directive.span.clone()].to_string(),
+                    report: fixed_report,
+                });
+                *next_order += 1;
+                continue;
+            }
+
             if let Some(expr) = &directive.options.when_expr {
                 let document = state::ResolvingLookup::new(
                     state,
@@ -767,7 +810,15 @@ impl<'a> TransclusionEngine<'a> {
                 let mut observation = crate::markdown::compose::expression::absence::Observation::default();
                 // A failing condition still reports what it read before
                 // failing; its own error then outranks a policy stop.
-                let should_include = site.evaluate(expr, &lookup, &mut observation);
+                let guards = crate::markdown::compose::conditions::AuthoredGuards::new(self.markdown, origin, self.authored, options);
+                let should_include = site.evaluate_gate(
+                    expr,
+                    &lookup,
+                    &mut observation,
+                    guards,
+                    crate::markdown::compose::conditions::Gate::Inclusion(&directive.span),
+                    report,
+                );
                 report.add_unknown_root_candidates("condition", std::mem::take(&mut observation.roots), |_| {
                     crate::markdown::compose::unknown_identifiers::directive_locus(
                         self.markdown,
@@ -819,6 +870,10 @@ impl<'a> TransclusionEngine<'a> {
                 let should_include =
                     should_include.map_err(|error| in_scope(transclusion::TransclusionError::from(error).into()))?;
                 if !should_include {
+                    // It may have reported itself always false.
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
                     let mut fixed_report = ComposeReport::new();
                     fixed_report.transclusions_skipped = 1;
                     prepared.push(PreparedTransclusion::FixedReplace {
@@ -838,6 +893,80 @@ impl<'a> TransclusionEngine<'a> {
                 transclusion::InclusionSite::of_directive(self.markdown, &site).map(|site| site.written_by(directive.kind))
             };
             let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
+
+            // Every guard around a guarded target held: it is read now, at
+            // the state the guards saw.
+            let evaluated;
+            let directive = match reach {
+                InclusionReach::Late(late) => {
+                    // A blocking finding so far stops before the target runs.
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
+                    let value = crate::markdown::compose::inline::interpolation::evaluate_late_target(
+                        self.markdown,
+                        state,
+                        options,
+                        remote_fetch,
+                        iteration,
+                        scopes,
+                        origin,
+                        report,
+                        late,
+                        directive.line,
+                    )?;
+                    if let Some(watch) = watch.as_deref_mut() {
+                        watch.check(report)?;
+                    }
+                    match value {
+                        None => directive,
+                        Some(EvaluatedDirectiveTarget::Concrete(value)) => {
+                            evaluated = transclusion::BlockDirective { raw_target: value, ..directive.clone() };
+                            &evaluated
+                        }
+                        // The absent-target warning is reported; the
+                        // directive includes nothing.
+                        Some(EvaluatedDirectiveTarget::Absent { .. }) => {
+                            prepared.push(PreparedTransclusion::FixedReplace {
+                                order: *next_order,
+                                span: directive.span.clone(),
+                                replacement: String::new(),
+                                report: ComposeReport::new(),
+                            });
+                            *next_order += 1;
+                            continue;
+                        }
+                        // A dry run that cannot produce the target leaves the
+                        // directive as written, unread.
+                        Some(EvaluatedDirectiveTarget::Deferred(reason)) => {
+                            let written = self.markdown.content()[directive.span.clone()].to_string();
+                            if let Some(session) = options.passive_session() {
+                                session.record(crate::markdown::compose::passive::Deferral {
+                                    construct: crate::markdown::compose::passive::DeferredConstruct::Transclusion,
+                                    reason,
+                                    authored: written.trim_end().to_string(),
+                                    key: None,
+                                    line: inclusion()
+                                        .as_ref()
+                                        .and_then(transclusion::InclusionSite::authored)
+                                        .map(crate::markdown::types::AuthoredSpan::line),
+                                });
+                            }
+                            let mut fixed_report = ComposeReport::new();
+                            fixed_report.skip_unread_transclusion();
+                            prepared.push(PreparedTransclusion::FixedReplace {
+                                order: *next_order,
+                                span: directive.span.clone(),
+                                replacement: written,
+                                report: fixed_report,
+                            });
+                            *next_order += 1;
+                            continue;
+                        }
+                    }
+                }
+                InclusionReach::Ordinary | InclusionReach::Unchecked(_) => directive,
+            };
             let target = &directive.raw_target;
             // A directive a collection body repeated is matched by its
             // authored site and original item, never by target text: copies
@@ -845,7 +974,7 @@ impl<'a> TransclusionEngine<'a> {
             // parameters, and a target no copy was discovered for was never
             // approved (an absent copy is removed, as pre-flight skipped it).
             let scoped = match (site, options.preflight_graph()) {
-                (Some(site), Some(graph)) if !graph.is_empty() => self
+                (Some(site), Some(graph)) => self
                     .scoped_resolution(directive, site, graph, options, &transclusion_opts)
                     .map_err(|error| match error {
                         crate::markdown::types::MarkdownError::Transclusion(inner) => at_directive(*inner).into(),
@@ -1502,33 +1631,15 @@ impl<'a> TransclusionEngine<'a> {
                 // Mirror the root pipeline's op-scoping: directive URLs follow
                 // block transclusion, expression URLs follow interpolation.
                 if options.allow_remote_transclusion {
-                    let mut child_catalog = remote::RemoteUrlCatalog::new();
-
-                    if options.is_enabled(ComposeOperation::BlockTransclusion) {
-                        let child_directives = transclusion::parse_directives(
-                            child.content(),
-                            child.source_context_for_errors(),
-                        )
-                        .unwrap_or_default();
-                        for entry in remote::discover_remote_urls_from_directives(
-                            &child_directives,
-                            &child_source,
-                        ) {
-                            child_catalog.add(entry);
-                        }
-                    }
-
-                    if options.is_enabled(ComposeOperation::Interpolation) {
-                        for entry in remote::discover_remote_urls_from_expressions_with(
-                            child.content(),
-                            &child_source,
-                            prose_enabled,
-                        ) {
-                            child_catalog.add(entry);
-                        }
-                    }
-
-                    for nested in child_catalog.urls() {
+                    for nested in remote::eager_remote_urls(
+                        child.content(),
+                        child.source_context_for_errors(),
+                        &child_source,
+                        &options.inclusion_operations(),
+                        options.is_enabled(ComposeOperation::BlockTransclusion),
+                        options.is_enabled(ComposeOperation::Interpolation),
+                        prose_enabled,
+                    ) {
                         remote_fetch.register_nested(nested);
                     }
                 }
@@ -2045,7 +2156,13 @@ impl<'a> TransclusionEngine<'a> {
         let cached = outcome.result;
         runtime.record_context_groups(&cached.context_groups);
 
-        report.merge(cached.report.clone());
+        let mut child_report = cached.report.clone();
+        // This inclusion composes the child again, so its conditions are
+        // observed again.
+        if outcome.reused {
+            child_report.reissue_constant_false_conditions();
+        }
+        report.merge(child_report);
 
         // ── Post-cache transforms (parent-specific, cheap) ─────────
         let mut content = cached.content.clone();

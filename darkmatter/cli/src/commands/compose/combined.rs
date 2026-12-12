@@ -163,7 +163,20 @@ pub(crate) fn after_inclusion_stop(
     let mut references: Vec<Diagnostic> = listed.iter().copied().map(reference_issue_row).collect();
     let stopped = failure_record(error, records.iter());
     let repeated = stopped.and_then(|record| record.identity.key()).and_then(|key| {
-        references.iter().find(|record| record.identity.key() == Some(key))
+        references.iter().find(|record| record.identity.key() == Some(key)).or_else(|| {
+            // The walk names no inclusion it came through, so a stop in an
+            // included child is the listed finding at the same place whatever
+            // trail reached it.
+            key.occurrence().enclosing().is_empty().then(|| {
+                references.iter().find(|record| {
+                    record.identity.key().is_some_and(|listed| {
+                        listed.cause() == key.cause()
+                            && listed.occurrence().document() == key.occurrence().document()
+                            && listed.occurrence().slot() == key.occurrence().slot()
+                    })
+                })
+            })?
+        })
     });
     let selected = repeated.or(stopped).map(|record| record.event.clone());
     if pending_section || repeated.is_none() {

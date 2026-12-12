@@ -1114,4 +1114,50 @@ mod lifecycle_tests {
         assert!(with_graph.content().contains("CHILD-FROM-LIFECYCLE-GRAPH"));
         assert!(!with_graph.content().contains("Padding that is pruned"));
     }
+
+    /// A guarded target that names no file does not stop the approval walk:
+    /// the existing child beside it, under a false guard, still offers its
+    /// command, and rejecting it leaves every command unrun, including the
+    /// root's approved frontmatter command.
+    #[test]
+    fn guarded_inclusion_an_absent_guarded_target_still_offers_its_sibling_child_command() {
+        let temp = TempDir::new().unwrap();
+        let sentinel = temp.path().join("sentinel");
+        let sentinel_str = biscuit_file::to_forward_slash_string(&sentinel);
+        std::fs::write(temp.path().join("child.md"), "::shell echo child-cmd\n").unwrap();
+        let root_path = temp.path().join("root.md");
+        let content = format!(
+            "---\nflag: false\nsentinel: \"$(touch {sentinel_str})\"\n---\n\
+             ::file ./absent.md when=\"flag\"\n\n::block when=\"flag\"\n::file ./child.md\n::end-block\n"
+        );
+        std::fs::write(&root_path, &content).unwrap();
+        let md: Markdown = content.into();
+        let options = ComposeOptions::new()
+            .only(&[
+                ComposeOperation::FrontmatterInterpolation,
+                ComposeOperation::FrontmatterShellExpansion,
+                ComposeOperation::PageBlocks,
+                ComposeOperation::ShellExpansion,
+                ComposeOperation::BlockTransclusion,
+            ])
+            .with_config_snapshot(crate::markdown::compose::shell_expansion::test_shell_config(temp.path(), &[]))
+            .with_source_file(&root_path);
+
+        // The root's command is allowed; the child's is rejected.
+        let handler = Arc::new(PerCallHandler::new(|request| {
+            if request.normalized_exact == "echo child-cmd" {
+                ShellApprovalDecision::Deny
+            } else {
+                ShellApprovalDecision::AllowOnce
+            }
+        }));
+        let err = md
+            .compose_preflight_approvals(&crate::markdown::compose::test_request(options), Some(handler.clone()))
+            .expect_err("the rejected child command aborts the lifecycle");
+        assert!(matches!(err, ShellExpansionError::Denied { .. }), "got: {err:?}");
+
+        let offered: Vec<_> = handler.calls().into_iter().map(|call| call.normalized_exact).collect();
+        assert!(offered.contains(&"echo child-cmd".to_string()), "offered: {offered:?}");
+        assert!(!sentinel.exists(), "a command ran although the handler rejected the walk");
+    }
 }

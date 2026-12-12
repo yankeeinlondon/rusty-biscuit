@@ -13,11 +13,17 @@
       "origin": "author",
       "disposition": "correctable",
       "location": {
-        "file": "<WS>/cwd/notes.md",
-        "line": 6,
+        "file": "<WS>/cwd/changes.md",
+        "line": 1,
         "column": 1
       },
-      "trail": [],
+      "trail": [
+        {
+          "frame": "included",
+          "file": "<WS>/cwd/notes.md",
+          "line": 6
+        }
+      ],
       "related": [],
       "detail": {
         "reason": "missing_local_target",

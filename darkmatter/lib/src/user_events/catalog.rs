@@ -38,6 +38,7 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
     "command/invalid-value",
     "command/malformed",
     "command/malformed-url",
+    "condition/always-false",
     "condition/undefined-untyped",
     "config/invalid-value",
     "config/malformed",
@@ -621,6 +622,23 @@ impl EventOccurrence {
         !self.inner.terminal_delivered.swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
+    /// The same facts, sources, placement, and cause observed again now: a
+    /// distinct occurrence with its own delivery claim and message, for a
+    /// cached report reissued at another inclusion.
+    pub(crate) fn replayed(&self) -> Self {
+        let mut facts = self.inner.facts.clone();
+        facts.at = chrono::Utc::now();
+        let fallback = UserEvent::new(facts.clone(), None, self.inner.fallback.title(), self.inner.fallback.message())
+            .expect("a replay preserves the admitted event facts");
+        Self { inner: Arc::new(Occurrence {
+            terminal_delivered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            location_pinned: self.inner.location_pinned,
+            facts, fallback, evidence: self.inner.evidence.clone(),
+            #[cfg(feature = "effects-instrumentation")] catalog: self.inner.catalog.clone(), sources: Arc::clone(&self.inner.sources),
+            cause: self.inner.cause.clone(), finished: Arc::new(OnceLock::new()),
+        }) }
+    }
+
     /// Retain the display evidence beside the observation, shared by every reader.
     pub fn with_evidence(self, evidence: crate::findings::DiagnosticDisplay) -> Self {
         Self { inner: Arc::new(Occurrence {
@@ -859,6 +877,21 @@ impl EventAttachment {
     }
 
     pub(crate) fn pending_facts(&self) -> Option<&EventFacts> { self.pending_facts.get() }
+
+    /// A capture of its own holding this one's verdict observed again now
+    /// ([`EventOccurrence::replayed`]), which no clone of this one shares.
+    pub(crate) fn replayed(&self) -> Self {
+        let replay = Self::default();
+        if let Some(occurrence) = self.occurrence() {
+            replay.occurrence.get_or_init(|| occurrence.replayed());
+        }
+        if let Some(facts) = self.pending_facts() {
+            let mut facts = facts.clone();
+            facts.at = chrono::Utc::now();
+            replay.defer(facts);
+        }
+        replay
+    }
 
     #[allow(missing_docs)]
     pub fn finished(&self) -> Option<Arc<UserEvent>> { self.occurrence().map(EventOccurrence::finished) }

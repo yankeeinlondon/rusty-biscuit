@@ -80,6 +80,7 @@ mod skipped_inclusion_warning_sites;
 mod directive_error_document;
 mod directive_target_analysis;
 mod directive_targets_compose;
+mod guarded_inclusion;
 mod empty_package_area;
 mod entry_point_parity;
 mod feature_review_incident;

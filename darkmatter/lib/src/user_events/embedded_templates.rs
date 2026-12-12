@@ -23,6 +23,7 @@ pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     ("command/invalid-value", include_str!("../../../user-events/command/invalid-value/event.md")),
     ("command/malformed", include_str!("../../../user-events/command/malformed/event.md")),
     ("command/malformed-url", include_str!("../../../user-events/command/malformed-url/event.md")),
+    ("condition/always-false", include_str!("../../../user-events/condition/always-false/event.md")),
     ("condition/undefined-untyped", include_str!("../../../user-events/condition/undefined-untyped/event.md")),
     ("config/invalid-value", include_str!("../../../user-events/config/invalid-value/event.md")),
     ("config/malformed", include_str!("../../../user-events/config/malformed/event.md")),

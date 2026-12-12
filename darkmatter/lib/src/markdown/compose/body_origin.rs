@@ -536,7 +536,6 @@ impl AuthoredBody {
 
     /// The authored inclusions of [`text`](Self::text) and the guards around
     /// each.
-    #[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
     pub(crate) fn inclusion_sites(&self) -> &super::directive_targets::InclusionSites {
         self.inclusions.get_or_init(|| super::directive_targets::InclusionSites::scan(&self.text))
     }
@@ -544,7 +543,6 @@ impl AuthoredBody {
     /// The authored inclusion a directive of `current` was copied from, given
     /// the span of its keyword. `None` for a directive inserted as data and
     /// when this map no longer describes `current`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
     pub(crate) fn inclusion_at(
         &self,
         current: &str,
@@ -647,6 +645,8 @@ pub(crate) struct ScopeRange {
 pub(crate) struct BodySites {
     pub(crate) scopes: ScopeRanges,
     pub(crate) authored: Option<AuthoredBody>,
+    /// See [`BodyProvenance::unchecked`].
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 impl PartialEq for BodySites {
@@ -793,6 +793,18 @@ impl ScopeRanges {
     }
 }
 
+/// `ranges` carried past `edits` (sorted and non-overlapping), each still
+/// holding whatever an edit inside it wrote.
+pub(crate) fn ranges_after_edits(ranges: &[Range<usize>], edits: &[TextEdit]) -> Vec<Range<usize>> {
+    if edits.is_empty() {
+        return ranges.to_vec();
+    }
+    ranges
+        .iter()
+        .map(|range| map_offset(edits, range.start, false)..map_offset(edits, range.end, true))
+        .collect()
+}
+
 /// `offset` of the text `edits` were applied to, as an offset of the result.
 /// An offset inside a replaced range maps to the replacement's start, or to
 /// its end for `inclusive_end`, so a range that held the replacement still
@@ -831,6 +843,9 @@ pub(crate) struct ExpansionWriter<'a> {
     next_owner: u64,
     /// Output runs copied as inert text (see [`Self::copy_inert`]).
     inert: Vec<Range<usize>>,
+    /// Output runs of blocks a dry run could not decide (see
+    /// [`Self::mark_unchecked`]).
+    unchecked: Vec<Range<usize>>,
 }
 
 /// What an [`ExpansionWriter`] had written at one point, for
@@ -841,6 +856,7 @@ pub(crate) struct WriterMark {
     splices: usize,
     scopes: usize,
     inert: usize,
+    unchecked: usize,
 }
 
 impl<'a> ExpansionWriter<'a> {
@@ -854,6 +870,7 @@ impl<'a> ExpansionWriter<'a> {
             open_ranges: Vec::new(),
             next_owner: 0,
             inert: Vec::new(),
+            unchecked: Vec::new(),
         }
     }
 
@@ -865,6 +882,7 @@ impl<'a> ExpansionWriter<'a> {
             splices: self.splices.len(),
             scopes: self.scopes.len(),
             inert: self.inert.len(),
+            unchecked: self.unchecked.len(),
         }
     }
 
@@ -875,6 +893,19 @@ impl<'a> ExpansionWriter<'a> {
         self.splices.truncate(mark.splices);
         self.scopes.truncate(mark.scopes);
         self.inert.truncate(mark.inert);
+        self.unchecked.truncate(mark.unchecked);
+    }
+
+    /// The output length so far, where a run [`mark_unchecked`](Self::mark_unchecked)
+    /// records starts.
+    pub(crate) fn len(&self) -> usize {
+        self.output.len()
+    }
+
+    /// Records the output from `start` to here as a block a dry run could
+    /// not decide, kept as written ([`BodyProvenance::unchecked`]).
+    pub(crate) fn mark_unchecked(&mut self, start: usize) {
+        self.unchecked.push(start..self.output.len());
     }
 
     /// [`copy`](Self::copy), recording the copy as inert: later stages read
@@ -944,11 +975,24 @@ impl<'a> ExpansionWriter<'a> {
         }
     }
 
-    /// The text, its splices, the repeated bodies' scopes, and the inert
-    /// runs, in output order.
-    pub(crate) fn finish(self) -> (String, Vec<Splice>, ScopeRanges, Vec<Range<usize>>) {
-        (self.output, self.splices, self.scopes, self.inert)
+    /// What was written, in output order.
+    pub(crate) fn finish(self) -> WrittenExpansion {
+        let mut unchecked = self.unchecked;
+        unchecked.sort_by_key(|range| range.start);
+        WrittenExpansion { output: self.output, splices: self.splices, scopes: self.scopes, inert: self.inert, unchecked }
     }
+}
+
+/// An [`ExpansionWriter`]'s result.
+pub(crate) struct WrittenExpansion {
+    pub(crate) output: String,
+    pub(crate) splices: Vec<Splice>,
+    /// The repeated bodies' scopes.
+    pub(crate) scopes: ScopeRanges,
+    /// The inert runs.
+    pub(crate) inert: Vec<Range<usize>>,
+    /// The undecided blocks, sorted.
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 /// The provenance maps of a body between the stages that scan it.
@@ -961,6 +1005,9 @@ pub(crate) struct BodyProvenance {
     /// Authored expressions body interpolation left for the shell stages,
     /// because they read files and follow a command that has not run yet.
     pub(crate) pending: PendingReads,
+    /// The `::block` regions a dry run could not decide and kept as written,
+    /// wrapper lines included, sorted. No inclusion inside one is read.
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 /// One authored `{{ … }}` expression whose evaluation waits for the commands
@@ -1034,6 +1081,7 @@ impl BodyProvenance {
             authored: Some(AuthoredBody::capture(markdown.content())),
             scopes: ScopeRanges::default(),
             pending: PendingReads::default(),
+            unchecked: Vec::new(),
         }
     }
 
@@ -1070,6 +1118,7 @@ impl BodyProvenance {
         self.data.ensure_describes(before)?;
         self.scopes = self.scopes.after_edits(edits);
         self.pending = self.pending.after_edits(edits);
+        self.unchecked = ranges_after_edits(&self.unchecked, edits);
         self.data = self.data.after_edits(edits, after);
         advance(&mut self.origin, before, edits, after);
         self.authored = self.authored.take().and_then(|authored| authored.advanced(before, edits, after));
@@ -1088,9 +1137,12 @@ impl BodyProvenance {
         splices: &[Splice],
         after: &str,
         scopes: ScopeRanges,
+        unchecked: Vec<Range<usize>>,
     ) -> MarkdownResult<()> {
         self.data.ensure_describes(before)?;
         debug_assert!(self.scopes.is_empty(), "a body is expanded before any scope is recorded");
+        debug_assert!(self.unchecked.is_empty(), "the expansion decides every block it holds");
+        self.unchecked = unchecked;
         self.data = self.data.after_splices(splices, after);
         self.origin = self
             .origin
@@ -1579,7 +1631,7 @@ mod tests {
                 writer.copy(content, body.clone(), &path).unwrap();
             }
             writer.copy(content, body.end..content.len(), &path).unwrap();
-            let (output, splices, _, _) = writer.finish();
+            let WrittenExpansion { output, splices, .. } = writer.finish();
             assert_eq!(output, "head\nbody {{ x }}\nbody {{ x }}\ntail\n");
             let carried = origin.after_splices(&splices, &output);
             let authored = span_of(loaded, "{{ x }}");
@@ -1617,7 +1669,7 @@ mod tests {
             writer.copy("abcdefgh", 4..5, &path).unwrap();
             writer.close_iteration();
             writer.close_expansion();
-            let (_, _, ranges, _) = writer.finish();
+            let ranges = writer.finish().scopes;
             assert_eq!(ranges.at(0).unwrap().range, 0..5);
             assert_eq!(ranges.at(3).unwrap().range, 2..4);
             assert_eq!(ranges.at(4).unwrap().range, 0..5, "after the inner copy the outer one holds again");
@@ -1634,7 +1686,7 @@ mod tests {
             writer.open_iteration(scope(), path.clone());
             writer.copy("aa{{x}}bb", 0..9, &path).unwrap();
             writer.close_iteration();
-            let (_, _, ranges, _) = writer.finish();
+            let ranges = writer.finish().scopes;
             let carried = ranges.after_edits(&[TextEdit::data(2..7, 1)]);
             assert_eq!(carried.at(0).unwrap().range, 0..5, "the replacement shrinks the copy");
         }
@@ -1652,7 +1704,7 @@ mod tests {
             writer.copy("xxxx", 0..4, &path).unwrap();
             assert_eq!(budget.usage().bytes, 8);
             assert!(writer.copy("x", 0..1, &path).is_err());
-            assert_eq!(writer.finish().0.len(), 8, "the failing copy wrote nothing");
+            assert_eq!(writer.finish().output.len(), 8, "the failing copy wrote nothing");
         }
     }
 }

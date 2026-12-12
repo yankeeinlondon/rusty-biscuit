@@ -181,6 +181,22 @@ pub struct ComposeReport {
     /// document: never merged from a child report, whose member warnings
     /// merge as warnings.
     pub(crate) member_candidates: std::sync::Arc<crate::markdown::compose::member_sites::MemberCandidates>,
+
+    /// The authored `when=` conditions this document already reported as
+    /// always false. Never merged from a child report: a child's conditions
+    /// are in another document, and each composition of it reports its own.
+    constant_false_conditions: ReportedConditions,
+}
+
+/// Authored condition ranges in a document's loaded text (its body text when
+/// it has none). Bookkeeping only: report equality ignores it.
+#[derive(Debug, Clone, Default)]
+struct ReportedConditions(HashSet<std::ops::Range<usize>>);
+
+impl PartialEq for ReportedConditions {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// First-read undeclared-property candidates in read order, one per root.
@@ -534,6 +550,28 @@ impl ComposeReport {
             return;
         }
         self.warnings.push(warning);
+    }
+
+    /// Adds `warning`, which reports the always-false condition at `condition`
+    /// of this document, unless this report already reported that condition.
+    pub(crate) fn add_constant_false_condition(&mut self, condition: std::ops::Range<usize>, warning: ComposeWarning) {
+        if self.constant_false_conditions.0.insert(condition) {
+            self.add_warning(warning);
+        }
+    }
+
+    /// Gives each `condition/always-false` warning a delivery of its own, as
+    /// a fresh observation of the same authored condition: a cached child
+    /// report replayed for another inclusion reports its conditions again.
+    pub(crate) fn reissue_constant_false_conditions(&mut self) {
+        let code = crate::user_events::Classification::Condition(crate::user_events::classification::Condition::AlwaysFalse);
+        for warning in &mut self.warnings {
+            let classified = warning.event.pending_facts().map(|facts| &facts.classification)
+                .or_else(|| warning.event.occurrence().map(|occurrence| &occurrence.facts().classification));
+            if classified == Some(&code) {
+                warning.event = warning.event.replayed();
+            }
+        }
     }
 
     /// [`Self::add_warning`] for each warning, in order.

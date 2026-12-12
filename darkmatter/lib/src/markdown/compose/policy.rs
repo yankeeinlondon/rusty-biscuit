@@ -80,6 +80,7 @@ pub const COMPOSE_DIAGNOSTIC_CODES: &[(&str, &str)] = &[
     (super::expression::INCOMPATIBLE_CALL_CODE, "a call proven wrong (always an error)"),
     (super::expression::UNCERTAIN_CALL_CODE, "a call argument that might not bind"),
     (super::expression::ALWAYS_FALSE_CALL_CODE, "a predicate call that is always false"),
+    (super::conditions::CONSTANT_FALSE_CONDITION_CODE, "a `when=` condition that is always false, guarding an inclusion"),
     (super::expression::INVALID_SPREAD_OPERAND_CODE, "an object spread of a value that is neither an object nor null (always an error)"),
     (super::expression::UNKNOWN_CURRENT_MEMBER_CODE, "a `current` read naming a member the document's host does not have (always an error)"),
     (super::expression::host::INCOMPLETE_ANALYSIS_CODE, "a host call the analysis cannot judge"),
@@ -286,7 +287,9 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), count);
-        assert!(codes.iter().all(|code| code.starts_with("dm.")));
+        // A code added after the switch to classifications is its classification.
+        assert!(codes.iter().all(|code| code.starts_with("dm.")
+            || crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.contains(code)));
     }
 
     #[test]

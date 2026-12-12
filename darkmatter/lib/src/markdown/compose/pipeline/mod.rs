@@ -19,7 +19,7 @@ use super::{
 };
 use super::{
     context, frontmatter_interpolation, frontmatter_shell_expansion, perf, remote,
-    schema_validation, shell_expansion, transclusion,
+    schema_validation, shell_expansion,
 };
 use super::body_origin::BodyProvenance;
 use serde_json::{Map, Value};
@@ -115,41 +115,22 @@ impl Markdown {
         ));
 
         // Eagerly register discovered remote URLs and start fetching. The two
-        // discovery paths gate independently: directive (`::file`/`::code`)
+        // discovery paths gate independently: directive (`::file`/`::url`)
         // discovery requires the explicit remote-transclusion opt-in, while
         // URL-typed expression-function arguments (`frontmatter(url)`, …) are a
         // read-side capability enabled whenever remote reads are configured —
         // so a caller that allows a host but never enables transclusion can
         // still prefetch and read its expression URLs.
         if options.remote_reads_enabled() {
-            let mut catalog = remote::RemoteUrlCatalog::new();
-
-            if options.allow_remote_transclusion
-                && options.is_enabled(ComposeOperation::BlockTransclusion)
-            {
-                let directives = transclusion::parse_directives(
-                    &self.content,
-                    self.source_context_for_errors(),
-                )
-                .unwrap_or_default();
-                for entry in
-                    remote::discover_remote_urls_from_directives(&directives, &options.source)
-                {
-                    catalog.add(entry);
-                }
-            }
-
-            if options.is_enabled(ComposeOperation::Interpolation) {
-                for entry in remote::discover_remote_urls_from_expressions_with(
-                    &self.content,
-                    &options.source,
-                    options.prose_enabled(),
-                ) {
-                    catalog.add(entry);
-                }
-            }
-
-            for url in catalog.urls() {
+            for url in remote::eager_remote_urls(
+                &self.content,
+                self.source_context_for_errors(),
+                &options.source,
+                &options.inclusion_operations(),
+                options.allow_remote_transclusion && options.is_enabled(ComposeOperation::BlockTransclusion),
+                options.is_enabled(ComposeOperation::Interpolation),
+                options.prose_enabled(),
+            ) {
                 runtime.remote_fetch.register_and_fetch(url);
             }
         }
@@ -384,7 +365,11 @@ impl Markdown {
                 report.body_origin = body.origin;
                 report.body_data = Some(body.data);
                 report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
-                report.body_sites = super::body_origin::BodySites { scopes: body.scopes, authored: body.authored };
+                report.body_sites = super::body_origin::BodySites {
+                    scopes: body.scopes,
+                    authored: body.authored,
+                    unchecked: body.unchecked,
+                };
             } else if runtime.is_root() {
                 report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
             }

@@ -114,7 +114,7 @@ impl RemoteFetchStats {
 ///
 /// ## Lifecycle
 ///
-/// 1. Construct with `RemoteFetchRuntime::with_store(config, store)`.
+/// 1. Construct with `RemoteFetchRuntime::with_store_and_network(config, store, network)`.
 /// 2. Call `register_and_fetch(url)` for each discovered URL to spawn its
 ///    fetch task onto the shared runtime.
 /// 3. Call `get_content(url)` at point-of-use to block until the fetch
@@ -505,6 +505,7 @@ impl RemoteFetchRuntime {
     /// Creates a runtime from the remote-read config with an optional
     /// persistent cache store for cross-run remote artifact caching. Only the
     /// config's exact hosts are allowed (`network: deny`).
+    #[cfg(test)]
     pub fn with_store(config: &RemoteReadConfig, store: Option<Arc<FileStore>>) -> Self {
         Self::with_store_and_network(config, store, NetworkPermission::Deny)
     }

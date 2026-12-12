@@ -697,6 +697,35 @@ message). The moving parts:
   `ComposeOptions::inclusion_operations()`, which keeps the composing
   request's operations when discovery (`BodyInclusionMode::Discovery`) or
   reference preparation (`References`) narrows its own.
+- **Guarded targets are read late (composition and references).** In
+  `Compose` and `References` mode `directive_targets::inclusion_reach` marks
+  each guarded body inclusion `Late` (or `Unchecked` inside a block a dry run
+  could not decide, from `BodyProvenance::unchecked`). Both interpolation
+  passes leave a late target's token as written; `prepare_block_transclusions`
+  evaluates it with `inline::interpolation::evaluate_late_target` only after
+  its own `when=` holds (enclosing guards already pruned it). The reference
+  walker (`reference/graph.rs::build_node`) does the same per directive:
+  skip `BodySites::unchecked` ranges and guards reading a pending command
+  output, evaluate the own `when=`, then read the late target with
+  `evaluate_late_target`; an absent or deferred target records no reference.
+  An `Unchecked` inclusion is kept as written and never read. Late resolution
+  requires the token to end at whitespace: the scanner reads an unquoted
+  `{{a}}/b.md` as `{{a}}` plus a stray option, so that form keeps early timing.
+- **Constant-false guards warn in composition only.** A reached `when=` goes
+  through `conditions::ConditionSite::evaluate_gate`; with `AuthoredGuards`
+  (built only in `Compose` mode) a false condition that reads nothing
+  (`is_constant`) and guards an authored inclusion reports one
+  `condition/always-false` per authored condition per document composition
+  (`ComposeReport` dedup set, reissued on a child cache hit).
+- **Discovery tolerates an unreadable guarded target.** In `Discovery` mode
+  a guarded target whose evaluation fails is left as written
+  (`walk_guarded_targets`, retried passes in
+  `rewrite_targets_guarded`/`rewrite_body`), and `collect_document`'s
+  `guarded_miss` skips a guarded `NoMatch` or still-unevaluated target.
+  Discovery still reads every existing child whatever its guard, so its
+  commands are offered; a child that appears later meets normal approval, and
+  a repeated (`::map`) copy must match the frozen graph even when it has no
+  edges.
 
 ### Undeclared members (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 

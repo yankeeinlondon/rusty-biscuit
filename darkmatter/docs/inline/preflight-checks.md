@@ -103,6 +103,18 @@ whether that value was a parent default, derived from another key, or supplied
 by the caller. A remote (`::url`, `https://`) child composes with its parent's
 options only, and is collected the same way.
 
+A remote child is inspected even when a guard would leave it out: with
+`docs.example.test` allowed, discovery requests `notes.md` for
+`::url https://docs.example.test/notes.md when="false"`, and any command it
+holds joins the approval prompt. Discovery keeps the run's network
+permissions. It never contacts a host the configuration denies or that still
+needs approval, and it never reads a remote `::code` target. When it cannot
+obtain the child (a refused host, or a failed fetch such as an HTTP 500), it
+moves on without an error; composition reports the failure with its usual
+network diagnostic only if it reaches that inclusion. Discovery and
+composition fetch through one runtime per prepared request, so the child is
+requested once across both.
+
 A miss surfaces as `NotPreApproved`, which after collection is purely a bug
 sentinel. It always fails the composition: the transclusion stage does not
 replace the failing child with a "could not transclude" notice, a

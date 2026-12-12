@@ -568,11 +568,102 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
     })
 }
 
-#[allow(unused_imports, reason = "guarded inclusion sequencing names the guard facts")]
-pub(crate) use inclusion_sites::{GuardOwner, GuardRegion, InclusionSite, InclusionSites};
+/// How composition reaches one parsed `::file`, `::code`, or `::url`
+/// directive, given the guards written around it.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum InclusionReach {
+    /// No guard can leave it out before its target is read, or its target
+    /// was already read with the body.
+    #[default]
+    Ordinary,
+    /// A guard can leave it out, so the body passes left its target as
+    /// written: it is read only once every guard around it holds.
+    Late(LateTarget),
+    /// It lies in a region a dry run could not decide, which stays as
+    /// written: nothing of it is read or recorded. Holds the span of its
+    /// target token, if it has one.
+    Unchecked(Option<SourceSpan>),
+}
+
+impl InclusionReach {
+    /// The target token the body passes leave as written.
+    pub(crate) fn reserved(&self) -> Option<&SourceSpan> {
+        match self {
+            Self::Ordinary => None,
+            Self::Late(late) => Some(&late.token.span),
+            Self::Unchecked(target) => target.as_ref(),
+        }
+    }
+}
+
+/// A guarded target the body passes leave as written (see
+/// [`InclusionReach::Late`]).
+#[derive(Debug, Clone)]
+pub(crate) struct LateTarget {
+    pub kind: DirectiveKind,
+    /// The decoded target and the span of its token in the current body,
+    /// quotes included.
+    pub token: Spanned<String>,
+}
+
+/// The targets of `current` read late (see [`InclusionReach::Late`]), with
+/// the reach of every inclusion in an `unchecked` region, keyed by the start
+/// of their directive's line.
+///
+/// A target is read late when an authored guard can leave its inclusion out
+/// ([`InclusionSites::is_guarded`] under `operations`), its token is still
+/// the authored one and holds an expression, and the token ends at a word
+/// boundary. An unquoted token that the target grammar cuts short (`{{ a
+/// }}/b.md` reads as `{{ a }}`) is read with the body, as before, since only
+/// the rendered text forms one target. Nothing is read late without the map
+/// to the authored body.
+pub(crate) fn inclusion_reach(
+    current: &str,
+    data: &DataRanges,
+    authored: Option<&crate::markdown::compose::body_origin::AuthoredBody>,
+    unchecked: &[SourceSpan],
+    operations: &ComposeOperationSet,
+) -> Vec<(usize, InclusionReach)> {
+    let Some(authored) = authored else {
+        return Vec::new();
+    };
+    if !current.contains("::") {
+        return Vec::new();
+    }
+    let in_unchecked = |offset: usize| unchecked.iter().any(|range| range.start <= offset && offset < range.end);
+    let mut reach = Vec::new();
+    for directive in scan_darkmatter_directives_in(current, Some(data)) {
+        if !matches!(directive.kind, DirectiveKind::File | DirectiveKind::Code | DirectiveKind::Url) {
+            continue;
+        }
+        let line_start = current[..directive.span.start].rfind('\n').map_or(0, |at| at + 1);
+        if in_unchecked(directive.keyword_span.start) {
+            reach.push((line_start, InclusionReach::Unchecked(directive.target.map(|target| target.span))));
+            continue;
+        }
+        let Some(target) = directive.target else {
+            continue;
+        };
+        let bounded = current[target.span.end..].chars().next().is_none_or(char::is_whitespace);
+        let holds_expression = whole_value_span(&target.value).is_some()
+            || !ExpressionFinder::scan_plain(&target.value).expressions.is_empty();
+        if !bounded || !holds_expression || data.intersects(&target.span) {
+            continue;
+        }
+        let Some(site) = authored.inclusion_at(current, &directive.keyword_span) else {
+            continue;
+        };
+        let still_authored = authored.project(current, &target.span).is_some_and(|span| Some(&span) == site.target.as_ref());
+        if still_authored && authored.inclusion_sites().is_guarded(site, operations) {
+            reach.push((line_start, InclusionReach::Late(LateTarget { kind: directive.kind, token: target })));
+        }
+    }
+    reach
+}
+
+pub(crate) use inclusion_sites::{GuardOwner, InclusionSite, InclusionSites, when_value};
 
 /// The authored inclusion index ([`InclusionSites`]).
-#[cfg_attr(not(test), expect(dead_code, reason = "guarded inclusion sequencing reads the index"))]
 mod inclusion_sites {
     use super::*;
 
@@ -588,12 +679,25 @@ mod inclusion_sites {
     }
 
     impl GuardOwner {
-        fn of_inclusion(kind: DirectiveKind) -> Option<Self> {
+        pub(crate) fn of_inclusion(kind: DirectiveKind) -> Option<Self> {
             match kind {
                 DirectiveKind::File => Some(Self::File),
                 DirectiveKind::Code => Some(Self::Code),
                 DirectiveKind::Url => Some(Self::Url),
                 _ => None,
+            }
+        }
+
+        /// The directive's name without `::`, as `condition/always-false`
+        /// sends it.
+        pub(crate) fn token(self) -> &'static str {
+            match self {
+                Self::File => "file",
+                Self::Code => "code",
+                Self::Url => "url",
+                Self::Block => "block",
+                Self::Map => "map",
+                Self::Filter => "filter",
             }
         }
     }
@@ -604,6 +708,9 @@ mod inclusion_sites {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct GuardRegion {
         pub owner: GuardOwner,
+        /// Where the whole region, opener line included, starts in the
+        /// authored text.
+        pub start: usize,
         /// The region's body in the authored text, both wrapper lines excluded.
         pub body: SourceSpan,
         /// The authored `when=` value, delimiters excluded.
@@ -723,6 +830,20 @@ mod inclusion_sites {
                 || self.guards_of(site, operations).any(|region| region.when.is_some() || region.selects)
         }
 
+        /// The sites a guard can leave out under `operations` (see
+        /// [`Self::is_guarded`]), in authored order.
+        pub(crate) fn guarded<'s>(
+            &'s self,
+            operations: &'s ComposeOperationSet,
+        ) -> impl Iterator<Item = &'s InclusionSite> + 's {
+            self.sites.iter().filter(move |site| self.is_guarded(site, operations))
+        }
+
+        /// The guard region whose whole span starts at authored byte `start`.
+        pub(crate) fn region_at(&self, start: usize) -> Option<&GuardRegion> {
+            self.regions.iter().find(|region| region.start == start)
+        }
+
         /// Whether an authored inclusion lies in `body`.
         pub(crate) fn has_inclusion_in(&self, body: &SourceSpan) -> bool {
             let first = self.sites.partition_point(|site| site.keyword.start < body.start);
@@ -737,6 +858,16 @@ mod inclusion_sites {
             GuardOwner::Map | GuardOwner::Filter => operations.contains(ComposeOperation::CollectionBlocks),
             GuardOwner::File | GuardOwner::Code | GuardOwner::Url => true,
         }
+    }
+
+    /// The value of the winning (last) `when=` of the directive whose line
+    /// starts at `line_start` of `text`, delimiters excluded.
+    pub(crate) fn when_value(text: &str, line_start: usize) -> Option<SourceSpan> {
+        let line = &text[line_start..text[line_start..].find('\n').map_or(text.len(), |end| line_start + end)];
+        let directive = scan_darkmatter_directives_in(line, None).into_iter().next()?;
+        let option = directive.options.iter().rev().find(|option| option.key.value == "when")?;
+        let value = unquoted(line, &option.value.as_ref()?.span);
+        Some(line_start + value.start..line_start + value.end)
     }
 
     /// `span` of `text` without its surrounding quotes, when it has them.
@@ -769,6 +900,7 @@ mod inclusion_sites {
             if block.options.when_expr.is_some() {
                 regions.push(GuardRegion {
                     owner: GuardOwner::Block,
+                    start: block.span.start,
                     body: block.body_span.clone(),
                     when,
                     selects: false,
@@ -792,6 +924,7 @@ mod inclusion_sites {
             let when = header.when.as_ref().and_then(|when| when.authored_range(0..when.text.len()));
             if when.is_some() || selects {
                 regions.push(GuardRegion {
+                    start: collection.span.start,
                     owner: match collection.kind {
                         CollectionKind::Map => GuardOwner::Map,
                         CollectionKind::Filter => GuardOwner::Filter,

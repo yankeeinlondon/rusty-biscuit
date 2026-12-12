@@ -73,9 +73,10 @@ pub(crate) fn run_stage(
         source,
         &|span| authored_opener(markdown, origin, span),
         members.as_ref(),
+        crate::markdown::compose::conditions::AuthoredGuards::new(markdown, origin, body.authored.as_ref(), options),
         &mut stop,
     )?;
-    let Some((rendered, edits)) = rendered else {
+    let Some(page_blocks::engine::RenderedBlocks { output: rendered, edits, unchecked }) = rendered else {
         return Err(stopped.expect("the stop recorded its error"));
     };
     prove_excluded_body(report, body, markdown.content(), &rendered, regions.iter().map(|region| &region.span));
@@ -86,6 +87,8 @@ pub(crate) fn run_stage(
         other => other.clone(),
     });
     body.advance(markdown.content(), &edits, &rendered)?;
+    debug_assert!(body.unchecked.is_empty(), "page blocks are decided once");
+    body.unchecked = super::super::body_origin::ranges_after_edits(&unchecked, &edits);
     *markdown.content_mut() = rendered;
     Ok(())
 }

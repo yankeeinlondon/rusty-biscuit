@@ -113,7 +113,7 @@ pub enum RemoteFreshnessMode {
 /// let config = RemoteReadConfig::default();
 /// assert!(!config.is_host_allowed("example.com"));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteReadConfig {
     /// List of allowed host patterns (empty = deny all).
     pub allowed_hosts: Vec<String>,
@@ -370,6 +370,59 @@ pub(crate) fn discover_remote_urls_from_expressions_with(
     results
 }
 
+/// The remote URLs a body registers for an eager fetch before any stage
+/// runs: literal `::file` / `::url` targets when `directives` is set, and
+/// URL arguments of read-side expressions when `expressions` is set.
+///
+/// Only a read composition reaches whatever its guards decide is started
+/// early. A guarded inclusion ([`InclusionSites::is_guarded`] under
+/// `operations`) and every expression inside its target token are left to
+/// the transclusion stage, which registers the URL once each guard holds,
+/// and so is every `::code` URL, which only an active inclusion reads.
+/// Guards are recognized from the authored text, so `content` is the body
+/// before any stage rewrote it.
+///
+/// [`InclusionSites::is_guarded`]: crate::markdown::compose::directive_targets::InclusionSites::is_guarded
+pub(crate) fn eager_remote_urls(
+    content: &str,
+    ctx: biscuit_terminal::errors::SourceContext,
+    source: &ComposeSource,
+    operations: &crate::markdown::compose::pipeline::operations::ComposeOperationSet,
+    directives: bool,
+    expressions: bool,
+    prose_enabled: bool,
+) -> Vec<url::Url> {
+    use crate::markdown::compose::transclusion::DirectiveKind;
+    let sites = crate::markdown::compose::directive_targets::InclusionSites::scan(content);
+    let mut catalog = RemoteUrlCatalog::new();
+    if directives {
+        let parsed = crate::markdown::compose::transclusion::parse_directives(content, ctx).unwrap_or_default();
+        let guarded: HashSet<usize> = sites.guarded(operations).map(|site| site.keyword.start).collect();
+        let eager: Vec<BlockDirective> = parsed
+            .into_iter()
+            .filter(|directive| directive.kind != DirectiveKind::Code)
+            .filter(|directive| {
+                let line = &content[directive.span.clone()];
+                !guarded.contains(&(directive.span.start + line.len() - line.trim_start().len()))
+            })
+            .collect();
+        for entry in discover_remote_urls_from_directives(&eager, source) {
+            catalog.add(entry);
+        }
+    }
+    if expressions {
+        let mut unguarded = std::borrow::Cow::Borrowed(content);
+        for target in sites.guarded(operations).filter_map(|site| site.target.as_ref()) {
+            // Blanked in place, so every other expression keeps its line.
+            unguarded.to_mut().replace_range(target.clone(), &" ".repeat(target.len()));
+        }
+        for entry in discover_remote_urls_from_expressions_with(&unguarded, source, prose_enabled) {
+            catalog.add(entry);
+        }
+    }
+    catalog.urls()
+}
+
 /// Convenience function that calls both directive and expression discovery
 /// and returns a [`RemoteUrlCatalog`].
 pub fn discover_all_remote_urls(
@@ -572,6 +625,47 @@ mod tests {
         let mut normal = urls(true);
         normal.sort();
         assert_eq!(normal, ["https://example.com/gate.md", "https://example.com/prose.md"]);
+    }
+
+    /// The eager prefetch starts only the reads composition reaches whatever
+    /// its guards decide: a guarded inclusion's URL, an expression inside its
+    /// target, and every `::code` URL wait for the transclusion stage. A
+    /// guard of a disabled region kind guards nothing.
+    #[test]
+    fn eager_remote_urls_leave_guarded_inclusions_and_code_to_the_reached_directive() {
+        use crate::markdown::compose::pipeline::operations::{ComposeOperation, ComposeOperationSet};
+        let content = "::url https://example.com/open.md\n\
+                       ::url https://example.com/own.md when=\"false\"\n\
+                       ::file \"{{ frontmatter('https://example.com/target.md', 't') }}\" when=\"false\"\n\
+                       ::code https://example.com/snippet.rs\n\
+                       ::block when=\"false\"\n\
+                       ::file https://example.com/region.md\n\
+                       ::end-block\n\
+                       Prose {{ frontmatter('https://example.com/prose.md', 't') }}\n";
+        let urls = |operations: &ComposeOperationSet| {
+            let mut urls: Vec<String> = eager_remote_urls(
+                content,
+                biscuit_terminal::errors::SourceContext::new(Default::default(), Default::default(), content),
+                &file_source(),
+                operations,
+                true,
+                true,
+                true,
+            )
+            .into_iter()
+            .map(|url| url.to_string())
+            .collect();
+            urls.sort();
+            urls
+        };
+
+        assert_eq!(urls(&ComposeOperationSet::all()), ["https://example.com/open.md", "https://example.com/prose.md"]);
+        let mut without_blocks = ComposeOperationSet::all();
+        without_blocks.remove(ComposeOperation::PageBlocks);
+        assert_eq!(
+            urls(&without_blocks),
+            ["https://example.com/open.md", "https://example.com/prose.md", "https://example.com/region.md"]
+        );
     }
 
     fn unknown_source() -> ComposeSource {

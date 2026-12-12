@@ -26,6 +26,7 @@ const REFERENCE: &str = "transclude/missing-file";
 const EVALUATION: &str = "expression/arguments/invalid-value";
 const MISSING_INPUT: &str = "parameters/missing";
 const NOT_CHECKED: &str = "dm.check.not_checked";
+const CONSTANT_FALSE: &str = "condition/always-false";
 
 /// The reproduction body: an intro, a broken `::file`, and a failing
 /// expression after it.
@@ -135,7 +136,8 @@ fn a_prompt_task_reports_the_reference_beside_a_failed_preview() {
 
 /// A broken inclusion inside a `::block` a false condition leaves out is
 /// still an error, as the real run's condition-blind pre-flight refuses it;
-/// created, the document checks clean.
+/// created, the only finding left is the preview's warning that the block's
+/// condition is always false.
 #[test]
 fn an_inclusion_in_an_excluded_block_keeps_the_real_runs_rule() {
     let fixture = fixture("dry-run-refs-excluded-block");
@@ -144,12 +146,13 @@ fn an_inclusion_in_an_excluded_block_keeps_the_real_runs_rule() {
 
     let (code, codes) = check(&fixture, &["compose", "doc.md"]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(codes, [REFERENCE]);
+    assert_eq!(codes, [REFERENCE, CONSTANT_FALSE]);
 
     fs::write(fixture.cwd().join("missing.md"), "Included.\n").unwrap();
     let (code, codes) = check(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(0), "{codes:?}");
-    assert!(codes.is_empty(), "{codes:?}");
+    // A dry run that finds only warnings exits 1.
+    assert_eq!(code, Some(1), "{codes:?}");
+    assert_eq!(codes, [CONSTANT_FALSE]);
 }
 
 /// The `not checked` row of an inclusion whose target reads `topic`.

@@ -429,12 +429,15 @@ impl Markdown {
             .flatten()
             .map(|directive| body.site_at(&content_now, &directive.span, line_offset))
             .collect();
+        // How each directive is reached: a guarded target body
+        // interpolation left as written is read once its guards hold.
+        let reach = inclusion_reach(self, &body, options, parsed_directives.as_deref().unwrap_or_default());
 
         // Borrow the document into a transclusion engine for the prepare and
         // resolve stages. The borrow ends before the apply stage mutates
         // `self.content` below.
         let markdown: &Markdown = self;
-        let engine = TransclusionEngine::new(markdown).with_origin(origin);
+        let engine = TransclusionEngine::new(markdown).with_origin(origin).with_authored(body.authored.as_ref());
         let mut watch = super::ReportWatch::new(report, options, super::FinalVerdict { markdown, state, schemas });
 
         for operation in operations {
@@ -464,6 +467,8 @@ impl Markdown {
                             &body.scopes,
                             body.origin.as_ref().filter(|origin| origin.describes(&content_now)),
                             &sites,
+                            &reach,
+                            &iteration,
                         )?;
                     }
                 }
@@ -499,6 +504,8 @@ impl Markdown {
                             &body.scopes,
                             body.origin.as_ref().filter(|origin| origin.describes(&content_now)),
                             &sites,
+                            &reach,
+                            &iteration,
                         )?;
                     }
                 }
@@ -760,6 +767,42 @@ impl Markdown {
 
 /// `error`, a failure of the `::toc-linking` or `::file-links` directive at
 /// `span` of `markdown`'s current body, at the line it was written on.
+/// The [`InclusionReach`](super::super::directive_targets::InclusionReach) of
+/// each of `directives`, parsed from `markdown`'s current body. A target is
+/// read late only where body interpolation left it as written: in
+/// composition and its preview, with interpolation enabled.
+fn inclusion_reach(
+    markdown: &Markdown,
+    body: &BodyProvenance,
+    options: &crate::markdown::compose::ComposeRequest,
+    directives: &[transclusion::BlockDirective],
+) -> Vec<super::super::directive_targets::InclusionReach> {
+    use super::super::context::options::BodyInclusionMode;
+    use super::super::directive_targets::InclusionReach;
+    if options.body_inclusion_mode != BodyInclusionMode::Compose || directives.is_empty() {
+        return Vec::new();
+    }
+    let interpolated = options.is_enabled(ComposeOperation::Interpolation);
+    let mut by_line = super::super::directive_targets::inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &body.unchecked,
+        &options.inclusion_operations(),
+    );
+    directives
+        .iter()
+        .map(|directive| {
+            let at = by_line.iter().position(|(line_start, _)| *line_start == directive.span.start);
+            match at.map(|at| by_line.swap_remove(at).1) {
+                Some(InclusionReach::Late(_)) if !interpolated => InclusionReach::Ordinary,
+                Some(reach) => reach,
+                None => InclusionReach::Ordinary,
+            }
+        })
+        .collect()
+}
+
 fn at_directive_site(
     error: MarkdownError,
     markdown: &Markdown,

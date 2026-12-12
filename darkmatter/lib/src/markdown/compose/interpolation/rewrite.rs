@@ -85,6 +85,7 @@ pub(crate) enum ExpressionFailurePolicy {
 }
 
 /// Controls how `interpolate_text` scans for `{{ }}` expressions.
+#[derive(Clone, Copy)]
 pub(crate) enum ScanMode {
     /// Skip expressions inside fenced and indented code blocks.
     ///

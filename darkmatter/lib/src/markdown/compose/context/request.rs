@@ -773,6 +773,7 @@ impl ComposeRequest {
         options.source_repositories = Some(Arc::clone(&repositories));
         options.config_snapshot = Some(Arc::clone(&config));
         options.align_remote_network();
+        options.attach_remote_fetch();
         Self { options, context, config, repositories }
     }
 
@@ -780,10 +781,16 @@ impl ComposeRequest {
     /// context.
     ///
     /// For per-run settings decided after preparation, such as the approval
-    /// set pre-flight computes.
+    /// set pre-flight computes. The request's remote-fetch runtime is kept,
+    /// so the passes before and after the change fetch each URL once, unless
+    /// `change` supplies another or changes what it fetches under (the
+    /// remote-read configuration or the transport cache).
     #[must_use]
     pub fn map_options(self, change: impl FnOnce(ComposeOptions) -> ComposeOptions) -> Self {
-        Self::assemble_with(change(self.options), self.context, self.config, self.repositories)
+        let before = self.options.remote_fetch_settings();
+        let mut options = change(self.options);
+        options.refresh_remote_fetch(&before);
+        Self::assemble_with(options, self.context, self.config, self.repositories)
     }
 
     /// The configuration snapshot this request was captured with, shared by

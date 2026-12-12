@@ -24,8 +24,15 @@ struct Run {
 /// Runs `md compose` with `args` on a plain 80-column terminal, with
 /// `document` written as `cwd/<name>` and passed after `args`. Stderr is no
 /// terminal here, so its reports are never wrapped.
+/// The child the findings fixtures include from a block whose condition is
+/// false. It includes a file that does not exist, so the approval walk, which
+/// reads every child whatever the condition around its inclusion, stops on
+/// it, while composition and the reference check leave it out.
+const CHANGES: &str = include_str!("../fixtures/findings/changes.md");
+
 fn compose(test: &str, name: &str, document: &str, args: &[&str]) -> Run {
     let fixture = CliProcessFixture::named(test);
+    fixture.write_file("cwd/changes.md", CHANGES);
     // A Windows checkout may carry CRLF; the JSON baseline's spans count LF.
     let path = fixture.write_file(format!("cwd/{name}"), &document.replace("\r\n", "\n"));
     let output = fixture
@@ -136,19 +143,32 @@ fn a_true_condition_prints_the_reference_report_alone() {
         "\
 Broken references in notes.md
 
-notes.md
+changes.md (transcluded at notes.md:6)
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ notes.md:6:1
-  ┃   ::block when=\"draft\"
+  ┃ changes.md:1:1
   ┃ ▶ ::file ./missing.md
   ┃   ^
-  ┃   ::end-block
 
-Checked 1 reference across 1 document: 0 ok, 1 broken
+Checked 2 references across 2 documents: 1 ok, 1 broken
 "
     );
+}
+
+/// A block whose condition is false never reads the file it names, so a
+/// missing file there stops nothing: the run composes the empty body and
+/// warns about it, with no transclusion finding.
+#[test]
+fn a_false_condition_never_reads_the_missing_file_it_guards() {
+    let document = include_str!("../fixtures/findings/notes.md").replace("./changes.md", "./missing.md");
+    let run = compose("combined-notes-guarded", "notes.md", &document, &[]);
+    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "\n");
+    assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
+    assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
+    assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
 }
 
 /// An expression that fails when it is evaluated is reported once the
@@ -324,15 +344,18 @@ fn a_missing_required_property_beside_a_broken_reference_reports_both() {
 }
 
 /// A condition that reads a command's output is not known until the document
-/// runs, so the body is never proven empty: the check is reported not run.
+/// runs, so the reference check leaves the inclusion it guards to
+/// composition: the missing file it names is not reported ahead of the run,
+/// which here stops at its unapproved command instead.
 #[test]
-fn a_deferred_condition_leaves_the_empty_body_unchecked() {
-    let run = compose("combined-notes-deferred", "notes.md", &notes_with("$(echo false)"), &[]);
+fn a_deferred_condition_leaves_its_inclusion_to_composition() {
+    let document = notes_with("$(echo false)").replace("./changes.md", "./missing.md");
+    let run = compose("combined-notes-deferred", "notes.md", &document, &[]);
     assert_eq!(run.status, Some(1), "{}", run.stderr);
-    assert!(rows(&run.stderr).contains(&"  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.".to_string()), "{}", run.stderr);
-    assert!(run.stderr.contains("ℹ not checked: empty body (reads `draft`"), "{}", run.stderr);
-    assert!(!run.stderr.contains("would be empty"), "{}", run.stderr);
-    assert!(run.stderr.ends_with("Checked notes.md: 1 error, 0 warnings, 1 check not run\n"), "{}", run.stderr);
+    assert!(run.stderr.contains("(shell/not-approved/non-interactive)"), "{}", run.stderr);
+    assert!(!run.stderr.contains("transclude/missing-file"), "{}", run.stderr);
+    assert!(!run.stderr.contains("missing.md"), "{}", run.stderr);
+    assert!(!run.stderr.contains("Checked notes.md"), "{}", run.stderr);
 }
 
 /// The missing-transclusion recovery still lets the document compose; the
@@ -430,7 +453,7 @@ empty_body_cases!(
 
 fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bool, json: bool) {
     let init = if lifecycle { INITIALIZE } else { "" };
-    let hidden = if broken { "::file ./missing.md" } else { "Not rendered." };
+    let hidden = if broken { "::file ./changes.md" } else { "Not rendered." };
     let document = format!(
         "---\ndraft: false\nblank: ''\n{init}---\n::block when=\"draft\"\n{hidden}\n::end-block\n{ENABLED_BLOCK}"
     );
@@ -454,7 +477,9 @@ fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bo
         if broken {
             let reference = records.iter().find(|row| row["severity"] == "error").unwrap();
             assert_eq!(reference["detail"]["reference"], "./missing.md", "{reference}");
-            assert_eq!(reference["location"]["line"], if lifecycle { 8 } else { 6 }, "{reference}");
+            assert_eq!(reference["location"]["file"], "<WS>/cwd/changes.md", "{reference}");
+            assert_eq!(reference["location"]["line"], 1, "{reference}");
+            assert_eq!(reference["trail"][0]["line"], if lifecycle { 8 } else { 6 }, "{reference}");
         }
     } else {
         assert!(run.stdout.trim().is_empty(), "{}", run.stdout);
@@ -481,9 +506,10 @@ empty_body_cases!(
 fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outcome: &str) {
     let fixture = CliProcessFixture::named("blank-section-body");
     fixture.write_file("cwd/section.md", "---\nblank: ''\n---\n{{ blank }}\n");
+    fixture.write_file("cwd/changes.md", CHANGES);
     let init = if lifecycle { INITIALIZE } else { "" };
     let body = if outcome == "prospective" {
-        "::block when=\"false\"\n::file ./missing.md\n::end-block\n"
+        "::block when=\"false\"\n::file ./changes.md\n::end-block\n"
     } else {
         ""
     };
@@ -564,8 +590,9 @@ empty_body_cases!(
 fn prospective_emptiness_distinguishes_false_and_unread_inclusions(target: &str, gate: &str, empty: bool) {
     let fixture = CliProcessFixture::named("prospective-inclusion-gate");
     fixture.write_file("cwd/present.md", "Visible text.\n");
+    fixture.write_file("cwd/changes.md", CHANGES);
     let path = fixture.write_file("cwd/notes.md", &format!(
-        "---\ndraft: false\n---\n::block when=\"draft\"\n::file ./missing.md\n::end-block\n\n::file {target} when=\"{gate}\"\n"
+        "---\ndraft: false\n---\n::block when=\"draft\"\n::file ./changes.md\n::end-block\n\n::file {target} when=\"{gate}\"\n"
     ));
     let output = fixture.command_builder().plain_terminal(80, 40).build()
         .args(["compose", "--output", "json"]).arg(path).output().unwrap();
@@ -599,10 +626,11 @@ empty_body_cases!(
 fn prospective_section_emptiness(key: &str, deferred: bool) {
     let fixture = CliProcessFixture::named("prospective-section");
     fixture.write_file("cwd/section.md", "Visible text.\n");
+    fixture.write_file("cwd/changes.md", CHANGES);
     let command = "$(printf %s ./section.md)";
     let target = if deferred { format!("'{command}'") } else { "./section.md".to_string() };
     let path = fixture.write_file("cwd/notes.md", &format!(
-        "---\ndraft: false\n{key}: {target}\n---\n::block when=\"draft\"\n::file ./missing.md\n::end-block\n"
+        "---\ndraft: false\n{key}: {target}\n---\n::block when=\"draft\"\n::file ./changes.md\n::end-block\n"
     ));
     let output = fixture.command_builder().plain_terminal(80, 40).build()
         .args(["compose", "--output", "json"]).arg(path).output().unwrap();
@@ -822,7 +850,7 @@ fn initialize_can_create_an_included_file() {
 /// leaves out, and a failing expression: the condition-blind walk stops at
 /// the inclusion the reference check left out with its block.
 const EXCLUDED_AND_WARNED: &str =
-    "---\ntitle: x\n---\nIntro [x]().\n\n::block when=\"false\"\n::file ./missing.md\n::end-block\n\n{{ 3 / 0 }}\n";
+    "---\ntitle: x\n---\nIntro [x]().\n\n::block when=\"false\"\n::file ./changes.md\n::end-block\n\n{{ 3 / 0 }}\n";
 
 /// The rows of the report a reference stop prints with the hyperlink
 /// warning, the missing inclusion, and the unchecked body.

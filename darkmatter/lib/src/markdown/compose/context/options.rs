@@ -229,6 +229,16 @@ pub(crate) enum BodyInclusionMode {
     },
 }
 
+/// The settings a request's remote-fetch runtime was built under, captured
+/// before a caller changes the request's options
+/// ([`ComposeOptions::refresh_remote_fetch`]).
+pub(crate) struct RemoteFetchSettings {
+    runtime: Option<RemoteFetchWeakId>,
+    config: RemoteReadConfig,
+    cache_root: Option<PathBuf>,
+    cache_namespace: Option<String>,
+}
+
 /// Configuration for the compose pipeline.
 ///
 /// Controls which operations run, how transclusion resolves references,
@@ -2136,18 +2146,22 @@ impl ComposeOptions {
     /// Reads go through the session's
     /// [`PassiveObservations`](crate::markdown::compose::passive::PassiveObservations):
     /// its `load_data` memo unless a data runtime is already attached, and
-    /// its remote-fetch runtime for this composition's fetch policy unless a
-    /// remote runtime is already attached, whose fetches it then shares
-    /// without persisting any of its own. Every composition attached to a
-    /// session sharing them observes a source once.
+    /// its remote-fetch runtime for this composition's fetch policy. An
+    /// attached remote runtime becomes that runtime when the session holds
+    /// none for the policy yet, so the dry run shares its fetches without
+    /// persisting any of its own. Every composition attached to a session
+    /// sharing them observes a source once.
     #[must_use]
     pub fn with_passive_session(mut self, session: crate::markdown::compose::passive::PassiveSession) -> Self {
         if self.data_runtime.is_none() {
             self.data_runtime = Some(session.observations().data());
         }
         // An attached runtime keeps its fetches; what the dry run fetches
-        // through it is not persisted.
-        self.remote_fetch = self.remote_fetch.as_ref().map(RemoteFetchRuntime::without_store);
+        // through it is not persisted. A request prepared before its session
+        // was attached already holds one, so it joins the session's runtime
+        // for the same decision rather than fetch apart from the other passes.
+        self.remote_fetch =
+            self.remote_fetch.as_ref().map(|runtime| session.observations().remote(runtime.without_store()));
         self.passive = Some(session);
         self.cache_access_mode = crate::markdown::compose::CacheAccessMode::Off;
         // Alias lookup starts the login shell, an effect a dry run never has.
@@ -3009,6 +3023,46 @@ impl ComposeOptions {
     pub(crate) fn align_remote_network(&mut self) {
         if let Some(runtime) = &self.remote_fetch
             && *runtime.network() != self.network_permission()
+        {
+            self.remote_fetch = Some(self.build_remote_fetch_runtime());
+        }
+    }
+
+    /// Attaches a remote-fetch runtime to a request that can read remote
+    /// content and has none, so every pass of the request (approval
+    /// discovery, a reference check, composition) fetches each URL once. A
+    /// dry run attaches its session's runtime, which persists nothing.
+    pub(crate) fn attach_remote_fetch(&mut self) {
+        if self.remote_fetch.is_none() && self.remote_reads_enabled() {
+            self.remote_fetch = Some(self.build_remote_fetch_runtime());
+        }
+    }
+
+    /// What an attached remote-fetch runtime was built from besides the
+    /// `network` permission, which [`Self::align_remote_network`] follows.
+    pub(crate) fn remote_fetch_settings(&self) -> RemoteFetchSettings {
+        RemoteFetchSettings {
+            runtime: self.remote_fetch.as_ref().map(RemoteFetchRuntime::weak_id),
+            config: self.remote_read_config.clone(),
+            cache_root: self.cache_root.clone(),
+            cache_namespace: self.cache_namespace.clone(),
+        }
+    }
+
+    /// Rebuilds the attached runtime when a change since `before` kept it
+    /// but changed the hosts, concurrency, freshness, or transport cache it
+    /// fetches under. A runtime the change supplied itself is kept, and so is
+    /// the session's runtime a dry run switched to
+    /// ([`Self::with_passive_session`]).
+    pub(crate) fn refresh_remote_fetch(&mut self, before: &RemoteFetchSettings) {
+        let (Some(runtime), Some(previous)) = (&self.remote_fetch, &before.runtime) else {
+            return;
+        };
+        let now = self.remote_fetch_settings();
+        if runtime.weak_id().same_instance(previous)
+            && (now.config != before.config
+                || now.cache_root != before.cache_root
+                || now.cache_namespace != before.cache_namespace)
         {
             self.remote_fetch = Some(self.build_remote_fetch_runtime());
         }

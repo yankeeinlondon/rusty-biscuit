@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::types::{PageBlockError, PageBlockRegion};
-use crate::markdown::compose::conditions::{self, ConditionSite};
+use crate::markdown::compose::conditions::{self, AuthoredGuards, ConditionSite, Gate};
 use crate::markdown::compose::site_scope::AuthoredOpener;
 use crate::markdown::compose::expression::EvaluationLookup;
 use crate::markdown::compose::ComposeReport;
@@ -27,19 +27,31 @@ pub fn render_page_blocks<L: EvaluationLookup>(
     report: &mut ComposeReport,
     ctx: SourceContext,
 ) -> Result<String, PageBlockError> {
-    render_page_blocks_with_edits(content, regions, state, report, ctx, &|_| None, None, &mut |_| false)
-        .map(|rendered| rendered.map_or_else(String::new, |(output, _)| output))
+    render_page_blocks_with_edits(content, regions, state, report, ctx, &|_| None, None, None, &mut |_| false)
+        .map(|rendered| rendered.map_or_else(String::new, |rendered| rendered.output))
+}
+
+/// What [`render_page_blocks_with_edits`] produced.
+pub(crate) struct RenderedBlocks {
+    pub output: String,
+    /// The edits the rendering made to `content`, in source order.
+    pub edits: Vec<TextEdit>,
+    /// The regions of `content` a dry run could not decide and kept as
+    /// written, in source order. No edit touches one.
+    pub unchecked: Vec<Range<usize>>,
 }
 
 /// [`render_page_blocks`], also returning the edits the rendering made to
 /// `content` in source order: a false block's whole region and a true block's
 /// opening and closing directive lines, each replaced by nothing.
 ///
-/// `stop` is asked before each condition is evaluated, given the report so
-/// far; `Ok(None)` means it answered `true` and no later condition ran.
+/// `stop` is asked before each condition is evaluated and after each false
+/// one, given the report so far; `Ok(None)` means it answered `true` and no
+/// later condition ran.
 /// `opener` is the [`authored_opener`](crate::markdown::compose::site_scope::authored_opener)
 /// of a region's span, when the body's map proves one. `members` turns the
-/// member selectors a condition reached into warnings.
+/// member selectors a condition reached into warnings. `guards` reports a
+/// false condition that is always false.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
     content: &str,
@@ -49,11 +61,13 @@ pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
     ctx: SourceContext,
     opener: AuthoredOpener<'_>,
     members: Option<&BodyMembers<'_>>,
+    guards: Option<AuthoredGuards<'_>>,
     stop: &mut dyn FnMut(&ComposeReport) -> bool,
-) -> Result<Option<(String, Vec<TextEdit>)>, PageBlockError> {
+) -> Result<Option<RenderedBlocks>, PageBlockError> {
     debug!(region_count = regions.len(), "page_blocks: rendering");
 
     let mut edits = Vec::new();
+    let mut unchecked = Vec::new();
     let mut output = String::with_capacity(content.len());
     let mut cursor = 0;
 
@@ -72,10 +86,13 @@ pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
                 if stop(report) {
                     return Ok(None);
                 }
-                match evaluate_when(content, &region.span, region.start_line, expr, &site, state, report, members)? {
+                match evaluate_when(content, &region.span, region.start_line, expr, &site, state, report, members, guards)? {
+                    // A false condition may have reported itself always false.
+                    Some(false) if stop(report) => return Ok(None),
                     Some(condition) => condition,
                     // A dry run cannot decide it: the region stays as written.
                     None => {
+                        unchecked.push(region.span.clone());
                         output.push_str(&content[region.span.clone()]);
                         cursor = region.span.end;
                         continue;
@@ -97,7 +114,9 @@ pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
                 &ctx,
                 opener,
                 members,
+                guards,
                 &mut edits,
+                &mut unchecked,
                 stop,
             )?
             else {
@@ -124,14 +143,16 @@ pub(crate) fn render_page_blocks_with_edits<L: EvaluationLookup>(
     // Append trailing content after the last block
     output.push_str(&content[cursor..]);
 
-    Ok(Some((output, edits)))
+    unchecked.sort_by_key(|range| range.start);
+    Ok(Some(RenderedBlocks { output, edits, unchecked }))
 }
 
 /// Evaluates the `when` condition `expr` of the region at `span` (on
 /// one-based body `line`), adding the undeclared reads and the reached
 /// undeclared members it reported to `report`, a failing condition's
-/// included. `None` when a dry run cannot decide it: the condition reads a
-/// value only an effect can produce, and the deferral is recorded.
+/// included, and its always-false warning. `None` when a dry run cannot
+/// decide it: the condition reads a value only an effect can produce, and
+/// the deferral is recorded.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_when<L: EvaluationLookup>(
     content: &str,
@@ -142,9 +163,10 @@ fn evaluate_when<L: EvaluationLookup>(
     state: &L,
     report: &mut ComposeReport,
     members: Option<&BodyMembers<'_>>,
+    guards: Option<AuthoredGuards<'_>>,
 ) -> Result<Option<bool>, PageBlockError> {
     let mut observation = Observation::default();
-    let condition = site.evaluate(expr, state, &mut observation);
+    let condition = site.evaluate_gate(expr, state, &mut observation, guards, Gate::Region(span), report);
     report.add_unknown_root_candidates("condition", std::mem::take(&mut observation.roots), |_| {
         CandidateLocus::BodyLine(line)
     });
@@ -189,7 +211,9 @@ fn render_body<L: EvaluationLookup>(
     ctx: &SourceContext,
     opener: AuthoredOpener<'_>,
     members: Option<&BodyMembers<'_>>,
+    guards: Option<AuthoredGuards<'_>>,
     edits: &mut Vec<TextEdit>,
+    unchecked: &mut Vec<Range<usize>>,
     stop: &mut dyn FnMut(&ComposeReport) -> bool,
 ) -> Result<Option<String>, PageBlockError> {
     if children.is_empty() {
@@ -214,9 +238,11 @@ fn render_body<L: EvaluationLookup>(
                 if stop(report) {
                     return Ok(None);
                 }
-                match evaluate_when(content, &child.span, child.start_line, expr, &site, state, report, members)? {
+                match evaluate_when(content, &child.span, child.start_line, expr, &site, state, report, members, guards)? {
+                    Some(false) if stop(report) => return Ok(None),
                     Some(condition) => condition,
                     None => {
+                        unchecked.push(child.span.clone());
                         output.push_str(&content[child.span.clone()]);
                         cursor = child.span.end;
                         continue;
@@ -237,7 +263,9 @@ fn render_body<L: EvaluationLookup>(
                 ctx,
                 opener,
                 members,
+                guards,
                 edits,
+                unchecked,
                 stop,
             )?
             else {
@@ -454,10 +482,11 @@ mod tests {
         let source = SourceContext::new(PathBuf::from("/test.md"), PathBuf::from("test.md"), content);
         let regions = parse_page_blocks(content, source.clone()).unwrap();
         let mut report = ComposeReport::default();
-        let (output, edits) =
-            render_page_blocks_with_edits(content, &regions, &state, &mut report, source, &|_| None, None, &mut |_| false)
+        let RenderedBlocks { output, edits, unchecked } =
+            render_page_blocks_with_edits(content, &regions, &state, &mut report, source, &|_| None, None, None, &mut |_| false)
                 .unwrap()
                 .expect("nothing stops the rendering");
+        assert!(unchecked.is_empty(), "every condition was decided");
 
         let mut replayed = String::new();
         let mut cursor = 0;

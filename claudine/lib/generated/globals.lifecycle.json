@@ -512,6 +512,13 @@
       ]
     },
     {
+      "code": "condition/always-false",
+      "detail": [
+        "directive",
+        "certain"
+      ]
+    },
+    {
       "code": "condition/undefined-untyped",
       "detail": [
         "name",

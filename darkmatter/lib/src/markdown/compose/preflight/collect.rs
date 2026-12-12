@@ -451,6 +451,9 @@ fn collect_document(
     discovery.nested_compose = NestedComposeSlot::discover();
     discovery.icmp = options.icmp.discovering();
     discovery.current = options.current_authority().discovering();
+    // The inline passes below read URLs through the walk's runtime, so a URL
+    // they and a child fetch both read is requested once.
+    discovery.remote_fetch = Some(remote_fetch.clone());
 
     // Per-document accumulator: shell entries first discovered *here* (so the
     // returned graph node can attribute them to this document). The global
@@ -583,6 +586,7 @@ fn collect_document(
     });
     let options = child_options.as_ref().unwrap_or(options);
     let prepared_origin = prepared_report.body_origin.take();
+    let prepared_authored = std::mem::take(&mut prepared_report.body_sites).authored;
     // The keys of this document's state its children never inherit, as the
     // compose pass derives them.
     let isolated_keys = prepared_report
@@ -987,11 +991,43 @@ fn collect_document(
     // ── Recurse into referenced children (condition-blind) ─────────
     let transclusion_opts = options.transclusion_options();
 
-    let (scan_document, scan_content, scan_data, scan_ctx, scan_sites, scan_origin) = match &expansion {
-        Some((expanded, sites, data, origin)) => {
-            (expanded, expanded.content(), data, expanded.full_source_context_for_errors(), Some(sites), origin.as_ref())
-        }
-        None => (&prepared, prepared.content(), &body_data, prepared_ctx.clone(), None, prepared_origin.as_ref()),
+    let (scan_document, scan_content, scan_data, scan_ctx, scan_sites, scan_origin, scan_authored) = match &expansion {
+        Some((expanded, sites, data, origin)) => (
+            expanded,
+            expanded.content(),
+            data,
+            expanded.full_source_context_for_errors(),
+            Some(sites),
+            origin.as_ref(),
+            sites.authored.as_ref(),
+        ),
+        None => (
+            &prepared,
+            prepared.content(),
+            &body_data,
+            prepared_ctx.clone(),
+            None,
+            prepared_origin.as_ref(),
+            prepared_authored.as_ref(),
+        ),
+    };
+    // Discovery reads every candidate, but a guarded target whose file does
+    // not exist is one a guard can leave out: it is skipped, so a missing
+    // optional file never hides its siblings. Only the lookup's own miss is
+    // excused; every other failure keeps its handling.
+    let inclusion_operations = options.inclusion_operations();
+    // A guarded target that names no file, or that still holds the
+    // expression the target pass could not evaluate, is one the guard may
+    // keep from ever being read.
+    let guarded_miss = |directive: &transclusion::BlockDirective, error: &transclusion::TransclusionError| {
+        (error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch)
+            || directive.raw_target.contains("{{"))
+            && scan_authored.is_some_and(|authored| {
+                let keyword = directive_keyword(scan_content, directive);
+                authored
+                    .inclusion_at(scan_content, &keyword)
+                    .is_some_and(|site| authored.inclusion_sites().is_guarded(site, &inclusion_operations))
+            })
     };
     // The site of a directive a collection body repeated, and the
     // children already walked for a repeated site's target and values.
@@ -1025,10 +1061,6 @@ fn collect_document(
             transclusion::InclusionSite::of_directive(scan_document, &opener).map(|site| site.written_by(directive.kind))
         };
         let at_directive = |error: transclusion::TransclusionError| error.at_inclusion(inclusion());
-        // A copy whose item produced no target has nothing to resolve.
-        if site.is_some() && directive.raw_target.trim().is_empty() {
-            continue;
-        }
         // `::file` and `::url` can both reference Markdown children that
         // contain shell directives. `::code` inserts literal code (no shell
         // directives): its target is resolved but never read.
@@ -1057,11 +1089,13 @@ fn collect_document(
                 // leaves it unchecked.
                 Err(e) if transclusion::created_before_read(options, &e).is_some() => continue,
                 Err(e) if transclusion::skips_unresolved(options, &prepared, &e) => continue,
+                Err(e) if guarded_miss(&directive, &e) => continue,
                 Err(e) => return Err(at_directive(e).into()),
             };
             targets.push(super::PreflightTargetEdge {
                 site: site.clone(),
                 kind: super::PreflightTargetKind::Code,
+                parameters: None,
                 line: directive.line,
                 raw_target: directive.raw_target.clone(),
                 resolved_target,
@@ -1092,6 +1126,7 @@ fn collect_document(
             // leaves it unchecked.
             Err(e) if transclusion::created_before_read(options, &e).is_some() => continue,
             Err(e) if transclusion::skips_unresolved(options, &prepared, &e) => continue,
+            Err(e) if guarded_miss(&directive, &e) => continue,
             Err(e) => return Err(at_directive(e).into()),
         };
 
@@ -1154,15 +1189,29 @@ fn collect_document(
                 });
             }
             transclusion::ResolvedTarget::Url { url, .. } => {
-                let Some(body) = fetch_remote_child_body(&url, remote_fetch, inclusion())? else {
+                let parameters = super::parameters_identity(&directive.options);
+                let Some(body) = read_remote_child_body(&url, remote_fetch) else {
+                    // A repeated copy is still matched by its site; the copy
+                    // composition reaches reports the read's own failure.
+                    if site.is_some() {
+                        targets.push(super::PreflightTargetEdge {
+                            site,
+                            kind: super::PreflightTargetKind::UnreadRemoteMarkdown,
+                            parameters: Some(parameters),
+                            line: directive.line,
+                            raw_target: directive.raw_target.clone(),
+                            resolved_target: super::PreflightResolvedTarget::Url(url),
+                        });
+                    }
                     continue;
                 };
                 // Composition gives a remote child its parent's options with
                 // the directive's own inputs (`interpolate=`, `replace=`) and
                 // its `set` overlay written over the child's frontmatter, and
                 // nothing of the parent's state; its commands are approved for
-                // exactly that.
-                let mut child = Markdown::from(body);
+                // exactly that. A child that does not parse names its URL, as
+                // in composition.
+                let mut child = Markdown::try_from_named_content(body, url.as_str())?;
                 transclusion::apply_directive_set_overlay(&mut child, &directive.options);
                 let child_options = transclusion::remote_child_options(options, &directive.options, url.clone());
                 let child = collect_recursive(
@@ -1182,7 +1231,7 @@ fn collect_document(
                 )?;
                 edges.push(super::PreflightGraphEdge {
                     site,
-                    parameters: super::parameters_identity(&directive.options),
+                    parameters,
                     directive: directive.clone(),
                     resolved_target: super::PreflightResolvedTarget::Url(url),
                     child: std::sync::Arc::new(child),
@@ -1237,6 +1286,7 @@ fn collect_document(
                 targets.push(super::PreflightTargetEdge {
                     site: None,
                     kind: super::PreflightTargetKind::TocLinking,
+                    parameters: None,
                     line: directive.line + line_offset,
                     raw_target,
                     // The chain yields only the canonical path.
@@ -1432,6 +1482,14 @@ fn collect_document(
     })
 }
 
+/// The span of `directive`'s keyword (`::file`, …) in `content`, the text it
+/// was parsed from.
+fn directive_keyword(content: &str, directive: &transclusion::BlockDirective) -> std::ops::Range<usize> {
+    let line = &content[directive.span.clone()];
+    let start = directive.span.start + (line.len() - line.trim_start().len());
+    start..start + 2 + directive.kind.as_str().len()
+}
+
 /// `origin`, a shell-block command's, with the block opener and command line
 /// in the file that wrote them and that file's context, when `document`'s
 /// body map proves both lines (one-based lines of its current body).
@@ -1451,7 +1509,24 @@ fn placed_block_command(
     (origin.placed_in_block(&opener, &command), context)
 }
 
-/// Fetches a remote Markdown child for pre-flight collection.
+/// The body of a remote Markdown child a body inclusion names, when
+/// discovery can obtain it.
+///
+/// Discovery inspects the child whatever guards surround the inclusion, so
+/// it cannot tell whether composition will read it at all. Not obtaining the
+/// bytes is therefore no failure here: a host the run denies or that still
+/// needs an approval is never contacted, and a failed fetch is left to the
+/// composition that reaches the inclusion, which reports it at its site. The
+/// fetch registers on `remote_fetch`, which composition shares, so the child
+/// is requested once across both passes.
+fn read_remote_child_body(url: &url::Url, remote_fetch: &remote_fetch::RemoteFetchRuntime) -> Option<String> {
+    remote_fetch.check_allowed(url).ok()?;
+    remote_fetch.register_nested(url.clone());
+    remote_fetch.get_content_typed(url).ok().flatten()
+}
+
+/// Fetches a frontmatter `prologue` / `epilogue` child for pre-flight
+/// collection.
 ///
 /// Registers the URL on demand (the eager pre-scan only covers the root) and
 /// blocks until the fetch completes. Returns `None` when the URL was not
@@ -2675,6 +2750,52 @@ mod tests {
         assert_eq!(entries[0].raw_command, "echo sibling-command");
         assert_eq!(graph.edges.len(), 1, "only the concrete child forms an edge");
         assert_eq!(graph.children.len(), 1, "only the concrete child is retained");
+    }
+
+    /// A guarded local target that does not exist is a candidate a guard can
+    /// leave out: discovery skips it without a target or warning and still
+    /// walks its sibling. The same miss with no guard, or a guard that is
+    /// only a `sort=`, keeps the ordinary failure.
+    #[test]
+    fn guarded_inclusion_discovery_skips_a_guarded_local_miss_only() {
+        let temp = TempDir::new().unwrap();
+        std::fs::write(temp.path().join("child.md"), "::shell echo sibling-command\n").unwrap();
+        let root = temp.path().join("root.md");
+        let discover = |body: &str| {
+            std::fs::write(&root, format!("---\nnames: [a]\n$schema:\n  names: string[](required)\n---\n{body}\n::file ./child.md when=\"false\"\n")).unwrap();
+            let md = Markdown::try_from(root.as_path()).unwrap();
+            collect_shell_commands_with_graph(
+                &md,
+                &crate::markdown::compose::test_request(ComposeOptions::new().with_source_file(&root)),
+            )
+        };
+        for body in [
+            "::file ./absent.md when=\"false\"",
+            "::file ./absent.md when=\"file_exists('./absent.md')\"",
+            "::code ./absent.rs when=\"false\"",
+            "::block when=\"false\"\n::file ./absent.md\n::end-block",
+            "::block when=\"false\"\n::code ./absent.rs\n::end-block",
+            "::filter names \"n => false\"\n::file ./absent-{{ n }}.md\n::end-filter",
+            "::map names filter=\"n => false\"\n::file ./absent-{{ i }}.md\n::end-map",
+        ] {
+            let (entries, graph) = discover(body).unwrap_or_else(|error| panic!("{body}: {error}"));
+            let commands: Vec<_> = entries.iter().map(|entry| entry.raw_command.as_str()).collect();
+            assert_eq!(commands, ["echo sibling-command"], "{body}");
+            assert_eq!(graph.edges.len(), 1, "{body}: only the sibling is an edge");
+            assert!(graph.targets.is_empty(), "{body}: a missing guarded target records nothing");
+        }
+        for body in [
+            "::file ./absent.md",
+            "::code ./absent.rs",
+            "::block\n::file ./absent.md\n::end-block",
+            "::map names sort=\"n => n\"\n::file ./absent-{{ i }}.md\n::end-map",
+        ] {
+            let error = discover(body).expect_err(body);
+            let crate::markdown::types::MarkdownError::Transclusion(transclusion) = error.without_iteration() else {
+                panic!("{body}: {error:?}");
+            };
+            assert_eq!(transclusion.resolution_failure(), Some(biscuit_file::ResolutionFailure::NoMatch), "{body}");
+        }
     }
 
     #[test]

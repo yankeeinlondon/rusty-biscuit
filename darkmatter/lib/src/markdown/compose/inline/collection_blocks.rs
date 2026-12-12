@@ -95,8 +95,10 @@ pub(crate) fn run_stage(
         let origin = body.origin.as_ref().filter(|origin| origin.describes(content));
         let opener = |span: &std::ops::Range<usize>| super::super::site_scope::authored_opener(markdown, origin, span);
         let members = BodyMembers::new(&report.member_candidates, origin, options);
+        let guards = crate::markdown::compose::conditions::AuthoredGuards::new(markdown, origin, body.authored.as_ref(), options);
         Execution::new(content, &lookup, &runtime.iteration, source, &opener, report, &mut stop)
             .with_members(members)
+            .with_guards(guards)
             .expand(&nodes)
     };
     let expansion = match expansion {
@@ -117,7 +119,7 @@ pub(crate) fn run_stage(
         CandidateLocus::BodyLine(line) => super::super::unknown_identifiers::directive_locus(markdown, *line),
         other => other.clone(),
     });
-    body.expand(markdown.content(), &expansion.splices, &expansion.output, expansion.scopes)?;
+    body.expand(markdown.content(), &expansion.splices, &expansion.output, expansion.scopes, expansion.unchecked)?;
     if !expansion.inert.is_empty() {
         body.data = body.data.with_data(&expansion.output, &expansion.inert);
     }

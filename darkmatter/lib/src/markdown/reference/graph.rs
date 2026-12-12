@@ -661,6 +661,7 @@ fn build_node(
         pending_shell_outputs,
         pending_sections,
         authored_body,
+        unchecked,
         isolated_keys,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
@@ -790,18 +791,53 @@ fn build_node(
                 .collect::<std::collections::HashMap<_, _>>();
             (pending, authored, targets)
         });
+    let inclusion_operations = options.compose.inclusion_operations();
+    // A guarded target preparation left as written is read here, once every
+    // guard around its inclusion held, as composition reads it.
+    let mut late_targets = body_data
+        .zip(authored_body.as_ref())
+        .filter(|_| options.compose.is_enabled(ComposeOperation::Interpolation))
+        .map(|(data, authored)| {
+            crate::markdown::compose::directive_targets::inclusion_reach(
+                &prepared_content,
+                data,
+                Some(authored),
+                &unchecked,
+                &inclusion_operations,
+            )
+        })
+        .unwrap_or_default();
+    let iteration = crate::markdown::compose::expression::iteration::IterationBudget::new(options.compose.iteration_limits());
+    // Whether a guard around the directive at `start`, its own `when=` or an
+    // enclosing region's, reads a command output the check left pending: only
+    // the run decides it, though preparation read the output's command text.
+    let reads_pending_guard = |start: usize| {
+        let Some((pending, authored, _)) = &pending_body_targets else {
+            return false;
+        };
+        let sites = authored.inclusion_sites();
+        let Some(site) = authored.project(&prepared_content, &(start..start + 1))
+            .and_then(|keyword| sites.at_keyword(keyword.start))
+        else {
+            return false;
+        };
+        let scope = scopes.at(start).map(|site| site.scope.as_ref());
+        site.when.iter()
+            .chain(sites.guards_of(site, &inclusion_operations).filter_map(|region| region.when.as_ref()))
+            .any(|when| {
+                let condition = format!("{{{{ {} }}}}", &authored.text()[when.clone()]);
+                crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(&condition, pending, scope)
+            })
+    };
     for directive in &directives {
-        if let Some((pending, authored, targets)) = &pending_body_targets {
-            let prefix = prepared_content[directive.span.clone()].trim_start();
-            let start = directive.span.end - prefix.len();
-            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
-                .and_then(|keyword| targets.get(&keyword.start))
-                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
-                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
-                )
-            {
-                continue;
-            }
+        // A dry run leaves a region it could not decide as written and reads
+        // nothing inside it.
+        if unchecked.iter().any(|range| range.contains(&directive.span.start)) {
+            continue;
+        }
+        let keyword_start = directive.span.end - prepared_content[directive.span.clone()].trim_start().len();
+        if reads_pending_guard(keyword_start) {
+            continue;
         }
         // A false `when=` leaves the directive out, as composition does. A
         // condition that fails is composition's error, located as composition
@@ -824,6 +860,57 @@ fn build_node(
                 }
             }
         }
+        if let Some((pending, authored, targets)) = &pending_body_targets {
+            let start = keyword_start;
+            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
+                .and_then(|keyword| targets.get(&keyword.start))
+                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
+                )
+            {
+                continue;
+            }
+        }
+        let late = late_targets
+            .iter()
+            .position(|(line_start, _)| *line_start == directive.span.start)
+            .map(|at| late_targets.swap_remove(at).1);
+        let evaluated;
+        let directive = match late {
+            Some(crate::markdown::compose::directive_targets::InclusionReach::Late(late)) => {
+                // Its absent-target warning is composition's to report.
+                let mut scratch = crate::markdown::compose::ComposeReport::new();
+                match crate::markdown::compose::inline::interpolation::evaluate_late_target(
+                    &prepared_document,
+                    &effective_state,
+                    &options.compose,
+                    &remote_fetch,
+                    &iteration,
+                    &scopes,
+                    when_origin,
+                    &mut scratch,
+                    &late,
+                    directive.line,
+                ) {
+                    Ok(None) => directive,
+                    Ok(Some(crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Concrete(value))) => {
+                        evaluated = crate::markdown::compose::transclusion::BlockDirective {
+                            raw_target: value,
+                            ..directive.clone()
+                        };
+                        &evaluated
+                    }
+                    // Nothing is included, or a dry run leaves it unread.
+                    Ok(Some(
+                        crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Absent { .. }
+                        | crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Deferred(_),
+                    )) => continue,
+                    Err(_) if options.compose.defer_expression_failures => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => directive,
+        };
 
         // Emit transclusion reference records (rec #4)
         if extract_references {
@@ -1522,6 +1609,9 @@ struct PreparedReferenceContent {
     pending_shell_outputs: Option<std::collections::HashSet<String>>,
     pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
     authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
+    /// The regions of `content` a dry run could not decide and kept as
+    /// written.
+    unchecked: Vec<std::ops::Range<usize>>,
     /// The keys of the document's state its children never inherit.
     isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
@@ -1592,6 +1682,7 @@ fn prepare_content(
         pending_shell_outputs: report.pending_shell_outputs,
         pending_sections: report.pending_sections,
         authored_body: report.body_sites.authored,
+        unchecked: report.body_sites.unchecked,
         isolated_keys: report
             .isolated_keys
             .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys())),

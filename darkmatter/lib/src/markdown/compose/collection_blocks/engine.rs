@@ -227,8 +227,8 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     pub opener: AuthoredOpener<'a>,
     /// The report warnings and counters go to.
     pub report: &'a mut ComposeReport,
-    /// Asked before each gate; `true` ends the traversal with
-    /// [`Halt::Blocked`].
+    /// Asked before each gate and after a false one; `true` ends the
+    /// traversal with [`Halt::Blocked`].
     pub stop: &'a mut dyn FnMut(&ComposeReport) -> bool,
     /// Plans by region start, so a region invoked once per enclosing
     /// iteration parses its callbacks once.
@@ -242,6 +242,8 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     /// Whether this traversal only discovers the copies a body could have
     /// (see [`Self::new`]).
     discover: bool,
+    /// Reports a gate that is always false.
+    guards: Option<conditions::AuthoredGuards<'a>>,
 }
 
 /// The expansion of a body.
@@ -252,6 +254,9 @@ pub(crate) struct Expansion {
     /// Output runs a dry run left as written and inert: a collection it
     /// could not expand. Later stages read them as data.
     pub inert: Vec<Range<usize>>,
+    /// Output runs of `::block` regions a dry run could not decide, kept
+    /// with their directive lines; no inclusion in one is read.
+    pub unchecked: Vec<Range<usize>>,
 }
 
 impl<'a, L: EvaluationLookup> Execution<'a, L> {
@@ -286,7 +291,15 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             members: None,
             member_warnings: RefCell::new(Vec::new()),
             discover: !budget.is_charging(),
+            guards: None,
         }
+    }
+
+    /// Reports each reached gate `guards` proves always false. A discovery
+    /// traversal decides no gate.
+    pub(crate) fn with_guards(mut self, guards: Option<conditions::AuthoredGuards<'a>>) -> Self {
+        self.guards = guards.filter(|_| !self.discover);
+        self
     }
 
     /// Reports the undeclared members each gate and callback reaches through
@@ -315,8 +328,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         // Kept with a later failure, like every warning reported before it.
         self.flush_members();
         rendered?;
-        let (output, splices, scopes, inert) = writer.finish();
-        Ok(Expansion { output, splices, scopes, inert })
+        let crate::markdown::compose::body_origin::WrittenExpansion { output, splices, scopes, inert, unchecked } = writer.finish();
+        Ok(Expansion { output, splices, scopes, inert, unchecked })
     }
 
     fn render(
@@ -372,11 +385,14 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     // expansion can.
                     Err(Halt::Unavailable(reason)) => {
                         self.defer(DeferredConstruct::BlockCondition, *reason, expression, &region.span, region.start_line);
+                        let start = writer.len();
                         let opener = region.span.start..region.body_span.start;
                         writer.copy(self.content, opener.clone(), path).map_err(|error| self.exhausted(opener, error))?;
                         self.render(writer, region.body_span.clone(), &node.children, scope, path)?;
                         let closer = region.body_span.end..region.span.end;
-                        return writer.copy(self.content, closer.clone(), path).map_err(|error| self.exhausted(closer, error));
+                        writer.copy(self.content, closer.clone(), path).map_err(|error| self.exhausted(closer, error))?;
+                        writer.mark_unchecked(start);
+                        return Ok(());
                     }
                     Err(halt) => return Err(self.in_iteration(halt, span, path)),
                 }
@@ -403,8 +419,9 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
 
     /// Evaluates a `when` condition in `scope`: its context warnings are
     /// reported and `stop` is asked before it runs, as page blocks do. Its
-    /// reached undeclared members are reported after it runs; `start` is the
-    /// body offset of its first byte.
+    /// reached undeclared members, and an always-false warning, are reported
+    /// after it runs, and `stop` is asked again when it is false; `start` is
+    /// the body offset of its first byte.
     fn condition(
         &mut self,
         expression: &str,
@@ -434,9 +451,17 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             return Err(Halt::Blocked);
         }
         let mut observation = Observation::default();
+        let gate = conditions::Gate::Region(directive);
         let verdict = match scope {
-            Some(scope) => site.evaluate(expression, &ScopedLookup::new(lookup, Arc::clone(scope)), &mut observation),
-            None => site.evaluate(expression, lookup, &mut observation),
+            Some(scope) => site.evaluate_gate(
+                expression,
+                &ScopedLookup::new(lookup, Arc::clone(scope)),
+                &mut observation,
+                self.guards,
+                gate,
+                self.report,
+            ),
+            None => site.evaluate_gate(expression, lookup, &mut observation, self.guards, gate, self.report),
         };
         // A failing gate still reports what it read before failing.
         self.report.add_unknown_root_candidates("condition", std::mem::take(&mut observation.roots), |_| {
@@ -444,6 +469,10 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         });
         if let Some(members) = &self.members {
             self.report.add_warnings(members.warnings(start, expression, &mut observation));
+        }
+        // A false gate may have reported itself always false.
+        if matches!(verdict, Ok(false)) && (self.stop)(self.report) {
+            return Err(Halt::Blocked);
         }
         verdict.map_err(|error| match &error {
             conditions::ConditionError::Eval { cause, .. } if let Some(reason) = cause.unavailable_reason() => {

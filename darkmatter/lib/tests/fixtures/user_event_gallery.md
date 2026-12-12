@@ -2187,6 +2187,101 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: condition/always-false
+
+### Terminal
+
+````text
+■ Warning: Condition Is Always False (condition/always-false)            02:34:00 -07:00
+┃ The `file` condition is always false, so composition skips the inclusion or region it
+┃ guards.
+┃
+┃ doc.md:5:26
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Condition Is Always False (condition/always-false) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The <code>file</code> condition is always false, so composition skips the inclusion or region it guards.</p><p>doc.md:5:26</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Condition Is Always False (condition/always-false) 02:34:00 -07:00
+> The `file` condition is always false, so composition skips the inclusion or region it guards.
+>
+> doc.md:5:26
+````
+
+### Plain hover
+
+````text
+■ Warning: Condition Is Always False (condition/always-false) 02:34:00 -07:00
+┃ The `file` condition is always false, so composition skips the inclusion or region it guards.
+┃
+┃ doc.md:5:26
+````
+
+### JSON
+
+````json
+{
+  "code": "condition/always-false",
+  "type": "condition",
+  "subtype": "always-false",
+  "severity": "warn",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 5,
+    "column": 26
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "directive": "file",
+    "certain": true
+  },
+  "title": "Condition Is Always False",
+  "message": "The `file` condition is always false, so composition skips the inclusion or region it guards."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "condition/always-false",
+    "type": "condition",
+    "subtype": "always-false",
+    "severity": "warn",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 5,
+      "column": 26
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "directive": "file",
+      "certain": true
+    },
+    "title": "Condition Is Always False",
+    "message": "The `file` condition is always false, so composition skips the inclusion or region it guards."
+  }
+}
+````
+
 ## Catalog: condition/undefined-untyped
 
 ### Terminal

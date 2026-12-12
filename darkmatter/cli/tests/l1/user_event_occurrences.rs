@@ -226,7 +226,10 @@ fn a_reference_warning_selects_the_exact_denial_without_reordering_the_report() 
 #[test]
 fn the_condition_blind_preflight_shares_the_inclusion_that_stopped_it() {
     let fixture = CliProcessFixture::named("event-combined-inclusion");
-    fixture.write_file("cwd/doc.md", &format!("---\nfailed:\n{OBSERVE}---\nIntro [empty]().\n\n::block when=\"false\"\n::file ./gone.md\n::end-block\n\n{{{{ 3 / 0 }}}}\n"));
+    // The walk reads the child whatever the block's condition; the miss is
+    // the child's own inclusion.
+    fixture.write_file("cwd/changes.md", "::file ./gone.md\n");
+    fixture.write_file("cwd/doc.md", &format!("---\nfailed:\n{OBSERVE}---\nIntro [empty]().\n\n::block when=\"false\"\n::file ./changes.md\n::end-block\n\n{{{{ 3 / 0 }}}}\n"));
     let run = |args: &[&str]| fixture.command_builder().plain_terminal(160, 40).build()
         .args(["compose", "doc.md"]).args(args).output().unwrap();
     let envelope = assert_observed_failure(run, &[], "failed", "transclude/missing-file", 1);

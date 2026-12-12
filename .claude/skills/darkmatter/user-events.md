@@ -257,6 +257,15 @@ guide's "Author and verify a template"; internals:
       problem is one row per key, named by the key's dotted path, with
       `suggestions` or `replacement`
       (`completion.rs::declaration_ordered_problems`).
+    - `condition/always-false`: `darkmatter.constant_false_condition`
+      (`markdown/compose/conditions.rs::ConditionSite::evaluate_gate`, fed by
+      the page, collection, and inclusion gates through `AuthoredGuards`);
+      proofs in `lib/tests/l1/guarded_inclusion.rs`. It sends only
+      `directive` (plus `certain`), deduplicates per document report by the
+      condition's loaded range, and a cache hit reissues it with
+      `ComposeReport::reissue_constant_false_conditions`
+      (`EventAttachment::replayed`), so each inclusion of a cached child is
+      its own occurrence.
     - `agent/*` and `session/*` (all but `session/interrupted`) producers sit
       under `// phase-5:claudine-agent-session`:
       `claudine.{signals,runtime_kinds,snapshots,claudine_error.agents,agent_facts,agent_advisory}`,

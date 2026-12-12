@@ -21,12 +21,21 @@ use super::expression::{
     parse,
 };
 use super::interpolation::Evaluator;
-use crate::markdown::compose::ComposeWarning;
+use super::body_origin::{AuthoredBody, BodyOrigin};
+use super::directive_targets::{GuardOwner, when_value};
+use crate::markdown::Markdown;
+use crate::markdown::compose::{ComposeReport, ComposeWarning};
+use crate::user_events::{Classification, classification::Condition};
+use super::expression::{Expr, ObjectEntry};
 use biscuit_terminal::errors::SourceContext;
 use serde_json::Value;
 use std::ops::Range;
 use std::path::PathBuf;
 use tracing::{debug, trace};
+
+/// The code of the warning for a `when=` condition that is always false
+/// where it guards an inclusion.
+pub(crate) const CONSTANT_FALSE_CONDITION_CODE: &str = "condition/always-false";
 
 /// Errors from condition parsing or evaluation.
 #[derive(Debug, thiserror::Error)]
@@ -116,7 +125,166 @@ impl ConditionSite<'_> {
         state: &L,
         observer: &mut O,
     ) -> Result<bool, ConditionError> {
-        evaluate_at(expr, state, observer, || self.located())
+        evaluate_at(expr, state, observer, || self.located()).map(|(_, holds)| holds)
+    }
+
+    /// [`Self::evaluate`] for the reached `when=` of `gate`. When `guards`
+    /// proves the gate guards an authored inclusion and the condition is
+    /// [constant](is_constant) and false, `report` also gets one
+    /// `condition/always-false` warning per authored condition.
+    pub(crate) fn evaluate_gate<L: EvaluationLookup, O: MissingRootObserver>(
+        &self,
+        expr: &str,
+        state: &L,
+        observer: &mut O,
+        guards: Option<AuthoredGuards<'_>>,
+        gate: Gate<'_>,
+        report: &mut ComposeReport,
+    ) -> Result<bool, ConditionError> {
+        let (parsed, holds) = evaluate_at(expr, state, observer, || self.located())?;
+        if !holds
+            && is_constant(&parsed)
+            && let Some(guard) = guards.and_then(|guards| guards.constant_guard(gate, expr))
+        {
+            let warning = ComposeWarning::new(
+                "condition",
+                format!(
+                    "The `{}` condition is always false, so composition skips the inclusion or region it guards.",
+                    guard.owner.token()
+                ),
+            )
+            .with_event_facts(
+                Classification::Condition(Condition::AlwaysFalse),
+                serde_json::json!({ "directive": guard.owner.token() }),
+            )
+            .at_line(self.body_line);
+            let warning = match guard.located {
+                Some((context, span)) => warning.at_authored(Some(context.display), &span),
+                None => warning,
+            };
+            report.add_constant_false_condition(guard.condition, warning);
+        }
+        Ok(holds)
+    }
+}
+
+/// Where a reached `when=` sits in the current body.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Gate<'a> {
+    /// The `::block`, `::map`, or `::filter` region at this span.
+    Region(&'a Range<usize>),
+    /// The `::file`, `::code`, or `::url` directive line at this span.
+    Inclusion(&'a Range<usize>),
+}
+
+/// What tells a reached `when=` whether it reports `condition/always-false`:
+/// the document, the map from its current body to its loaded text, and its
+/// authored body. Only composition and its preview report the warning:
+/// reference analysis and approval discovery walk the same gates and get
+/// none ([`Self::new`]).
+#[derive(Clone, Copy)]
+pub(crate) struct AuthoredGuards<'a> {
+    markdown: &'a Markdown,
+    origin: Option<&'a BodyOrigin>,
+    authored: &'a AuthoredBody,
+}
+
+/// A constant-false gate's authored facts.
+struct ConstantGuard {
+    owner: GuardOwner,
+    /// The authored condition's range in the loaded text, or in the authored
+    /// body when the document has no loaded text.
+    condition: Range<usize>,
+    located: Option<(SourceContext, AuthoredSpan)>,
+}
+
+impl<'a> AuthoredGuards<'a> {
+    /// `None` unless `options` composes `markdown` (or previews it) and its
+    /// body keeps its authored map. `origin` maps the current body to the
+    /// loaded text.
+    pub(crate) fn new(
+        markdown: &'a Markdown,
+        origin: Option<&'a BodyOrigin>,
+        authored: Option<&'a AuthoredBody>,
+        options: &crate::markdown::compose::ComposeRequest,
+    ) -> Option<Self> {
+        use super::context::options::BodyInclusionMode;
+        (options.body_inclusion_mode == BodyInclusionMode::Compose).then_some(())?;
+        Some(Self { markdown, origin, authored: authored? })
+    }
+
+    /// The authored facts of `gate` when its `when=` value, evaluated as
+    /// `evaluated`, is authored syntax copied unchanged into the current body
+    /// and the gate guards an authored inclusion: its own, or (a region) one
+    /// in its body. `None` otherwise, including for a condition written with
+    /// `{{ }}`.
+    fn constant_guard(&self, gate: Gate<'_>, evaluated: &str) -> Option<ConstantGuard> {
+        let current = self.markdown.content();
+        let sites = self.authored.inclusion_sites();
+        let (owner, when, line_start) = match gate {
+            Gate::Region(span) => {
+                let start = self.authored.project(current, &(span.start..span.start + 1))?.start;
+                let region = sites.region_at(start)?;
+                if !sites.has_inclusion_in(&region.body) {
+                    return None;
+                }
+                (region.owner, region.when.clone()?, span.start)
+            }
+            Gate::Inclusion(span) => {
+                let line = current.get(span.clone())?;
+                let keyword = span.start + (line.len() - line.trim_start_matches([' ', '\t']).len());
+                let site = self.authored.inclusion_at(current, &(keyword..keyword + 2))?;
+                (GuardOwner::of_inclusion(site.kind)?, site.when.clone()?, span.start)
+            }
+        };
+        let written = self.authored.text().get(when.clone())?;
+        if written != evaluated || written.contains("{{") {
+            return None;
+        }
+        // The value the gate read is that authored value, copied unchanged.
+        let value = when_value(current, line_start)?;
+        if self.authored.project(current, &value).as_ref() != Some(&when) {
+            return None;
+        }
+        let loaded = self
+            .origin
+            .filter(|origin| origin.describes(current))
+            .zip(self.markdown.loaded_source_context_for_errors())
+            .and_then(|(origin, context)| {
+                let range = origin.project_whole(&value, &context.content)?;
+                let span = AuthoredSpan::locate(&context.content, range.clone())?.retaining(&context.content);
+                Some((range, context, span))
+            });
+        Some(match loaded {
+            Some((range, context, span)) => ConstantGuard { owner, condition: range, located: Some((context, span)) },
+            None => ConstantGuard { owner, condition: when, located: None },
+        })
+    }
+}
+
+/// Whether `expr` reads nothing at all: no property, global, or call in any
+/// branch, including one that evaluation skips. `null` parses as a variable
+/// read and so is not constant. `a && b` parses as the call `and(a, b)`; it
+/// is an operator here.
+fn is_constant(expr: &Expr) -> bool {
+    match expr {
+        Expr::Variable(_) | Expr::CallbackCall { .. } => false,
+        Expr::FunctionCall { name, args } => name == "and" && args.len() == 2 && args.iter().all(is_constant),
+        Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => true,
+        Expr::ArrayLiteral(items) => items.iter().all(is_constant),
+        Expr::ObjectLiteral(entries) => entries.iter().all(|entry| match entry {
+            ObjectEntry::Field { value, .. } => is_constant(value),
+            ObjectEntry::Spread { operand } => is_constant(operand),
+        }),
+        Expr::UnaryNot(inner) | Expr::UnaryMinus(inner) | Expr::Paren(inner) => is_constant(inner),
+        Expr::MemberAccess { base, .. } => is_constant(base),
+        Expr::Binary { left, right, .. }
+        | Expr::LogicalOr { left, right }
+        | Expr::Comparison { left, right, .. }
+        | Expr::Index { base: left, index: right } => is_constant(left) && is_constant(right),
+        Expr::Ternary { condition, then_branch, else_branch } => {
+            is_constant(condition) && is_constant(then_branch) && is_constant(else_branch)
+        }
     }
 }
 
@@ -235,17 +403,18 @@ pub(crate) fn evaluate_condition_observed<L: EvaluationLookup, O: MissingRootObs
     observer: &mut O,
 ) -> Result<bool, ConditionError> {
     trace!(expr = %expr, line, "conditions: evaluating");
-    evaluate_at(expr, state, observer, || (ctx, line, None))
+    evaluate_at(expr, state, observer, || (ctx, line, None)).map(|(_, holds)| holds)
 }
 
 /// [`evaluate_condition_observed`], asking `site` for the context, line, and
-/// authored opener a failure names only if it fails.
+/// authored opener a failure names only if it fails. Returns the parsed
+/// condition with its verdict.
 fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
     expr: &str,
     state: &L,
     observer: &mut O,
     site: impl FnOnce() -> (SourceContext, usize, Option<AuthoredSpan>),
-) -> Result<bool, ConditionError> {
+) -> Result<(Expr, bool), ConditionError> {
     let parsed = match parse(expr) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -279,7 +448,7 @@ fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
     let result = is_truthy(&value);
     debug!(expr = %expr, result, "conditions: evaluated");
 
-    Ok(result)
+    Ok((parsed, result))
 }
 
 /// Collects context-typo warnings for a `when=` condition expression.
@@ -578,6 +747,48 @@ mod tests {
     /// The old no-context behavior: a context at `.` with process home and env.
     fn dot_context() -> FileResolutionContext {
         FileResolutionContext::new(".")
+    }
+
+    #[test]
+    fn is_constant_accepts_expressions_that_read_nothing() {
+        for expression in [
+            "false",
+            "1 > 2",
+            "0",
+            "''",
+            "!true",
+            "-1 + 1",
+            "(1 == 2)",
+            "[1, 2][0] == 2",
+            "{ a: 0 }.a",
+            "{ ...{ a: 1 } }['a'] > 1",
+            "true ? 0 : 1",
+            "false || ''",
+            "false && true",
+        ] {
+            assert!(is_constant(&parse(expression).unwrap()), "{expression}");
+        }
+    }
+
+    /// A read in a branch evaluation skips still disqualifies the condition.
+    #[test]
+    fn is_constant_rejects_any_read_or_call_in_any_branch() {
+        for expression in [
+            "draft",
+            "null",
+            "ctx.os == 'x'",
+            "env.HOME",
+            "false && file_exists('x')",
+            "true ? 0 : draft",
+            "false || length('a') > 5",
+            "[draft][0]",
+            "{ draft }.draft",
+            "lower('A') == 'b'",
+            "and(false, draft)",
+            "any([1], x => x > 1)",
+        ] {
+            assert!(!is_constant(&parse(expression).unwrap()), "{expression}");
+        }
     }
 
     /// The public condition API shares the checked `ctx.*` path: a capture

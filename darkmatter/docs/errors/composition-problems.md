@@ -84,7 +84,8 @@ are the call check (a call that can never succeed), the schema verdict on the
 frontmatter, and whether the composed body would be empty. If none of them
 finds anything, the run prints the reference report above, unchanged. If one
 does, the run prints one report for the document instead, with every finding
-in it, and exits 1:
+in it, and exits 1. Here `notes.md` includes `changes.md` from a block whose
+condition is false, and `changes.md` names a file that does not exist:
 
 ```md
 ---
@@ -92,8 +93,12 @@ title: Release notes
 draft: false
 ---
 ::block when="draft"
-::file ./missing.md
+::file ./changes.md
 ::end-block
+```
+
+```md
+::file ./missing.md
 ```
 
 ```text
@@ -102,9 +107,11 @@ notes.md
   ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
-  ┃ notes.md:6:1
+  ┃ changes.md:1:1
   ┃ ▶ ::file ./missing.md
   ┃   ^
+  ┃
+  ┃ included from notes.md:6
 
   ■ Warning: Empty Document Body (body/empty)
   ┃ The body would be empty, so there is nothing to render or send.
@@ -116,9 +123,22 @@ notes.md
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
   ┃ notes.md:5:1
+  ┃ ▶ ::block when="draft"
+  ┃   ^
+  ┃   ::file ./changes.md
+  ┃   ::end-block
 
 Checked notes.md: 1 error, 1 warning
 ```
+
+The error is found even though the block is excluded. Before anything runs,
+compose walks every child that exists, whatever its condition, to collect
+its shell commands for approval, and that walk reads `changes.md` and finds
+its broken reference. A guarded inclusion, one with its own `when=` or inside
+a `::block when=…`, a `::filter`, or a `::map` with a selection, is otherwise
+read only when composition reaches it with every guard holding. So had the
+block named `./missing.md` directly, nothing would read it: the run would
+print only the `body/empty` warning and exit 0.
 
 A check that could not be decided is listed as `not checked` with its reason,
 and counted in the closing line. For example, a condition that reads a

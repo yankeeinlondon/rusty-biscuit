@@ -92,8 +92,23 @@ pub(crate) fn run_stage(
     // A read after a command that has not run yet waits for it: the shell
     // stages evaluate it once the commands before it have run.
     let target_floor = first_command_end(markdown, markdown.content(), &body.data, options);
+    // A guarded target is read where its inclusion is reached, once every
+    // guard around it holds (`prepare_block_transclusions`, or the reference
+    // walker's `build_node`); one in a block a dry run could not decide is
+    // not read at all.
+    let mut reserved = reserved_targets(markdown, body, options);
+    // The approval walk reads a guarded target to reach its child, but a
+    // guard may exist precisely because the target cannot be evaluated yet;
+    // such a target stays as written and the walk skips it.
+    let tolerated = walk_guarded_targets(markdown, body, options);
     let deferred_targets = std::cell::RefCell::new(Vec::new());
     let defer_target = |span: std::ops::Range<usize>, source: Option<&str>| {
+        if overlaps_any(&reserved, &span) {
+            return false;
+        }
+        if target_floor.is_none() {
+            return true;
+        }
         let late = is_late_read(target_floor, &span, source);
         if late {
             deferred_targets.borrow_mut().push(PendingRead { range: span, target: true });
@@ -108,7 +123,7 @@ pub(crate) fn run_stage(
         let evaluator = Evaluator::new(&sited)
             .with_presentation_values(state.presentation_values())
             .observing_missing_roots();
-        let targets = rewrite_targets_guarded(
+        let (targets, skipped) = rewrite_targets_guarded(
             markdown,
             &body.data,
             &evaluator,
@@ -118,8 +133,12 @@ pub(crate) fn run_stage(
             options,
             verdict,
             Some(&sited),
-            target_floor.map(|_| &defer_target as _),
+            (target_floor.is_some() || !reserved.is_empty()).then_some(&defer_target as _),
+            &tolerated,
         )?;
+        // The body pass leaves a target the walk could not read as written.
+        reserved.extend(skipped);
+        reserved.sort_by_key(|range| range.start);
         // An absent property in a whole-value directive target already warns as a
         // skipped nullable target; a second warning would report one issue twice.
         drop(evaluator.take_missing_roots());
@@ -130,6 +149,7 @@ pub(crate) fn run_stage(
     let origin = origin.map(|origin| origin.after_edits(&targets.edits, &targets.output));
     let data = body.data.after_edits(&targets.edits, &targets.output);
     let mut waiting_targets = PendingReads::new(deferred_targets.into_inner()).after_edits(&targets.edits);
+    let reserved = super::super::body_origin::ranges_after_edits(&reserved, &targets.edits);
     let floor = first_command_end(markdown, &targets.output, &data, options);
     let deferred = std::cell::RefCell::new(Vec::new());
     let defer = |span: std::ops::Range<usize>, source: Option<&str>| {
@@ -147,15 +167,16 @@ pub(crate) fn run_stage(
     // `{{{ … }}}` literal keeps its three braces.
     let active = prose_suppressed.then(|| active_input_ranges(&targets.output, Some(&data)));
     let selected = |span: std::ops::Range<usize>, source: Option<&str>| {
-        if active.as_ref().is_some_and(|active| !intersects_active(active, &span)) {
+        if active.as_ref().is_some_and(|active| !intersects_active(active, &span)) || overlaps_any(&reserved, &span) {
             return false;
         }
         floor.is_none() || defer(span, source)
     };
     let select: interpolation::rewrite::SpanSelection<'_> =
-        (prose_suppressed || floor.is_some()).then_some(&selected as _);
+        (prose_suppressed || floor.is_some() || !reserved.is_empty()).then_some(&selected as _);
+    let tolerated = super::super::body_origin::ranges_after_edits(&tolerated, &targets.edits);
     let result = rewrite_body(
-        BodyRewrite { markdown, state, schemas, options, document: &document, runtime, scan_mode },
+        BodyRewrite { markdown, state, schemas, options, document: &document, runtime, scan_mode, tolerated: &tolerated },
         &targets.output,
         &data,
         origin.as_ref(),
@@ -194,6 +215,9 @@ struct BodyRewrite<'a, L> {
     document: &'a L,
     runtime: &'a shell_expansion::types::PipelineRuntime,
     scan_mode: interpolation::ScanMode,
+    /// Template targets whose failed evaluation leaves them as written (see
+    /// `walk_guarded_targets`).
+    tolerated: &'a [std::ops::Range<usize>],
 }
 
 /// Rewrites the expressions of `input` (the current body, or the text the
@@ -210,7 +234,7 @@ fn rewrite_body<L: EvaluationLookup>(
     report: &mut ComposeReport,
     select: interpolation::rewrite::SpanSelection<'_>,
 ) -> MarkdownResult<interpolation::rewrite::InterpolationRewrite> {
-    let BodyRewrite { markdown, state, schemas, options, document, runtime, scan_mode } = rewrite;
+    let BodyRewrite { markdown, state, schemas, options, document, runtime, scan_mode, tolerated } = rewrite;
     let verdict = FinalVerdict { markdown, state, schemas };
     let lookup = SiteLookup::new(document, scopes, Some(&runtime.iteration));
     let mut evaluator = interpolation::Evaluator::new(&lookup)
@@ -244,21 +268,42 @@ fn rewrite_body<L: EvaluationLookup>(
         let roots = evaluator.missing_roots_since(mark);
         roots.iter().map(|root| (root.root.clone(), locate(root))).collect()
     };
-    let mut guard =
-        blocking_guard(report, options, Some(verdict), Some((evaluator.missing_root_mark(), &missing_roots)));
-    let result = interpolation::interpolate_text_selected(
-        input,
-        Some(data),
-        &evaluator,
-        scan_mode,
-        options.expression_failure_policy(),
-        "interpolation",
-        guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
-        Some(&lookup),
-        select,
-    );
-    drop(guard);
-    let mut result = result.map_err(|failure| anchor_authored_failure(markdown, origin, scopes, report, failure))?;
+    // As in `rewrite_targets_guarded`: a tolerated template target whose
+    // evaluation fails is left as written and the pass run again without it.
+    let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut result = loop {
+        let unskipped = |span: std::ops::Range<usize>, source: Option<&str>| {
+            !overlaps_any(&skipped, &span) && select.is_none_or(|select| select(span, source))
+        };
+        let attempt_select: interpolation::rewrite::SpanSelection<'_> =
+            if skipped.is_empty() { select } else { Some(&unskipped) };
+        let mut guard =
+            blocking_guard(report, options, Some(verdict), Some((evaluator.missing_root_mark(), &missing_roots)));
+        let result = interpolation::interpolate_text_selected(
+            input,
+            Some(data),
+            &evaluator,
+            scan_mode,
+            options.expression_failure_policy(),
+            "interpolation",
+            guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
+            Some(&lookup),
+            attempt_select,
+        );
+        drop(guard);
+        match result {
+            Ok(result) => break result,
+            Err(failure)
+                if failure.span.as_ref().is_some_and(|span| {
+                    overlaps_any(tolerated, span) && !overlaps_any(&skipped, span)
+                }) =>
+            {
+                skipped.push(failure.span.expect("checked above"));
+                drop(evaluator.take_missing_roots());
+            }
+            Err(failure) => return Err(anchor_authored_failure(markdown, origin, scopes, report, failure)),
+        }
+    };
     report.add_warnings(std::mem::take(&mut result.warnings));
     // The scanner evaluates spans end to start; restore document order so the
     // first authored read of a root is the one kept.
@@ -326,8 +371,10 @@ pub(crate) fn resolve_pending(
                 FinalVerdict { markdown, state, schemas },
                 Some(&sited),
                 Some(&chosen),
+                &[],
             )
-            .map_err(|error| error.with_on_disk_source(&markdown.full_source_context_for_errors()))?;
+            .map_err(|error| error.with_on_disk_source(&markdown.full_source_context_for_errors()))?
+            .0;
             // As in `run_stage`: an absent target root warns as a skipped target.
             drop(evaluator.take_missing_roots());
             rewrite
@@ -345,7 +392,7 @@ pub(crate) fn resolve_pending(
         };
         let origin = body.origin.clone().filter(|origin| origin.describes(markdown.content()));
         let result = rewrite_body(
-            BodyRewrite { markdown, state, schemas, options, document: &document, runtime, scan_mode },
+            BodyRewrite { markdown, state, schemas, options, document: &document, runtime, scan_mode, tolerated: &[] },
             markdown.content(),
             &body.data,
             origin.as_ref(),
@@ -360,6 +407,130 @@ pub(crate) fn resolve_pending(
     }
     report.interpolations_applied += replacements;
     Ok(replacements)
+}
+
+/// Reads a guarded target the body passes left as written, once every guard
+/// around its inclusion held (see
+/// [`InclusionReach::Late`](super::super::directive_targets::InclusionReach::Late)).
+///
+/// It is the evaluation of [`run_stage`]'s target pass, at the current
+/// state: the same lookup, failure policy, budget, and absent-target
+/// warning, placed at the authored token. A failure is located as a body
+/// interpolation failure is, with the copy's items. `line` is the
+/// directive's one-based line in `markdown`'s current body.
+///
+/// ## Returns
+///
+/// The evaluated target; `None` when the token holds no expression.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_late_target(
+    markdown: &Markdown,
+    state: &EffectiveState,
+    options: &crate::markdown::compose::ComposeRequest,
+    remote_fetch: &crate::markdown::compose::remote_fetch::RemoteFetchRuntime,
+    iteration: &crate::markdown::compose::expression::iteration::IterationBudget,
+    scopes: &ScopeRanges,
+    origin: Option<&BodyOrigin>,
+    report: &mut ComposeReport,
+    target: &super::super::directive_targets::LateTarget,
+    line: usize,
+) -> MarkdownResult<Option<super::super::directive_targets::EvaluatedDirectiveTarget>> {
+    use super::super::directive_targets::{EvaluatedDirectiveTarget, InclusionTarget, evaluate_inclusion_target};
+    let document = DeferrableLookup {
+        inner: state::ResolvingLookup::new(state, options.expression_resolution_context(remote_fetch)),
+        defer_not_captured: options.defer_missing_runtime_context,
+    };
+    let sited = SiteLookup::new(&document, scopes, Some(iteration));
+    let evaluator = interpolation::Evaluator::new(&sited)
+        .with_presentation_values(state.presentation_values())
+        .observing_missing_roots();
+    let inclusion = InclusionTarget {
+        kind: target.kind,
+        token: &target.token,
+        line: line + markdown.frontmatter_line_count(),
+    };
+    let value = evaluate_inclusion_target(
+        &inclusion,
+        &evaluator,
+        interpolation::ExpressionFailurePolicy::Strict,
+        None,
+        Some(&sited),
+    );
+    // As in `run_stage`: an absent target root warns as a skipped target.
+    drop(evaluator.take_missing_roots());
+    let value = value
+        .map_err(|failure| anchor_authored_failure(markdown, origin, scopes, report, failure))
+        .map_err(|error| error.with_on_disk_source(&markdown.full_source_context_for_errors()))?;
+    let Some(mut value) = value else {
+        return Ok(None);
+    };
+    if matches!(value.target, EvaluatedDirectiveTarget::Absent { .. })
+        && let Some(context) = markdown.loaded_source_context_for_errors()
+        && let Some(authored) = origin
+            .and_then(|origin| origin.project(&target.token.span))
+            .and_then(|range| AuthoredSpan::locate(&context.content, range))
+    {
+        // The absent-target warning is the last one; it is about the token.
+        if let Some(warning) = value.warnings.pop() {
+            value.warnings.push(warning.at_authored(Some(context.display.clone()), &authored));
+        }
+    }
+    report.add_warnings(value.warnings);
+    report.interpolations_applied += value.replacements;
+    Ok(Some(value.target))
+}
+
+/// The target tokens of the current body the body passes leave as written
+/// (see [`InclusionReach::reserved`](super::super::directive_targets::InclusionReach::reserved)),
+/// sorted. Composition, its preview, and the reference walker
+/// (`markdown/reference/graph.rs::build_node`) read a guarded target late;
+/// approval discovery reads every target with the body.
+fn reserved_targets(
+    markdown: &Markdown,
+    body: &BodyProvenance,
+    options: &crate::markdown::compose::ComposeRequest,
+) -> Vec<std::ops::Range<usize>> {
+    use super::super::context::options::BodyInclusionMode;
+    if matches!(options.body_inclusion_mode, BodyInclusionMode::Discovery { .. }) {
+        return Vec::new();
+    }
+    super::super::directive_targets::inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &body.unchecked,
+        &options.inclusion_operations(),
+    )
+    .into_iter()
+    .filter_map(|(_, reach)| reach.reserved().cloned())
+    .collect()
+}
+
+/// The guarded target tokens the approval walk may leave unevaluated
+/// (`preflight/collect.rs` skips a guarded inclusion it cannot read).
+fn walk_guarded_targets(
+    markdown: &Markdown,
+    body: &BodyProvenance,
+    options: &crate::markdown::compose::ComposeRequest,
+) -> Vec<std::ops::Range<usize>> {
+    use super::super::context::options::BodyInclusionMode;
+    if !matches!(options.body_inclusion_mode, BodyInclusionMode::Discovery { .. }) {
+        return Vec::new();
+    }
+    super::super::directive_targets::inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &body.unchecked,
+        &options.inclusion_operations(),
+    )
+    .into_iter()
+    .filter_map(|(_, reach)| reach.reserved().cloned())
+    .collect()
+}
+
+fn overlaps_any(ranges: &[std::ops::Range<usize>], span: &std::ops::Range<usize>) -> bool {
+    ranges.iter().any(|range| range.start < span.end && span.start < range.end)
 }
 
 /// The end of the first command a later stage runs in `content` (the
@@ -406,21 +577,43 @@ fn rewrite_targets_guarded<L: EvaluationLookup>(
     verdict: FinalVerdict<'_>,
     site: Option<&dyn SiteHook>,
     select: interpolation::rewrite::SpanSelection<'_>,
-) -> MarkdownResult<DirectiveTargetRewrite> {
-    // A target's absent root is reported as a skipped target, never as an
-    // undeclared read, so this pass judges warnings alone.
-    let mut guard = blocking_guard(report, options, Some(verdict), None);
-    let rewrite = rewrite_directive_targets(
-        markdown.content(),
-        Some(data),
-        evaluator,
-        markdown.frontmatter_line_count(),
-        guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
-        site,
-        select,
-    );
-    drop(guard);
-    let mut rewrite = rewrite.map_err(|failure| anchor_authored_failure(markdown, origin, ranges, report, failure))?;
+    tolerated: &[std::ops::Range<usize>],
+) -> MarkdownResult<(DirectiveTargetRewrite, Vec<std::ops::Range<usize>>)> {
+    // A tolerated target whose evaluation fails is left as written and the
+    // pass is run again without it.
+    let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut rewrite = loop {
+        let unskipped = |span: std::ops::Range<usize>, source: Option<&str>| {
+            !overlaps_any(&skipped, &span) && select.is_none_or(|select| select(span, source))
+        };
+        let attempt_select: interpolation::rewrite::SpanSelection<'_> =
+            if skipped.is_empty() { select } else { Some(&unskipped) };
+        // A target's absent root is reported as a skipped target, never as an
+        // undeclared read, so this pass judges warnings alone.
+        let mut guard = blocking_guard(report, options, Some(verdict), None);
+        let rewrite = rewrite_directive_targets(
+            markdown.content(),
+            Some(data),
+            evaluator,
+            markdown.frontmatter_line_count(),
+            guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
+            site,
+            attempt_select,
+        );
+        drop(guard);
+        match rewrite {
+            Ok(rewrite) => break rewrite,
+            Err(failure)
+                if failure.span.as_ref().is_some_and(|span| {
+                    overlaps_any(tolerated, span) && !overlaps_any(&skipped, span)
+                }) =>
+            {
+                let span = failure.span.expect("checked above");
+                skipped.push(span);
+            }
+            Err(failure) => return Err(anchor_authored_failure(markdown, origin, ranges, report, failure)),
+        }
+    };
     // A skipped target's warning is about the authored token, quotes included.
     if let Some(context) = markdown.loaded_source_context_for_errors() {
         for (index, span) in std::mem::take(&mut rewrite.absent_targets) {
@@ -433,7 +626,7 @@ fn rewrite_targets_guarded<L: EvaluationLookup>(
             }
         }
     }
-    Ok(rewrite)
+    Ok((rewrite, skipped))
 }
 
 /// Anchors a body failure to its authored span when `origin` proves one, and
