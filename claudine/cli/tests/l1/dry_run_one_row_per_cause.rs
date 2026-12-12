@@ -1,8 +1,8 @@
 //! A dry run reports one row for one authored cause, however many of its
 //! passes meet it.
 //!
-//! The check reaches a prompt through several passes (the condition-blind
-//! reference walk, the input check, the preview and its retry, a sequence
+//! The check reaches a prompt through several passes (the reference walk,
+//! the input check, the preview and its retry, a sequence
 //! document's own preparation), and each can meet the same typed cause. Each
 //! case below names the cause, the route that reaches it, and the exact rows
 //! the dry run prints: code, the noun its message names, and the authored

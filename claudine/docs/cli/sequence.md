@@ -1281,8 +1281,10 @@ What the check does:
   can still produce its own finding.
 - The invocation document and explicit `prompt:` tasks have an inclusion
   check before any task starts. It checks `::file`, `::code`, `prologue:`,
-  `epilogue:`, and their inclusions without reading conditions, including
-  a broken inclusion inside a `::block` whose condition is false. A nested
+  `epilogue:`, and their inclusions through their guards, as composition
+  reaches them: an inclusion that a false `when=` leaves out (its own, or an
+  enclosing `::block`, `::map`, or `::filter`) is not checked, and one whose
+  guard needs a value known only at launch is `not checked`. A nested
   body step reads its document at its own turn, so its inclusion check
   accounts for writes that can reach that step. A preview that fails can
   still report an independently broken inclusion:

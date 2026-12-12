@@ -1,5 +1,5 @@
 //! A dry run observes each external source once per invocation (L1): its
-//! passes (input check, the condition-blind reference walk, the preview and
+//! passes (input check, the reference walk, the preview and
 //! its retry) and every task occurrence of one prompt share the source's
 //! bytes, so a report never validates one version of a remote input and
 //! previews another. Each case counts every request a loopback responder

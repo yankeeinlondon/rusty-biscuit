@@ -807,3 +807,227 @@ fn external_prompt_composition_keeps_both_anchors() {
     .collect();
     assert!(failures.is_empty(), "external prompt composition:\n{}", failures.join("\n"));
 }
+
+/// A self-contained guarded-inclusion fixture (`doc.md` in the fixture's
+/// working directory), checked through [`check`] and composed live by
+/// `claudine compose --goose`, with `claudine-fake-goose` installed as
+/// `goose` and a stub `claude` for the check.
+struct GuardedInclusion {
+    cli: CliProcessFixture,
+}
+
+/// A dry run's exit status, `(code, severity)` rows, and human stdout.
+struct Checked {
+    code: Option<i32>,
+    rows: Vec<(String, String)>,
+    preview: String,
+}
+
+/// A live composition's exit status, the prompt the provider received
+/// (`None` when it never launched), and its stderr without ANSI.
+struct Live {
+    success: bool,
+    body: Option<String>,
+    stderr: String,
+}
+
+impl GuardedInclusion {
+    fn new(name: &str, document: &str, files: &[(&str, &str)]) -> Self {
+        let cli = CliProcessFixture::named(name);
+        install_claude_stub(&cli);
+        std::fs::copy(
+            biscuit_test_harness::bin_exe!("claudine-fake-goose"),
+            cli.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .expect("the fake provider is built with `test-fixtures`");
+        std::fs::write(cli.cwd().join("doc.md"), document).unwrap();
+        for (name, content) in files {
+            std::fs::write(cli.cwd().join(name), content).unwrap();
+        }
+        Self { cli }
+    }
+
+    fn check(&self) -> Checked {
+        let launch = self.cli.cwd();
+        let human = check(&self.cli, launch, "doc.md".as_ref(), &[], &[]);
+        let json = check(&self.cli, launch, "doc.md".as_ref(), &[], &["--json"]);
+        assert_eq!(human.status.code(), json.status.code());
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout)
+            .unwrap_or_else(|error| panic!("no JSON report ({error}): {}", String::from_utf8_lossy(&json.stdout)));
+        let rows = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["code"].as_str().unwrap().to_string(), row["severity"].as_str().unwrap_or_default().to_string()))
+            .collect();
+        Checked { code: json.status.code(), rows, preview: strip_ansi(&String::from_utf8_lossy(&human.stdout)) }
+    }
+
+    fn compose(&self) -> Live {
+        let records = self.cli.cwd().join("provider-records");
+        let output = self
+            .cli
+            .command()
+            .env("FAKE_DIR", &records)
+            .args(["compose", "--goose", "doc.md"])
+            .output()
+            .expect("claudine runs");
+        assert!(!self.cli.audio_spool().exists());
+        Live {
+            success: output.status.success(),
+            body: std::fs::read_to_string(records.join("launch-1.txt")).ok(),
+            stderr: strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+        }
+    }
+}
+
+const NULL_FOCUS: &str = "---\ntitle: x\nfocus: null\n---\n";
+const CONSTANT_FALSE: &str = "condition/always-false";
+
+/// The classification of every warning or error a live run printed, in
+/// order: the code each `■` heading names in parentheses, before its time.
+fn classified(stderr: &str) -> Vec<String> {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with("■ Warning") || line.starts_with("■ Error"))
+        .filter_map(|line| {
+            let head = &line[..line.rfind(')')?];
+            Some(head[head.rfind('(')? + 1..].to_string())
+        })
+        .collect()
+}
+
+fn rows(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected.iter().map(|(code, severity)| ((*code).to_string(), (*severity).to_string())).collect()
+}
+
+/// Row 10: an unguarded quoted null target is skipped with the nullable
+/// target warning in the check and in the live run, and the text around it
+/// is kept.
+#[test]
+fn guarded_inclusion_an_unguarded_quoted_null_target_warns_nullable() {
+    let doc = GuardedInclusion::new("guarded-inclusion-unguarded-null", &format!("{NULL_FOCUS}Before\n\n::file \"{{{{focus}}}}\"\n\nAfter\n"), &[]);
+
+    let checked = doc.check();
+    assert_eq!(checked.code, Some(1), "{:?}", checked.rows);
+    assert_eq!(checked.rows, rows(&[("transclude/missing", "warn")]));
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("After"), "{body}");
+    assert_eq!(classified(&live.stderr), ["transclude/missing"], "{}", live.stderr);
+    assert!(live.stderr.contains("`focus` evaluated to null"), "{}", live.stderr);
+}
+
+/// Rows 3 and 4: a quoted null target behind its own `when=` or an
+/// enclosing `::block` that does not hold composes without a warning, in
+/// the check and live.
+#[test]
+fn guarded_inclusion_a_guarded_quoted_null_target_is_silent() {
+    let body = "Before\n\n::file \"{{focus}}\" when=\"file_exists(focus)\"\n\n::block when=\"file_exists(focus)\"\n::file \"{{focus}}\"\n::end-block\n\nAfter\n";
+    let doc = GuardedInclusion::new("guarded-inclusion-guarded-null", &format!("{NULL_FOCUS}{body}"), &[]);
+
+    let checked = doc.check();
+    assert_eq!((checked.code, checked.rows), (Some(0), Vec::new()));
+    assert!(checked.preview.contains("Before") && checked.preview.contains("After"), "{}", checked.preview);
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("After") && !body.contains("::file"), "{body}");
+    assert_eq!(classified(&live.stderr), Vec::<String>::new(), "{}", live.stderr);
+}
+
+/// Rows 5, 6, and 7: a missing target behind a false guard composes. Each
+/// constant-false guard warns once; a guard that reads the filesystem does
+/// not, and an existing child behind a true guard is included.
+#[test]
+fn guarded_inclusion_missing_targets_behind_false_guards_compose() {
+    let body = "Before\n\n::file ./absent.md when=\"false\"\n\n::file ./absent.md when=\"file_exists('./absent.md')\"\n\n::block when=\"false\"\n::file ./absent.md\n::end-block\n\n::file ./child.md when=\"file_exists('./child.md')\"\n\nAfter\n";
+    let doc = GuardedInclusion::new(
+        "guarded-inclusion-false-guards",
+        &format!("---\ntitle: x\n---\n{body}"),
+        &[("child.md", "Child content.\n")],
+    );
+
+    let checked = doc.check();
+    // Warnings alone exit 1.
+    assert_eq!(checked.code, Some(1), "{:?}", checked.rows);
+    assert_eq!(checked.rows, rows(&[(CONSTANT_FALSE, "warn"), (CONSTANT_FALSE, "warn")]));
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("Child content.") && body.contains("After"), "{body}");
+    assert!(!body.contains("absent"), "{body}");
+    assert_eq!(classified(&live.stderr), [CONSTANT_FALSE, CONSTANT_FALSE], "{}", live.stderr);
+}
+
+/// Row 11, the control: the same missing target with no guard is refused
+/// by the check and stops the live run before the provider launches.
+#[test]
+fn guarded_inclusion_an_active_missing_target_fails() {
+    let doc = GuardedInclusion::new("guarded-inclusion-active-missing", "---\ntitle: x\n---\nBefore\n\n::file ./absent.md\n\nAfter\n", &[]);
+
+    let checked = doc.check();
+    assert_eq!(checked.code, Some(2), "{:?}", checked.rows);
+    assert_eq!(checked.rows, rows(&[("transclude/missing-file", "error")]));
+
+    let live = doc.compose();
+    assert!(!live.success, "{}", live.stderr);
+    assert_eq!(live.body, None, "{}", live.stderr);
+    assert!(live.stderr.contains("absent.md"), "{}", live.stderr);
+}
+
+/// A guard that reads a command's output is undecided in the check: the
+/// preview keeps the `::block` as written with its `not checked` row and
+/// reads nothing inside it. The live run decides it and includes the child.
+#[test]
+fn guarded_inclusion_a_preview_defers_an_undecided_guard() {
+    // `hostname` is a program on every OS; Windows has no `echo` executable.
+    let body = "Before\n\n::block when=\"host != ''\"\n::file ./child.md\n::file ./absent.md when=\"false\"\n::end-block\n\nAfter\n";
+    let doc = GuardedInclusion::new(
+        "guarded-inclusion-preview-deferral",
+        &format!("---\ntitle: x\nhost: $(hostname)\n---\n{body}"),
+        &[("child.md", "Child content.\n")],
+    );
+    crate::common::write_shell_permissions(doc.cli.home(), "exact hostname\n");
+
+    let checked = doc.check();
+    assert_eq!(checked.code, Some(0), "{:?}", checked.rows);
+    assert!(!checked.rows.is_empty() && checked.rows.iter().all(|(code, _)| code == "dm.check.not_checked"), "{:?}", checked.rows);
+    assert!(checked.preview.contains("::block when=\"host != ''\""), "{}", checked.preview);
+    assert!(!checked.preview.contains("Child content."), "{}", checked.preview);
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("Child content.") && body.contains("After"), "{body}");
+    assert!(!body.contains("absent"), "{body}");
+    assert_eq!(classified(&live.stderr), [CONSTANT_FALSE], "{}", live.stderr);
+}
+
+/// A constant-false guard in a `::map` body is reached once per copy and
+/// warns once, in the check and live; no copy reads its missing target.
+#[test]
+fn constant_false_guard_repeated_in_a_map_body_warns_once() {
+    let body = "Before\n\n::map names\nItem {{ i }}.\n::file ./absent-{{ i }}.md when=\"false\"\n::end-map\n\nAfter\n";
+    let doc = GuardedInclusion::new(
+        "constant-false-guard-map",
+        &format!("---\ntitle: x\nnames: [x, y, z]\n$schema:\n  names: string[](required)\n---\n{body}"),
+        &[],
+    );
+
+    let checked = doc.check();
+    assert_eq!(checked.code, Some(1), "{:?}", checked.rows);
+    assert_eq!(checked.rows, rows(&[(CONSTANT_FALSE, "warn")]));
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("After"), "{body}");
+    assert_eq!(body.matches("Item ").count(), 3, "{body}");
+    assert!(!body.contains("absent"), "{body}");
+    assert_eq!(classified(&live.stderr), [CONSTANT_FALSE], "{}", live.stderr);
+}

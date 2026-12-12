@@ -1,14 +1,18 @@
 //! A broken inclusion under `--dry-run` is reported whether or not the
 //! prompt's preview composes.
 //!
-//! The check walks each prompt's inclusions condition-blind, as a real run's
-//! pre-flight does, apart from the preview, so a preview that fails first
-//! (`{{ 3 / 0 }}` fails body interpolation before transclusion runs) still
-//! leaves the missing `::file` reported, and the preview's failure stays its
-//! own finding. One test per route: direct compose, inline compose, a
-//! sequence prompt task, plus the excluded-block rule. Each also runs a
-//! control that repairs one problem and keeps only the other's finding, the
+//! The check walks each prompt's inclusions apart from the preview, so a
+//! preview that fails first (`{{ 3 / 0 }}` fails body interpolation before
+//! transclusion runs) still leaves the missing `::file` reported, and the
+//! preview's failure stays its own finding. One test per route: direct
+//! compose, inline compose, a sequence prompt task. Each also runs a control
+//! that repairs one problem and keeps only the other's finding, the
 //! reference's held once.
+//!
+//! The walk follows the guards a real run's composition follows: an
+//! inclusion a false `::block` condition leaves out is not read, and one
+//! whose guard reads a value the dry run has not got is left to that
+//! guard's `not checked` row.
 //!
 //! An inclusion whose target reads a value the dry run has not got (a
 //! missing input, a `$( … )` value, an effectful function's result) names no
@@ -134,25 +138,50 @@ fn a_prompt_task_reports_the_reference_beside_a_failed_preview() {
     assert_eq!(codes, [REFERENCE]);
 }
 
-/// A broken inclusion inside a `::block` a false condition leaves out is
-/// still an error, as the real run's condition-blind pre-flight refuses it;
-/// created, the only finding left is the preview's warning that the block's
-/// condition is always false.
+/// A missing inclusion inside a `::block` a false condition leaves out is
+/// not read, as the real run composes it: the only finding is the warning
+/// that the block's condition is always false. The control, the same
+/// missing file included outside the block, is still refused.
 #[test]
-fn an_inclusion_in_an_excluded_block_keeps_the_real_runs_rule() {
+fn an_inclusion_in_an_excluded_block_follows_the_real_run() {
     let fixture = fixture("dry-run-refs-excluded-block");
-    let doc = "---\ntitle: x\nagent: claude\n---\nIntro.\n\n::block when=\"false\"\n::file ./missing.md\n::end-block\n\nok\n";
-    fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
+    let doc = |after: &str| format!("---\ntitle: x\nagent: claude\n---\nIntro.\n\n::block when=\"false\"\n::file ./missing.md\n::end-block\n\nok\n{after}");
+    fs::write(fixture.cwd().join("doc.md"), doc("")).unwrap();
 
-    let (code, codes) = check(&fixture, &["compose", "doc.md"]);
-    assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(codes, [REFERENCE, CONSTANT_FALSE]);
-
-    fs::write(fixture.cwd().join("missing.md"), "Included.\n").unwrap();
-    let (code, codes) = check(&fixture, &["compose", "doc.md"]);
+    let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
     // A dry run that finds only warnings exits 1.
-    assert_eq!(code, Some(1), "{codes:?}");
-    assert_eq!(codes, [CONSTANT_FALSE]);
+    assert_eq!(code, Some(1), "{rows:?}");
+    assert_eq!(summary(&rows), pairs(&[(CONSTANT_FALSE, "warn")]));
+
+    fs::write(fixture.cwd().join("doc.md"), doc("\n::file ./missing.md\n")).unwrap();
+    let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
+    assert_eq!(code, Some(2), "{rows:?}");
+    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "error"), (CONSTANT_FALSE, "warn")]));
+    assert_eq!(rows[0]["location"]["line"], 13, "{rows:?}");
+}
+
+/// A `::block` whose condition reads a value the dry run has not got (an
+/// effectful `with:` value) is left as written with its `not checked` row;
+/// the missing file inside it adds no reference finding. With a literal
+/// true value the block is read and its missing file is refused.
+#[test]
+fn an_inclusion_in_an_undecided_block_is_not_checked() {
+    let fixture = fixture("dry-run-refs-undecided-block");
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task(EFFECTFUL)).unwrap();
+    fs::write(
+        fixture.cwd().join("task.md"),
+        "---\n$schema:\n  topic: string(required)\n---\nT\n\n::block when=\"topic == 'zz'\"\n::file ./missing.md\n::end-block\n",
+    )
+    .unwrap();
+
+    let (code, rows) = check_rows(&fixture, &["sequence", "seq.yaml"]);
+    assert_eq!(code, Some(0), "{rows:?}");
+    assert!(rows.iter().all(|row| row["code"] == NOT_CHECKED), "{rows:?}");
+    assert!(!rows.is_empty(), "{rows:?}");
+
+    fs::write(fixture.cwd().join("seq.yaml"), effectful_task("zz")).unwrap();
+    let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
+    assert_eq!((code, codes), (Some(2), vec![REFERENCE.to_string()]));
 }
 
 /// The `not checked` row of an inclusion whose target reads `topic`.

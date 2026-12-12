@@ -8,15 +8,16 @@
 //! A warning the preparation reports, which a real run would print, is a
 //! warning row.
 //!
-//! The prompt's inclusions are checked apart from the preparation, by the
-//! condition-blind walk a real run's pre-flight makes
+//! The prompt's inclusions are checked apart from the preparation, by a
+//! reference walk that follows the guards composition follows
 //! ([`composition::unresolved_inclusions`]), so a broken `::file`, `::code`,
-//! `prologue:`, or `epilogue:` is reported even when the preparation fails
-//! first (an expression such as `{{ 3 / 0 }}`) or a false `::block`
-//! condition leaves it out. The preparation's own failure on the same
-//! reference is not a second row. A preparation failure that names no file
-//! names the prompt's, so the input check's located copy of the same
-//! failure (an inline `prompt:` read as a frontmatter value) is held once.
+//! `prologue:`, or `epilogue:` the run would read is reported even when the
+//! preparation fails first (an expression such as `{{ 3 / 0 }}`); one a
+//! false `when=` leaves out is not read. The preparation's own failure on
+//! the same reference is not a second row. A preparation failure that names
+//! no file names the prompt's, so the input check's located copy of the
+//! same failure (an inline `prompt:` read as a frontmatter value) is held
+//! once.
 
 use std::borrow::Cow;
 
@@ -65,9 +66,8 @@ impl Check {
         if self.purpose == Purpose::Advisory {
             return;
         }
-        // The condition-blind reference walk stands on its own: a
-        // preparation that fails before it reaches an inclusion (or never
-        // reaches one a false condition leaves out) does not hide it.
+        // The reference walk stands on its own: a preparation that fails
+        // before it reaches an inclusion does not hide it.
         let references = self.reference_rows(task, missing);
         let walked = &references.rows;
         // A schema the run's initializer writes first leaves the
@@ -172,7 +172,7 @@ impl Check {
     /// nothing (Phase 1c's probe of the invocation document at a step
     /// naming another executable): the approval discovery and the
     /// composition, each reporting what it proves under the document's
-    /// subject, beside `walked`, the condition-blind reference walk's rows,
+    /// subject, beside `walked`, the reference walk's rows,
     /// which no step position changes. No preview is kept.
     ///
     /// A real run stops at the first of these that refuses; each proves

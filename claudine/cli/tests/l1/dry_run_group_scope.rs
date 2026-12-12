@@ -6,8 +6,9 @@
 //! is declared (inline, a `kind: group` file, a catalog entry) and below
 //! it (a nested sequence in a leg). Outside every group, `group` is still
 //! the scope error both runs refuse. Passes a real run makes before any
-//! group starts (the condition-blind reference walk, approval discovery)
-//! bind no group, so what they refuse is still reported, at that boundary.
+//! group starts (the reference walk, approval discovery) bind no group, so
+//! what they refuse is still reported, at that boundary; an inclusion behind
+//! a guard reading `group` is left to that guard.
 //!
 //! Each row pairs the dry run with the real non-interactive run of the
 //! same files, which uses the compiled `claudine-fake-goose`; it appends
@@ -288,10 +289,12 @@ group_case! {
         files.push(("static.md", "Included.\n".to_string()));
         files
     }, Dry::Unchecked(&["transclusion"]), real: 0, launched: 1;
-    a_missing_static_inclusion_guarded_by_group_is_still_reported: placed(
+    // Approval discovery passes a guarded miss, so only the reached
+    // inclusion, once the group binds `topic`, finds the file missing.
+    a_missing_static_inclusion_guarded_by_group_is_not_checked: placed(
         Placement::Inline,
         "---\n---\n\nIntro.\n\n::file ./static.md when=\"group.topic == 'research'\"\n",
-    ), Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
+    ), Dry::Unchecked(&["transclusion"]), real: 1, launched: 0;
 
     // R4-F2.7: a `with:` value reading `group` is known at the task's turn.
     a_with_input_reading_group_is_known_at_the_tasks_turn: placed_with(

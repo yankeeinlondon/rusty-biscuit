@@ -955,9 +955,11 @@ pub fn document_shell_blacklist(
 
 /// The inclusion references of the document a preparation in `mode` composes
 /// (body `::file`/`::code`, `prologue:`/`epilogue:`, and every child they
-/// reach) that fail to resolve, found condition-blind as the pre-flight walk
-/// a real run makes finds them: a reference inside a `::block` whose
-/// condition is false is still reported.
+/// reach) that fail to resolve. The walk follows the guards composition
+/// follows, as `md validate refs` does: an inclusion a false `when=` (its own
+/// or an enclosing `::block`/`::map`/`::filter`'s) leaves out is not read, so
+/// it is not reported, and one whose guard the dry run cannot decide is left
+/// to that guard's `not checked` row.
 ///
 /// The walk never runs a command and never judges what the preparation
 /// judges (calls, the schema verdict, an expression it cannot finish), so
@@ -977,7 +979,6 @@ pub fn unresolved_inclusions(
     options: &PrepareOptions,
     mode: CompositionMode,
 ) -> Result<Vec<darkmatter::markdown::reference::validate::ReferenceIssue>, CompositionError> {
-    use darkmatter::markdown::compose::ComposeOperation;
     use darkmatter::markdown::reference::ReferenceGraphOptions;
     use darkmatter::markdown::reference::types::ReferenceKind;
     use darkmatter::markdown::reference::validate::{ReferenceSeverity, ReferenceValidationOptions};
@@ -1009,9 +1010,6 @@ pub fn unresolved_inclusions(
                 .for_reference_check()
                 .without_call_check()
                 .with_deferred_schema_verdict(true)
-                // Page blocks stay in place, so an inclusion is found
-                // whatever its block's condition.
-                .disable(ComposeOperation::PageBlocks)
         });
     let report = document
         .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)))
