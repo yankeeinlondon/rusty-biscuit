@@ -1631,17 +1631,40 @@ impl ServerState {
 
     /// Publishes each configuration-level host registration warning (a
     /// refused entry, a same-host conflict) on the file it names: the
-    /// declaring configuration file, the manifest, or the member. Only a
-    /// file whose warnings changed since the last call is published again,
+    /// declaring configuration file, the manifest, or the member; one in a
+    /// compiled-in source on the copy of it a known repository or workspace
+    /// folder holds, else on its first related file on disk
+    /// ([`crate::diagnostics::frontmatter::registration_publication`]). Only
+    /// a file whose warnings changed since the last call is published again,
     /// an open one through its full refresh, so its own diagnostics stay
     /// beside them; a file that no longer has any is cleared.
     fn publish_registration_files(&self, refresh: &dyn Fn(&Uri)) {
         let mut current: HashMap<PathBuf, Vec<lsp_types::Diagnostic>> = HashMap::new();
+        // Read only when a warning names a compiled-in source: a checkout
+        // of Darkmatter is a repository DMLS built a context for, or a
+        // workspace folder.
+        let searched = std::cell::OnceCell::new();
+        let copies = |source: &Path| {
+            searched
+                .get_or_init(|| {
+                    let mut roots: Vec<PathBuf> = self.contexts.repository_roots().into_iter().collect();
+                    for root in &self.roots {
+                        if !roots.contains(root) {
+                            roots.push(root.clone());
+                        }
+                    }
+                    roots
+                })
+                .iter()
+                .find_map(|root| crate::workspace::shipped_checkout_copy(root, source))
+        };
         for found in self.overlay.host_registration_diagnostics() {
-            current
-                .entry(crate::overlay::registry::normalized(&found.file))
-                .or_default()
-                .push(crate::diagnostics::frontmatter::registration_diagnostic(&found, self.profile.position_encoding));
+            let Some((file, diagnostic)) =
+                crate::diagnostics::frontmatter::registration_publication(&found, self.profile.position_encoding, &copies)
+            else {
+                continue;
+            };
+            current.entry(crate::overlay::registry::normalized(&file)).or_default().push(diagnostic);
         }
         let changed: std::collections::BTreeSet<PathBuf> = {
             let mut published = self.registration_files.borrow_mut();

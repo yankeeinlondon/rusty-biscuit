@@ -362,9 +362,10 @@ mod files {
     use std::path::PathBuf;
 
     use biscuit_file::{FileResolutionContext, canonicalize_simplified};
-    use simplified_schema::embedded::ShippedSources;
+    use simplified_schema::embedded::{EmbeddedDocument, ShippedSources};
     use simplified_schema::resolve::buffers::{self, SourceBuffers};
-    use simplified_schema::resolve::{NamespaceDocumentError, prepare_namespace_document};
+    use simplified_schema::resolve::{NamespaceDocumentError, Sharing, prepare_embedded_namespace_document, prepare_namespace_document};
+    use simplified_schema::shipped::PreparationMode;
     use simplified_schema::{NamespaceCategoryError, SchemaError};
 
     use super::{BOTH, LIBRARY, namespace, site_text, undeclared};
@@ -388,10 +389,17 @@ mod files {
         }
 
         fn prepare(&self, text: &str) -> Result<(), Box<NamespaceCategoryError>> {
+            self.prepare_over(text, ShippedSources::NONE)
+        }
+
+        fn context(&self) -> FileResolutionContext {
+            FileResolutionContext::from_snapshot(self.root.clone(), None, HashMap::new())
+        }
+
+        fn prepare_over(&self, text: &str, shipped: ShippedSources) -> Result<(), Box<NamespaceCategoryError>> {
             let path = self.root.join("ctx.yaml");
             std::fs::write(&path, text).unwrap();
-            let context = FileResolutionContext::from_snapshot(self.root.clone(), None, HashMap::new());
-            match prepare_namespace_document(text, &path, &context, ShippedSources::NONE) {
+            match prepare_namespace_document(text, &path, &self.context(), shipped) {
                 Ok(prepared) => {
                     prepared.expect("claimed");
                     Ok(())
@@ -441,6 +449,87 @@ mod files {
         refused.expect_err("the refusal");
         assert_eq!(seen.opened, control.opened, "the refusal reads what the control reads");
         assert_eq!(seen.opened.iter().filter(|path| path.ends_with("context.yaml")).count(), 1, "{:?}", seen.opened);
+    }
+
+    // ── A shipped import (`Name@<namespace>:stem`) ─────────────────────────
+
+    const SHIPPED_PATH: &str = "host/partials/state.yaml";
+    const SHIPPED_TEXT: &str = "kind: schema\ntypes:\n    state:\n        count: number\n        mode: string(category(pass))\n";
+    static SHIPPED_DOCUMENTS: &[EmbeddedDocument<'static>] = &[EmbeddedDocument { path: SHIPPED_PATH, text: SHIPPED_TEXT }];
+    const SHIPPED: ShippedSources = ShippedSources::new("host:", "host/partials", SHIPPED_DOCUMENTS);
+
+    fn shipped_namespace(categories: &str) -> String {
+        format!("kind: namespace-schema\nnamespace: ctx\ncategories: {categories}\n$schema:\n    $extends: state@host:state\n")
+    }
+
+    /// The annotation site in the shipped text, computed from the fixture:
+    /// byte span, one-based line, one-based byte column.
+    fn expected_shipped_site() -> (std::ops::Range<usize>, usize, usize) {
+        let start = SHIPPED_TEXT.find("category(pass)").unwrap();
+        let before = &SHIPPED_TEXT[..start];
+        let line = before.matches('\n').count() + 1;
+        let column = start - before.rfind('\n').map_or(0, |newline| newline + 1) + 1;
+        (start..start + "category(pass)".len(), line, column)
+    }
+
+    #[test]
+    fn a_shipped_import_prepares_when_its_category_is_listed() {
+        Fixture::new().prepare_over(&shipped_namespace("[pass]"), SHIPPED).expect("`pass` is listed");
+    }
+
+    /// The annotation a shipped document wrote is located in its supplied
+    /// text, under its carrier, beside the namespace's list.
+    #[test]
+    fn a_shipped_import_refusal_is_located_in_the_shipped_text() {
+        let fixture = Fixture::new();
+        let text = shipped_namespace("[Pass]");
+        let error = fixture.prepare_over(&text, SHIPPED).expect_err("`pass` is not `Pass`");
+        assert_eq!(undeclared(&error).0, "pass");
+        assert_eq!(error.site.file, PathBuf::from(SHIPPED_PATH));
+        assert_eq!(error.site.path, "types.state.mode");
+        let (span, line, column) = expected_shipped_site();
+        assert_eq!((line, column), (5, 22), "the fixture's own arithmetic");
+        let position = error.site.position.as_ref().expect("the shipped text is held");
+        assert_eq!((position.span.clone(), position.line, position.column), (span, line, column));
+        assert_eq!(position.line_prefix, "        mode: string(");
+        let [list] = error.related.as_slice() else { panic!("{:?}", error.related) };
+        assert_eq!((list.file.as_path(), list.path.as_str()), (fixture.root.join("ctx.yaml").as_path(), "categories"));
+        assert_eq!(site_text(&text, list), "[Pass]");
+    }
+
+    /// Disk and embedded preparation report one annotation site.
+    #[test]
+    fn disk_and_embedded_preparation_locate_a_shipped_annotation_alike() {
+        let fixture = Fixture::new();
+        let text = shipped_namespace("[Pass]");
+        let disk = fixture.prepare_over(&text, SHIPPED).expect_err("disk refusal");
+        let embedded =
+            match prepare_embedded_namespace_document(&text, "host/ctx.yaml", &[], Sharing::Automatic, SHIPPED, PreparationMode::Runtime) {
+                Err(NamespaceDocumentError::Invalid(SchemaError::NamespaceCategory(error))) => error,
+                other => panic!("expected a category refusal, got {other:?}"),
+            };
+        assert_eq!(disk.site, embedded.site);
+        assert!(disk.site.position.is_some());
+    }
+
+    /// The kind check reports the refusal at this document's list and keeps
+    /// the located shipped site in its evidence.
+    #[test]
+    fn the_kind_check_keeps_the_located_shipped_site() {
+        use simplified_schema::yaml_documents::LoadedYamlDocument;
+        use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+        let fixture = Fixture::new();
+        let text = shipped_namespace("[Pass]");
+        let path = fixture.root.join("ctx.yaml");
+        std::fs::write(&path, &text).unwrap();
+        let document = LoadedYamlDocument::load(&text, &path).expect("loads");
+        let problems = document.kind_checks("namespace-schema", document.json(), &[], &fixture.context(), SHIPPED);
+        let [problem] = problems.as_slice() else { panic!("{problems:?}") };
+        assert_eq!(problem.code, ValidationProblemCode::KindCheck);
+        assert_eq!(problem.line, Some(3), "at the namespace's `categories:` list");
+        let Some(ValidationEvidence::NamespaceCategory(category)) = &problem.evidence else { panic!("{problem:?}") };
+        let (span, _, _) = expected_shipped_site();
+        assert_eq!(category.site.position.as_ref().map(|position| position.span.clone()), Some(span));
     }
 }
 

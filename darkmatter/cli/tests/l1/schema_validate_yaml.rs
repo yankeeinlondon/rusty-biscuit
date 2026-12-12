@@ -436,6 +436,41 @@ fn an_inherited_undeclared_category_exits_1_with_its_event_and_both_sites() {
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), run_text);
 }
 
+/// An annotation Darkmatter's shipped partial wrote is reported at that
+/// partial's repository-relative path with its line and character column,
+/// counted here from the partial's own text; the namespace's list is the
+/// related site.
+#[test]
+fn an_undeclared_category_inherited_from_a_shipped_type_is_located_in_the_shipped_partial() {
+    let partial = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = partial.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + partial[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = partial[..start].rfind('\n').map_or(0, |index| index + 1);
+    let (line, column) = (partial[..start].matches('\n').count() + 1, partial[line_start..start].chars().count() + 1);
+
+    let process = CliProcessFixture::new();
+    let run_text = "kind: namespace-schema\nnamespace: run\ncategories: [Pass]\n$schema:\n    $extends: context@darkmatter:context-variables\n";
+    let doc = write(&process, "run.yaml", run_text);
+    let report = catalog_json(&process, &[doc.to_str().unwrap()], 1);
+    let record = &report["files"][0];
+    let [problem] = record["problems"].as_array().unwrap().as_slice() else { panic!("one problem: {report:#}") };
+    assert_eq!(
+        (problem["code"].as_str(), problem["detail"]["reason"].as_str(), problem["detail"]["property"].as_str()),
+        (Some("schema/unknown"), Some("undeclared_category"), Some("types.context.cwd")),
+        "{problem:#}"
+    );
+    let site = |value: &serde_json::Value| {
+        let file = value["file"].as_str().unwrap_or_else(|| panic!("a file: {value:#}")).replace('\\', "/");
+        (file, value["line"].as_u64(), value["column"].as_u64())
+    };
+    let shipped = "darkmatter/registration/partials/context-variables.yaml".to_string();
+    assert_eq!(site(&problem["location"]), (shipped, Some(line as u64), Some(column as u64)), "{problem:#}");
+    let [related] = problem["related"].as_array().unwrap().as_slice() else { panic!("the namespace's list: {problem:#}") };
+    let (file, line, column) = site(related);
+    assert!(file.ends_with("/run.yaml"), "{related:#}");
+    assert_eq!((line, column), (Some(3), Some(13)), "{related:#}");
+}
+
 /// A checkout copy of the shipped definition `shipped` at its
 /// repository-relative path `relative`, with its root closure removed, is
 /// the selected definition: `document` passes it (exit `0`), and so does

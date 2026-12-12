@@ -11,6 +11,8 @@
 //! not as a per-value squiggle); a nested span on a single-pass lifecycle
 //! surface is the one exception (see `nested_span`).
 
+use std::path::{Path, PathBuf};
+
 use darkmatter::markdown::Markdown;
 use darkmatter::user_events::interpolation::ValueSite;
 use simplified_schema::format::is_pending_expression_value;
@@ -263,23 +265,62 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
     out
 }
 
-/// A configuration-level host registration warning (a refused entry, a
-/// same-host conflict), published on the file it names at its line and
-/// column, or at the top when it has none.
-pub(crate) fn registration_diagnostic(
+/// Maps a compiled-in source's virtual path to the matching copy of it a
+/// repository holds ([`crate::workspace::shipped_checkout_copy`]).
+pub(crate) type ShippedCopies<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+
+/// Where a configuration-level host registration warning (a refused entry,
+/// a same-host conflict) is published, and what: the file it names, at its
+/// line and column or at the top when it has none. A compiled-in source
+/// (an annotation a shipped partial wrote) is published on the matching
+/// copy `copies` finds, else on the first related site on disk (the
+/// importing namespace's list), with the compiled-in location written into
+/// the message; `None` when it names no file on disk at all.
+pub(crate) fn registration_publication(
     found: &darkmatter::config::registration::RegistrationDiagnostic,
     encoding: PositionEncoding,
-) -> Diagnostic {
-    let range = registration_range(found, encoding).unwrap_or_else(zero_range);
-    let mut message = found.message.clone();
-    for related in found.related.iter().filter(|related| !related.file.is_absolute()) {
-        let position = related.line.zip(related.column).map(|(line, column)| format!(":{line}:{column}")).unwrap_or_default();
-        message.push_str(&format!("\n{} (at {}{position})", related.message, related.file.display()));
+    copies: ShippedCopies<'_>,
+) -> Option<(PathBuf, Diagnostic)> {
+    if found.file.is_absolute() {
+        return Some((found.file.clone(), registration_diagnostic(found, encoding, copies, None)));
     }
-    let mut out = diagnostic(range, registration_severity(found), source::SCHEMA, found.code, message);
-    out.related_information = registration_related(found, encoding);
+    if let Some(copy) = copies(&found.file) {
+        return Some((copy, registration_diagnostic(found, encoding, copies, None)));
+    }
+    let site = found.related.iter().find(|related| related.file.is_absolute())?;
+    Some((site.file.clone(), registration_diagnostic(found, encoding, copies, Some(site))))
+}
+
+/// [`registration_publication`]'s diagnostic, ranged at `fallback` when the
+/// warning's own file cannot be opened.
+fn registration_diagnostic(
+    found: &darkmatter::config::registration::RegistrationDiagnostic,
+    encoding: PositionEncoding,
+    copies: ShippedCopies<'_>,
+    fallback: Option<&darkmatter::config::registration::RegistrationRelated>,
+) -> Diagnostic {
+    let range = match fallback {
+        Some(site) => position_range(site.line, site.line_prefix.as_deref(), encoding),
+        None => registration_range(found, encoding),
+    };
+    let mut message = found.message.clone();
+    if fallback.is_some() {
+        message.push_str(&format!("\n(at {})", textual_location(&found.file, found.line, found.column)));
+    }
+    for related in found.related.iter().filter(|related| !related.file.is_absolute() && copies(&related.file).is_none()) {
+        message.push_str(&format!("\n{} (at {})", related.message, textual_location(&related.file, related.line, related.column)));
+    }
+    let mut out = diagnostic(range.unwrap_or_else(zero_range), registration_severity(found), source::SCHEMA, found.code, message);
+    out.related_information = registration_related(found, encoding, copies);
     let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
     document_events::record(out, &record)
+}
+
+/// `file:line:column`, or as much of it as is known, for a location no
+/// editor can open.
+fn textual_location(file: &Path, line: Option<usize>, column: Option<usize>) -> String {
+    let position = line.zip(column).map(|(line, column)| format!(":{line}:{column}")).unwrap_or_default();
+    format!("{}{position}", file.display())
 }
 
 fn typed_expression_diagnostics(
@@ -324,19 +365,24 @@ fn refused_delay_diagnostic(ctx: &DocumentContext, ast: &FrontmatterAst, guarded
 }
 
 /// A registration warning's secondary locations (the earlier declaration a
-/// name or alias collides with, the built-in a catalog name reuses), each
-/// positioned like the primary range. Embedded locations use the message.
+/// name or alias collides with, the built-in a catalog name reuses, the
+/// namespace list an inherited annotation is checked against), each
+/// positioned like the primary range. A compiled-in source links to the
+/// matching copy `copies` finds; one without a copy, like any embedded
+/// location, is left to the message.
 fn registration_related(
     found: &darkmatter::config::registration::RegistrationDiagnostic,
     encoding: PositionEncoding,
+    copies: ShippedCopies<'_>,
 ) -> Option<Vec<DiagnosticRelatedInformation>> {
     let related: Vec<DiagnosticRelatedInformation> = found
         .related
         .iter()
         .filter_map(|related| {
             let range = position_range(related.line, related.line_prefix.as_deref(), encoding).unwrap_or_else(zero_range);
+            let copy = copies(&related.file);
             Some(DiagnosticRelatedInformation {
-                location: Location { uri: file_path_to_uri(&related.file)?, range },
+                location: Location { uri: file_path_to_uri(copy.as_deref().unwrap_or(&related.file))?, range },
                 message: related.message.clone(),
             })
         })
@@ -389,7 +435,8 @@ fn host_diagnostics(
             (false, None) => format!("{} ({})", found.message, found.file.display()),
         };
         let mut published = diagnostic(range, severity, source::SCHEMA, found.code, message);
-        published.related_information = registration_related(found, ctx.source_map.encoding());
+        published.related_information =
+            registration_related(found, ctx.source_map.encoding(), &|source| ctx.shipped_checkout_copy(source));
         let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
         out.push(document_events::record(published, &record));
     }

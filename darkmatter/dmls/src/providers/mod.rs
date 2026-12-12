@@ -32,7 +32,7 @@ pub mod type_definition_argument;
 pub mod wiki;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsp_types::{
@@ -128,6 +128,13 @@ impl DocumentContext<'_> {
     /// The file-resolution context, or why the document has none.
     pub fn file_context(&self) -> Result<&FileResolutionContext, &ContextFailure> {
         self.resolution.context()
+    }
+
+    /// The copy of the compiled-in source `source` in the document's
+    /// repository, when it holds that file with the compiled text
+    /// ([`crate::workspace::shipped_checkout_copy`]).
+    pub(crate) fn shipped_checkout_copy(&self, source: &Path) -> Option<PathBuf> {
+        crate::workspace::shipped_checkout_copy(self.file_context().ok()?.repository_root()?, source)
     }
 
     /// Resolves `raw` against the document's context, probing the

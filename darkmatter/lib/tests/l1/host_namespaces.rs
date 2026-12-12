@@ -809,8 +809,17 @@ type EventSite = (String, Option<usize>, Option<usize>);
 /// the template it selects: its code, detail, location, and related sites
 /// as `(file, line, column)`.
 fn category_event(diagnostic: &RegistrationDiagnostic, code: &str, reason: &str) -> (serde_json::Value, EventSite, Vec<EventSite>) {
+    attached_category_event(&diagnostic.event, code, reason)
+}
+
+/// [`category_event`] of any registration refusal's attachment.
+fn attached_category_event(
+    attachment: &darkmatter::user_events::catalog::EventAttachment,
+    code: &str,
+    reason: &str,
+) -> (serde_json::Value, EventSite, Vec<EventSite>) {
     use darkmatter::user_events::producer_contracts::check_occurrence;
-    let occurrence = diagnostic.event.occurrence().unwrap_or_else(|| panic!("a classified event: {diagnostic:#?}"));
+    let occurrence = attachment.occurrence().unwrap_or_else(|| panic!("a classified event: {attachment:#?}"));
     let facts = occurrence.facts();
     let detail = facts.detail().clone();
     assert_eq!((facts.classification.as_str(), detail["reason"].as_str()), (code, Some(reason)), "{detail:#}");
@@ -907,6 +916,74 @@ fn an_inherited_undeclared_category_is_refused_in_the_library_that_wrote_it() {
     assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{detail:#}");
     assert_eq!(location, (portable(&library_path), Some(4), Some(23)));
     assert_eq!(related, [(portable(&fixture.path("host/schemas/run.yaml")), Some(4), Some(5))]);
+}
+
+/// The shipped partial that annotates `ctx.cwd` `category(Invocation)`, by
+/// its repository-relative virtual path, and where that annotation is:
+/// `(line, character column)`, counted here from the partial's own text.
+fn shipped_cwd_annotation() -> (&'static str, usize, usize) {
+    let text = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = text.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + text[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line = text[..start].matches('\n').count() + 1;
+    ("darkmatter/registration/partials/context-variables.yaml", line, text[line_start..start].chars().count() + 1)
+}
+
+/// A namespace listing only `Pass` that imports the shipped `context` type,
+/// whose members are annotated with Darkmatter's own categories: `run`, or
+/// an extension of `current`. Its `categories:` value is at line 3 (4 for
+/// the extension), column 13.
+fn shipped_import(extension: bool) -> String {
+    let (namespace, member) = if extension { ("current\nextend: true", "acme_snapshot") } else { ("run", "snapshot") };
+    format!("kind: namespace-schema\nnamespace: {namespace}\ncategories: [Pass]\n$schema:\n    {member}: context@darkmatter:context-variables\n")
+}
+
+/// The refusal of an annotation a shipped partial wrote, for each way a
+/// host registers a namespace importing it (installed or compiled in, its
+/// own global or an extension of `current`): placed at the annotation by
+/// the partial's virtual path, line, and character column, related to the
+/// importing namespace's list, and publishing no profile.
+#[test]
+fn an_undeclared_category_inherited_from_a_shipped_type_is_refused_at_the_shipped_annotation() {
+    use darkmatter::config::registration::{load_embedded, md_owned_names};
+    use darkmatter::config::registration::bundle::VerifiedSnapshot;
+    let (shipped, line, column) = shipped_cwd_annotation();
+    for (extension, embedded) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("extension: {extension}, embedded: {embedded}");
+        let text = shipped_import(extension);
+        let (path, list_line) = if extension { ("schemas/current.yaml", 4) } else { ("schemas/run.yaml", 3) };
+        let bundle = if extension { Bundle::acme().with_file(path, &text) } else { with_run(&text) };
+        // The one refusal's file, position, related sites, and event, and
+        // the importing namespace's file.
+        let (file, at, related, event, namespace_file) = if embedded {
+            let members: std::collections::BTreeMap<String, std::sync::Arc<[u8]>> =
+                bundle.members.iter().map(|(path, text)| (path.clone(), std::sync::Arc::from(text.as_bytes()))).collect();
+            let snapshot = VerifiedSnapshot::from_embedded("acme", MANIFEST_NAME, bundle.manifest().as_bytes(), &members)
+                .unwrap_or_else(|refusal| panic!("{case}: verifies: {refusal:#?}"));
+            let refusals = load_embedded(snapshot, md_owned_names(), &|_| None).expect_err(&case);
+            let [refusal] = refusals.as_slice() else { panic!("{case}: one refusal: {refusals:#?}") };
+            let related: Vec<_> = refusal.related.iter().map(|site| (portable(&site.file), site.line, site.column)).collect();
+            let namespace_file = std::path::Path::new("<acme>").join(path);
+            (refusal.file.clone(), (refusal.line, refusal.column), related, refusal.event.clone(), namespace_file)
+        } else {
+            let (fixture, loaded) = load(&bundle);
+            let refusal = refused(&loaded);
+            let related: Vec<_> = refusal.related.iter().map(|site| (portable(&site.file), site.line, site.column)).collect();
+            (refusal.file.clone(), (refusal.line, refusal.column), related, refusal.event.clone(), fixture.path(&format!("host/{path}")))
+        };
+        assert_eq!((portable(&file), at), (shipped.to_string(), (Some(line), Some(column))), "{case}");
+        assert_eq!(related, [(portable(&namespace_file), Some(list_line), Some(13))], "{case}");
+
+        let (detail, location, related) = attached_category_event(&event, "schema/unknown", "undeclared_category");
+        assert_eq!(
+            (detail["category"].as_str(), detail["property"].as_str()),
+            (Some("Invocation"), Some("types.context.cwd")),
+            "{case}: {detail:#}"
+        );
+        assert_eq!(location, (shipped.to_string(), Some(line), Some(column)), "{case}");
+        assert_eq!(related, [(portable(&namespace_file), Some(list_line), Some(13))], "{case}");
+    }
 }
 
 /// A namespace refused for an undeclared category was read, so it still

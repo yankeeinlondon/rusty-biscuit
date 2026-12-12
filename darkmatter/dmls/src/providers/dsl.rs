@@ -814,20 +814,12 @@ fn property_key_location(ctx: &DocumentContext, name: &str) -> Option<Location> 
 }
 
 /// `declaration`'s place in the document's repository, when that repository
-/// holds the file Darkmatter was compiled from: the same path with the same
-/// text, line endings aside. Any other file there is unrelated, and the
-/// recorded position means nothing in it.
+/// holds a matching copy of the file Darkmatter was compiled from
+/// ([`DocumentContext::shipped_checkout_copy`]).
 fn built_in_location(ctx: &DocumentContext, declaration: expressions::BuiltInDeclaration<'_>) -> Option<Location> {
     let expressions::BuiltInDeclaration { source, line, column, label } = declaration;
-    let compiled = darkmatter::markdown::schemas::shipped::sources().iter().find(|document| document.path == source)?.text;
-    let path = ctx.file_context().ok()?.repository_root()?.join(source);
-    let authored = std::fs::read_to_string(&path).ok()?;
-    let lines_match = authored.split('\n').map(without_return).eq(compiled.split('\n').map(without_return));
-    lines_match.then(|| declaration_location(&path, line, column, label))?
-}
-
-fn without_return(line: &str) -> &str {
-    line.strip_suffix('\r').unwrap_or(line)
+    let path = ctx.shipped_checkout_copy(std::path::Path::new(source))?;
+    declaration_location(&path, line, column, label)
 }
 
 /// Where the host global or member `name` reads (`seq`, `seq.index`) is

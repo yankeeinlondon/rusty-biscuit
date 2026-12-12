@@ -216,14 +216,14 @@ fn category_diagnostic(ctx: &DocumentContext, validation: &YamlValidation, probl
     super::document_events::project(ctx, out, |finding| {
         // The event is placed at the failure's own site, whichever file
         // wrote it, and relates the failure's other sites.
-        finding.source = Some(category_source(&error.site));
+        finding.source = Some(category_source(ctx, &error.site));
         if !own_site {
             finding.display.excerpt = None;
         }
         finding.related = error
             .related
             .iter()
-            .map(|site| DiagnosticRelated { message: site.related_note(), source: category_source(site) })
+            .map(|site| DiagnosticRelated { message: site.related_note(), source: category_source(ctx, site) })
             .collect();
         darkmatter::user_events::document_schema::validation_problem(finding, problem, false);
     })
@@ -231,7 +231,9 @@ fn category_diagnostic(ctx: &DocumentContext, validation: &YamlValidation, probl
 
 /// A category site as related information: ranged in this document's
 /// buffer, or at its line and the column its line prefix spans in the
-/// client's encoding in another file.
+/// client's encoding in another file. A compiled-in source is shown in the
+/// repository's matching copy of it; without one there is no file to link,
+/// and the event's textual location stands alone.
 fn category_related(ctx: &DocumentContext, site: &CategorySite, message: String) -> Option<DiagnosticRelatedInformation> {
     let position = site.position.as_ref();
     let (uri, range) = if PathIdentity::new(&site.file) == PathIdentity::new(ctx.path) {
@@ -239,15 +241,18 @@ fn category_related(ctx: &DocumentContext, site: &CategorySite, message: String)
     } else {
         // An editor's buffer holds no byte order mark.
         let prefix = position.map(|position| position.line_prefix.trim_start_matches('\u{feff}'));
-        (file_path_to_uri(&site.file)?, position_range(position.map(|position| position.line), prefix, ctx.source_map.encoding()))
+        let file = ctx.shipped_checkout_copy(&site.file);
+        (file_path_to_uri(file.as_deref().unwrap_or(&site.file))?, position_range(position.map(|position| position.line), prefix, ctx.source_map.encoding()))
     };
     Some(DiagnosticRelatedInformation { location: Location::new(uri, range.unwrap_or_default()), message })
 }
 
 /// A category site as an event location: its line and character column,
-/// a leading byte order mark excluded, as host registration counts it.
-fn category_source(site: &CategorySite) -> DiagnosticSource {
-    let file = Some(site.file.clone());
+/// a leading byte order mark excluded, as host registration counts it. A
+/// compiled-in source is named by the repository's matching copy of it,
+/// else by its virtual path.
+fn category_source(ctx: &DocumentContext, site: &CategorySite) -> DiagnosticSource {
+    let file = Some(ctx.shipped_checkout_copy(&site.file).unwrap_or_else(|| site.file.clone()));
     match &site.position {
         Some(position) => DiagnosticSource::at(file, position.line, position.character_column()),
         None => DiagnosticSource::file_only(file),

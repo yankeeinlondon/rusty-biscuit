@@ -1038,3 +1038,67 @@ fn an_undeclared_category_is_ranged_in_the_namespace_and_linked_to_the_annotatio
     assert_eq!(found["relatedInformation"][0]["location"]["range"]["start"]["line"], json!(3), "the first: {found:#}");
     fixture.shutdown();
 }
+
+/// The shipped partial that annotates `ctx.cwd` `category(Invocation)`, its
+/// repository-relative path, and where that annotation is:
+/// `(zero-based line, one-based character column)`, counted here from the
+/// partial's own text.
+pub(crate) fn shipped_cwd_annotation() -> (&'static str, &'static str, u64, u64) {
+    let text = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = text.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + text[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line = text[..start].matches('\n').count() as u64;
+    let column = text[line_start..start].chars().count() as u64 + 1;
+    ("darkmatter/registration/partials/context-variables.yaml", text, line, column)
+}
+
+/// A namespace listing only `Pass` that imports the shipped `context` type,
+/// whose `cwd` member Darkmatter annotates `category(Invocation)`.
+const SHIPPED_IMPORT: &str = "kind: namespace-schema\nnamespace: run\ncategories: [Pass]\n$schema:\n    $extends: context@darkmatter:context-variables\n";
+
+/// An annotation a shipped partial wrote links to the repository's copy of
+/// that partial when its text matches the compiled one, and its event names
+/// that copy; without a matching copy there is no link (no file URI is
+/// invented for a compiled-in source), the failure stays at the list, and
+/// the event keeps the partial's virtual path with its line and column.
+#[test]
+fn an_undeclared_category_from_a_shipped_partial_links_to_a_matching_checkout_copy_only() {
+    let (shipped, partial, line, column) = shipped_cwd_annotation();
+    for (copy, matching) in [(Some(partial.to_string()), true), (Some(format!("# edited\n{partial}")), false), (None, false)] {
+        let case = format!("copy: {}, matching: {matching}", copy.is_some());
+        let workspace = LspWorkspace::new();
+        let root = workspace.path();
+        init_repository(root);
+        if let Some(copy) = &copy {
+            write(&root.join(shipped), copy);
+        }
+        let namespace = root.join("schemas/run.yaml");
+        write(&namespace, SHIPPED_IMPORT);
+        let mut fixture = LspFixture::start(&workspace);
+        fixture.initialize(watched_params(&[root]));
+        open(&fixture, &uri(&namespace), SHIPPED_IMPORT);
+        let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+        let [found] = diagnostics.as_slice() else { panic!("{case}: one category failure: {diagnostics:#?}") };
+        assert_eq!(found["code"], json!("schema/unknown"), "{case}: {found:#}");
+        assert_eq!(found["range"]["start"], json!({ "line": 2, "character": 12 }), "{case}: at the list: {found:#}");
+        let event = &found["data"]["user_event"];
+        assert_eq!(event["detail"]["property"], json!("types.context.cwd"), "{case}: {event:#}");
+        let location = &event["location"];
+        assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(line + 1), Some(column)), "{case}: {event:#}");
+        let file = location["file"].as_str().unwrap_or_default().replace('\\', "/");
+        let related = found["relatedInformation"].as_array().cloned().unwrap_or_default();
+        if matching {
+            assert!(std::path::Path::new(&file).is_absolute() && file.ends_with(shipped), "{case}: the copy: {event:#}");
+            let [link] = related.as_slice() else { panic!("{case}: the annotation: {found:#}") };
+            let target = link["location"]["uri"].as_str().unwrap_or_default();
+            assert!(target.starts_with("file://") && target.ends_with(shipped), "{case}: {link:#}");
+            let at = json!({ "line": line, "character": column - 1 });
+            assert_eq!(link["location"]["range"], json!({ "start": at, "end": at }), "{case}: {link:#}");
+        } else {
+            assert_eq!(file, shipped, "{case}: the virtual path: {event:#}");
+            assert!(related.is_empty(), "{case}: no invented link: {found:#}");
+        }
+        fixture.shutdown();
+    }
+}

@@ -518,12 +518,18 @@ pub fn resolve_namespace_document(
         return Err(NamespaceDocumentError::NotOneObject);
     };
     let prepared = PreparedNamespaceDocument { document, shape, resolved };
+    let shipped_documents = shipped.documents();
     let lookup = |source: &SchemaSourceId| match source {
         SchemaSourceId::File(file) => reads
             .iter()
             .find(|(read, _)| read == file || canonical_path(read) == *file)
             .map(|(_, text)| Arc::clone(text)),
-        _ => None,
+        // A `Name@<namespace>:stem` import is never recorded as a read.
+        SchemaSourceId::Embedded(virtual_path) => shipped_documents
+            .iter()
+            .find(|document| document.path == virtual_path)
+            .map(|document| Arc::from(document.text)),
+        SchemaSourceId::InlineDocument => None,
     };
     finish_namespace_categories(&prepared, &namespace_categories::PreparedTexts { own, own_file: path, own_text: text, lookup: &lookup })?;
     Ok(Some(prepared))
