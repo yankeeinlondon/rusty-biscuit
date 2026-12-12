@@ -62,6 +62,23 @@ version: "$(git describe --tags)"   # top-level $(…) shell expansion (needs ap
   `suggest(…)`, and descriptions written as `-> text`.
 - Bare `enum(…)` members and `suggest(…)` candidates keep interior spaces.
   Quote a value to keep leading or trailing spaces or include a comma.
+- A namespace file (`kind: namespace-schema`) can list display categories
+  (`categories:`, entries `Name` or `Name -> description`). Every
+  `category(...)` annotation its members use, including one in a library it
+  imports, must name a listed entry, matched exactly (`category(pass)` does
+  not match `Pass`). `md schema validate ns.yaml` reports a miss as
+  `schema/unknown` with `detail.reason: undeclared_category`; fix the list or
+  the annotation. A repeated entry is `schema/conflict`
+  (`duplicate_category`), a blank one `schema/malformed`.
+
+  ```yaml
+  kind: namespace-schema
+  namespace: run
+  categories:
+      - Pass -> checks that passed
+  $schema:
+      count: number(category(Pass))
+  ```
 
 ### Required, `null`, and defaults
 

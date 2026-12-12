@@ -135,6 +135,70 @@ To see every problem rather than the reported one, call
 `simplified_schema::envelope::admit_envelope_text`, whose `EnvelopeAdmission`
 lists each located `ValidationProblem`.
 
+### A namespace category refusal
+
+A `kind: namespace-schema` file that writes a
+[`categories:` list](./language/schema-documents.md#namespace-categories) is
+refused with `SchemaError::NamespaceCategory(NamespaceCategoryError)` when
+the list itself is malformed or when a `category(...)` the namespace carries
+is not on it. Match on the typed `reason`, not the message:
+
+| `NamespaceCategoryReason` | When | `site` | `related` |
+| --- | --- | --- | --- |
+| `BlankName` | an entry's name is blank once trimmed | the entry (`categories[1]`) | empty |
+| `BlankDescription` | an entry has nothing after its `->` | the entry | empty |
+| `DuplicateName { name }` | an entry repeats an earlier entry's trimmed name | the repeat | the first entry with that name |
+| `Undeclared { category, property, namespace_file }` | a `category(...)` names a category the list does not, compared exactly | the annotation, in the file that wrote it | the namespace's `categories:` list |
+
+Each location is a `CategorySite { file, path, position }`: the file, the
+authored path in it (`categories[2]`, `types.context.branch`), and, when the
+text was held, a `SitePosition` with its byte span, one-based line and
+column, and the text before the token on its line (so an editor can count
+the column in its own encoding). `CategorySite::related_note()` labels a
+related site the way a report or editor shows it.
+
+An `Undeclared` refusal can point at two files. When the namespace inherits
+a member from a library, the annotation to fix is in the library, while the
+name could instead be added to the namespace's list:
+
+```yaml
+# /work/schemas/ns.yaml
+kind: namespace-schema
+namespace: ctx
+categories:
+    - Repository
+$schema:
+    $extends: context@./lib.yaml
+```
+
+```yaml
+# /work/schemas/lib.yaml
+kind: schema
+types:
+    context:
+        branch: string(category(repository))
+```
+
+```text
+`types.context.branch`: category `repository` is not declared in the `categories:` list of `/work/schemas/ns.yaml`
+```
+
+Here `site` is `lib.yaml` at `types.context.branch` and `related` is
+`ns.yaml` at `categories`. The rendered report adds the hint "Add the
+category to the namespace's `categories:` list, or change the annotation to
+a listed name; names match exactly."
+
+Validating the namespace file as a whole document reports the refusal as one
+`ValidationProblemCode::KindCheck` problem whose `evidence` is
+`ValidationEvidence::NamespaceCategory`, holding the full error. The problem
+is placed at whichever site the validated file holds: the annotation or
+entry itself, or, for an annotation another file wrote, the file's
+`categories:` list. A host may publish the error in its own terms:
+Darkmatter reports `Undeclared` as `schema/unknown` with
+`detail.reason: undeclared_category`, `DuplicateName` as `schema/conflict`
+(`duplicate_category`), and the blank entries as `schema/malformed`
+(`blank_category_name`, `blank_category_description`).
+
 ### When a file is not a schema target
 
 A document's `$schema` may name only a
@@ -636,6 +700,7 @@ wraps it; see [above](#simplifiedschemaerror-wraps-schemaerror)):
 | `RemoteUnsupported`     | `http://` / `https://` `$schema` references are rejected in v1.                                           |
 | `BundleBoundary`        | A bundle scope refused a reference that is not a listed member reached by `./` or `../` (see [Selecting a schema file](./selecting-schema-files.md#resolving-inside-a-bundle)). |
 | `CallableCatalog`       | A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) fails a host's check of its callables (a missing or disagreeing category, a callable mixed with an ordinary type, a duplicate or colliding name, an invalid overload). Carries the catalog `path`, the byte `span` of the failing declaration or field (`None` when only the file is known), and `related`: each other location a conflict involves (`CatalogRelated { message, file, span }`), such as the earlier declaration a duplicate name repeats. The library defines the representation; a host's catalog reader produces it. |
+| `NamespaceCategory`     | A namespace schema's `categories:` list has a blank or repeated entry, or the namespace carries a `category(...)` the list does not name. Carries a `NamespaceCategoryError` with a typed `reason`, the `site` to fix, and `related` sites. See [A namespace category refusal](#a-namespace-category-refusal). |
 | `SchemaDocument`        | A recognized standalone schema document (informal, `kind: schema`, `kind: yaml-schema`, or a callable catalog envelope) fails its envelope definition ([details](#an-envelope-its-definition-rejects)) or has a payload the parser rejects, or a schema document's text is not a schema (not valid YAML or strict JSON, or an untagged `$schema` mapping with an unsupported top-level key, whose message adds the `.json` migration when `$schema` is a `json-schema.org` URI); carries the document `path`, and, for a rejected definition, the typed cause as `source` and its byte `span` in the supplied text ([details](#a-rejected-definition-in-a-schema-document)); an envelope rejection carries a `span` and no `source`. |
 | `FrontmatterShape`      | `$schema` is present but is not a mapping, sequence, or string.                                           |
 | `Baseline`              | Baseline could not be loaded or is not a simple object schema.                                            |

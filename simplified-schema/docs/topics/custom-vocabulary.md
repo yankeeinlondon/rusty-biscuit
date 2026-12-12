@@ -171,7 +171,7 @@ schema views, and completion read them; a host may read them too.
 | `x-darkmatter-generated` | `generated` | Marks a value the host supplies later; the property is left out of the static `required` list. |
 | `x-darkmatter-example` | `example(...)` | The resolved example objects, for documentation and editor hovers. |
 | `x-darkmatter-suggest` | `suggest(...)` | The interpreted suggestion candidates, in order. |
-| `x-darkmatter-category` | `category(Name)` | Documentation grouping. |
+| `x-darkmatter-category` | `category(Name)` | Documentation grouping. A namespace schema's `categories:` list checks the names when the schema loads ([Namespace categories](./language/schema-documents.md#namespace-categories)); values are never judged by it. |
 
 ## Related
 

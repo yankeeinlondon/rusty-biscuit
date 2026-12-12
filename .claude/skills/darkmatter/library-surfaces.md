@@ -189,6 +189,16 @@ behavior.
   `EffectiveStateBuilder::with_current_authority`, and `DeferredCapabilities`
   with `ComposePreflightReport::deferred_context`.
 - Every cataloged `ctx.*` key has exactly one owning `ContextGroup`.
+- Display categories are separate from capture groups: each
+  `ContextVariableDescriptor` carries the `category` its `category(...)`
+  annotation names (the old `subsection` field and
+  `CONTEXT_VARIABLE_GROUPING` table are gone).
+  `context_variable_descriptors()` is in declaration order;
+  `context_variable_groups()` gives the `ctx.yaml` `categories:` order as
+  groups (`category`, `members`), which `md schema about` and the generated
+  block of `darkmatter/docs/topics/state-management/context-variables.md`
+  render. `GlobalDeclaration::categories()` returns any namespace's list. A
+  category never changes what demand-driven capture collects.
 - File arguments resolve through the shared document-backed
   `FileResolutionContext`. Shape/probe helpers must agree with actual
   resolution.

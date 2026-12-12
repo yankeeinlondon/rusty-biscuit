@@ -1426,6 +1426,33 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   `located_inline_failure`, shape errors included). A load failure under a
   claiming envelope keeps the envelope's code.
   `DslProvider` returns nothing for a YAML path.
+- Namespace category failures (`yaml_document.rs::category_diagnostic`): a
+  `KindCheck` carrying `ValidationEvidence::NamespaceCategory` publishes under
+  its registered event (`schema/unknown` `undeclared_category`,
+  `schema/conflict` `duplicate_category`, `schema/malformed`
+  `blank_category_*`). An entry or annotation this document wrote is ranged
+  on its token, with the error's related sites (the `categories:` list, the
+  first entry) as related information; an annotation an imported library
+  wrote is ranged on this document's `categories:` list, with the library
+  annotation as a navigable related location (`category_related` computes the
+  other file's range in the client encoding). A shipped source's site (its
+  repository-relative virtual path) links only to a checkout copy with the
+  compiled text (`workspace::shipped_checkout_copy`, shared with
+  `providers/dsl.rs::built_in_location` through
+  `DocumentContext::shipped_checkout_copy`), else gets no related entry. A
+  host registration refusal whose file is such a path is published by
+  `frontmatter::registration_publication` on that copy (searched under
+  `RepositoryContexts::repository_roots` and the workspace folders), else on
+  its first on-disk related site with the textual location in the message;
+  `registration_related` maps related sites the same way. The event itself
+  stays at the annotation's site whichever file wrote it (`category_source`,
+  the checkout copy when one matches), and its
+  excerpt is dropped when that file is another. `reported_problems` never
+  lets an envelope error suppress an undeclared category. Lifecycle guards
+  get `err.detail.reason`/`category`/`namespace_file` completion and checking
+  from the event templates through the generic proof machinery, with no
+  category-specific code. An unknown `ctx` member (`ctx.claudine_pid`) has no
+  DMLS diagnostic; do not document one.
 - Tests: `tests/l1/yaml_document_editor.rs` (in-process `Probe`, one
   `OverlayState` so texts of one URI replace each other),
   `tests/l1/yaml_document_session.rs` (`LspFixture`), and

@@ -560,18 +560,26 @@ $schema:
     $extends: context@./partials/context-variables.yaml
 ```
 
-Names are compared exactly, letter case included. The check covers the
-annotations written in the file's own `types`, used or not, and those that
-survive in its effective `$schema` after imports and `$extends`: nested
-members, patterns, list items, union alternatives, and named types a member
-reaches. An imported library's declarations count only where the namespace
-reaches them, and a member the namespace declares itself replaces an
-inherited member's annotation. If `context-variables.yaml` above writes
+Names are compared exactly, letter case included: `category(Repository)` is
+accepted under `- Repository` and refused under `- repository`. The check
+covers the annotations written in the file's own `types`, used or not, and
+those that survive in its effective `$schema` after imports and `$extends`:
+nested members, patterns, list items, union alternatives, and named types a
+member reaches (a recursive type is visited once). An imported library's
+declarations count only where the namespace reaches them, and a member the
+namespace declares itself replaces an inherited member's annotation. An
+[`extend: true`](#extending-an-existing-root) file is checked against its
+own list only.
+
+If `context-variables.yaml` above writes
 `branch: string(category(repository))`, preparation refuses the namespace
-with `SchemaError::NamespaceCategory`: the error is located at
-`category(repository)` in the library, which is where to fix it, and relates
-to this file's `categories:` list, where the other fix is to add the name. Which names a host reserves (its own
-globals, expression roots) is the host's check, not this library's.
+with `SchemaError::NamespaceCategory` (see
+[Diagnostics](../diagnostics.md#a-namespace-category-refusal)). The error
+has two locations: it is located at `category(repository)` in the library,
+which is where to fix the annotation, and relates to this file's
+`categories:` list, where the other fix is to add the name. Which names a
+host reserves (its own globals, expression roots) is the host's check, not
+this library's.
 
 #### Extending an existing root
 

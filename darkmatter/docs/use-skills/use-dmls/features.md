@@ -61,6 +61,22 @@ globs match the file, matching trigger files, and the document's own
 - **Lifecycle stacks** (`initialize`, `composed`, `failed`, `cancelled`,
   `finalize`) are typed. Their actions complete and validate, and
   expressions inside a stack are checked against that event's globals.
+  After a `when:` guard such as
+  `err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'`,
+  `err.detail.*` completes that event's fields (`category`, `property`,
+  `namespace_file`, …) and flags any it does not declare.
+- **Namespace categories:** in a namespace file (`kind: namespace-schema`)
+  with a `categories:` list, a `category(...)` the list does not name
+  (matched exactly, case included) is a `schema/unknown` error. When the
+  annotation is in the file itself, it is ranged on the annotation. When it
+  comes from an imported library, it is ranged on the file's `categories:`
+  list, with the library's annotation as related information you can jump
+  to. An annotation in a type Darkmatter ships
+  (`context@darkmatter:context-variables`) links to that file only when
+  your repository holds it with the same text (a Darkmatter checkout);
+  otherwise the warning names its path, line, and column. Fix either the
+  list or the annotation. A repeated entry is
+  `schema/conflict`, a blank one `schema/malformed`.
 - **Claudine documents** are checked against Claudine's schemas, globals,
   and lifecycle events once Claudine's setup has registered them in
   `~/.darkmatter.yaml`. See [schemas.md](schemas.md#claudine).

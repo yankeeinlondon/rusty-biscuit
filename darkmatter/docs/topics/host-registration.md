@@ -768,9 +768,31 @@ location in that file. `$schema: {}` declares a global with no members.
       widget: widget@./library.yaml
   ```
 
-  Fix it by listing the category (`- pass`) or by changing the annotation to
-  a listed name. A namespace refused this way still takes part in the
-  check for two files declaring one namespace.
+  Fix it in either place: list the category in the namespace file (`- pass`),
+  or change the annotation in `library.yaml` to a listed name
+  (`category(Pass)`).
+
+  An annotation in a type Darkmatter itself ships, such as
+  `$extends: context@darkmatter:context-variables` under `categories: [Pass]`,
+  is compiled into `md` and DMLS, so the refusal names it by its path in the
+  Darkmatter repository, for example
+  `darkmatter/registration/partials/context-variables.yaml:19:33`
+  (`detail.property: types.context.cwd`). DMLS shows that warning in the
+  file at that path when one of the open repositories holds it with the same
+  text (a Darkmatter checkout); otherwise it shows it on the namespace's
+  `categories:` list, with that path and position in the message. Either way,
+  you fix it in the namespace: list the category, or import a type that
+  writes none.
+
+  A namespace refused this way still takes part in the
+  check for two files declaring one namespace. A lifecycle `failure` handler
+  tells the refusal apart by its code and reason, never its message:
+
+  ```yaml
+  failure:
+      - when: "err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'"
+        warn: "{{ err.detail.property }}: list {{ err.detail.category }} in {{ err.detail.namespace_file }}"
+  ```
 - A namespace file is never a document's `$schema` target and never selects
   a YAML document kind.
 - Checking the file itself (`md schema validate ./schemas/run.yaml`, or the

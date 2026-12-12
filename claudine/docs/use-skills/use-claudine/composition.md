@@ -68,7 +68,9 @@ Go deep: read every caller.
 
 - **`ctx.*`** is Darkmatter's runtime context: dates, repository, packages,
   git state, OS, and hardware. `claudine context --values` lists every key
-  with its current value. `current.*` reads every `ctx` key live, at the
+  with its current value, one table per category (Date and Time,
+  Repository, File Changes, …). Categories only arrange the report: a
+  document still captures just the keys it reads. `current.*` reads every `ctx` key live, at the
   moment of evaluation, plus Claudine's two process-ID members below.
   `env.*` is the environment captured once per
   document.

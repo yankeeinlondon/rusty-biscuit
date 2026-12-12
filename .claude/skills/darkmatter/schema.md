@@ -1702,7 +1702,15 @@ definition reaches named, walked by
 must list categories and give each direct member exactly one on its own atom
 (`builtin_namespaces::category_verdict`, applied at source assembly at the
 member's key and in `shipped.rs::accept_catalog` before `current` is
-compared); `context::context_variable_groups()` is the report view of it. DMLS hovers and completes host globals from the
+compared); `context::context_variable_groups()` is the report view of it.
+`current.yaml` imports the same `context` type (same members) but carries no
+`categories:` list; categories are display-only and never change capture
+groups. A namespace's failures are events (`schema/unknown`
+`undeclared_category` with `category`/`property`/`namespace_file`,
+`schema/conflict` `duplicate_category`, `schema/malformed`
+`blank_category_name`/`blank_category_description`), located at the
+annotation in the file that wrote it with the `categories:` list as related.
+DMLS hovers and completes host globals from the
 selected registered host's namespace catalog (`RegisteredHostProfile::globals`),
 treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an

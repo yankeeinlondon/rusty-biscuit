@@ -469,9 +469,31 @@ Each global is one `kind: namespace-schema` file. This is all of
 kind: namespace-schema
 namespace: ctx
 description: context captured once at the start of the document's lifecycle
+categories:
+    - Invocation
+    - Document
+    - Date and Time
+    - Repository
+    - File Changes
+    - Languages
+    - Documents
+    - Operating System
+    - Hardware
+    - Network
+    - Agent
 $schema:
     $extends: context@./partials/context-variables.yaml
 ```
+
+The members themselves are declared in the `context` type of
+`darkmatter/registration/partials/context-variables.yaml`, each with exactly
+one `category(...)` from that list (`branch: "string(generated;
+category(Repository)) -> …"`). The list's order is the heading order of the
+`ctx.*` reference in [`md schema about`](darkmatter/docs/cli/schema.md#md-schema-about).
+`current.yaml` imports the same `context` type, so `current` has the same
+members, but only `ctx` carries the `categories:` list. Darkmatter refuses a
+built-in `ctx` without the list, or with a member that has no listed category
+or more than one.
 
 ```mermaid
 flowchart LR
@@ -1074,6 +1096,34 @@ the annotation the problem is placed at the namespace's `categories:` list
 and also names the annotation (see
 [`md schema validate`](darkmatter/docs/cli/schema.md#namespace-categories)). A document that fails its definition reports only the definition's
 problems, so nothing is reported twice.
+
+Category names compare exactly, letter case included. Here the namespace
+lists `Pass`, but the library it imports writes `pass`:
+
+```yaml
+# run.yaml
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass
+$schema:
+    $extends: run@./library.yaml
+```
+
+```yaml
+# library.yaml
+kind: schema
+types:
+    run:
+        count: number(category(pass))
+```
+
+`md schema validate run.yaml` reports `schema/unknown` with
+`detail.reason: undeclared_category`, `detail.category: pass`, and
+`detail.property: types.run.count`, pointing at the annotation in
+`library.yaml` and relating it to the `categories:` list in `run.yaml`.
+Either file can be repaired: change the annotation to `category(Pass)`, or
+add `- pass` to the list.
 
 A declaration that does not resolve or parse is located at the declaration
 itself, in the section that wrote it (`$schema` or `types`), and inside a

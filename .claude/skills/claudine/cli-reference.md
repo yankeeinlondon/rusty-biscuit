@@ -618,7 +618,7 @@ The flags `--values`, `--expressions`, and `--side-effects` are mutually exclusi
 
 ### Default report
 
-Lists every context variable exposed by Darkmatter, grouped by category and subsection:
+Lists every context variable exposed by Darkmatter, one heading and one table per nonempty category, in the order of the `categories:` list in `darkmatter/registration/ctx.yaml`; variables keep their declaration order within a category. The report reads catalog metadata only and captures nothing:
 
 | Column | Content |
 |--------|---------|
@@ -626,7 +626,7 @@ Lists every context variable exposed by Darkmatter, grouped by category and subs
 | `Type` | The variable's schema type in keyword form (`string`, `datetime`, `boolean`, `number(integer)`, `string[]`, etc.) |
 | `Description` | Short description of the variable |
 
-Context variable categories include date/time, repository metadata, file changes, languages, documents, operating system, and hardware. The `Property` and `Type` column widths are computed once across the entire catalog and reused for every section.
+The categories are Invocation, Document, Date and Time, Repository, File Changes, Languages, Documents, Operating System, Hardware, Network, and Agent; a declared category with no members is omitted. Each variable's category is the one `category(...)` on its member in `darkmatter/registration/partials/context-variables.yaml`. Categories are display headings, not capture groups. `current.claudine_pid` and `current.agent_pid` are not `ctx` members and do not appear. The `Property` and `Type` column widths are computed once across the entire catalog and reused for every section.
 
 ### `--values` report
 

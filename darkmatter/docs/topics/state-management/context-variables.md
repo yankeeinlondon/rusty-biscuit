@@ -117,6 +117,17 @@ validation. Do not hand-edit the block between the markers; a parity test
 (`context_variables_doc_matches_generated_catalog`) regenerates it and its
 failure message prints the up-to-date block to paste back.
 
+The headings below are **display categories**. Their names and order come from
+the `categories:` list in `darkmatter/registration/ctx.yaml`; each member is
+declared, with exactly one `category(...)` naming its heading, in
+`darkmatter/registration/partials/context-variables.yaml`, and members appear
+under their heading in declaration order. To move a variable to another heading,
+change its `category(...)`; to add or reorder headings, edit the `categories:`
+list. Display categories only arrange the reference: they are not the
+[Capture Groups](#capture-groups) above, which decide what is collected. For
+example, `ctx.branch` and `ctx.recent_commits` share the Repository heading,
+but a document that reads only `ctx.branch` never collects recent commits.
+
 > **Note:** all date and time related information is reported using _local_ time but there will be a `_utc` variant that provides the same utility only using UTC time to resolve.
 
 > **List-valued variables.** Variables typed `string[]` (e.g. `packages`,

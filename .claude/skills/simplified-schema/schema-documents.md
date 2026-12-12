@@ -166,6 +166,38 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   (`darkmatter/lib/src/config/registration/namespaces.rs`), not this crate's.
   Tests: `kind_envelopes.rs` (`namespace_schema_*`,
   `files::a_namespace_file_is_refused_*`).
+- **Namespace categories.** An optional `categories:` list
+  (`NamespaceSchemaDocument::categories: Option<Vec<NamespaceCategory>>`,
+  authored order, each with its line/column) restricts the `category(...)`
+  names the namespace carries; omitted or `null` checks nothing. List shape
+  is judged on the *written* YAML before soft conversion
+  (`member_envelope::written_category_list`, surfaced by
+  `yaml_documents::namespace_category_list_problem`): nonempty, strings only
+  (`- 5` refused, `- "5"` is `5`), so direct validation and host-bundle
+  registration agree. Entry grammar (blank name, blank `->` description,
+  duplicate trimmed name) maps `CatalogFault`s to
+  `NamespaceCategoryReason` in `simplified/standalone.rs::namespace_reason`.
+  Membership is `resolve/namespace_categories.rs`: `stamping` records each
+  `CategoryAnnotation`'s writer (first stamp wins) while the namespace is
+  resolved, then `verdict` walks local `types` (used or not) and the
+  effective `$schema` (members, patterns, list/tuple children, union arms,
+  reached definitions, recursive ones once); exact, case-sensitive; first
+  violation wins; no file is reopened to locate it.
+  `visit_category_annotations` is the same walk for a host re-checking a
+  stored catalog. Invariants: an unreached library declaration adds no
+  requirement; a local member replacing an inherited one drops its
+  annotation; `extend: true` is checked against its own list only; the
+  annotation never asserts on values. Failure is
+  `SchemaError::NamespaceCategory(Box<NamespaceCategoryError { reason, site,
+  related }>)`; `Undeclared` puts `site` at the annotation in the file that
+  wrote it (a library, when inherited) and `related` at the namespace's
+  `categories` (`CategorySite::related_note()`). The kind check
+  (`yaml_documents/semantic.rs::category_finding`) places the problem at
+  whichever site the validated file holds and attaches
+  `ValidationEvidence::NamespaceCategory`. Darkmatter maps reasons to
+  `schema/unknown` (`undeclared_category`), `schema/conflict`
+  (`duplicate_category`), `schema/malformed` (`blank_category_name`,
+  `blank_category_description`). Tests: `tests/l1/namespace_categories.rs`.
 - **Labels.** A trigger's or `types`-only library's `name` is a kebab-case
   display label (`schema-trigger.yaml`/`schema.yaml` pattern; the envelope
   parsers refuse `null`). `triggers/discovery.rs` judges uniqueness per

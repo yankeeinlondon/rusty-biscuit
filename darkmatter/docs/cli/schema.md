@@ -470,6 +470,39 @@ details. A data output always holds the whole catalog in `sections`, whatever th
 verbosity, with `outcome` and `diagnostics`. It paints only on a color terminal; on a
 pipe it is plain text with no escape bytes.
 
+The `ctx.*` reference (the Context Variables section) follows the same split:
+
+- **Formatted outputs** (terminal, Markdown, HTML) show it only with `-v`. Each
+  category of the built-in `ctx` namespace that has members becomes a `###`
+  heading over a flat list, headings in the order of the `categories:` list in
+  `darkmatter/registration/ctx.yaml` and members in the order they are declared.
+- **Data outputs** (JSON, JSON5, YAML, TOML) always include it, as the section
+  whose `id` is `context_variables`. Its `entries` are flat, one per variable,
+  in the same order: by category, then by declaration. The category is a detail
+  of each entry, not a level of nesting:
+
+```json
+{
+  "name": "ctx.branch",
+  "description": "Current local Git branch name, or null outside a repository or at detached HEAD.",
+  "example": null,
+  "constraints": [],
+  "details": [
+    { "name": "type", "value": "string" },
+    { "name": "category", "value": "Repository" },
+    { "name": "required", "value": "false" }
+  ]
+}
+```
+
+The order is stable but grows as variables are added, so a script finds an
+entry by its `name` rather than its position:
+
+```sh
+md schema about --output json \
+  | jq '.sections[] | select(.id == "context_variables") | .entries[] | select(.name == "ctx.branch")'
+```
+
 ## Removed spellings
 
 These are usage errors (exit status 2).

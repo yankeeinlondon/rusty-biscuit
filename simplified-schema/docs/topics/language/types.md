@@ -320,6 +320,19 @@ Every type accepts:
   `x-darkmatter-category: Name` annotation and never changes what validates.
   A schema file that declares a [`categories:` list](schema-documents.md#categories) only allows
   the names it lists.
+
+  ```yaml
+  branch: string(category(Repository))
+  # the lowered property carries "x-darkmatter-category": "Repository"
+  ```
+
+  The annotation itself is non-asserting: it does not change presence,
+  `null` handling, coercion, defaults, or which values validate, so any other
+  JSON Schema validator ignores it. Category names get a validation role only
+  from a `categories:` list, and that check runs when the schema is loaded,
+  not against values: a namespace schema's list, for example, refuses a
+  member annotated with a name it does not list
+  ([Namespace categories](schema-documents.md#namespace-categories)).
 - `generated` — marks a property whose value the **host tool supplies at compose time** (for example the `ctx.*` context values in the Darkmatter base schema). It emits the `x-darkmatter-generated: true` annotation and suppresses the property's static `required` entry, so an authored document validates before the host fills the value in; the typed (non-null) arm is preserved. `datetime(generated; required)` therefore reads "required once generated", not "must be authored".
 - `isolated` — marks a property that belongs to the document that declares it,
   for a host that passes a parent document's values down to the documents it

@@ -52,6 +52,19 @@ These commands read stdin when no file is given (or the file is `-`):
 `render`, `compose`, `clean`, `toc`, `get`, `set`, and `hash`. Example:
 `md compose doc.md | md`.
 
+`md schema about` lists every `ctx.*` variable. A formatted output shows that
+list only with `-v`, as one `###` heading per category over a flat list. A
+data output always includes it: the `sections` entry with `id`
+`context_variables`, whose flat `entries` each have `name` (`ctx.branch`),
+`description`, and `details` (`type`, `category`, `required`), ordered by
+category and then declaration. The order can grow, so find an entry by
+`name`:
+
+```sh
+md schema about --output json \
+  | jq '.sections[] | select(.id == "context_variables") | .entries[] | select(.name == "ctx.branch")'
+```
+
 ## Output, streams, and exit status
 
 `--output` takes a **formatted** target (`terminal`, `plain`, `markdown`,

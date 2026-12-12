@@ -301,6 +301,35 @@ failure:
       warn: "Every block was left out; {{ err.detail.blocks[0].condition }} was false."
 ```
 
+A namespace file (`kind: namespace-schema`) that lists `categories:` is
+checked against its members' `category(...)` annotations, including those in
+a library it imports, both when a host registers it and when
+`md schema validate` checks it. Names compare exactly, so `category(pass)`
+does not match a listed `Pass`. Each refusal is a `schema/*` code with its own
+reason token, and `detail.property` is the annotation's or entry's authored
+path in the file that wrote it, such as `types.context.branch`:
+
+| Problem | Code | `detail.reason` | Operands |
+| --- | --- | --- | --- |
+| a `category(...)` the list does not declare | `schema/unknown` | `undeclared_category` | `category`, `property`, `namespace_file` (the file whose list was checked) |
+| an entry that repeats an earlier one | `schema/conflict` | `duplicate_category` | `name`, `property` |
+| an entry with a blank name, or a blank description after `->` | `schema/malformed` | `blank_category_name`, `blank_category_description` | `property` |
+
+An undeclared category is located at the annotation, in the file that wrote
+it, with the namespace's `categories:` list as its related location; a
+repeated entry's related location is the first entry. The repair is either
+place: add the name to the list, or change the annotation to a listed name.
+See [Namespace categories](../cli/schema.md#namespace-categories) for the
+command-line output.
+
+```yaml
+failure:
+    - when: "err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'"
+      warn: "{{ err.detail.property }} uses category({{ err.detail.category }}); list it in {{ err.detail.namespace_file }} or use a listed name."
+    - when: "err.code == 'schema/conflict' && err.detail.reason == 'duplicate_category'"
+      warn: "The category {{ err.detail.name }} is listed twice."
+```
+
 `UserEventCause::from(event)` retains the immediate cause's own classification,
 facts, and finished text. Its shape cannot contain another cause. Set
 `UserEvent::cause` to that value when an underlying classified failure is known.

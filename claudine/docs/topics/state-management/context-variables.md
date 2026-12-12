@@ -44,18 +44,30 @@ This keeps the Property and Type columns and replaces Description with
 **Value**. It gathers one snapshot and uses it throughout the report. A variable
 with an unavailable value remains visible as `null`.
 
-The reports group variables by purpose. Common examples include:
+Both reports print one heading and one table per category, in this order.
+Within a category, variables appear in the order they are declared, and a
+category with no variables is left out.
 
-| Information | Examples |
+| Category | Examples |
 |---|---|
-| Invocation directory | `ctx.cwd` |
-| Date and time | `ctx.today`, `ctx.now`, `ctx.timezone` |
-| Repository and package scope | `ctx.repo`, `ctx.is_monorepo`, `ctx.current_package`, `ctx.area` |
-| Languages and tools | `ctx.programming_language`, `ctx.package_manager` |
-| Operating system | `ctx.os`, `ctx.os_distro`, `ctx.os_version` |
-| Hardware | `ctx.cpu_cores`, `ctx.gpu` |
+| Invocation | `ctx.cwd` |
+| Document | `ctx.self`, `ctx.id`, `ctx.last_updated` |
+| Date and Time | `ctx.today`, `ctx.now`, `ctx.timezone` |
+| Repository | `ctx.repo`, `ctx.branch`, `ctx.recent_commits`, `ctx.current_package`, `ctx.area` |
+| File Changes | `ctx.dirty_files`, `ctx.staged_files`, `ctx.merge_conflicts` |
+| Languages | `ctx.programming_language`, `ctx.package_manager` |
+| Documents | `ctx.docs_readme`, `ctx.docs_skill` |
+| Operating System | `ctx.os`, `ctx.os_distro`, `ctx.os_version` |
+| Hardware | `ctx.cpu_cores`, `ctx.gpu`, `ctx.memory_total` |
+| Network | `ctx.tailnet`, `ctx.gateway` |
+| Agent | `ctx.agent`, `ctx.model` |
 
 The command is the complete reference; this table is a starting point.
+
+Categories only arrange the report; they do not decide what is captured.
+Composition still gathers just what a document reads: `ctx.branch` and
+`ctx.recent_commits` share the Repository heading, but a document that reads
+only `ctx.branch` does not collect commit history.
 
 ## Understand the types and missing values
 

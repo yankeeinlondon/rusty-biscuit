@@ -159,7 +159,7 @@ from a terminal report's code; see [composition.md](composition.md#document-diag
 | `claudine mcp …` | MCP catalog ([config.md](config.md#mcp)) |
 | `claudine providers [--describe]` | provider capability matrix |
 | `claudine logs [today\|week\|sessions\|tools\|errors\|trends\|session <id>…] [--json]` | query the logs in `~/.claudine/logs/` |
-| `claudine context [--values\|--expressions\|--side-effects]` | the `ctx.*` variables (with current values), the expression functions, and the side-effect verbs available to documents |
+| `claudine context [--values\|--expressions\|--side-effects]` | the `ctx.*` variables (with current values), the expression functions, and the side-effect verbs available to documents; the `ctx.*` reports show one table per category (Invocation, Document, Date and Time, Repository, File Changes, Languages, Documents, Operating System, Hardware, Network, Agent), empty ones omitted |
 | `claudine errors [--json]` | every diagnostic code, and what it means |
 | `claudine doctor [--fix] [--json]` | check the whole setup in one run; see below |
 
