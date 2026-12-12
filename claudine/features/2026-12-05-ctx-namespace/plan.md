@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -16,6 +16,7 @@ packages:
     - claudine
     - darkmatter-cli
     - darkmatter-lsp
+    - claudine-cli
 source_files_during_phase_2:
     - simplified-schema/lib/src/envelope.rs
     - simplified-schema/lib/src/errors.rs
@@ -80,6 +81,69 @@ docs_updated_during_phase_3:
     - darkmatter/dmls/docs/diagnostics.md
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/namespace_categories.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - darkmatter/registration/ctx.yaml
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/git_context_integration.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/host_namespaces.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - claudine/lib/generated/shipped.json
+    - simplified-schema/lib/src/simplified/narrowing.rs
+    - darkmatter/lib/tests/l1/recent_commits_shared_type.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+docs_updated_during_phase_4:
+    - claudine/docs/topics/state-management/context-variables.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/schema.md
+source_files_during_phase_5:
+    - claudine/cli/src/commands/context/mod.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/tests/l1/context_command.rs
+    - claudine/lib/generated/shipped.json
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/tests/l1/schema_about.rs
+    - darkmatter/lib/src/markdown/output/command/schema_about.rs
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/built_in_definitions.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/topics/state-management/context-variables.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5: []
 ---
 
 # Derive context report categories from the namespace schema
@@ -575,7 +639,7 @@ validator at its public result.
 
 ## Phase 4 — Prepare and ship the context catalog
 
-- [ ] **Migrate Shared Declarations**
+- [x] **Migrate Shared Declarations**
   - Apply the source edits in rule 2. In built-in namespace assembly and
     catalog record admission, apply rule 10 to the provided definition before
     publishing it. Record the source coordinates in the namespace metadata.
@@ -590,7 +654,7 @@ validator at its public result.
     the host category record round trip and the existing catalog namespace
     shape checks.
 
-- [ ] **Project Cached Groups**
+- [x] **Project Cached Groups**
   - Introduce the descriptor and group projections in rule 12, keeping
     the temporary subsection bridge for the Phase 5 readers. Update
     `git_context_integration.rs` to assert the real categories.
@@ -609,7 +673,7 @@ validator at its public result.
     validation projection and compare with Phase 1 metadata. Check
     `ctx` and base `current` resolved shapes side by side.
 
-- [ ] **Refresh Shipped Artifacts**
+- [x] **Refresh Shipped Artifacts**
   - Increment the two downstream revisions per rule 11 and run root
     `just shipped-schemas`. Add the artifact
     matrix and check that accepted, stale, and missing artifact cases expose
@@ -624,7 +688,7 @@ validator at its public result.
 
 ### Wave 2
 
-- [ ] **Render Claudine Tables**
+- [x] **Render Claudine Tables**
   - Own `claudine/cli/src/commands/context/mod.rs` and
     `claudine/cli/tests/l1/context_command.rs`. Use the public view in both
     reports and retain the existing column code and formatting. Assert the
@@ -637,7 +701,7 @@ validator at its public result.
     Keep the single-capture regression, exact value formatting checks, and
     the expression/side-effect report tests.
 
-- [ ] **Render Schema References**
+- [x] **Render Schema References**
   - Own `darkmatter/cli/src/commands/schema/about.rs`,
     `darkmatter/lib/src/markdown/output/command/schema_about.rs`, and the
     schema-about/output tests. Implement rule 13. In the existing L1
@@ -653,7 +717,7 @@ validator at its public result.
     test's generated block and rerun
     `context_variables_doc_matches_generated_catalog`.
 
-- [ ] **Verify Editor Members**
+- [x] **Verify Editor Members**
   - Own the DMLS member tests, including `lsp_session.rs` and
     `current_member_sites.rs`. Exercise completion order, hover and typed
     expression checking from `ctx` and `current`. Use the prerequisite's
@@ -666,12 +730,12 @@ validator at its public result.
 
 ### After Wave 2
 
-- [ ] **Remove Subsection Bridge**
+- [x] **Remove Subsection Bridge**
   - Remove the public field, the transitional lookup, and the Rust
     grouping table from the context catalog. Verify that the report
     renderers now depend on group metadata alone.
 
-- [ ] **Check Report Agreement**
+- [x] **Check Report Agreement**
   - Run the `context_command`, `current_boundaries`, `schema_about`,
     `output_commands`, and DMLS member slices after Wave 2. Check that the
     grouped report order matches the structured output and that the editor

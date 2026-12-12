@@ -61,6 +61,86 @@ decisions-for-review:
         any more and the `integration/malformed` template enumerates the
         tokens. If a reviewer wants the token, it is one line in
         `namespaces.rs` plus the template's enum.
+    - |-
+        Where a broken categories record in the shipped catalog is reported.
+        The plan says artifact admission applies the built-in `ctx` rule
+        before comparing `current` with `ctx`, so a bad annotation is reported
+        at its member. The stored list is now checked first (its shape and
+        that it names every annotation the definition carries), and only then
+        the built-in rule. So a list edited to drop a used name is reported at
+        `/globals/1/categories` with a message naming the member
+        (`ctx.cwd has category(Invocation), which the list does not name`),
+        while a member annotation that is missing or repeated is reported at
+        `/globals/1/definition`. The alternative, the built-in rule first,
+        would report a broken list (for example a duplicate) as a member
+        problem instead of at the bad entry. Reversing the order is two lines
+        in `shipped.rs::accept_catalog` plus four test pointers.
+    - |-
+        Category annotations no longer count as part of a type for expression
+        checking. Not in the plan: the full suite showed the editor typing
+        `ctx.today` as `date(category(Date and Time))` instead of `date`,
+        because Simplified Schema's type-identity helper removed
+        `example(...)` but not `category(...)`. Both
+        `narrowing::type_identity` and `has_ordinary_constraints` now treat a
+        category like an example, matching the spec's rule that categories do
+        not take part in expression checking. The alternative, stripping
+        categories only from `ctx` members in Darkmatter's projection, would
+        leave the same problem for every host schema that uses `category`.
+        Reverting means removing one line from each list and accepting the
+        changed type text.
+    - |-
+        How a namespace's category list is stored in the shipped catalog.
+        The plan gives the entry fields (name, nullable description, line,
+        column, as a closed record) but not where the encoding lives. The
+        existing `simplified_schema::NamespaceCategory` gained the serde form
+        directly, so the catalog stores the same type the parser produces and
+        `GlobalDeclaration::categories()` returns it unchanged. The
+        alternative, a Darkmatter-only record type converted on read and
+        write, keeps Simplified Schema free of storage concerns at the cost of
+        a second type and two conversions. Switching is local to `catalog.rs`
+        and the derive in `standalone.rs`.
+    - |-
+        The shape of the temporary subsection bridge. The plan keeps the old
+        `subsection` field and its lookup until Phase 5. The 100-row Rust
+        grouping table was replaced now by a 27-row name-to-subsection table
+        (`SUBSECTION_BRIDGE`) holding only members that had a label, so the
+        category column that the schema now owns cannot drift in the
+        meantime. Phase 5 deletes the bridge either way.
+    - |-
+        How the "equal descriptor rows" for accepted, stale, and missing
+        artifacts are checked. Descriptors are cached once per process from
+        whichever catalog the process accepted, so a test cannot project them
+        from a second, refused registry. The test compares the categories,
+        positions, and `ctx` definition the accepted and fallback catalogs
+        serve (descriptors are a pure projection of those) and checks that
+        the process's report groups match the accepted catalog's `ctx`
+        member by member. The alternative was a public "descriptors of this
+        catalog" function used only by tests. Adding it later would let the
+        test compare descriptor rows directly.
+    - |-
+        Editor hover for `current.` members hid the category but kept the
+        other markers. Adding `category(...)` to every context member made the
+        editor's hover and completion text for `current.branch` and similar
+        members read `string(generated;category(Repository))`. The plan said
+        only that the editor should keep working. I removed just the
+        `category(...)` marker from that text, so it still shows `generated`
+        and `required` as before. The alternative is to show the bare type
+        through the same reduction the type checker uses, which would also
+        drop `generated`, `required` and `default`; that is tidier but
+        changes what existing hovers say. Choosing it means editing
+        `member_summary` in the editor and updating the hover tests that
+        pin the current text.
+    - |-
+        I rewrote one context description outside the plan. `ctx.hash` said
+        `'<frontmatter>-<body>'` with plain quotes, and every Markdown
+        rendering of the catalog (the schema reference and the docs block)
+        read `<frontmatter>` as HTML and broke the line. I put the text in
+        backticks and regenerated the shipped artifacts and the test goldens
+        that copy the description. The alternative is to escape angle
+        brackets in the renderer instead, which protects every future
+        description but needs care around code spans. Reverting means
+        restoring the quotes and rerunning `just shipped-schemas` and the
+        two golden bless variables.
 source_files_during_phase_1: []
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
@@ -71,6 +151,7 @@ packages:
     - claudine
     - darkmatter-cli
     - darkmatter-lsp
+    - claudine-cli
 source_files_during_phase_2:
     - simplified-schema/lib/src/envelope.rs
     - simplified-schema/lib/src/errors.rs
@@ -136,20 +217,91 @@ docs_updated_during_phase_3:
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
 message-to-agent: |-
-    Phase 3 carried namespace category failures to every surface. What
-    Phase 4 may need: (1) `RegistrationReason::NamespaceInvalid` has a new
-    `category: Option<Box<NamespaceCategoryError>>` field; host refusals of a
-    category failure carry its `schema/*` event and related sites through
-    `Refusal::with_error`, which now copies a refusal's `related` into the
-    event record. (2) `SitePosition::character_column()` and
-    `CategorySite::related_note()` (Simplified Schema) are the one column rule
-    and related-site label; use them rather than recounting. (3) Whole-file
-    namespace category problems are `KindCheck` with
-    `ValidationEvidence::NamespaceCategory`; `validation_detail` projects them
-    as the schema event. (4) Nothing shipped changed: `just shipped-schemas`
-    reported every artifact current, and the Darkmatter and Claudine
-    PREPARATION_REVISION bumps are still Phase 4's. (5) In simplified-schema,
-    `just test` works (5,217 tests); `just test-slice` there still does not.
+    Phase 5 moved every report and editor consumer to the category groups,
+    and the descriptor's `subsection` field, the private subsection table, and
+    every reader of them are gone. For the Phase 6 docs:
+    (1) `claudine context` and `claudine context --values` print one
+    heading and one table per nonempty category in the `ctx` list order,
+    with members in authored order. There are no subsections any more.
+    (2) `md schema about -v` (terminal, Markdown, HTML) renders each category
+    as a `###` heading over a flat list from `context_catalog_markdown`.
+    JSON, JSON5, YAML and TOML always carry `context_variables`, flattened in
+    group order, with unchanged entry keys. The generated block in
+    `darkmatter/docs/topics/state-management/context-variables.md` has already
+    been regenerated; edit only the prose around it.
+    (3) The `ctx.hash` description in `registration/partials/context-variables.yaml`
+    now writes `<frontmatter>-<body>` in backticks, because the raw form was
+    parsed as HTML and broke every Markdown rendering of the catalog. The
+    shipped artifacts and goldens were regenerated for it.
+    (4) DMLS hover and completion for `current.<member>` and host namespace
+    members no longer show `category(...)`. `member_summary` in
+    `dmls/src/overlay/expressions.rs` strips it.
+    (5) Known gap, not fixed: DMLS reports no diagnostic for an unknown `ctx`
+    member such as `ctx.claudine_pid`, while it does report unknown
+    `current` members. Do not document such a diagnostic.
+source_files_during_phase_4:
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/namespace_categories.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - darkmatter/registration/ctx.yaml
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/schemas/builtin_namespaces.rs
+    - darkmatter/lib/src/markdown/schemas/catalog.rs
+    - darkmatter/lib/src/markdown/schemas/shipped.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/builtin_namespaces.rs
+    - darkmatter/lib/tests/l1/git_context_integration.rs
+    - darkmatter/lib/tests/l1/global_catalog.rs
+    - darkmatter/lib/tests/l1/host_namespaces.rs
+    - darkmatter/lib/tests/l1/shipped_artifacts.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - claudine/lib/generated/shipped.json
+    - simplified-schema/lib/src/simplified/narrowing.rs
+    - darkmatter/lib/tests/l1/recent_commits_shared_type.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+docs_updated_during_phase_4:
+    - claudine/docs/topics/state-management/context-variables.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/schema.md
+source_files_during_phase_5:
+    - claudine/cli/src/commands/context/mod.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/tests/l1/context_command.rs
+    - claudine/lib/generated/shipped.json
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/tests/l1/schema_about.rs
+    - darkmatter/lib/src/markdown/output/command/schema_about.rs
+    - darkmatter/lib/src/markdown/compose/context/catalog.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/built_in_definitions.rs
+    - darkmatter/dmls/tests/l1/current_members.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/topics/state-management/context-variables.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5: []
 ---
 
 # Implementation Log for 2026-12-05-ctx-namespace (6 phases)
@@ -674,3 +826,264 @@ document" checks in `semantic.rs` and DMLS). `just cross-check <pkg> --os
   7.1 s); WSL `darkmatter-lsp` 9 (`affected_refresh`, Claudine editor parity,
   schema discovery, task guards, resume pacing, `registered_error_codes::container_events::reads::catalog_document`,
   5.1–6.1 s).
+
+## Phase 4
+
+No earlier attempt at this phase had left a `## Phase 4` section.
+
+### What changed
+
+- **Shared declarations (rule 2).** `darkmatter/registration/ctx.yaml` now
+  lists the eleven categories in spec order (no descriptions; the existing
+  namespace description is kept). Each of the 100 members of the shared
+  `context` type in `partials/context-variables.yaml` gained one
+  `category(...)`, appended to its existing constraint group, including the
+  array spellings (`string[](generated; required; category(File Changes))`)
+  and the imported `recent-commits` use site. The edit was scripted from the
+  spec's assignment table and asserted the member order and count (100)
+  against it before writing. `current.yaml`, `partials/fm.yaml`, and
+  Claudine's `current.yaml` are unchanged.
+- **Catalog storage (rule 10).** `GlobalDeclaration` carries
+  `categories: Option<Vec<NamespaceCategory>>` (`categories()`,
+  `with_categories`), filled from prepared namespace metadata in built-in
+  assembly and in host `prepare_one` / `prepare_extension`; aggregate
+  catalogs keep `None`. `GlobalDeclarationRecord` always writes the nullable
+  `categories` key (read with `shipped::present`). `NamespaceCategory`
+  (Simplified Schema) gained a closed serde form (`deny_unknown_fields`,
+  `description` always written). One `From<GlobalDeclarationRecord>`
+  conversion replaced the two hand-written struct literals.
+- **Record admission.** `catalog::admit_categories` checks a stored list:
+  nonempty, trimmed nonblank unique names, trimmed nonblank descriptions,
+  1-based coordinates, and every annotation the definition reaches named.
+  The walk is Simplified Schema's own membership walk, exposed as
+  `resolve::visit_category_annotations`. It runs for every global in
+  `from_globals_record` (so `from_record` and `from_host_record`) and for
+  the host `current_extension`.
+- **Built-in verdict.** `builtin_namespaces::category_verdict` requires the
+  built-in `ctx` (`CATEGORIZED_GLOBAL`) to list categories and to give each
+  direct member exactly one listed category, counted with
+  `PropertyAtom::property_constraints` on the member's own atom; a member
+  that is a bare union, or whose category is only nested, counts as
+  uncategorized. Source assembly reports it as
+  `CatalogErrorReason::Category(BuiltinCategoryFault)` at the namespace
+  value (missing list) or at the member's key through its provenance (in
+  the library for an inherited member). `shipped.rs::accept_catalog` runs
+  list admission, then this verdict, for every global before `from_record`
+  compares `current` with `ctx`.
+- **Descriptor and group view (rule 12).** `ContextVariableDescriptor.category`
+  now comes from the member's `category(...)`, borrowed from the admitted
+  `ctx` list. `ContextVariableGroup { category, members }`,
+  `ContextVariableGroup::from_descriptors`, and the cached
+  `context_variable_groups()` are re-exported from `context/mod.rs`. The Rust
+  grouping table and `grouping_for` are gone; the temporary bridge for the
+  Phase 5 readers is `SUBSECTION_BRIDGE` (only the 27 members that had a
+  subsection label) behind the unchanged `subsection` field.
+- **Expression typing.** The full suite showed that the editor's type for
+  `ctx.today` had become `date(category(Date and Time))`: Simplified
+  Schema's `narrowing::type_identity` stripped `example(...)` but not
+  `category(...)`. Categories are now documentation markers in both
+  `type_identity` and `has_ordinary_constraints`, so they never take part
+  in type identity, display, or narrowing (spec: categories do not
+  participate in expression checking). The existing
+  `variable_type_projection::globals::reserved_roots_take_their_catalog_shapes`
+  is the regression (it failed before the fix and passes after).
+- **Artifacts (rule 11).** Darkmatter `PREPARATION_REVISION` 9 → 10, Claudine
+  11 → 12; root `just shipped-schemas` regenerated
+  `darkmatter/lib/generated/shipped.json` and
+  `claudine/lib/generated/shipped.json` (Claudine's lifecycle artifact did not
+  change). `just shipped-schemas --check` exits 0 in `simplified-schema/`,
+  `darkmatter/`, and `claudine/`. The `ctx` record holds the eleven entries
+  at lines 5–15, column 7, of `darkmatter/registration/ctx.yaml`.
+- **Goldens.** The registration-baseline and recursive-schema goldens were
+  re-blessed for the intended annotation. Each JSON golden is equal to the
+  previous one once `x-darkmatter-category` is erased (100 occurrences
+  each); every digest golden grew by the same 3,828 bytes.
+- **Docs and skill.** The contributor section of
+  `claudine/docs/topics/state-management/context-variables.md` no longer
+  describes the Rust grouping table (where categories come from, how to add a
+  variable with its `category(...)`, the renamed test). The `darkmatter`
+  repo skill (`schema.md`) records the record field, admission, and verdict.
+  The rest of the documentation work belongs to Phase 6.
+
+### Requirement-to-test map
+
+| Requirement | Test (boundary, tier) |
+| --- | --- |
+| Built-in `ctx` list kept in order with positions; only `ctx` lists | `builtin_namespaces::the_ctx_categories_are_kept_as_authored` (library API, F1, L1) |
+| Missing list (omitted, `categories:`, `categories: null`) refused at `namespace` | `builtin_namespaces::a_ctx_without_categories_is_refused_at_its_namespace` |
+| Omitted annotation; repeated annotation through a named scalar plus a use site (same spelling, count 2); category only on a nested member; bare union, each at the member key | `builtin_namespaces::a_ctx_member_without_exactly_one_category_is_refused_at_its_key` |
+| Undeclared annotation is the shared namespace refusal | `builtin_namespaces::an_undeclared_ctx_category_is_the_shared_refusal` |
+| `ctx` and base `current` side by side | `builtin_namespaces::ctx_and_current_resolve_the_same_categorized_members` |
+| Record round trip and always-written key | `builtin_namespaces::provenance_round_trips_through_a_record` (extended) |
+| Host list stored and kept through the host record; extension list too | `host_namespaces::a_namespace_with_categories_loads_like_one_without`, `host_namespaces::a_current_extension_checks_its_members_against_its_own_list` (extended) |
+| Prepared category record matrix (absent key, wrong type, mixed list, only-invalid list, empty, missing/unknown/wrong entry fields, blank/untrimmed name, blank description, duplicate, zero line/column, unknown via list edit, missing or repeated member annotation, `current` list missing an annotation) | 20 `shipped_artifacts::` cells in the `refused!` table |
+| `null` valid for an uncategorized namespace, refused for `ctx` | `shipped_artifacts::a_null_categories_list_is_valid_except_for_ctx` |
+| Refused section falls back to sources with an equal catalog | `shipped_artifacts::an_inadmissible_categories_record_falls_back` |
+| Accepted, missing, stale, and invalid artifacts serve equal categories, positions, and `ctx` definition; report groups project the accepted `ctx` | `shipped_artifacts::accepted_and_fallback_catalogs_serve_the_same_categories` |
+| Reading the groups prepares nothing at runtime (work counters) | `shipped_artifacts::cold_accepted_lookups_prepare_nothing_and_skip_the_baseline_check` (extended) |
+| Descriptor category is the member's one listed annotation; groups flatten to every descriptor once in list then declaration order | `context::catalog::tests::categories_follow_the_prepared_annotations` (replaces `grouping_map_is_total`) |
+| Groups equal the spec assignment | `context::catalog::tests::groups_match_the_initial_assignment` |
+| Interleaved fixture `Second, Empty, First` with `First.a, Second.b, First.c` | `context::catalog::tests::groups_follow_list_order_and_omit_empty_categories` |
+| Real categories for Git members; `dirty_files, merge_conflicts, dirty_source_code_files` share one group | `git_context_integration::shipped_schema_exposes_exact_git_context_descriptors_in_declaration_order` |
+| Baseline changes only by `x-darkmatter-category` versus the source without annotations | `global_catalog::categories_change_the_baseline_only_by_their_annotation` |
+| Categories do not change expression types | `variable_type_projection::globals::reserved_roots_take_their_catalog_shapes` (existing) |
+
+Retained and run: `projected_descriptors_match_base_schema`,
+`every_descriptor_has_a_captured_runtime_key`,
+`capture_shape_matches_projected_type`, `catalog_access_performs_no_capture`,
+`branch_capture_does_no_history_or_network_work`, `fm_namespace_contract::*`,
+`isolated_inheritance::*`, `isolated_keys::*`, `global_catalog::*`,
+`shipped_artifacts::*` (darkmatter and claudine), `context_command::*`,
+`current_boundaries::*`.
+
+### Verification
+
+- **Bracket 1 (changed symbols).** Narrowed by hand rather than with
+  `hug blast-radius`: the catalog, built-in namespace, shipped-artifact,
+  global-catalog, host-namespace, Git-context, capture, `fm` contract, and
+  isolation slices in `darkmatter/`, and `shipped_artifacts`,
+  `context_command`, `current_boundaries` in `claudine/` (147 tests), all
+  green before the full runs.
+- **Bracket 2 (changed areas, full, `--no-fail-fast`).** First darkmatter run:
+  20,701 passed, 10 failed, in two causes: (a) goldens and
+  `recent_commits_shared_type` pinning the un-annotated `ctx` shape, which
+  were re-blessed or updated after checking the only change was the 100
+  `x-darkmatter-category` annotations; (b)
+  `variable_type_projection::globals::reserved_roots_take_their_catalog_shapes`,
+  the type-identity defect fixed in Simplified Schema (see above). After the
+  fixes: darkmatter 20,711/20,711, simplified-schema 2,368/2,368, claudine
+  17,851/17,851. CI scope also selects `test-toolkit` (a suite input it owns
+  changed): `tools/` `just test` 591/591 and `just lint` clean.
+- **Lint.** `just lint` exits 0 in `simplified-schema/`, `darkmatter/`,
+  `claudine/`, and `tools/`. The first darkmatter lint failed on
+  `result_large_err` (the category fault made `CatalogError` 136 bytes);
+  `CatalogErrorReason::Category` now holds a `Box<BuiltinCategoryFault>`,
+  and the `builtin_namespaces` slice (22) was rerun green.
+- **Tier coverage.** `just check-tier-coverage` reports 0 stranded tests for
+  all three areas. Every new test is an L1 test in an existing declared
+  binary or unit module.
+- **Artifacts.** `just shipped-schemas --check` exits 0 in each of the three
+  areas.
+- **Bracket 3 (dependents).** Claudine, the only dependent that uses the
+  changed seam, ran in full above. No other package references
+  `GlobalCatalog`, `GlobalDeclarationRecord`, `CatalogErrorReason`,
+  `NamespaceCategory`, the context descriptors, `type_identity`,
+  `has_ordinary_constraints`, or `visit_category_annotations` (a text search
+  of `biscuit-*`, `messenger`, `playa`, `research`, `sniff`, `schematic`; the
+  `schematic` hit is a test name only), so it was not run further.
+- **Slow tests.** None of the full runs reported a test at or above 5 s.
+- **Cross-OS.** This phase adds no `#[cfg]` code and changes no path,
+  file-system, or process-spawning code, so the cross-OS check is left to
+  the final phase.
+- **CI scope.** `affected_scope.py` over the working tree selects
+  `claudine`, `claudine-cli`, `darkmatter`, `darkmatter-cli`,
+  `darkmatter-lsp`, `simplified-schema`, and `test-toolkit`
+  (`change_class: package`), so the gates were required and were run.
+
+## Phase 5
+
+- Started 2026-12-11 on top of the uncommitted Phase 4 tree (HEAD
+  `d04af2c81`). Wave 2's three tasks own disjoint files and ran as parallel
+  subagents; the bridge removal and report-agreement checks ran afterwards.
+
+### Wave 2
+
+- **Render Claudine Tables.** `claudine context` and `--values` render from
+  `context_variable_groups()`: one `Prose` heading and one `Table` per
+  nonempty category, Property/Type widths shared across all rows. The
+  renderers became `default_report_text(groups, term)` and
+  `values_report_text(groups, term, capture)`, which return the report
+  string; the run path writes it once with `log::output` (same bytes as the
+  former per-line `log::data`). The contiguous `(category, subsection)`
+  grouping helper is gone.
+- **Render Schema References.** `context_catalog_markdown` writes a `###`
+  heading and a flat list per group, and `about_markdown` now calls it for
+  the `context_variables` section, so the terminal, Markdown and HTML outputs
+  share one renderer. `AboutData::catalog` flattens the groups with unchanged
+  entry keys. Visibility already matched rule 13 (formatted outputs only under
+  `-v`; data formats at both levels). The generated block in
+  `darkmatter/docs/topics/state-management/context-variables.md` was
+  replaced with the new output.
+- **Verify Editor Members.** The DMLS Git/conflict sample now names
+  `branch`, `recent_commits` and `merge_conflicts`. The tests found a
+  regression from Phase 4: hover/completion text for `current.<member>` (and
+  host namespace members) showed `category(...)`, because `member_summary`
+  serializes the whole atom. Fixed in `dmls/src/overlay/expressions.rs` by
+  dropping `Constraint::Category` before serializing (see
+  decisions-for-review).
+- **Pre-existing defect fixed.** The `ctx.hash` description's
+  `'<frontmatter>-<body>'` was parsed as HTML by every Markdown rendering of
+  the catalog. It is now in backticks; `just shipped-schemas` regenerated
+  both artifacts and `DARKMATTER_BLESS_REGISTRATION_BASELINE=1
+  DARKMATTER_BLESS_RECURSIVE_GOLDEN=1` re-blessed the goldens that copy it.
+  The frozen golden inputs under `recursive_schema_golden/inputs/` keep the
+  old text by design.
+- **Known gap, not fixed:** DMLS emits no diagnostic for an unknown `ctx`
+  member (`ctx.claudine_pid`), unlike unknown `current` members. The PID
+  negative case rests on completion and hover; adding a `ctx` unknown-member
+  diagnostic is new behavior outside this plan.
+
+### After Wave 2
+
+- **Remove Subsection Bridge.** Deleted `ContextVariableDescriptor::subsection`,
+  the private `SUBSECTION_BRIDGE` table and its lookup. A search finds no
+  reader of `subsection`, `grouping_for` or `CONTEXT_VARIABLE_GROUPING` left.
+- **Check Report Agreement.** Slices, all green:
+  - `claudine-cli`: `context_command::`, `current_boundaries::`,
+    `commands::context::` — 68 passed.
+  - `darkmatter-cli`: `commands::schema::about::` + `schema_about::` — 50
+    passed; `output_commands::.*about` — 6 passed.
+  - `darkmatter-lsp`: `lsp_session::git_catalog_descriptors_reach_lsp_completion_and_hover`,
+    `built_in_definitions::`, `current_member_sites::`, `current_members::`,
+    `current_member_diagnostics::` — 29 passed.
+  - `darkmatter`: `git_context_integration::`, the catalog unit tests,
+    `shipped_artifacts::` — 102 passed; `registration_baseline::` and
+    `recursive_schema_golden::` — 26 passed.
+  The grouped report order equals the structured order:
+  `schema_about::{json,json5,yaml,toml}[_verbose]_schema_about_context_in_group_order`
+  compare structured rows with the flattened groups, and the
+  `verbose_{terminal,markdown,html}_context_catalog_is_grouped_by_category`
+  tests compare each heading's members with the same groups. The editor
+  still enumerates declaration order (`lsp_session` completion after `ctx.`
+  and `current.` equals `context_descriptors()`).
+
+### Requirement-to-test mapping
+
+| Requirement | Test |
+| --- | --- |
+| Claudine: eleven headings, one row per descriptor, one File Changes table with `dirty_files`, `merge_conflicts`, `dirty_source_code_files` in order | `commands::context::tests::default_report_renders_the_real_categories_in_list_order`; spawned `context_command::context_default_exits_zero_and_produces_stdout` (headings in order) |
+| Interleaved fixture through both renderers; table boundaries; empty heading omitted; single capture | `commands::context::tests::context_reports_render_one_table_per_category_in_list_order` |
+| Single capture, widths, formatting, expression/side-effect reports kept | `values_report_captures_context_exactly_once`, `shared_property_type_widths_across_sections`, existing `context_command::*` |
+| `md schema about`: heading + flat list per group (terminal, Markdown, HTML) | `schema_about::verbose_{terminal,markdown,html}_context_catalog_is_grouped_by_category`, `commands::schema::about::tests::context_catalog_has_one_heading_and_flat_list_per_category` |
+| Nonverbose formatted absence | `schema_about::quiet_{terminal,plain,markdown,markdown_plus,html}_schema_about_omits_context`, `about_markdown_renders_the_grouped_catalog_only_when_verbose` |
+| Structured keys and order at both verbosity levels | `schema_about::{json,json5,yaml,toml}_schema_about_context_in_group_order` and `_verbose_` variants |
+| Docs block equals renderer | `commands::schema::about::tests::context_variables_doc_matches_generated_catalog` |
+| Editor completion order, hover, typed checks via `ctx` and `current`; no `category(` in hover | `lsp_session::git_catalog_descriptors_reach_lsp_completion_and_hover` |
+| `ctx.branch` / `current.branch` navigate to the member token; no-checkout behavior kept | `built_in_definitions::built_in_globals_define_in_the_files_of_a_matching_checkout`, `built_in_definitions::an_unrelated_file_at_the_same_path_is_no_definition` |
+| PID members only under `current` | `current_members::an_identified_document_sees_the_hosts_current_members`; CLI guard `current_boundaries::*` unchanged |
+| Grouping constructor (production) | `markdown::compose::context::catalog::tests::groups_follow_list_order_and_omit_empty_categories` |
+
+### Gates
+
+- `darkmatter/` `just test --no-fail-fast`: 20729 passed, 10 skipped, none at
+  or above 5 s. `just lint`: clean.
+- `claudine/` `just test --no-fail-fast`: 17853 passed, 16 skipped, none at
+  or above 5 s (a first attempt was cut off by my own 10-minute shell
+  timeout, not by a failure, and was rerun in full). `just lint`: clean.
+- `just check-tier-coverage darkmatter|claudine`: 0 stranded.
+  `just shipped-schemas --check` in `darkmatter/` and `claudine/`: current.
+- CI scope (`affected_scope.py` over the working tree): `claudine`,
+  `claudine-cli`, `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`,
+  `simplified-schema`, `test-toolkit` (`change_class: package`), so the gates
+  were required and were run.
+- **Bracket 1** was skipped for bracket 2: the change spans renderers, the
+  catalog type and shipped YAML, whose tests reach it by spawning binaries and
+  reading generated files. **Bracket 2** is the two area suites above.
+  **Bracket 3:** the seam changed (a public field removed, a shipped
+  description changed), and its only readers are in the darkmatter and
+  claudine areas, which ran in full. No other dependent of `darkmatter`
+  (sniff, research, messenger, playa, biscuit-* CLIs) reads the context
+  catalog or the `ctx.hash` description, so none was run.
+- **Cross-OS:** this phase adds no `#[cfg]` code and changes no path
+  handling, file-system access or process spawning, so the check is left to
+  the final phase.
