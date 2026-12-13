@@ -580,8 +580,14 @@ initialize: "md-initialize-stack@darkmatter:md-lifecycle -> actions run before t
 composed: "md-stack@darkmatter:md-lifecycle -> actions run after the document composed"
 ```
 
-Each event takes a list of actions or a dictionary of verbs, and a list item
-can be a `when`/`then`/`else` conditional. md's profile is deliberately
+Each event takes a list of actions, a dictionary of verbs, or one action
+written as a call (`finalize: info('done')`); a list item can be a call or a
+`when`/`then`/`else` conditional, whose `then`/`else` body is a list or a
+dictionary, never a call. Validation hands a call to the lifecycle parser, so
+a malformed call, an md verb the event does not offer (`shell` in
+`initialize`), or a literal operand of the wrong type is reported at that
+value; another host's verb (`say`) passes untyped, as it does as a
+dictionary key. md's profile is deliberately
 tolerant, because the baseline is prepared for every document: a stack is
 typed three conditional levels deep, a `then`/`else` body below that is not
 typed, and side-effect and expression-function arguments are not typed. The
