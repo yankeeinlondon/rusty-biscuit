@@ -1195,6 +1195,12 @@ fn pre_validate_with_origin(
 /// replacement, rather than as the schema mismatch it also is: the schema
 /// knows only the current grammar, so its verdict on a retired spelling names
 /// no migration.
+///
+/// An action written as a call is likewise reported by the parser under its
+/// registered code (`expression/malformed`, `lifecycle/invalid-value/call-shape`,
+/// an `expression/arguments/*` code, `lifecycle/unknown`, …) rather than as
+/// the `parameters/*` problem the schema's string arm raises for it, so a
+/// `prep` caller's handler can match the same code `md` and DMLS report.
 fn prefer_removed_grammar(
     source: &ResolvedCompositionSource,
     instance: &serde_json::Value,
@@ -1205,8 +1211,32 @@ fn prefer_removed_grammar(
     }
     match super::lifecycle::parse_lifecycle_config(instance, &source.resolved_path) {
         Err(removed @ CompositionError::RemovedGrammar { .. }) => removed,
+        Err(call @ (CompositionError::LifecycleCall(_) | CompositionError::LifecycleCallRejected { .. })) => call,
+        Err(unknown @ CompositionError::LifecycleUnknownVerb { .. }) if names_an_unknown_call(instance, &unknown) => {
+            unknown
+        }
         _ => err,
     }
+}
+
+/// Whether `unknown` names the verb of an action written as a call: the
+/// value at its property is a string other than the bare verb. A bare verb
+/// or a mapping key stays the schema's finding, as it was before calls.
+fn names_an_unknown_call(instance: &serde_json::Value, unknown: &CompositionError) -> bool {
+    let CompositionError::LifecycleUnknownVerb { property, verb, .. } = unknown else {
+        return false;
+    };
+    let mut value = Some(instance);
+    for segment in property.split('.') {
+        let mut parts = segment.split('[');
+        let key = parts.next().unwrap_or_default();
+        value = value.and_then(|value| value.get(key));
+        for index in parts {
+            let index = index.trim_end_matches(']').parse::<usize>().ok();
+            value = value.zip(index).and_then(|(value, index)| value.get(index));
+        }
+    }
+    value.and_then(serde_json::Value::as_str).is_some_and(|text| text.trim() != verb && text.contains('('))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -354,3 +354,26 @@ fn lifecycle_call_form_a_late_read_in_a_shell_call_is_refused_before_anything_ru
     assert!(document.runs().is_empty(), "nothing ran");
     assert!(!ran.events().contains(&"composed"), "{}", ran.stderr);
 }
+
+/// A `shell` call whose command reads a value that has none when commands
+/// are approved is refused there, so `failed` runs and matches its code,
+/// reading the property and the value read, and then `finalize` runs.
+#[test]
+fn lifecycle_call_form_a_refused_shell_call_runs_failed_which_matches_its_code() {
+    let document = Document::new(
+        "lifecycle-approval-call-failed-handler",
+        "---\ncomposed:\n  - when: \"message\"\n    then:\n      - shell('argv-recorder ' + message)\n\
+         failed:\n  - when: \"err.code == 'lifecycle/not-allowed/shell-call'\"\n    then:\n      \
+         - info(\"event:failed \" + err.detail.property + \" reads \" + err.detail.name)\n\
+         finalize:\n  - info: \"event:finalize\"\n---\nbody\n",
+        "prefix argv-recorder\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
+    assert!(ran.names("event:failed composed[0].then[0] reads message"), "{}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
+    assert!(!ran.stdout.contains("body"), "{}", ran.stdout);
+}

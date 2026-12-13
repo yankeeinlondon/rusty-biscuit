@@ -343,11 +343,18 @@ fn typed_expression_diagnostics(
     refused_delay_diagnostic(ctx, ast, &guarded, out);
     expression_diagnostics(ctx, ast, report, values, lifecycle, &guarded, out);
     let stacks = std::cell::OnceCell::new();
-    stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), &guarded, out);
-    error_code_diagnostics(ctx, ast, (lifecycle, &stacks), out);
+    let actions = if ctx.overlay.is_some_and(|overlay| overlay.stale) {
+        action_calls::ActionCalls::default()
+    } else {
+        let walked = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
+        action_calls::action_call_diagnostics(ctx, ast, lifecycle, walked, out)
+    };
+    stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), (&guarded, &actions), out);
+    error_code_diagnostics(ctx, ast, (lifecycle, &stacks), &actions, out);
     if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
         interpolation_call_diagnostics(ctx, ast, lifecycle, out);
     }
+    action_calls::withdraw_schema_problems(&actions, out);
 }
 
 /// The parser's refusal of a recovery delay literal, at the `delay` key it
@@ -1376,7 +1383,7 @@ fn stack_expression_diagnostics<'a>(
     ast: &'a FrontmatterAst,
     expression_values: &[ExpressionValue<'_>],
     (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
-    guarded: &GuardedStackCalls,
+    (guarded, actions): (&GuardedStackCalls, &action_calls::ActionCalls),
     out: &mut Vec<Diagnostic>,
 ) {
     if ctx.overlay.is_some_and(|overlay| overlay.stale) {
@@ -1395,8 +1402,20 @@ fn stack_expression_diagnostics<'a>(
     let mut checked_entries = std::collections::HashSet::new();
     let mut views = std::collections::HashMap::new();
     for expression in stacks {
+        // An action written as a call is checked through its operands: its
+        // outer name is a lifecycle verb, never an expression function. Any
+        // other action slot's text is not an expression.
+        let (call, late_shell) = match expression.action_slot().map(|_| actions.verdict(expression.index)) {
+            None => (None, false),
+            Some(Some(action_calls::Verdict::Call { call, late_shell })) => (Some(call), *late_shell),
+            Some(_) => continue,
+        };
         let Ok(parsed) = expression.parse() else {
             continue;
+        };
+        let operands: Vec<&darkmatter::markdown::compose::expression::SpannedExpr> = match call {
+            Some(call) => call.operands.iter().collect(),
+            None => vec![&parsed],
         };
         let refused = guarded.refused_shell_reads(ast, expression.index, &parsed);
         match guarded.surface(ast, expression.index) {
@@ -1405,12 +1424,21 @@ fn stack_expression_diagnostics<'a>(
                 if checked_entries.insert(expression.index) {
                     let checks: Vec<_> = surface.checks.iter().map(|found| found.check.clone()).collect();
                     for found in crate::diagnostics::call_check::check_diagnostics(&checks, calls.strict) {
+                        let outer = surface.outer_call.is_some()
+                            && found.check().map(|check| &check.span) == surface.outer_call.as_ref();
+                        let found = if outer {
+                            let property = action_calls::authored_property(&ast.path_at(expression.index));
+                            actions.report(&expression.entry.pointer);
+                            found.of_action(property.to_string(), expression.event.name().to_string())
+                        } else {
+                            found
+                        };
                         let doc_span = expression.scalar_range(found.span.clone());
                         calls.push(ctx, doc_span, found, out);
                     }
                 }
                 // The library's checks skip a host function it knows nothing about.
-                for found in crate::diagnostics::call_check::incomplete_diagnostics(&parsed) {
+                for found in operands.iter().flat_map(|operand| crate::diagnostics::call_check::incomplete_diagnostics(operand)) {
                     let doc_span = expression.range(found.span.clone());
                     calls.push(ctx, doc_span, found, out);
                 }
@@ -1423,21 +1451,29 @@ fn stack_expression_diagnostics<'a>(
             None if !refused.is_empty() => {}
             None => {
                 let proofs = crate::overlay::error_codes::guard_codes(ast, expression.index);
-                for found in calls.check_stack(&parsed, &expression.text, &expression.event, &proofs) {
-                    let doc_span = expression.range(found.span.clone());
-                    calls.push(ctx, doc_span, found, out);
+                for operand in &operands {
+                    for found in calls.check_stack(operand, &expression.text, &expression.event, &proofs) {
+                        let doc_span = expression.range(found.span.clone());
+                        calls.push(ctx, doc_span, found, out);
+                    }
                 }
             }
         }
         let view = views.entry(expression.event.id()).or_insert_with(|| known_roots.view(Some(&expression.event)));
-        for (name, span) in crate::overlay::expressions::unknown_function_calls(&parsed, &expression.text) {
+        let unknown = operands.iter().flat_map(|operand| crate::overlay::expressions::unknown_function_calls(operand, &expression.text));
+        for (name, span) in unknown {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
                 let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
                     code::EXPRESSION_UNKNOWN_FUNCTION, crate::overlay::expressions::unknown_function_message(&name));
                 out.push(document_events::unknown_function(ctx, found, &name));
             }
         }
-        let mut unavailable = crate::overlay::expressions::unavailable_global_findings(&parsed, view);
+        // A late read in a `shell(…)` call is reported as that call's refusal.
+        let mut unavailable = if late_shell {
+            Vec::new()
+        } else {
+            crate::overlay::expressions::unavailable_global_findings(&parsed, view)
+        };
         for (span, read) in refused {
             if !unavailable.iter().any(|(found, _)| *found == span) {
                 unavailable.push((span, read));
@@ -1495,6 +1531,7 @@ fn error_code_diagnostics<'a>(
     ctx: &DocumentContext,
     ast: &'a FrontmatterAst,
     (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
+    actions: &action_calls::ActionCalls,
     out: &mut Vec<Diagnostic>,
 ) {
     use crate::overlay::error_codes;
@@ -1503,6 +1540,11 @@ fn error_code_diagnostics<'a>(
     }
     let stacks = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
     for expression in stacks {
+        if expression.action_slot().is_some()
+            && !matches!(actions.verdict(expression.index), Some(action_calls::Verdict::Call { .. }))
+        {
+            continue;
+        }
         let codes = expression.event.error_codes();
         let Ok(parsed) = expression.parse() else { continue };
         let outer = error_codes::guard_codes(ast, expression.index);
@@ -2358,11 +2400,16 @@ pub(super) fn zero_range() -> Range {
     Range::default()
 }
 
+mod action_calls;
+
 #[cfg(test)]
 mod severity_tests;
 
 #[cfg(test)]
 mod position_parity_tests;
+
+#[cfg(test)]
+mod lifecycle_call_form_tests;
 
 #[cfg(test)]
 mod tests {

@@ -550,3 +550,40 @@ fn an_inherited_undeclared_category_is_refused_at_the_annotation_and_linked_to_t
     assert_eq!((related["line"].as_u64(), related["column"].as_u64()), (Some(4), Some(5)), "{event:#}");
     fixture.shutdown();
 }
+
+/// A registered host's lifecycle actions written as calls follow its own
+/// policy and stacks: the relay rejects an outer verb it does not know, on
+/// the verb's name, checks each operand against the event it is in, and
+/// completes its verbs at an outer name.
+mod lifecycle_call_form {
+    use super::*;
+
+    const CALLS: &str = "---\nsequence:\n  - name: one\n    prompt: hi\nstart:\n  - bogus('x')\n  - info(err.message)\nblocked:\n  - info(err.message)\n  - in\n---\nbody\n";
+
+    #[test]
+    fn lifecycle_call_form_a_registered_host_judges_and_completes_calls() {
+        let workspace = LspWorkspace::new();
+        let root = workspace.path();
+        repository(root, &[".relay"]);
+        install_relay(root, ".relay");
+        let mut fixture = start(&workspace);
+        let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/calls.md", CALLS);
+        let verbs = completion_at(&mut fixture, &document, "  - in");
+        fixture.shutdown();
+
+        let unknown = with_code(&diagnostics, UNKNOWN_HOST);
+        assert_eq!(unknown.len(), 1, "{diagnostics:#?}");
+        let name = offset_of(CALLS, "bogus", false);
+        assert_eq!(unknown[0]["range"]["start"]["line"], line_containing(CALLS, "bogus"), "{unknown:#?}");
+        assert_eq!(unknown[0]["range"]["start"]["character"], name - CALLS[..name].rfind('\n').unwrap() - 1, "{unknown:#?}");
+        assert_eq!(unknown[0]["range"]["end"]["character"], name - CALLS[..name].rfind('\n').unwrap() - 1 + "bogus".len(), "{unknown:#?}");
+        let unavailable = with_code(&diagnostics, UNAVAILABLE);
+        assert_eq!(
+            unavailable.iter().map(|row| row["range"]["start"]["line"].as_u64().unwrap()).collect::<Vec<_>>(),
+            [line_containing(CALLS, "info(err.message)")],
+            "`err` is unavailable in `start` alone: {diagnostics:#?}"
+        );
+        assert!(with_code(&diagnostics, UNKNOWN_FUNCTION).is_empty(), "the outer verb is no function: {diagnostics:#?}");
+        assert!(verbs.contains(&"info".to_string()), "{verbs:?}");
+    }
+}

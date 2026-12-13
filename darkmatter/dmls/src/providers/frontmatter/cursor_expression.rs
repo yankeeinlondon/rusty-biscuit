@@ -14,6 +14,11 @@
 //! disagreement) selects nothing rather than a neighbor, and so does a fixed
 //! `file` value's `{{NAME}}`, a biscuit-file environment reference.
 //!
+//! A stack's action slot (a list item, or a stack root's whole value) is
+//! read whole, as the lifecycle action it may be written as
+//! ([`CursorExpression::action`]); its readers tell the outer verb from the
+//! operands ([`super::action_call`]).
+//!
 //! [`ScalarProjection::cursor_offset`]: crate::overlay::expressions::ScalarProjection::cursor_offset
 
 use darkmatter::markdown::span::SourceSpan;
@@ -45,6 +50,10 @@ pub(super) struct CursorExpression {
     pub(super) event_member: Option<(MemberCursor, SourceSpan)>,
     /// The frontmatter entry whose scalar holds the expression.
     pub(super) index: usize,
+    /// Whether the expression is a stack action slot's whole scalar
+    /// ([`StackExpression::action_slot`](crate::overlay::event_views::StackExpression::action_slot)):
+    /// a call, a bare verb, or text being typed as one.
+    pub(super) action: bool,
     /// When the cursor is inside a string compared with a member of `err`
     /// ([`compared_literal_start`](crate::overlay::error_codes::compared_literal_start)):
     /// where its content starts in [`text`](Self::text), and the authored
@@ -67,7 +76,7 @@ impl CursorExpression {
             let span = locate(member.content.clone())?;
             Some((member, span))
         });
-        Self { text, at, event, reach, typed, index, code_literal, event_member }
+        Self { text, at, event, reach, typed, index, code_literal, event_member, action: false }
     }
 
     /// The identifier typed before the cursor.
@@ -112,9 +121,11 @@ pub(super) fn select(ctx: &DocumentContext, offset: usize) -> Option<CursorExpre
         return scalar_stack_expressions(&lifecycle, ctx.text, ast, index).into_iter().find_map(|expression| {
             let at = expression.cursor_offset(offset)?;
             let reach = expression.reach().clone();
-            Some(CursorExpression::new(expression.text.clone(), (at, index), Some(expression.event.clone()), reach, |range| {
+            let mut site = CursorExpression::new(expression.text.clone(), (at, index), Some(expression.event.clone()), reach, |range| {
                 expression.locate(range)
-            }))
+            });
+            site.action = expression.action_slot().is_some();
+            Some(site)
         });
     }
     expressions::scalar_interpolations(ctx.text, entry, index).into_iter().find_map(|interpolation| {

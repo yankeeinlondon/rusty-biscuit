@@ -1469,3 +1469,109 @@ mod constant_false_guard {
         });
     }
 }
+
+/// Lifecycle actions written as calls under Claudine's registration: every
+/// refusal its parser makes before anything runs is one finding with its
+/// registered code, in a Markdown stack and a YAML sequence's alike; the
+/// handler guards know those codes; and a sequence's `side_effect:` task,
+/// which is no stack, offers no verb.
+mod lifecycle_call_form {
+    use super::*;
+
+    /// The `(code, covered text)` of every published finding.
+    fn findings(text: &str, diagnostics: &[Value]) -> Vec<(String, String)> {
+        let offset = |position: &Value| {
+            let line = position["line"].as_u64().unwrap() as usize;
+            let character = position["character"].as_u64().unwrap() as usize;
+            let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+            // The fixtures are ASCII, so a UTF-16 column is a byte column.
+            start + character
+        };
+        diagnostics
+            .iter()
+            .map(|row| {
+                let range = offset(&row["range"]["start"])..offset(&row["range"]["end"]);
+                (row["data"]["user_event"]["code"].as_str().unwrap_or_default().to_string(), text[range].to_string())
+            })
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected.iter().map(|(code, covered)| (code.to_string(), covered.to_string())).collect()
+    }
+
+    /// A malformed call, a late `shell(…)` read, and an outer verb Claudine
+    /// does not know, in a Markdown `failure` stack and in a YAML sequence
+    /// step's: the caret on the token, the unknown verb on its name.
+    #[test]
+    fn lifecycle_call_form_refusals_are_classified_in_markdown_and_yaml_stacks() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let items = "- say('a' +)\n{PAD}- shell('echo ' + err.message)\n{PAD}- bogus(err.message)\n{PAD}- say(err.message)\n";
+        let markdown = format!("---\nagent: claude\nfailure:\n  {}---\n\nBody\n", items.replace("{PAD}", "  "));
+        let yaml = format!(
+            "kind: sequence\nsequence:\n  - name: one\n    sequence: [{{ prompt: ./a.md }}]\n    failure:\n      {}",
+            items.replace("{PAD}", "      ")
+        );
+        let expected = pairs(&[
+            ("expression/malformed", ")"),
+            ("lifecycle/not-allowed/shell-call", "err.message"),
+            ("lifecycle/unknown", "bogus"),
+        ]);
+        for (name, text) in [("calls.md", markdown), ("calls.yaml", yaml)] {
+            let (_, diagnostics) = session.open(name, &text);
+            assert_eq!(findings(&text, &diagnostics), expected, "{name}: {diagnostics:#?}");
+            let late = diagnostics.iter().find(|row| row["data"]["user_event"]["code"] == "lifecycle/not-allowed/shell-call").unwrap();
+            assert_eq!(late["data"]["user_event"]["detail"]["name"], "err.message", "{late:#?}");
+        }
+        session.lsp.shutdown();
+    }
+
+    /// A `loop:` block's `gate:` is a stack root: a call there is bound to
+    /// its verb's signature, the surplus operand ranged.
+    #[test]
+    fn lifecycle_call_form_a_gate_root_call_is_checked() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let text = "---\nagent: claude\nloop:\n  max: 3\n  until: \"loop.count >= 2\"\n  gate: say('a', 'b')\n---\n\nBody\n";
+        let (_, diagnostics) = session.open("gate.md", text);
+        session.lsp.shutdown();
+        assert_eq!(findings(text, &diagnostics), pairs(&[("expression/arguments/too-many", "'b'")]), "{diagnostics:#?}");
+        assert_eq!(diagnostics[0]["data"]["user_event"]["detail"]["property"], "loop.gate", "{diagnostics:#?}");
+    }
+
+    /// A handler guard completes and validates the call refusals' codes and
+    /// their detail; verbs complete at an outer name, the event's values in
+    /// the operands, and nothing at a `side_effect:` task.
+    #[test]
+    fn lifecycle_call_form_codes_detail_and_verbs_complete_and_validate() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let typo = stack(&["when: \"err.code == 'lifecycle/invalid-value/call-shap'\"\n    then: [stop]"]);
+        let (unknown, _, diagnostics) = flagged(&mut session, "typo.md", &typo);
+        assert_eq!(unknown, [range_of(&typo, "lifecycle/invalid-value/call-shap")], "{diagnostics:#?}");
+        let clean = stack(&[
+            "when: \"err.code == 'expression/arguments/too-many' && err.detail.mapping_options != null\"\n    then: [stop]",
+            "when: \"err.code == 'lifecycle/not-allowed/shell-call' && err.detail.name != null\"\n    then: [stop]",
+        ]);
+        let (unknown, undeclared, diagnostics) = flagged(&mut session, "clean.md", &clean);
+        assert!(unknown.is_empty() && undeclared.is_empty(), "{diagnostics:#?}");
+
+        let code = stack(&["when: \"err.code == 'lifecycle/invalid-value/c'\"\n    then: [stop]"]);
+        let codes = session.labels("code.md", &code, "lifecycle/invalid-value/c");
+        let verbs = session.labels("verb.md", &stack(&["sa"]), "  - sa");
+        let operands = session.labels("operand.md", &stack(&["say(er"]), "say(er");
+        let yaml_verbs = session.labels(
+            "verb.yaml",
+            "kind: sequence\nsequence:\n  - name: one\n    sequence: [{ prompt: ./a.md }]\n    failure:\n      - sa\n",
+            "      - sa",
+        );
+        let side_effect = session.labels("side.yaml", "kind: sequence\nsequence:\n  - name: one\n    side_effect: se\n", "side_effect: se");
+        session.lsp.shutdown();
+        assert_eq!(codes, ["lifecycle/invalid-value/call-shape"]);
+        assert_eq!(verbs, ["say"]);
+        assert_eq!(operands, ["err"]);
+        assert_eq!(yaml_verbs, ["say"]);
+        assert!(side_effect.is_empty(), "{side_effect:?}");
+    }
+}

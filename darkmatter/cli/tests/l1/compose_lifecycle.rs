@@ -921,3 +921,64 @@ fn a_broken_gitfile_at_launch_fails_rather_than_bounding_writes_by_the_enclosing
     assert!(!fixture.cwd().join("escaped.md").exists(), "the enclosing repository is never the boundary");
     assert!(ran.stdout.is_empty(), "nothing composed: {}", ran.stdout);
 }
+
+// ── Actions written as calls ─────────────────────────────────────────────
+
+/// The motivating initializer writes an actual empty array, byte for byte
+/// what its mapping writes, and composing again rewrites the same bytes.
+#[test]
+fn lifecycle_call_form_the_motivating_initializer_writes_the_array_its_mapping_writes() {
+    let spec = "---\ntitle: Review\n---\nSpec body\n";
+    let written = [
+        "  - set_frontmatter(spec, 'open-rulings', [])\n",
+        "  - set_frontmatter: [\"{{ spec }}\", open-rulings, \"{{ [] }}\"]\n",
+    ]
+    .map(|action| {
+        let fixture = CliProcessFixture::named("lifecycle-call-form-initializer");
+        fixture.write_file("cwd/spec.md", spec);
+        let doc = fixture.write_file(
+            "cwd/doc.md",
+            &format!("---\nspec: spec.md\ninitialize:\n{action}---\nRulings {{{{ length(frontmatter(spec, 'open-rulings')) }}}}\n"),
+        );
+        let first = compose(&fixture, &doc, &[]);
+        assert_eq!(first.status, Some(0), "{action}: {}", first.stderr);
+        assert_eq!(first.stdout.trim(), "Rulings 0", "{action}: the value is an array");
+        let after_first = std::fs::read_to_string(fixture.cwd().join("spec.md")).unwrap();
+        let second = compose(&fixture, &doc, &[]);
+        assert_eq!(second.status, Some(0), "{action}: {}", second.stderr);
+        assert_eq!(std::fs::read_to_string(fixture.cwd().join("spec.md")).unwrap(), after_first, "{action}");
+        after_first
+    });
+    assert_eq!(written[0], written[1], "the call and the mapping write the same file");
+    assert!(written[0].starts_with("---\ntitle: Review\nopen-rulings: []\n---\nSpec body"), "{}", written[0]);
+}
+
+/// A call `md` refuses before any action runs is reported with its code and
+/// property, runs no handler, and leaves an existing file unchanged.
+#[test]
+fn lifecycle_call_form_a_refused_call_runs_no_handler_and_changes_nothing() {
+    for (call, code) in [
+        ("info('a'", "expression/malformed"),
+        ("info('a') + 1", "lifecycle/invalid-value/call-shape"),
+        ("set(key, true)", "lifecycle/invalid-value/set-destination"),
+        ("info('a', 'b')", "expression/arguments/too-many"),
+        ("append_line('trace.log')", "expression/arguments/missing"),
+    ] {
+        let fixture = CliProcessFixture::named("lifecycle-call-form-refused");
+        fixture.write_file("cwd/note.md", "---\nvalue: before\n---\n");
+        let doc = fixture.write_file(
+            "cwd/doc.md",
+            &format!(
+                "---\ninitialize:\n  - set_frontmatter('note.md', 'value', 'changed')\ncomposed:\n  - {call}\n\
+                 failed:\n  - info: \"event:failed\"\nfinalize:\n  - info: \"event:finalize\"\n---\nbody\n"
+            ),
+        );
+        let ran = compose(&fixture, &doc, &[]);
+        assert_eq!(ran.status, Some(1), "{call}: {}", ran.stderr);
+        assert!(ran.stderr.contains(&format!("({code})")), "{call}: {}", ran.stderr);
+        assert!(ran.stderr.contains("composed[0]"), "{call}: {}", ran.stderr);
+        assert!(events(&ran.stderr).is_empty(), "{call}: no handler runs: {}", ran.stderr);
+        assert!(!ran.stdout.contains("body"), "{call}");
+        assert_eq!(std::fs::read_to_string(fixture.cwd().join("note.md")).unwrap(), "---\nvalue: before\n---\n", "{call}");
+    }
+}

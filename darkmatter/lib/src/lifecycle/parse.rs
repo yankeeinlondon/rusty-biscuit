@@ -1649,8 +1649,11 @@ pub fn parse_call_scalar(raw: &str) -> Result<CallScalar, CallScalarError> {
 /// one call ([`call_action`]). `ignores` is the profile's unknown-verb policy
 /// ([`UnknownVerbPolicy::ignores`]); `event` names the event in a call
 /// failure. Schema validation runs this on every string its stack types
-/// admit, so a string match never stands for an accepted action.
-pub(crate) fn scalar_action(
+/// admit, so a string match never stands for an accepted action, and the
+/// editor runs it on every stack scalar it reports, so its verdict is the
+/// parser's own.
+#[doc(hidden)]
+pub fn scalar_action(
     raw: &str,
     item: bool,
     path: &LifecyclePath,

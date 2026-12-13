@@ -1580,6 +1580,11 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
         return None;
     }
     if let Some(site) = cursor_expression::select(ctx, offset) {
+        if site.action
+            && let Some(items) = action_call::completion(ctx, &site, offset)
+        {
+            return Some(items);
+        }
         if let Some(items) = event_value_completions(ctx, &site, offset) {
             return Some(items);
         }
@@ -1595,7 +1600,9 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
     if ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
         return None;
     }
-    let body_start = expressions::expression_body_start(ctx.text, offset)?;
+    let Some(body_start) = expressions::expression_body_start(ctx.text, offset) else {
+        return action_call::unplaced_completion(ctx, offset);
+    };
     let (token_start, token) = expressions::completion_partial(ctx.text, offset)?;
     let (line_start, prefix) = line_prefix(ctx.text, offset);
     let indent = prefix.len() - prefix.trim_start().len();
@@ -2320,7 +2327,11 @@ fn frontmatter_hover(ctx: &DocumentContext, offset: usize) -> Option<Hover> {
     // `expression` type. A static value of a `file`-typed property then says
     // where it resolves. Only the cursor's scalar is typed.
     if let Some(site) = cursor_expression::select(ctx, offset) {
-        return expression_hover(ctx, &site);
+        match site.action.then(|| action_call::hover(ctx, &site)) {
+            Some(action_call::SlotHover::Verb(hover)) => return hover,
+            Some(action_call::SlotHover::Schema) => {}
+            Some(action_call::SlotHover::Expression) | None => return expression_hover(ctx, &site),
+        }
     }
     if let Some(index) = cursor_scalar(ast, offset)
         && let Some(typing) = scalar_typing(ctx, index)
@@ -2975,6 +2986,10 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
 /// under the same selected host.
 fn expression_member_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
     let site = cursor_expression::select(ctx, offset)?;
+    // An action slot reads values only in a call's operands.
+    if site.action && action_call::region(&site.text, site.at) != action_call::Region::Operands {
+        return None;
+    }
     let expr = expressions::parse(&site.text).ok()?;
     let name = expressions::expression_at(&expr, site.at).and_then(expressions::root_identifier)?;
     super::dsl::expression_member_definition(ctx, &name)
@@ -3995,6 +4010,7 @@ pub(crate) fn markup_hover(ctx: &DocumentContext, span: SourceSpan, value: Strin
     })
 }
 
+mod action_call;
 mod cursor_expression;
 mod event_template;
 pub(crate) use event_template::completion as user_event_template_completion;
@@ -4013,6 +4029,9 @@ mod enum_item_tests;
 
 #[cfg(test)]
 mod snapshot_tests;
+
+#[cfg(test)]
+mod lifecycle_call_form_tests;
 
 #[cfg(test)]
 mod tests {

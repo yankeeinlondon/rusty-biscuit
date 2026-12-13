@@ -112,6 +112,12 @@ pub mod code {
     /// A `retry` or `resume` delay literal the duration grammar refuses.
     /// Ranged at the `delay` key.
     pub const LIFECYCLE_INVALID_DELAY: &str = darkmatter::markdown::compose::report_diagnostics::LIFECYCLE_FAILURE_CODE;
+    /// A lifecycle action written as a call that the lifecycle parser
+    /// refuses, or a `shell(…)` call reading a value command approval cannot
+    /// see. Its registered code (`expression/malformed`,
+    /// `lifecycle/invalid-value/call-shape`, `lifecycle/unknown`, …) is the
+    /// attached event's. Ranged at the failure's span, else the scalar.
+    pub const LIFECYCLE_CALL: &str = darkmatter::markdown::compose::report_diagnostics::LIFECYCLE_FAILURE_CODE;
     /// A recognized standalone SimplifiedSchema envelope is malformed (missing
     /// or non-mapping `types`, unsupported tagged-envelope keys, or an invalid
     /// payload).

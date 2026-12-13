@@ -1039,6 +1039,14 @@ fn reject_extra_params(
     })
 }
 
+/// The signatures a call to the lifecycle verb `verb` binds against, as
+/// displayed (`proxy(target)`, each catalog overload): the ones a
+/// [`LifecycleCallFailureKind::Arity`] refusal lists. `None` for a name
+/// that is not a lifecycle verb.
+pub fn call_signatures(verb: &str) -> Option<Vec<String>> {
+    CallArity::of(verb).map(|arity| arity.signatures)
+}
+
 /// The positional counts a verb's call admits: one `(min, max)` per
 /// signature, `max` `None` for a rest parameter, with each signature's
 /// display and the options only a mapping can name.

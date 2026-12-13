@@ -3,8 +3,8 @@
 use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::components::table::table::Table;
-use darkmatter::catalog::Described;
-use darkmatter::effects::{effect_descriptors, EffectDescriptor};
+use biscuit_terminal::terminal::Terminal;
+use darkmatter::effects::{effect_descriptors, EffectSafety};
 
 use crate::commands::context_render::{
     configure_shared_table, example_column_floor, function_first_column_width, inline_code_text,
@@ -15,18 +15,74 @@ use crate::log;
 use super::expressions::show_examples;
 use super::format::{format_effect_example, format_safety};
 
-pub(super) fn group_effect_descriptors() -> Vec<(&'static str, Vec<&'static EffectDescriptor>)> {
-    let mut groups: Vec<(&'static str, Vec<&'static EffectDescriptor>)> = Vec::new();
-    let mut current_cat: Option<&'static str> = None;
+/// The safety class a report row shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RowSafety {
+    Effect(EffectSafety),
+    /// The lifecycle `shell` action, which runs under shell approval rather
+    /// than through Darkmatter's effect engine.
+    ShellCommand,
+}
 
-    for desc in effect_descriptors() {
-        if current_cat != Some(desc.category) {
-            current_cat = Some(desc.category);
-            groups.push((desc.category, Vec::new()));
+/// One row of the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CapabilityRow {
+    pub(super) category: &'static str,
+    /// The call shape with placeholder parameter names, such as
+    /// `ensure_file(file, content)`; one row per overload.
+    pub(super) signature: &'static str,
+    pub(super) description: &'static str,
+    pub(super) safety: RowSafety,
+    /// A concrete call an author can write as a lifecycle list item. `None`
+    /// only for a catalog entry without an example, which the report tests
+    /// refuse.
+    pub(super) invocation: Option<&'static str>,
+}
+
+/// The lifecycle `shell` action. It is not a Darkmatter side effect, so the
+/// effect catalog does not list it; the report adds it so authors see the
+/// call form beside the effects.
+const SHELL_ROW: CapabilityRow = CapabilityRow {
+    category: "Shell",
+    signature: "shell(command)",
+    description: "Runs the command text in the shell. Before any event runs, the text is resolved once and approval sees those exact bytes; only the approved bytes run.",
+    safety: RowSafety::ShellCommand,
+    invocation: Some("shell('echo ' + ctx.current_package_area)"),
+};
+
+/// Every row the report prints, in display order: each effect descriptor,
+/// then the lifecycle `shell` action.
+pub(super) fn capability_rows() -> Vec<CapabilityRow> {
+    effect_descriptors()
+        .iter()
+        .map(|descriptor| CapabilityRow {
+            category: descriptor.category,
+            signature: descriptor.signature,
+            description: descriptor.description,
+            safety: RowSafety::Effect(descriptor.safety),
+            invocation: descriptor.example.map(|example| example.invocation),
+        })
+        .chain([SHELL_ROW])
+        .collect()
+}
+
+/// [`capability_rows`] grouped by consecutive category.
+pub(super) fn group_capability_rows() -> Vec<(&'static str, Vec<CapabilityRow>)> {
+    let mut groups: Vec<(&'static str, Vec<CapabilityRow>)> = Vec::new();
+    for row in capability_rows() {
+        match groups.last_mut() {
+            Some((category, rows)) if *category == row.category => rows.push(row),
+            _ => groups.push((row.category, vec![row])),
         }
-        groups.last_mut().unwrap().1.push(desc);
     }
     groups
+}
+
+pub(super) fn format_row_safety(safety: RowSafety, term: &Terminal) -> String {
+    match safety {
+        RowSafety::Effect(safety) => format_safety(safety, term),
+        RowSafety::ShellCommand => Prose::new("<red>ShellCommand</red>").render(term),
+    }
 }
 
 pub(super) fn render_side_effects_report() {
@@ -37,7 +93,7 @@ pub(super) fn render_side_effects_report() {
     log::data("");
 
     let intro = Prose::new(
-        "This report documents Darkmatter's side-effect capabilities. It is documentation-only and does not invoke any side effects.",
+        "This report documents Darkmatter's side-effect capabilities and the lifecycle shell action. It is documentation-only and does not invoke any side effects. Capability signatures use placeholder names for their parameters; the examples show how to write each one as a call in a lifecycle event's list.",
     );
     log::data(&intro.render(&term));
 
@@ -48,6 +104,7 @@ pub(super) fn render_side_effects_report() {
         "network operations are restricted by the host allowlist, which is deny-all by default",
         "Markdown mutations honor Darkmatter's auto-rehash behavior",
         "capability catalog membership does not imply authorization or availability",
+        "`shell` is a lifecycle action, not a Darkmatter side effect; it runs only the command bytes approval saw",
     ];
     log::data(&render_unordered_list(
         &constraint_items
@@ -57,14 +114,12 @@ pub(super) fn render_side_effects_report() {
         &term,
     ));
 
-    let groups = group_effect_descriptors();
+    let groups = group_capability_rows();
 
-    let all_signatures: Vec<String> = groups
-        .iter()
-        .flat_map(|(_, effects)| effects.iter().map(|e| e.signature.to_string()))
-        .collect();
-    let sig_refs: Vec<&str> = all_signatures.iter().map(|s| s.as_str()).collect();
-    let cap_width = function_first_column_width("Capability", sig_refs.into_iter());
+    let cap_width = function_first_column_width(
+        "Capability",
+        groups.iter().flat_map(|(_, rows)| rows.iter().map(|row| row.signature)),
+    );
 
     // The Example column is useful on wider terminals, but at the minimum
     // supported width the four-column report cannot satisfy the table planner.
@@ -72,18 +127,18 @@ pub(super) fn render_side_effects_report() {
     // width-error diagnostic.
     let with_examples = show_examples(&term);
 
-    for (category, effects) in &groups {
+    for (category, rows) in &groups {
         let cat_heading = Prose::new(format!("<blue><b>{category}</b></blue>"));
         log::data(&cat_heading.render(&term));
 
         // Floor the `Example` column so a long `Description` line cannot starve
         // it under the planner's greedy surplus distribution. See
         // `example_column_floor`.
-        let example_strings: Vec<String> = effects
-            .iter()
-            .map(|effect| format_effect_example(effect.example(), &term))
-            .collect();
-        let example_width = example_column_floor(example_strings.iter().map(String::as_str));
+        let example_strings: Vec<String> =
+            rows.iter().map(|row| format_effect_example(row.invocation)).collect();
+        let example_width = example_column_floor(
+            example_strings.iter().flat_map(|example| example.lines()),
+        );
 
         let rendered = render_table_resilient(&term, |layout| {
             let mut capability = report_column("Capability");
@@ -104,19 +159,16 @@ pub(super) fn render_side_effects_report() {
             }
             let mut table = Table::new().with_columns(columns);
             configure_shared_table(&mut table);
-            for effect in effects {
-                let mut row: Vec<biscuit_terminal::components::table::table::TableCellContent> = vec![
-                    inline_code_text(effect.signature, &term).into(),
-                    inline_code_text(effect.description, &term).into(),
-                    format_safety(effect.safety, &term).into(),
+            for (row, example) in rows.iter().zip(&example_strings) {
+                let mut cells: Vec<biscuit_terminal::components::table::table::TableCellContent> = vec![
+                    inline_code_text(row.signature, &term).into(),
+                    inline_code_text(row.description, &term).into(),
+                    format_row_safety(row.safety, &term).into(),
                 ];
                 if with_examples {
-                    row.insert(
-                        2,
-                        format_effect_example(effect.example(), &term).into(),
-                    );
+                    cells.insert(2, example.clone().into());
                 }
-                table.add_row(row);
+                table.add_row(cells);
             }
             table
         });

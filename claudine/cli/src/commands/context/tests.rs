@@ -1,13 +1,11 @@
 //! Tests for the `claudine context` reports.
 
-use super::effects::group_effect_descriptors;
+use super::effects::{format_row_safety, group_capability_rows};
 use super::expressions::{render_expression_table, show_examples};
 use super::format::{
-    format_context_value_type, format_effect_example, format_function_examples, format_safety,
-    format_value,
+    format_context_value_type, format_effect_example, format_function_examples, format_value,
 };
 use super::*;
-use darkmatter::catalog::Described;
 use crate::commands::context_render::{
     configure_shared_table, function_first_column_width, inline_code_text,
     render_context_section, render_table_resilient, render_table_within_contract, report_column,
@@ -16,6 +14,8 @@ use crate::commands::context_render::{
 };
 use biscuit_terminal::components::table::table::{Table, TableCellContent, TableColumn};
 use biscuit_terminal::terminal::Terminal;
+
+mod lifecycle_call_form;
 
 /// The default, expression, and side-effect reports are documentation
 /// only: the spec forbids them from instantiating or probing an effect
@@ -604,15 +604,13 @@ fn reports_render_within_140ch_contract_at_wide_terminals() {
     }
 
     // Build a side-effect table similar to the real report.
-    let effect_groups = group_effect_descriptors();
-    let all_effect_sigs: Vec<String> = effect_groups
-        .iter()
-        .flat_map(|(_, effects)| effects.iter().map(|e| e.signature.to_string()))
-        .collect();
-    let effect_sig_refs: Vec<&str> = all_effect_sigs.iter().map(|s| s.as_str()).collect();
-    let cap_width = function_first_column_width("Capability", effect_sig_refs.into_iter());
+    let effect_groups = group_capability_rows();
+    let cap_width = function_first_column_width(
+        "Capability",
+        effect_groups.iter().flat_map(|(_, rows)| rows.iter().map(|row| row.signature)),
+    );
 
-    for (category, effects) in &effect_groups {
+    for (category, rows) in &effect_groups {
         let out = render_table_resilient(&term, |layout| {
             let mut capability = report_column("Capability");
             if layout == TableLayout::Pinned {
@@ -626,12 +624,12 @@ fn reports_render_within_140ch_contract_at_wide_terminals() {
             ]);
             configure_shared_table(&mut table);
 
-            for effect in effects {
+            for row in rows {
                 table.add_row(vec![
-                    inline_code_text(effect.signature, &term).into(),
-                    inline_code_text(effect.description, &term).into(),
-                    format_effect_example(effect.example(), &term).into(),
-                    format_safety(effect.safety, &term).into(),
+                    inline_code_text(row.signature, &term).into(),
+                    inline_code_text(row.description, &term).into(),
+                    format_effect_example(row.invocation).into(),
+                    format_row_safety(row.safety, &term).into(),
                 ]);
             }
             table

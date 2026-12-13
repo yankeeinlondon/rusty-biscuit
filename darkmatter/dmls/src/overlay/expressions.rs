@@ -188,6 +188,14 @@ impl ScalarProjection {
         Some((Self { scalar: entry.value_span.clone(), mode: exact, cursor_map: None }, scalar.clone()))
     }
 
+    /// The projection and analyzed text of an alias (`*name`) to a scalar:
+    /// the definition's text, ranged on the alias, where the value is used.
+    /// Never exact. `None` for any other entry or an unresolved alias.
+    pub fn for_alias(entry: &FmEntry) -> Option<(Self, String)> {
+        let target = entry.alias_target.as_ref().filter(|_| entry.kind == FmValueKind::Alias)?;
+        Some((Self { scalar: entry.value_span.clone(), mode: ProjectionMode::Whole, cursor_map: None }, target.to_string()))
+    }
+
     /// Whether ranges and edits in this scalar are exact.
     pub fn is_exact(&self) -> bool {
         self.mode != ProjectionMode::Whole

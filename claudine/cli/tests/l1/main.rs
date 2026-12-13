@@ -305,6 +305,9 @@ mod container_proxy_state;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_prep;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod lifecycle_call_form_invocation;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod lifecycle_wrapper_identity;

@@ -57,6 +57,25 @@ pub(crate) struct CallDiagnostic {
     undefined: Option<darkmatter::user_events::interpolation::UndefinedValue>,
     check: Option<CallCheck>,
     current_member: Option<String>,
+    /// The `(property, event)` of the lifecycle action whose outer verb this
+    /// check binds ([`Self::of_action`]).
+    action: Option<(String, String)>,
+}
+
+impl CallDiagnostic {
+    /// This finding as the check of a lifecycle action's outer verb, written
+    /// as a call at `property` in `event`'s stack: a rejection is classified
+    /// as the hosts classify it, with the action's facts
+    /// ([`darkmatter::lifecycle::classify_outer_verb_rejection`]).
+    pub(crate) fn of_action(mut self, property: String, event: String) -> Self {
+        self.action = Some((property, event));
+        self
+    }
+
+    /// The check this finding reports, when it reports one.
+    pub(crate) fn check(&self) -> Option<&CallCheck> {
+        self.check.as_ref()
+    }
 }
 
 impl std::ops::Deref for CallDiagnostic {
@@ -65,7 +84,7 @@ impl std::ops::Deref for CallDiagnostic {
 }
 
 impl From<ExpressionDiagnostic> for CallDiagnostic {
-    fn from(diagnostic: ExpressionDiagnostic) -> Self { Self { diagnostic, undefined: None, check: None, current_member: None } }
+    fn from(diagnostic: ExpressionDiagnostic) -> Self { Self { diagnostic, undefined: None, check: None, current_member: None, action: None } }
 }
 
 /// The protocol severity of a library severity.
@@ -85,7 +104,8 @@ pub(crate) fn lsp_diagnostic(
     found: CallDiagnostic,
     site: darkmatter::user_events::interpolation::ValueSite,
 ) -> Diagnostic {
-    let CallDiagnostic { diagnostic: found, undefined, check, current_member } = found;
+    let CallDiagnostic { diagnostic: found, undefined, check, current_member, action } = found;
+    let rejected = found.severity == Severity::Error;
     let argument = found.argument;
     let record = Diagnostic {
         range,
@@ -105,8 +125,11 @@ pub(crate) fn lsp_diagnostic(
             super::user_events::attach(ctx, range, record, detail)
         }
         None => match (check, current_member) {
-            (Some(check), _) => super::document_events::project(ctx, record, |finding| {
-                darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, argument, false);
+            (Some(check), _) => super::document_events::project(ctx, record, |finding| match &action {
+                Some((property, event)) if rejected => {
+                    darkmatter::lifecycle::classify_outer_verb_rejection(finding, &check, argument, property, event);
+                }
+                _ => darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, argument, false),
             }),
             (_, Some(name)) => {
                 let error = darkmatter::markdown::compose::expression::ExpressionError::ReservedRootPathUnknown {
@@ -196,6 +219,7 @@ fn undefined_members(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Ve
             }),
             check: None,
             current_member: None,
+            action: None,
         }
     }).collect()
 }
@@ -217,7 +241,7 @@ pub(crate) fn stack_call_diagnostics(expr: &SpannedExpr, text: &str, site: &Type
 pub(crate) fn current_member_diagnostics(expr: &SpannedExpr, text: &str, site: &TypeScope<'_>) -> Vec<CallDiagnostic> {
     unknown_current_member_diagnostics(expr, text, site).into_iter().map(|diagnostic| {
         let name = text.get(diagnostic.span.clone()).unwrap_or_default().to_string();
-        CallDiagnostic { diagnostic, undefined: None, check: None, current_member: Some(name) }
+        CallDiagnostic { diagnostic, undefined: None, check: None, current_member: Some(name), action: None }
     }).collect()
 }
 
@@ -233,7 +257,7 @@ pub(crate) fn incomplete_diagnostics(expr: &SpannedExpr) -> Vec<CallDiagnostic> 
 /// lifecycle surfaces' ([`darkmatter::lifecycle::lifecycle_call_checks`]).
 pub(crate) fn check_diagnostics(checks: &[CallCheck], strict: bool) -> Vec<CallDiagnostic> {
     checks.iter().flat_map(|check| check.diagnostics(strict).into_iter().map(|diagnostic| {
-        CallDiagnostic { diagnostic, undefined: None, check: Some(check.clone()), current_member: None }
+        CallDiagnostic { diagnostic, undefined: None, check: Some(check.clone()), current_member: None, action: None }
     })).collect()
 }
 

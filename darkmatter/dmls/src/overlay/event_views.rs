@@ -129,6 +129,70 @@ impl LifecycleHost {
         &self.registry
     }
 
+    /// Whether the host keeps `verb` as an ignored action, under its
+    /// unknown-verb policy: `md` ignores another host's verbs and the ones it
+    /// does not provide, a closed profile ignores none.
+    pub fn ignores_verb(&self, verb: &str) -> bool {
+        match &self.profile {
+            Some(profile) => profile.parse_options(None).unknown_verbs.ignores(verb),
+            None => md_host::parse_options(None).unknown_verbs.ignores(verb),
+        }
+    }
+
+    /// The lifecycle parser's verdict on one stack scalar at `site`, as
+    /// [`darkmatter::lifecycle::scalar_action`] gives it under this host's
+    /// unknown-verb policy. `property` is the scalar's authored path. Passive:
+    /// nothing is evaluated.
+    #[allow(clippy::result_large_err)]
+    pub fn admit_scalar(
+        &self,
+        raw: &str,
+        slot: ActionSlot,
+        property: &darkmatter::lifecycle::actions::LifecyclePath,
+        event: &StackEvent,
+        path: &Path,
+    ) -> Result<darkmatter::lifecycle::actions::LifecycleAction, LifecycleError> {
+        let signal = self.registry.signal(event.id).unwrap_or(darkmatter::lifecycle::LifecycleSignal::Start);
+        darkmatter::lifecycle::scalar_action(raw, slot == ActionSlot::Item, property, signal, event.name(), path, &|verb| {
+            self.ignores_verb(verb)
+        })
+    }
+
+    /// The lifecycle verbs a call may name in `event`'s stack: every verb the
+    /// parser knows, `set` included, that the host does not ignore and whose
+    /// action type the event admits, in name order. A pure expression
+    /// function is admitted as an action but changes nothing, so it is not
+    /// offered: of the expression verbs, only effects and `edit` are.
+    pub fn call_verbs(&self, event: &StackEvent) -> Vec<&'static str> {
+        use darkmatter::lifecycle::registry::ActionType;
+        let admitted = self.registry.actions(event.id);
+        let mut verbs = darkmatter::lifecycle::actions::all_lifecycle_verbs();
+        if !verbs.contains(&"set") {
+            verbs.push("set");
+            verbs.sort_unstable();
+        }
+        verbs.retain(|verb| {
+            let kind = if *verb == "shell" {
+                ActionType::Shell
+            } else if darkmatter::lifecycle::actions::is_lifecycle_control_verb(verb) {
+                ActionType::Flow
+            } else if darkmatter::lifecycle::actions::CommunicationChannel::from_verb(verb).is_some() {
+                ActionType::Communicate
+            } else if *verb == "set"
+                || darkmatter::lifecycle::actions::is_lifecycle_only_verb(verb)
+                || darkmatter::effects::catalog::EFFECT_DESCRIPTORS
+                    .iter()
+                    .any(|effect| effect.signature.split('(').next() == Some(*verb))
+            {
+                ActionType::Expression
+            } else {
+                return false;
+            };
+            admitted.contains(kind) && !self.ignores_verb(verb)
+        });
+        verbs
+    }
+
     /// The contracts of the error records the host can report.
     pub fn template_types(&self) -> &darkmatter::user_events::inspection::EventTypeCatalog {
         self.error_codes.template_types()
@@ -201,6 +265,42 @@ impl LifecycleHost {
         })
     }
 
+    /// [`StackSite::action_slot`] for a value known only by its keys, as a
+    /// buffer that does not parse leaves it: `keys` are the keys above the
+    /// value, its own key last for a mapping value, and `item` says the value
+    /// is a list item there. The event whose stack holds the slot, or `None`
+    /// where no call may stand (a whole `then:`/`else:` value, an operand, a
+    /// key outside every stack).
+    pub fn action_slot_of_keys(&self, keys: &[&str], item: bool) -> Option<StackEvent> {
+        let event = self.stack_event_of_keys(keys)?;
+        let depth = if self.event_of_key(keys.first()?).is_some() {
+            1
+        } else {
+            self.nested.iter().find_map(|stack| {
+                let names: Vec<&str> = stack
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        AuthoredSegment::Key(key) => Some(key.as_str()),
+                        AuthoredSegment::Index(_) => None,
+                    })
+                    .collect();
+                keys.starts_with(&names).then_some(names.len())
+            })?
+        };
+        let mut rest = &keys[depth..];
+        if event.is_iteration_gate() {
+            let ["gate", tail @ ..] = rest else { return None };
+            rest = tail;
+        }
+        // Branch lists hold items; a branch's whole value is no slot.
+        let admitted = if item {
+            rest.iter().all(|key| matches!(*key, "then" | "else"))
+        } else {
+            rest.is_empty()
+        };
+        admitted.then_some(event)
+    }
+
     /// The event a root frontmatter key holds the stack of.
     pub fn event_of_key(&self, key: &str) -> Option<StackEvent> {
         match self.registry.resolve_key(key) {
@@ -214,7 +314,42 @@ impl LifecycleHost {
     }
 }
 
+/// Where a scalar may stand for one lifecycle action written as a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionSlot {
+    /// The whole value of a stack root: `finalize: info('done')`, or a loop's
+    /// `gate:`.
+    Root,
+    /// An item of a stack root's list or of a conditional's `then`/`else`
+    /// list. Bare text there (`- stop`) is a verb, not a call.
+    Item,
+}
+
 impl StackSite {
+    /// The action slot `path`, the one this site was found for, names: a
+    /// stack root's whole value or a list item of the root or of a branch.
+    /// `None` for a guard, a mapping value (an action's operand, a `with`
+    /// entry), and a whole `then`/`else` value, which keep their own forms.
+    pub fn action_slot(&self, path: &[FmPathSegment<'_>]) -> Option<ActionSlot> {
+        let mut rest = path.get(self.depth..)?;
+        // The iteration gate's key holds the loop block; its `gate:` is the
+        // stack.
+        if self.event.is_iteration_gate() {
+            let [FmPathSegment::Key("gate"), tail @ ..] = rest else { return None };
+            rest = tail;
+        }
+        if rest.is_empty() {
+            return Some(ActionSlot::Root);
+        }
+        loop {
+            match rest {
+                [FmPathSegment::Index(_)] => return Some(ActionSlot::Item),
+                [FmPathSegment::Index(_), FmPathSegment::Key("then" | "else"), tail @ ..] if !tail.is_empty() => rest = tail,
+                _ => return None,
+            }
+        }
+    }
+
     /// Whether `path`, the one this site was found for, is a guard of its
     /// stack or a predicate of the loop block.
     fn holds_predicate(&self, path: &[FmPathSegment<'_>]) -> bool {
@@ -346,9 +481,12 @@ pub struct StackExpression<'a> {
     /// Where `text` starts in the scalar's analyzed text.
     start: usize,
     /// The authored range a cursor must be in: the `{{ … }}` span, or the
-    /// whole guard scalar.
+    /// whole guard or action scalar.
     reach: SourceSpan,
     projection: ScalarProjection,
+    /// The action slot of a whole scalar read as one action
+    /// ([`scalar_stack_expressions`]); `None` for a span or a guard.
+    slot: Option<ActionSlot>,
 }
 
 impl StackExpression<'_> {
@@ -403,11 +541,25 @@ impl StackExpression<'_> {
     pub fn parse(&self) -> Result<SpannedExpr, ParseError> {
         expressions::parse(&self.text)
     }
+
+    /// The action slot of a whole stack scalar read as one action, whose
+    /// [`text`](Self::text) is the decoded scalar: a call such as
+    /// `info('done')`, a bare verb, or text the call grammar refuses. `None`
+    /// for a `{{ … }}` span or a guard.
+    pub fn action_slot(&self) -> Option<ActionSlot> {
+        self.slot
+    }
+
+    /// The scalar's projection, for a caller that also needs its whole span.
+    pub fn projection(&self) -> &ScalarProjection {
+        &self.projection
+    }
 }
 
 /// Every expression inside a lifecycle stack value, in document order: the
-/// `{{ … }}` spans of any scalar beneath the stack, and each item's `when`
-/// guard that holds no span. `skip` names entries another surface already
+/// `{{ … }}` spans of any scalar beneath the stack, each item's `when`
+/// guard that holds no span, and each action slot's scalar that holds none
+/// ([`scalar_stack_expressions`]). `skip` names entries another surface already
 /// analyzes (an Expression-typed value), which contribute nothing here.
 ///
 /// This walks the whole document; a request about one cursor uses
@@ -431,15 +583,20 @@ pub fn stack_expressions<'a>(
 }
 
 /// The lifecycle expressions inside the one scalar entry `index`, in order:
-/// its `{{ … }}` spans, or, for a `when` guard holding no span, the guard
-/// itself. Empty for a non-scalar entry or one outside every stack.
+/// its `{{ … }}` spans, or, for a `when` guard or an action slot
+/// ([`StackSite::action_slot`]) holding no span, the whole decoded scalar.
+/// An action slot's scalar is yielded whatever it holds (a call, a bare verb,
+/// text the call grammar refuses); its readers decide what it is through the
+/// lifecycle parser. An action slot that is an alias to a scalar is yielded
+/// as its definition's text, ranged on the alias; any other alias, a
+/// collection, a blank scalar, and one outside every stack yield nothing.
 pub fn scalar_stack_expressions<'a>(
     host: &LifecycleHost,
     document: &str,
     ast: &'a FrontmatterAst,
     index: usize,
 ) -> Vec<StackExpression<'a>> {
-    let Some(entry) = ast.entries().get(index).filter(|entry| entry.kind == FmValueKind::Scalar) else {
+    let Some(entry) = ast.entries().get(index).filter(|entry| matches!(entry.kind, FmValueKind::Scalar | FmValueKind::Alias)) else {
         return Vec::new();
     };
     let path = ast.path_at(index);
@@ -447,7 +604,19 @@ pub fn scalar_stack_expressions<'a>(
         return Vec::new();
     };
     let predicate = site.holds_predicate(&path);
+    let slot = if predicate { None } else { site.action_slot(&path) };
     let event = site.event;
+    if entry.kind == FmValueKind::Alias {
+        // An aliased action is read as the parser reads it, its definition's
+        // text, and ranged on the alias.
+        let Some((projection, analyzed)) = slot.and_then(|_| ScalarProjection::for_alias(entry)) else {
+            return Vec::new();
+        };
+        if analyzed.contains("{{") || analyzed.trim().is_empty() {
+            return Vec::new();
+        }
+        return vec![StackExpression { event, entry, index, start: 0, reach: entry.value_span.clone(), projection, text: analyzed, slot }];
+    }
     let spans: Vec<StackExpression<'a>> = expressions::scalar_interpolations(document, entry, index)
         .into_iter()
         .map(|interpolation| StackExpression {
@@ -458,15 +627,16 @@ pub fn scalar_stack_expressions<'a>(
             reach: interpolation.located_outer().unwrap_or_else(|| interpolation.outer_span()),
             projection: interpolation.projection().clone(),
             text: interpolation.text,
+            slot: None,
         })
         .collect();
-    if !spans.is_empty() || !predicate {
+    if !spans.is_empty() || !(predicate || slot.is_some()) {
         return spans;
     }
     let Some((projection, analyzed)) = ScalarProjection::for_value(entry, document) else {
         return spans;
     };
-    // A guard holding a `{{ … }}` span is analyzed through that span.
+    // A guard or action holding a `{{ … }}` span is analyzed through that span.
     if analyzed.contains("{{") || analyzed.trim().is_empty() {
         return spans;
     }
@@ -478,6 +648,7 @@ pub fn scalar_stack_expressions<'a>(
         reach: entry.value_span.clone(),
         projection,
         text: analyzed,
+        slot,
     }]
 }
 
@@ -575,9 +746,10 @@ mod tests {
         let texts: Vec<&str> = walked.iter().map(|e| e.text.as_str()).collect();
         assert_eq!(
             texts,
-            ["plain != ''", "first", "second", "quoted", "block", "tagged", "wrapped"],
-            "a span-holding guard is analyzed through its span; the typed guard is skipped"
+            ["plain != ''", "first", "second", "quoted", "block", "tagged", "wrapped", "stop", "stop"],
+            "a span-holding guard is analyzed through its span; the typed guard is skipped; each branch item is an action slot"
         );
+        assert!(walked.iter().all(|e| (e.text == "stop") == (e.action_slot() == Some(ActionSlot::Item))));
         // Two spans of one scalar come from that scalar alone, in order.
         let pair = walked.iter().find(|e| e.text == "first").unwrap().index;
         let own: Vec<String> =

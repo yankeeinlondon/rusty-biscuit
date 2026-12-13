@@ -403,7 +403,9 @@ pub fn reject_incompatible_calls_at(
 /// `property` and `event`, and on `expression/arguments/too-many` the verb's
 /// `mapping_options` when it has any, as the parser's own call refusals
 /// send them. A field the selected template does not declare is not sent.
-pub(super) fn classify_outer_verb_rejection(
+/// The editor classifies the same rejection through this function.
+#[doc(hidden)]
+pub fn classify_outer_verb_rejection(
     diagnostic: &mut crate::markdown::compose::expression::Diagnostic,
     check: &CallCheck,
     argument: Option<usize>,

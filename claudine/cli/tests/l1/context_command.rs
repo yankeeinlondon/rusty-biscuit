@@ -628,13 +628,14 @@ fn context_expressions_list_each_signature_once_and_the_recent_commits_pair_poin
 }
 
 /// Side-effects report must render exactly one row per side-effect descriptor
-/// (overloaded arities are folded into one signature per the catalog).
+/// (each overloaded arity is its own row), plus the lifecycle `shell` row.
 #[test]
 fn context_side_effects_includes_every_capability() {
     let effects = darkmatter::effects::effect_descriptors();
-    let expected: Vec<String> = effects.iter().map(|e| e.signature.to_string()).collect();
+    let mut expected: Vec<String> = effects.iter().map(|e| e.signature.to_string()).collect();
+    expected.push(SHELL_SIGNATURE.to_string());
     let signatures: std::collections::HashSet<&str> =
-        effects.iter().map(|e| e.signature).collect();
+        effects.iter().map(|e| e.signature).chain([SHELL_SIGNATURE]).collect();
 
     let actual: Vec<String> = context_first_column_cells(&["context", "--side-effects"])
         .into_iter()
@@ -642,6 +643,33 @@ fn context_side_effects_includes_every_capability() {
         .collect();
 
     assert_one_row_each("side-effects report", &expected, &actual);
+}
+
+/// The lifecycle action the side-effects report adds beside the effect catalog.
+const SHELL_SIGNATURE: &str = "shell(command)";
+
+/// The binary prints the call-form introduction and paste-ready list items.
+/// Whether each example is admitted is checked in-process by the report's own
+/// tests (`commands::context::tests::lifecycle_call_form`).
+#[test]
+fn lifecycle_call_form_side_effects_report_prints_call_examples() {
+    let assert = repository_fixture()
+        .command()
+        .env("COLUMNS", "200")
+        .args(["context", "--side-effects"])
+        .assert()
+        .success();
+    let stdout = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stdout));
+    let prose = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    assert!(
+        prose.contains("Capability signatures use placeholder names for their parameters; the examples show how to write each one as a call"),
+        "{stdout}"
+    );
+    for item in ["- set(\"ready\", true)", "- ensure_file(\"new.txt\")", "- ensure_file(\"new.txt\", \"hello\")", "- |-"] {
+        assert!(stdout.contains(item), "missing example `{item}`:\n{stdout}");
+    }
+    assert!(stdout.contains("- shell('echo ' +"), "missing the shell example:\n{stdout}");
 }
 
 /// Output ordering must be deterministic across invocations.
