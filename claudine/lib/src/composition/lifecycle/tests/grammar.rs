@@ -164,10 +164,18 @@ fn absent_null_and_empty_stacks_are_all_empty() {
 
 #[test]
 fn a_stack_of_the_wrong_type_is_rejected_not_read_as_empty() {
-    for value in [json!("info"), json!(3), json!(true)] {
+    for value in [json!(3), json!(true)] {
         let error = parse_err(json!({ "start": value }));
         assert_eq!(shape_property(&error), "start");
     }
+    // A string root is one call; a bare name is not one, and is never read
+    // as an empty stack.
+    let error = parse_err(json!({ "start": "info" }));
+    assert!(
+        matches!(&error, CompositionError::LifecycleCall(failure) if failure.property == "start"
+            && failure.kind == darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -952,10 +960,12 @@ fn cancelled_empty_stacks_and_invalid_shapes_are_distinct() {
     for value in [json!([]), json!({})] {
         assert!(parse_ok(json!({"cancelled": value})).stack(signal_for("cancelled")).is_empty());
     }
-    for value in [json!(true), json!(4), json!("cleanup"), json!([1]), json!([{"info": "ok"}, 1])] {
+    for value in [json!(true), json!(4), json!([1]), json!([{"info": "ok"}, 1])] {
         assert!(matches!(parse_err(json!({"cancelled": value})),
             CompositionError::LifecycleStackInvalidShape { .. }));
     }
+    // A string is one call, so a bare name fails as a call, not as empty.
+    assert!(matches!(parse_err(json!({"cancelled": "cleanup"})), CompositionError::LifecycleCall(_)));
 }
 
 #[test]

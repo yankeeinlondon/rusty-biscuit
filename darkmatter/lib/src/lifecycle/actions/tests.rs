@@ -117,6 +117,7 @@ fn is_lifecycle_control_flag() {
         kind: LifecycleActionKind::LifecycleControl(LifecycleControlAction::Stop),
         no_error: false,
         path: LifecyclePath::root("start").index(0).field("stop"),
+        call: None,
     };
     let comm = LifecycleAction {
         kind: LifecycleActionKind::Communication(CommunicationAction {
@@ -125,6 +126,7 @@ fn is_lifecycle_control_flag() {
         }),
         no_error: false,
         path: LifecyclePath::root("start").index(1).field("say"),
+        call: None,
     };
     assert!(lc_stop.is_lifecycle_control());
     assert!(!comm.is_lifecycle_control());
@@ -223,29 +225,3 @@ fn is_known_lifecycle_verb_rejects_unknown() {
     assert!(!is_known_lifecycle_verb(""));
 }
 
-// -------------------------------------------------------------------------
-// Short-form rewrite helper
-// -------------------------------------------------------------------------
-
-#[test]
-fn rewrite_to_positional_communication() {
-    assert_eq!(rewrite_to_positional("success(\"x\")"), "success: \"x\"");
-}
-
-#[test]
-fn rewrite_to_positional_multi_arg() {
-    assert_eq!(
-        rewrite_to_positional("set_frontmatter('a','b','c')"),
-        "set_frontmatter: [\"a\", \"b\", \"c\"]"
-    );
-}
-
-#[test]
-fn rewrite_to_positional_zero_arg() {
-    assert_eq!(rewrite_to_positional("stop()"), "stop: []");
-}
-
-#[test]
-fn rewrite_to_positional_bare_verb() {
-    assert_eq!(rewrite_to_positional("stop"), "stop: []");
-}

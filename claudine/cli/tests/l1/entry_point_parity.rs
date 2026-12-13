@@ -1008,6 +1008,40 @@ fn guarded_inclusion_a_preview_defers_an_undecided_guard() {
     assert_eq!(classified(&live.stderr), [CONSTANT_FALSE], "{}", live.stderr);
 }
 
+/// The dry run projects Darkmatter's classification of a `::file` guard:
+/// `false` and an escaped constant comparison warn, an explicit `and(…)`
+/// call is a call and stays silent. The live run reports the same.
+fn assert_constant_shape_preview(name: &str, when: &str, warns: bool) {
+    let doc = GuardedInclusion::new(name, &format!("---\ntitle: x\n---\nBefore\n\n::file ./absent.md when={when}\n\nAfter\n"), &[]);
+    let expected: &[&str] = if warns { &[CONSTANT_FALSE] } else { &[] };
+
+    let checked = doc.check();
+    assert_eq!(checked.code, Some(i32::from(warns)), "{:?}", checked.rows);
+    let warned: Vec<_> = expected.iter().map(|code| (*code, "warn")).collect();
+    assert_eq!(checked.rows, rows(&warned));
+
+    let live = doc.compose();
+    assert!(live.success, "{}", live.stderr);
+    let body = live.body.expect("the provider launched");
+    assert!(body.contains("Before") && body.contains("After") && !body.contains("absent"), "{body}");
+    assert_eq!(classified(&live.stderr), expected, "{}", live.stderr);
+}
+
+#[test]
+fn constant_false_shape_false_warns_in_the_preview() {
+    assert_constant_shape_preview("constant-false-shape-false", r#""false""#, true);
+}
+
+#[test]
+fn constant_false_shape_escaped_comparison_warns_in_the_preview() {
+    assert_constant_shape_preview("constant-false-shape-escaped", r#""\"a\" == \"b\"""#, true);
+}
+
+#[test]
+fn constant_false_shape_and_call_is_silent_in_the_preview() {
+    assert_constant_shape_preview("constant-false-shape-and-call", r#""and(false, true)""#, false);
+}
+
 /// A constant-false guard in a `::map` body is reached once per copy and
 /// warns once, in the check and live; no copy reads its missing target.
 #[test]

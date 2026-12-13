@@ -65,6 +65,7 @@ fn set_action(entries: Vec<(&str, Value)>, no_error: bool) -> LifecycleAction {
         kind: LifecycleActionKind::RuntimeSet(RuntimeSet::new(authored).unwrap()),
         no_error,
         path: crate::composition::LifecyclePath::root("tasks").index(0).field("side_effect").field("set"),
+        call: None,
     }
 }
 

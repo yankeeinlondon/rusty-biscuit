@@ -27,7 +27,7 @@
 //! - [`ExpressionFunctionAction`] — read-only Darkmatter expression
 //!   functions invoked for their result.
 
-use crate::markdown::compose::expression::{Expr, GuardOrigin, Polarity, TypeScope, WriteSet};
+use crate::markdown::compose::expression::{Expr, GuardOrigin, Polarity, SpannedExpr, TypeScope, WriteSet};
 use crate::markdown::compose::shell_expansion::{ShellExpansionError, ShellSyntax, ShellSyntaxRule};
 use crate::markdown::compose::{ResolvedShellValue, check_frontmatter_shell_value};
 use indexmap::IndexMap;
@@ -189,7 +189,38 @@ pub struct LifecycleAction {
 
     /// The authored path of the verb key, e.g. `failure[0].else[1].shell` or,
     /// for a root dictionary, `start.message`. A `speak` action keeps `speak`.
+    /// A call has no verb key: its path is the scalar's own, e.g. `initialize`
+    /// or `composed[0].then[1]`.
     pub path: LifecyclePath,
+
+    /// The authored call, when the action was written as one scalar such as
+    /// `set_frontmatter(spec, 'open-rulings', [])`; `None` for a mapping or a
+    /// bare verb. Its operands are ordinary expressions, so a string literal
+    /// among them is data and is never interpolated, unlike a mapping
+    /// operand. An ignored action never keeps one.
+    pub call: Option<Box<LifecycleCall>>,
+}
+
+/// One lifecycle action authored as a call scalar.
+///
+/// The operands keep their spans so a diagnostic can point inside the
+/// scalar. Every span is a byte range into [`Self::authored`], the decoded
+/// YAML value, whitespace included; a host maps it back to the document.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifecycleCall {
+    /// The outer name, which chose the action.
+    pub verb: String,
+    /// The decoded scalar as authored.
+    pub authored: String,
+    /// The whole call, from the name to the closing parenthesis.
+    pub span: std::ops::Range<usize>,
+    #[allow(missing_docs)]
+    pub name_span: std::ops::Range<usize>,
+    /// The byte offset of the closing parenthesis: the insertion point for a
+    /// missing operand.
+    pub close: usize,
+    /// The positional operands, in authored order.
+    pub operands: Vec<SpannedExpr>,
 }
 
 impl LifecycleAction {
@@ -521,12 +552,7 @@ impl RuntimeSet {
             .collect();
         ordered.extend(authored);
         for (key, _) in &ordered {
-            if key.is_empty() {
-                return Err(RuntimeSetError::EmptyKey);
-            }
-            if super::parse::is_dynamic_with_key(key) {
-                return Err(RuntimeSetError::DynamicKey(key.clone()));
-            }
+            check_destination(key)?;
         }
         let mut typed = IndexMap::with_capacity(ordered.len());
         for (key, value) in ordered {
@@ -561,6 +587,17 @@ impl RuntimeSet {
             typed.insert(key, value);
         }
         Ok(Self(typed))
+    }
+
+    /// The single write of a `set(destination, value)` call.
+    ///
+    /// `destination` passes the destination checks of
+    /// [`Self::new_with_order`]. `value` is an ordinary expression evaluated
+    /// once when the action runs: text it produces, `$( … )` included, is
+    /// stored as data and never runs a command.
+    pub fn from_call(destination: &str, value: Expr) -> Result<Self, RuntimeSetError> {
+        check_destination(destination)?;
+        Ok(Self(IndexMap::from([(destination.to_string(), WithValue::Scalar(value))])))
     }
 
     #[allow(missing_docs)]
@@ -604,6 +641,18 @@ impl RuntimeSet {
     pub fn has_shell_values(&self) -> bool {
         self.shell_values().next().is_some()
     }
+}
+
+/// A `set` destination is a nonempty literal key without a `{{ … }}` or
+/// `$( … )` span.
+fn check_destination(key: &str) -> Result<(), RuntimeSetError> {
+    if key.is_empty() {
+        return Err(RuntimeSetError::EmptyKey);
+    }
+    if super::parse::is_dynamic_with_key(key) {
+        return Err(RuntimeSetError::DynamicKey(key.to_string()));
+    }
+    Ok(())
 }
 
 /// An authored `with:` mapping on `proxy` or `retry` — a transient top-level
@@ -884,94 +933,6 @@ pub struct EditAction {
     /// `None` (the key was absent) accepts either. An authored `null` never
     /// reaches here: the parser refuses it.
     pub gui: Option<bool>,
-}
-
-/// Produce a did-you-mean rewrite from a removed short-form action to its
-/// positional form.
-///
-/// Examples:
-/// - `success("x")` → `success: "x"`
-/// - `set_frontmatter('a','b','c')` → `set_frontmatter: ["a","b","c"]`
-/// - `stop()` → `stop: []`
-pub fn rewrite_to_positional(raw: &str) -> String {
-    let Some(open) = raw.find('(') else {
-        return format!("{raw}: []");
-    };
-    let close = raw.rfind(')').unwrap_or(raw.len());
-    let verb = raw[..open].trim();
-    let args_raw = raw[open + 1..close].trim();
-
-    if args_raw.is_empty() {
-        return format!("{verb}: []");
-    }
-
-    let args = split_short_form_args(args_raw);
-    if args.is_empty() {
-        return format!("{verb}: []");
-    }
-    if args.len() == 1 {
-        return format!("{verb}: {}", yaml_like_arg(args[0]));
-    }
-    let formatted: Vec<String> = args.iter().map(|a| yaml_like_arg(a)).collect();
-    format!("{verb}: [{}]", formatted.join(", "))
-}
-
-/// Split a short-form argument list on commas at the top level.
-fn split_short_form_args(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    for (i, ch) in s.char_indices() {
-        if let Some(qc) = quote {
-            if ch == qc {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            ',' if depth == 0 => {
-                out.push(&s[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    if start <= s.len() {
-        out.push(&s[start..]);
-    }
-    out
-}
-
-/// Render a short-form argument as a YAML-like scalar for the did-you-mean
-/// rewrite. This is a best-effort visual aid, not a full YAML serializer.
-fn yaml_like_arg(arg: &str) -> String {
-    let trimmed = arg.trim();
-    if trimmed.is_empty() {
-        return "\"\"".to_string();
-    }
-    // Strip one layer of matching quotes so 'a' becomes a, "a" becomes a.
-    let unquoted = unwrap_matching_quotes(trimmed);
-    // If the unquoted value looks like a bare scalar (no special chars), show
-    // it as a quoted string so the rewrite is unambiguously YAML.
-    format!("\"{}\"", unquoted.replace('"', "\\\""))
-}
-
-fn unwrap_matching_quotes(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2 {
-        let q = bytes[0];
-        if (q == b'\'' || q == b'"') && bytes[bytes.len() - 1] == q {
-            let inner = &s[1..s.len() - 1];
-            if !inner.as_bytes().contains(&q) {
-                return inner;
-            }
-        }
-    }
-    s
 }
 
 #[cfg(test)]

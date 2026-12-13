@@ -1271,6 +1271,11 @@ pub enum CompositionError {
         fault: ShapeFault,
     },
 
+    /// An action written as a call scalar does not parse, is not one call,
+    /// or does not bind its verb: Darkmatter's typed failure, unchanged.
+    #[error(transparent)]
+    LifecycleCall(Box<darkmatter::lifecycle::error::LifecycleCallFailure>),
+
     /// The short-form lifecycle action grammar `verb(args)` has been removed.
     ///
     /// Authors must use short form (`verb: value`) or long form
@@ -5373,6 +5378,7 @@ impl CompositionError {
             CompositionError::LifecycleRenamedEvent { authored, .. } => {
                 Some(FrontmatterHighlight::Property(authored.clone()))
             }
+            CompositionError::LifecycleCall(failure) => Some(FrontmatterHighlight::Property(failure.property.clone())),
             CompositionError::LifecycleEvaluationError {
                 property: Some(property),
                 ..

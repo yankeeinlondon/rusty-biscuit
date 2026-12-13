@@ -463,6 +463,7 @@ pub fn is_document_failure(error: &CompositionError) -> bool {
         | E::LifecycleUnknownEffect (..)
         | E::LifecycleNestedSpanInLiteral { .. }
         | E::LifecycleCallRejected { .. }
+        | E::LifecycleCall(_)
         | E::LifecycleStackInvalidShape { .. }
         | E::LifecycleWhenExpressionInvalid { .. }
         | E::LifecycleActionInvalidShortForm { .. }

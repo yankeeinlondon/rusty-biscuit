@@ -124,7 +124,8 @@ fn ignore_still_rejects_a_malformed_known_verb() {
         json!({ "start": [{ "stop": [], "error": "x" }] }),
         json!({ "start": [{ "set": ["k", "v"] }] }),
         json!({ "start": [{ "stack": [] }] }),
-        json!({ "start": ["say(\"hi\")"] }),
+        json!({ "start": ["say(\"hi\", \"extra\")"] }),
+        json!({ "start": ["say(\"hi\""] }),
     ] {
         let under_reject = parse_with(&frontmatter, UnknownVerbPolicy::Reject).expect_err("malformed");
         let under_ignore = parse_with(&frontmatter, UnknownVerbPolicy::Ignore).expect_err("malformed");
@@ -199,4 +200,5 @@ fn md_parses_its_own_spellings_and_leaves_host_only_keys_as_data() {
 }
 
 mod authored_flags;
+mod lifecycle_call_form;
 mod overloads;

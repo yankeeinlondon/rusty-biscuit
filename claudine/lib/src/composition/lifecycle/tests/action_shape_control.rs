@@ -14,17 +14,30 @@ fn leaves(config: &LifecycleConfig, signal: LifecycleSignal) -> Vec<&LifecycleAc
     leaves
 }
 
-#[test]
-fn rejects_short_form_say_action() {
-    let fm = json!({ "start": ["say('hello world')"] });
-    let err = parse_lifecycle_config(&fm, dummy_path()).unwrap_err();
-    match err {
-        CompositionError::LifecycleShortFormRemoved { raw, rewrite, .. } => {
-            assert_eq!(raw, "say('hello world')");
-            assert_eq!(rewrite, "say: \"hello world\"");
-        }
-        other => panic!("expected LifecycleShortFormRemoved, got: {other:?}"),
+/// The call failure a Claudine-profile parse of `fm` reports.
+fn call_failure(fm: &serde_json::Value) -> darkmatter::lifecycle::error::LifecycleCallFailure {
+    match parse_lifecycle_config(fm, dummy_path()) {
+        Err(CompositionError::LifecycleCall(failure)) => *failure,
+        other => panic!("{fm}: expected a call failure, got {other:?}"),
     }
+}
+
+#[test]
+fn a_say_call_takes_its_quoted_text_as_a_typed_operand() {
+    let fm = json!({ "start": ["say('hello world')"] });
+    let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
+    let stack = leaves(&config, LifecycleSignal::Start);
+    let LifecycleActionKind::Communication(comm) = &stack[0].kind else {
+        panic!("expected communication action, got {:?}", stack[0].kind);
+    };
+    assert_eq!((comm.channel, &comm.text), (CommunicationChannel::Say, &Expr::StringLiteral("hello world".into())));
+    assert_eq!(stack[0].path.to_string(), "start[0]");
+    assert!(stack[0].call.is_some());
+
+    // Unquoted text was implicit text in the removed spelling; it is not an
+    // expression.
+    let failure = call_failure(&json!({ "start": ["say(All done)"] }));
+    assert!(matches!(failure.kind, darkmatter::lifecycle::error::LifecycleCallFailureKind::Malformed(_)), "{failure:?}");
 }
 
 #[test]
@@ -307,12 +320,9 @@ fn positional_scalar_value_is_literal_text() {
 
 #[test]
 fn rejects_missing_closing_paren() {
-    let fm = json!({ "start": ["say('hi'"] });
-    let err = parse_lifecycle_config(&fm, dummy_path()).unwrap_err();
-    assert!(matches!(
-        err,
-        CompositionError::LifecycleShortFormRemoved { .. }
-    ));
+    let failure = call_failure(&json!({ "start": ["say('hi'"] }));
+    assert!(matches!(failure.kind, darkmatter::lifecycle::error::LifecycleCallFailureKind::Malformed(_)), "{failure:?}");
+    assert_eq!((failure.property.as_str(), failure.span.clone()), ("start[0]", Some(8..8)), "the insertion point at the end");
 }
 
 #[test]
@@ -714,42 +724,84 @@ fn legacy_top_level_only_prompts_still_parse() {
 // =====================================================================
 
 #[test]
-fn short_form_rejection_rewrites_to_positional() {
-    // Removed `verb(args)` short form is rejected with a did-you-mean
-    // positional rewrite.
-    let cases: [(&str, serde_json::Value, &str); 3] = [
-        ("success", json!({"success": "x"}), "success: \"x\""),
-        ("shell", json!({"shell": "git push"}), "shell: \"git push\""),
-        (
-            "set_frontmatter",
-            json!({"set_frontmatter": ["a", "b", "c"]}),
-            "set_frontmatter: [\"a\", \"b\", \"c\"]",
-        ),
+fn a_call_builds_the_same_action_as_its_positional_mapping() {
+    let cases = [
+        ("success('x')", json!({"success": "x"})),
+        ("shell('git push')", json!({"shell": "git push"})),
+        ("set_frontmatter('a', 'b', 'c')", json!({"set_frontmatter": ["a", "b", "c"]})),
+        ("say('hello')", json!({"say": "hello"})),
+        ("prep('./setup.md')", json!({"prep": "./setup.md"})),
+        ("stop()", json!({"stop": []})),
     ];
-    for (verb, action, expected_rewrite) in cases {
-        let short_form = format!("{verb}({})", match verb {
-            "success" => "\"x\"".to_string(),
-            "shell" => "git push".to_string(),
-            "set_frontmatter" => "'a','b','c'".to_string(),
-            _ => unreachable!(),
-        });
-        let fm = json!({ "start": [short_form.clone()] });
-        let err = parse_lifecycle_config(&fm, dummy_path()).unwrap_err();
-        match err {
-            CompositionError::LifecycleShortFormRemoved { raw, rewrite, .. } => {
-                assert_eq!(raw, short_form, "{verb}");
-                assert_eq!(rewrite, expected_rewrite, "{verb}");
-            }
-            other => panic!("expected LifecycleShortFormRemoved for {verb}, got: {other:?}"),
-        }
-
-        // The positional rewrite itself parses cleanly.
-        let fm = json!({ "start": [action] });
-        assert!(
-            parse_lifecycle_config(&fm, dummy_path()).is_ok(),
-            "{verb} positional rewrite should parse"
+    for (call, mapping) in cases {
+        let called = parse_lifecycle_config(&json!({ "start": [call] }), dummy_path()).unwrap_or_else(|error| panic!("{call}: {error}"));
+        let mapped = parse_lifecycle_config(&json!({ "start": [mapping] }), dummy_path()).unwrap();
+        assert_eq!(
+            leaves(&called, LifecycleSignal::Start)[0].kind,
+            leaves(&mapped, LifecycleSignal::Start)[0].kind,
+            "{call}"
         );
     }
+
+    // An unquoted command is not an expression.
+    let failure = call_failure(&json!({ "start": ["shell(git push)"] }));
+    assert!(matches!(failure.kind, darkmatter::lifecycle::error::LifecycleCallFailureKind::Malformed(_)), "{failure:?}");
+}
+
+/// The Claudine profile: a call is accepted at every stack root and list
+/// item and in a branch list, never as a whole branch, and meets the
+/// mapping's placement, order, and unknown-verb rules.
+#[test]
+fn claudine_accepts_a_call_at_roots_items_and_branch_items() {
+    let fm = json!({
+        "initialize": "skip()",
+        "start": [{ "when": "ready", "then": ["info('Ready')"], "else": ["prep('./setup.md')", "warn('after prep')"] }],
+        "finalize": "info('done')",
+        "loop": { "max": 2, "gate": ["stop()"] },
+    });
+    let config = parse_lifecycle_config(&fm, dummy_path()).unwrap();
+    let paths = |signal| leaves(&config, signal).iter().map(|action| action.path.to_string()).collect::<Vec<_>>();
+    assert_eq!(paths(LifecycleSignal::Initialize), ["initialize"]);
+    assert_eq!(paths(LifecycleSignal::Start), ["start[0].then[0]", "start[0].else[0]", "start[0].else[1]"]);
+    assert_eq!(paths(LifecycleSignal::Finalize), ["finalize"]);
+    assert_eq!(paths(LifecycleSignal::Loop), ["loop.gate[0]"]);
+}
+
+#[test]
+fn claudine_refuses_misplaced_calls_with_the_mapping_diagnostics() {
+    let whole_branch = parse_lifecycle_config(&json!({ "start": [{ "when": "ready", "then": "info('Ready')" }] }), dummy_path());
+    assert!(matches!(whole_branch, Err(CompositionError::LifecycleStackInvalidShape { ref property, .. }) if property == "start[0].then"), "{whole_branch:?}");
+
+    let unknown = parse_lifecycle_config(&json!({ "start": ["render('x')"] }), dummy_path());
+    assert!(matches!(unknown, Err(CompositionError::LifecycleUnknownVerb { ref verb, ref property, .. }) if verb == "render" && property == "start[0]"), "{unknown:?}");
+
+    let placement = parse_lifecycle_config(&json!({ "cancelled": ["retry()"] }), dummy_path());
+    assert!(matches!(placement, Err(CompositionError::LifecycleActionPlacement { ref action, .. }) if action == "retry"), "{placement:?}");
+
+    let order = parse_lifecycle_config(&json!({ "start": ["error('no')", "info('after')"] }), dummy_path());
+    assert!(matches!(order, Err(CompositionError::LifecycleActionOrder { ref property, .. }) if property == "start[0]"), "{order:?}");
+
+    let shell = parse_lifecycle_config(&json!({ "initialize": ["shell('echo hi')"] }), dummy_path());
+    assert!(matches!(shell, Err(CompositionError::LifecycleActionPlacement { ref action, ref event, .. }) if action == "shell" && event == "initialize"), "{shell:?}");
+}
+
+#[test]
+fn claudine_reports_a_surplus_call_operand_with_its_mapping_options() {
+    let failure = call_failure(&json!({ "start": ["proxy('./next.md', {spec: 'x'})"] }));
+    let darkmatter::lifecycle::error::LifecycleCallFailureKind::Arity { too_many, ref mapping_options, .. } = failure.kind else {
+        panic!("{failure:?}");
+    };
+    assert!(too_many);
+    assert_eq!(mapping_options, &["with"]);
+    assert_eq!(&failure.authored[failure.span.clone().unwrap()], "{spec: 'x'}");
+    assert_eq!(failure.code(), "expression/arguments/too-many");
+
+    // The flag stays a mapping option: a call takes positions only.
+    let failure = call_failure(&json!({ "start": ["shell('false', 'ignored')"] }));
+    let darkmatter::lifecycle::error::LifecycleCallFailureKind::Arity { ref mapping_options, .. } = failure.kind else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(mapping_options, &["on_error"]);
 }
 
 #[test]
@@ -1665,7 +1717,6 @@ fn runtime_set_removed_and_non_mapping_forms_have_canonical_guidance() {
         json!({ "start": [{ "set": ["phase", "build"] }] }),
         json!({ "start": [{ "set": "{{ mapping }}" }] }),
         json!({ "start": [{ "set": "phase" }] }),
-        json!({ "start": ["set('phase', 'build')"] }),
     ];
 
     for fm in cases {
@@ -1673,6 +1724,17 @@ fn runtime_set_removed_and_non_mapping_forms_have_canonical_guidance() {
         assert!(error.to_string().contains("set: {property: value}"), "{error}");
         assert!(error.to_string().contains("start[0].set"), "{error}");
     }
+}
+
+#[test]
+fn a_set_call_is_the_one_key_mapping_and_refuses_a_computed_destination() {
+    let called = parse_lifecycle_config(&json!({ "start": ["set('phase', 'build')"] }), dummy_path()).unwrap();
+    let mapped = parse_lifecycle_config(&json!({ "start": [{ "set": { "phase": "build" } }] }), dummy_path()).unwrap();
+    assert_eq!(leaves(&called, LifecycleSignal::Start)[0].kind, leaves(&mapped, LifecycleSignal::Start)[0].kind);
+
+    let failure = call_failure(&json!({ "start": ["set(phase, 'build')"] }));
+    assert_eq!(failure.kind, darkmatter::lifecycle::error::LifecycleCallFailureKind::SetDestination);
+    assert_eq!(&failure.authored[failure.span.clone().unwrap()], "phase");
 }
 
 #[test]

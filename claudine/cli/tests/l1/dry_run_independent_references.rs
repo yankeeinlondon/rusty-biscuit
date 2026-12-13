@@ -404,3 +404,29 @@ fn a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent() {
     assert_eq!(code, Some(1), "{rows:?}");
     assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warn")]));
 }
+
+/// A collection selection (a `::filter` predicate, `until=`) that reads a
+/// `$( … )` value is a guard the dry run cannot decide: the collection is
+/// `not checked` and the missing file in its copy is not reported, as with a
+/// `when=` reading the same value.
+#[test]
+fn an_inclusion_behind_a_selection_reading_a_command_value_is_not_reported() {
+    let fixture = fixture("dry-run-refs-pending-selection");
+    fs::write(fixture.cwd().join("flag.toml"), "[flags]\nvalue = off\n").unwrap();
+    for region in [
+        "::filter names \"n => flag != 'off'\"\n::file ./absent.md\n::end-filter\n",
+        "::map names until=\"n => flag == 'off'\"\n::code ./absent.rs\n::end-map\n",
+        "::file ./absent.md when=\"flag != 'off'\"\n",
+    ] {
+        fs::write(
+            fixture.cwd().join("doc.md"),
+            format!(
+                "---\ntitle: x\nagent: claude\nflag: $(git config --file flag.toml flags.value)\nnames: [a]\n$schema:\n  flag: string\n  names: string[](required)\n---\nIntro\n\n{region}\nOutro\n"
+            ),
+        )
+        .unwrap();
+        let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
+        assert_eq!(code, Some(0), "{region}: {rows:?}");
+        assert!(!rows.is_empty() && rows.iter().all(|row| row["code"] == NOT_CHECKED), "{region}: {rows:?}");
+    }
+}

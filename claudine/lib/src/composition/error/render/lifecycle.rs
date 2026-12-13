@@ -699,6 +699,18 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                 ))
                 .body(body)
         }
+        CompositionError::LifecycleCall(failure) => {
+            let file_link = render_file_link(&failure.source_path);
+            let body = format!(
+                "Lifecycle action <cyan>{}</cyan> in <cyan>`{}`</cyan> in {file_link} {}.",
+                code_span(failure.authored.trim()),
+                failure.property,
+                failure.kind
+            );
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "invalid lifecycle call"))
+                .body(body)
+        }
         CompositionError::LifecycleShortFormRemoved {
             source_path,
             property,

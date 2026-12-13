@@ -53,6 +53,7 @@ impl BlockError for CompositionError {
             CompositionError::LifecycleInvalid { .. }
             | CompositionError::LifecycleNestedSpanInLiteral { .. }
             | CompositionError::LifecycleCallRejected { .. }
+            | CompositionError::LifecycleCall(_)
             | CompositionError::LifecycleEvaluationError { .. }
             | CompositionError::RemovedValidationKey { .. }
             | CompositionError::RemovedGrammar { .. }
@@ -664,6 +665,7 @@ impl Diagnostic for CompositionError {
             | CompositionError::LifecycleUnknownEffect(..)
             | CompositionError::LifecycleNestedSpanInLiteral { .. }
             | CompositionError::LifecycleCallRejected { .. }
+            | CompositionError::LifecycleCall(_)
             | CompositionError::LifecycleStackInvalidShape { .. }
             | CompositionError::LifecycleWhenExpressionInvalid { .. }
             | CompositionError::LifecycleActionInvalidShortForm { .. }
@@ -1216,6 +1218,10 @@ impl Diagnostic for CompositionError {
             } => {
                 base["property"] = json!(property.as_deref().unwrap_or(event));
                 base["message"] = json!(message);
+            }
+            CompositionError::LifecycleCall(failure) => {
+                base["property"] = json!(failure.property);
+                base["message"] = json!(self.to_string());
             }
             CompositionError::LifecycleSayConflict(property)
             | CompositionError::LifecycleUnknownEffect(property, _)

@@ -563,6 +563,11 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         record.event = diagnostic.event.clone();
         return;
     }
+    if let Call(failure) = error {
+        if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(failure.source_path.clone()))); }
+        attach(record, failure.code(), failure.facts());
+        return;
+    }
     let (code, property, file) = match error {
         LifecycleInvalid { property, source_file, unknown_field, .. } => (if unknown_field.is_some() { "lifecycle/unknown" } else { "lifecycle/invalid-value" }, property.as_str(), Some(source_file.as_path())),
         LifecycleSayConflict(property) => ("lifecycle/conflict", property.as_str(), None),
@@ -601,7 +606,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         | LifecycleActionOrder { property, source_path, .. } => ("lifecycle/not-allowed", property.as_str(), Some(source_path.as_path())),
         LifecycleMultipleLifecycleActions { property, source_path, .. } => ("lifecycle/conflict", property.as_str(), Some(source_path.as_path())),
         LifecycleInvalidDuration { property, source_path, .. } => ("lifecycle/invalid-value/duration", property.as_str(), Some(source_path.as_path())),
-        LifecycleCallRejected { .. } => unreachable!("rejected calls keep their classified record"),
+        LifecycleCallRejected { .. } | Call(_) => unreachable!("rejected calls keep their classified record"),
     };
     if record.source.is_none() { record.source = file.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf()))); }
     // Every variant carries a typed reason token naming it; its template
@@ -640,7 +645,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleWithWholeMapping { .. } => Some("with_whole_mapping"),
         LifecycleWithDynamicKey { .. } => Some("with_dynamic_key"),
         LifecycleInvalidDuration { source, .. } => Some(source.reason_token()),
-        LifecycleCallRejected { .. } => None,
+        LifecycleCallRejected { .. } | Call(_) => None,
     };
     let reason = reason.expect("rejected calls keep their classified record");
     let property = match error {

@@ -622,6 +622,151 @@ pub enum LifecycleError {
         /// Why the value is not a positive duration.
         source: super::duration::PositiveDurationError,
     },
+
+    /// An action written as a call scalar (`set_frontmatter(spec, 'k', [])`)
+    /// does not parse, is not one call, or does not bind its verb.
+    #[error(transparent)]
+    Call(Box<LifecycleCallFailure>),
+}
+
+/// Why a lifecycle call scalar was refused, with where it was written.
+///
+/// Every span is a byte range into [`Self::authored`], the decoded scalar;
+/// `None` when no range inside it is proven, so a host anchors the whole
+/// action.
+#[derive(Error, Debug, Clone, PartialEq)]
+#[error(
+    "lifecycle action `{authored}` in `{property}` {kind} ({source_path})",
+    authored = authored.trim(),
+    source_path = biscuit_file::to_forward_slash_string(source_path)
+)]
+pub struct LifecycleCallFailure {
+    /// The document whose lifecycle frontmatter holds the call.
+    pub source_path: PathBuf,
+    /// The authored path of the scalar, e.g. `initialize[0]`.
+    pub property: String,
+    /// The lifecycle event (or `loop`) whose stack holds the call.
+    pub event: String,
+    /// The decoded scalar as authored.
+    pub authored: String,
+    /// What is wrong.
+    pub kind: LifecycleCallFailureKind,
+    /// The offending range: a token, an operand, or a zero-width insertion
+    /// point.
+    pub span: Option<std::ops::Range<usize>>,
+}
+
+/// What is wrong with a lifecycle call scalar.
+#[derive(Error, Debug, Clone, PartialEq)]
+pub enum LifecycleCallFailureKind {
+    /// The scalar is not a valid expression.
+    #[error("is not a valid expression: {0}")]
+    Malformed(ParseError),
+    /// The scalar is a valid expression but not one unwrapped call: an
+    /// operator, a property lookup, parentheses around the call, or a
+    /// callback operand.
+    #[error("is not a single call; an action is one call such as `info('done')`")]
+    Shape,
+    /// The call supplies too few or too many operands for every signature of
+    /// its verb.
+    #[error("{}", arity_message(.verb, *.supplied, *.too_many, .signatures))]
+    Arity {
+        #[allow(missing_docs)]
+        verb: String,
+        /// How many operands the call supplied.
+        supplied: usize,
+        /// The fewest operands any signature takes.
+        minimum: usize,
+        /// The most operands any signature takes; `None` for a rest
+        /// parameter.
+        maximum: Option<usize>,
+        /// Each signature of the verb, as displayed.
+        signatures: Vec<String>,
+        /// Whether the call supplied too many operands rather than too few.
+        too_many: bool,
+        /// The verb's options a mapping can name but a call cannot, for a
+        /// call with too many operands.
+        mapping_options: Vec<String>,
+    },
+    /// A literal operand has a type its parameter never accepts.
+    #[error("passes {actual} as operand {} (`{parameter}`) of `{verb}`, which takes {expected}", .index + 1)]
+    ArgumentType {
+        #[allow(missing_docs)]
+        verb: String,
+        /// The signature the operand was checked against.
+        signature: String,
+        /// The 0-based operand position.
+        index: usize,
+        /// The parameter's name.
+        parameter: String,
+        /// The type the parameter takes.
+        expected: String,
+        /// The type the literal has.
+        actual: String,
+    },
+    /// A `set` call's destination is not a string literal.
+    #[error("computes its `set` destination; the first operand of `set(…)` must be a string literal")]
+    SetDestination,
+}
+
+fn arity_message(verb: &str, supplied: usize, too_many: bool, signatures: &[String]) -> String {
+    let problem = if too_many { "too many" } else { "too few" };
+    format!("passes {problem} operands to `{verb}` ({supplied}); it takes {}", signatures.join(" | "))
+}
+
+impl LifecycleCallFailure {
+    /// The registered event code this failure is reported under.
+    pub fn code(&self) -> &'static str {
+        match &self.kind {
+            LifecycleCallFailureKind::Malformed(_) => "expression/malformed",
+            LifecycleCallFailureKind::Shape => "lifecycle/invalid-type",
+            LifecycleCallFailureKind::Arity { too_many: true, .. } => "expression/arguments/too-many",
+            LifecycleCallFailureKind::Arity { too_many: false, .. } => "expression/arguments/missing",
+            LifecycleCallFailureKind::ArgumentType { .. } => "expression/arguments/invalid-type",
+            LifecycleCallFailureKind::SetDestination => "lifecycle/invalid-value",
+        }
+    }
+
+    /// The typed facts of [`Self::code`]'s template.
+    pub fn facts(&self) -> serde_json::Value {
+        use serde_json::json;
+        let authored = self.authored.trim();
+        match &self.kind {
+            LifecycleCallFailureKind::Malformed(error) => {
+                let mut detail = json!({
+                    "reason": "parse", "property": self.property, "expression": authored, "via": "frontmatter",
+                });
+                if let Some(detail) = detail.as_object_mut() {
+                    crate::markdown::compose::directive_failure::write_syntax_facts(&error.failure, detail);
+                }
+                detail
+            }
+            LifecycleCallFailureKind::Shape => json!({
+                "reason": "stack_invalid_shape", "property": self.property, "rule": "item_type", "actual_type": "expression",
+            }),
+            LifecycleCallFailureKind::Arity { verb, supplied, minimum, maximum, signatures, .. } => {
+                let mut detail = json!({
+                    "reason": "arity", "name": verb, "argument_count": supplied, "minimum": minimum,
+                    "signatures": signatures, "property": self.property, "expression": authored, "via": "frontmatter",
+                });
+                if let Some(maximum) = maximum {
+                    detail["maximum"] = (*maximum).into();
+                }
+                detail
+            }
+            LifecycleCallFailureKind::ArgumentType { verb, signature, index, parameter, expected, actual } => json!({
+                "reason": "type", "name": verb, "signatures": [signature], "property": self.property,
+                "expression": authored, "via": "frontmatter",
+                "arguments": [{
+                    "signature": signature, "parameter": parameter, "position": index + 1,
+                    "expected_type": expected, "actual_type": actual,
+                }],
+            }),
+            LifecycleCallFailureKind::SetDestination => json!({
+                "reason": "set_dynamic_key", "property": self.property,
+            }),
+        }
+    }
 }
 
 impl LifecycleError {

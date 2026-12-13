@@ -93,7 +93,7 @@ fn malformed_frontmatter_runs_none_of_its_stacks() {
 #[test]
 fn a_malformed_stack_keeps_the_well_formed_cleanup_stacks_beside_it_from_running() {
     let stderr = assert_fails_before_effects("root-preparation-bad-stack", |fixture| {
-        write(&fixture.cwd().join("doc.md"), &format!("---\n{STACKS}start: \"not a list\"\n---\nBody.\n"));
+        write(&fixture.cwd().join("doc.md"), &format!("---\n{STACKS}start: 3\n---\nBody.\n"));
         "doc.md".into()
     });
     assert!(stderr.contains("■ Error: Invalid Lifecycle Shape: start (lifecycle/invalid-type)"), "{stderr}");

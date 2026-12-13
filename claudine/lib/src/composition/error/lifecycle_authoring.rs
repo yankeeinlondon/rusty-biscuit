@@ -246,6 +246,7 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 fault,
             },
+            LifecycleError::Call(failure) => Self::LifecycleCall(failure),
             LifecycleError::LifecycleShortFormRemoved {
                 source_path,
                 property,

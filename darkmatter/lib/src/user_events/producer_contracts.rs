@@ -576,6 +576,16 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "replacement", "rule", "subject", "parameters", "count", "maximum", "accepted", "certain"],
     },
     ProducerContract {
+        id: "darkmatter.lifecycle_call",
+        owner: "darkmatter/lib/src/lifecycle/error.rs::facts",
+        codes: &["expression/malformed", "expression/arguments/missing", "expression/arguments/too-many",
+            "expression/arguments/invalid-type", "lifecycle/invalid-type", "lifecycle/invalid-value"],
+        supplies: &["reason", "property", "expression", "via", "syntax", "expected", "found", "failure", "binding", "protected",
+            "field", "entry_type", "value", "name", "argument_count", "minimum", "maximum", "signatures", "arguments[].signature",
+            "arguments[].parameter", "arguments[].position", "arguments[].expected_type", "arguments[].actual_type", "rule",
+            "actual_type", "certain"],
+    },
+    ProducerContract {
         id: "darkmatter.lifecycle_expression",
         owner: "darkmatter/lib/src/user_events/execution.rs::attach_error",
         codes: &["lifecycle/invalid-value"],

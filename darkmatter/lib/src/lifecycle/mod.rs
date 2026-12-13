@@ -67,7 +67,7 @@ use self::actions::{
     CommunicationAction, CommunicationChannel, EditAction, ExpressionFunctionAction, IgnoredAction, LifecycleAction,
     LifecycleActionKind, LifecycleControlAction, LifecycleNode, LifecyclePath, RetryBackoff, RuntimeSet,
     RuntimeSetError, ShellAction, SideEffectAction, WithOverlay, WithOverlayError, all_lifecycle_verbs,
-    expression_function_signature, is_known_lifecycle_verb, rewrite_to_positional, side_effect_signature,
+    expression_function_signature, is_known_lifecycle_verb, side_effect_signature,
 };
 use self::error::{ActionExprError, LifecycleError, ShellValueError, SpanParseError};
 
@@ -104,6 +104,7 @@ mod validate;
 use action_shape::*;
 #[doc(hidden)]
 pub use action_shape::{action_value_to_expr, closest_spelling, did_you_mean_verb};
+pub use action_shape::{ParserVerbShape, PositionalParameter, parser_verb_shape};
 pub(crate) use action_shape::{edit_flag_problem, edit_target_problem};
 pub use authored_order::AuthoredOrder;
 pub use created_files::{CreatedFile, created_files, file_change};
@@ -126,7 +127,7 @@ pub use parse::{
     scan_removed_validation_keys,
 };
 #[doc(hidden)]
-pub use parse::{action_type, runs_a_shell, with_mapping_shape};
+pub use parse::{CallScalar, CallScalarError, action_type, parse_call_scalar, runs_a_shell, with_mapping_shape};
 pub(crate) use parse::{ActionMapPosition, AuthoredSource, placement_rule};
 #[doc(hidden)]
 pub use source_map::{AuthoredValue, LifecycleSourceMap};

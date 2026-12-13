@@ -56,12 +56,31 @@ fn the_lifecycle_parser_sends_a_token_for_each_grammar_verdict() {
     let cases = [
         (json!({"composed": [{"stop": true, "error": "no"}]}), "lifecycle/conflict", "multiple_flow_controls"),
         (json!({"composed": {"stack": []}}), "lifecycle/removed", "removed_grammar"),
-        (json!({"composed": ["info(\"hi\")"]}), "lifecycle/removed", "short_form_removed"),
         (json!({"composed": [{"set": 3}]}), "lifecycle/invalid-type", "set_not_mapping"),
     ];
     for (input, code, reason) in cases {
         let (occurrence, native) = parse_failure(input.clone());
         let (paths, _) = proven("darkmatter.lifecycle_grammar", &occurrence, code, reason, &native);
+        assert!(paths.iter().any(|path| path == "property"), "{input}: {paths:?}");
+        assert_eq!(occurrence.facts().location.as_ref().unwrap().file, "doc.md", "{input}");
+    }
+}
+
+/// A lifecycle call the parser refuses reaches the public record under the
+/// code of what is wrong with it, with the call's typed facts.
+#[test]
+fn the_lifecycle_parser_classifies_each_call_refusal() {
+    let cases = [
+        (json!({"composed": ["info(\"hi\""]}), "expression/malformed", "parse"),
+        (json!({"composed": ["info('a') + 1"]}), "lifecycle/invalid-type", "stack_invalid_shape"),
+        (json!({"composed": ["info()"]}), "expression/arguments/missing", "arity"),
+        (json!({"composed": ["error('a', 'b')"]}), "expression/arguments/too-many", "arity"),
+        (json!({"composed": ["shell(5)"]}), "expression/arguments/invalid-type", "type"),
+        (json!({"composed": ["set(key, 1)"]}), "lifecycle/invalid-value", "set_dynamic_key"),
+    ];
+    for (input, code, reason) in cases {
+        let (occurrence, native) = parse_failure(input.clone());
+        let (paths, _) = proven("darkmatter.lifecycle_call", &occurrence, code, reason, &native);
         assert!(paths.iter().any(|path| path == "property"), "{input}: {paths:?}");
         assert_eq!(occurrence.facts().location.as_ref().unwrap().file, "doc.md", "{input}");
     }

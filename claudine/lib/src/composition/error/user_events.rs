@@ -229,6 +229,11 @@ impl CompositionError {
             Self::ShellExpansionFailed { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
             Self::SequenceList { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error),
             Self::LifecycleCallRejected { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
+            // Darkmatter's projection of its own call failure is the one event
+            // builder for it.
+            Self::LifecycleCall(failure) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(
+                &darkmatter::lifecycle::error::LifecycleError::Call(failure.clone()),
+            ),
             // Darkmatter's projection of its own refusal is the one event builder
             // for a bad delay, whether preparation or the executor found it.
             Self::LifecycleInvalidDuration { source_path, property, event, source } => {
@@ -928,6 +933,7 @@ fn magic_search(detail: &mut serde_json::Value, resolution: &crate::harness::Res
 fn classification(error: &CompositionError) -> &'static str {
     use CompositionError as E;
     match error {
+        E::LifecycleCall(failure) => failure.code(),
         E::LifecycleActionPlacement { action, event, .. } if action == "shell" && event == "initialize" => "lifecycle/not-allowed/shell",
         E::LifecycleResumeIncompatible { .. } => "lifecycle/not-allowed/resume",
         E::LifecycleResumeSettingUnsupported { .. } => "lifecycle/not-allowed/resume-setting",

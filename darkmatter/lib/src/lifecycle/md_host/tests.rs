@@ -80,7 +80,9 @@ fn a_provided_verb_stays_strict_and_its_event_rules_hold() {
         (json!({ "composed": ["skip"] }), "skip"),
         (json!({ "cancelled": [{ "error": "x" }] }), "cancelled"),
         (json!({ "cancelled": ["skip"] }), "cancelled"),
-        (json!({ "composed": "not a stack" }), "a lifecycle stack must be"),
+        (json!({ "composed": 3 }), "a lifecycle stack must be"),
+        // A string root is one call, and this text is not an expression.
+        (json!({ "composed": "not a stack" }), "is not a valid expression"),
     ] {
         let error = parse(frontmatter.clone()).expect_err("a malformed or forbidden provided action fails");
         assert!(error.to_string().contains(expected), "{frontmatter}: {error}");

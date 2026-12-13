@@ -1154,7 +1154,7 @@ mod stages {
         let dir = TempDir::new().unwrap();
         let source = one_step_source(
             dir.path(),
-            json!({ "name": "alpha", "shell": "primary-command", "setup": "hi" }),
+            json!({ "name": "alpha", "shell": "primary-command", "setup": 3 }),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -1164,7 +1164,7 @@ mod stages {
 
         assert_eq!(outcome.status, TaskStatus::Failed);
         assert!(
-            failure_message(&outcome).contains("must be a list of actions or a dictionary of verbs"),
+            failure_message(&outcome).contains("must be a list of actions, a dictionary of verbs, or one call"),
             "{}",
             failure_message(&outcome),
         );
