@@ -163,7 +163,7 @@ imports always use the path.
 | [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
 | [`shared.yaml`](../../registration/shared.yaml) | `common-attributes`: every control a Claudine Markdown document shares (provider and model, run controls, the lifecycle events, linking keys, managed metadata); declares Darkmatter's `composed` and `failed` as errors naming `start` and `blocked` |
 | [`document.yaml`](../../registration/document.yaml) | the document metadata types `prompt`, `sections`, `hash`, and `last_updated` |
-| [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack types (`stack`, `initialize-stack`, `cancelled-stack`) and the `loop:` block type |
+| [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack root types (`stack`, `initialize-stack`, `cancelled-stack`), their branch types, the `call-action` they admit, and the `loop:` block type |
 | [`action.yaml`](../../registration/action.yaml) | the four action types and the dictionary-bundle types, each verb's shape referenced from Darkmatter |
 | [`sequence.yaml`](../../registration/sequence.yaml) | the sequence step and container types (`steps`, `step`, `task-fields`, the open step `task`, the closed group `leg`, and `group`), with the retired keys declared `removed(…)` |
 | [`linking.yaml`](../../registration/linking.yaml) | the eleven optional linking keys of a linked skill, command, or agent |
@@ -531,7 +531,7 @@ finalize:
     ensure_file: { file: notes.md }             # a whole event, one long form
     no_error: true
 loop:
-    until: "{{ true }}"
+    until: "true"
     ensure_file: { file: review.txt }           # the loop's one loose verb
 ```
 
@@ -558,7 +558,7 @@ success:
     - info: "pushed"
       say: { text: "pushed" }           # invalid: a long form inside a bundle
 loop:
-    until: "{{ true }}"
+    until: "true"
     ensure_file: { file: review.txt }
     info: "reviewed"                    # invalid: a long form beside another loose verb
 ```
@@ -574,6 +574,35 @@ failure:
     - warn: "giving up"
     - stop
 ```
+
+An action can also be written as one **call**: a list item anywhere a list
+item is allowed, or the whole value of a stack root (an event, a loop's
+`gate:`, and a sequence's or group's events). A `then`/`else` body cannot
+be a call; write it as a list item there. The schema admits any text at
+these places and hands it to the lifecycle parser's own check, so a
+malformed call, an unknown verb, a verb the event's types do not offer, a
+wrong operand count, or a literal operand of the wrong type is reported at
+the scalar, once:
+
+```yaml
+initialize: info('starting')            # a whole event, one call
+finalize:
+    - info('done')                      # a call as a list item
+    - stop
+success:
+    - when: "fm.ready"
+      then: ["info('Ready')"]           # valid: a call inside a body list
+    - when: "fm.ready"
+      then: info('Ready')               # invalid: a body is a list or a dictionary
+failure: "info('failed'"                # invalid: not a valid expression
+loop:
+    max: 3
+    until: "true"
+    gate: info('again')                 # a whole gate, one call
+```
+
+A guarded action is still a mapping (`- { when: "fm.x", info: "hi" }`); a
+call is never a key.
 
 A conditional item is `when` with `then` and an optional `else`. It cannot
 carry sibling verbs:
@@ -602,15 +631,15 @@ success:
 ### How deep the schema checks
 
 Every stack family is recursive: a conditional's `then` and `else` take the
-same stack type as the event that holds it, so the schema types every action
-at every depth, in both branches. Each event keeps its own restrictions all
-the way down:
+family's branch type, which is the root type without the call, so the
+schema types every action at every depth, in both branches. Each event
+keeps its own restrictions all the way down:
 
-| Stack | Family | Restriction at every depth |
-|---|---|---|
-| `start`, `blocked`, `success`, `failure`, `finalize`, and the loop's `gate:` | `stack` | none beyond the action types |
-| `initialize` | `initialize-stack` | no `shell` |
-| `cancelled` | `cancelled-stack` | `stop` is the only flow directive |
+| Stack | Root type | Branch type | Restriction at every depth |
+|---|---|---|---|
+| `start`, `blocked`, `success`, `failure`, `finalize`, and the loop's `gate:` | `stack` | `branch-stack` | none beyond the action types |
+| `initialize` | `initialize-stack` | `initialize-branch-stack` | no `shell` |
+| `cancelled` | `cancelled-stack` | `cancelled-branch-stack` | `stop` is the only flow directive |
 
 ```yaml
 initialize:

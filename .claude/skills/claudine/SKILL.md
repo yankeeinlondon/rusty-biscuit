@@ -2056,7 +2056,7 @@ identifies, and together they identify the nine keys
 plus `sections`, `kind: inline-compose`, and `kind: sequence`
 (`lib/tests/l1/claudine_identification.rs`). The
 container types live in `registration/sequence.yaml`, not `lifecycle-events.yaml`.
-The lifecycle families (`stack`/`item`/`conditional`, `initialize-*`,
+The lifecycle families (`branch-stack`/`item`/`conditional`, `initialize-*`,
 `cancelled-*`, literal `then`/`else` keys) and the containers (`task`
 reached from `sequence:` items and `group` `tasks:` legs) are recursive
 named types, which the resolver stores once in `$defs`: every container
@@ -2462,8 +2462,13 @@ a bundle of several verbs, and `loop-bundle`, short only; a category, and
 one-verb count), so each family's `entry` (category | bundle) types root,
 `then`/`else`, and list-item dictionaries alike; only `item` adds the
 conditional, so a root/body dictionary holding `then` is a schema error
-(every cycle runs stack → `item[]` → conditional → `then`/`else`, and the
-acyclic `entry` is inlined at both references). `loop` is
+(every cycle runs `branch-stack` → `item[]` → conditional → `then`/`else`,
+and the acyclic `entry` is inlined at each reference). A stack root
+(`stack`, `initialize-stack`, `cancelled-stack`) is the body's arms plus
+`call-action` (one call written as a string, judged by the parser's call
+check), written inline at each event and stored in no `$defs` entry; a
+list item also takes a call, a `then`/`else` body (`*-branch-stack`) does
+not. `loop` is
 `loop-bundle | loop-single`; the schema leaves `when` beside a root/body
 dictionary's actions to the parser, as a bundle's `when` always was. `claudine_schemas.rs::single_action_*`
 judge every family × position by schema and parser; `claudine_schemas.rs::generated_verb_keys_equal_the_darkmatter_catalogs`
