@@ -81,6 +81,8 @@ pub(crate) fn run_stage(
         options.expression_resolution_context(&runtime.remote_fetch),
     );
     let recorded = report.unknown_root_candidates.len();
+    // A dry run's passive session already defers a command's value.
+    let pending_outputs = report.pending_shell_outputs.clone().filter(|_| !options.is_dry_run());
     let mut stopped = None;
     let nodes = structure(&pages, &collections);
     let expansion = {
@@ -99,6 +101,7 @@ pub(crate) fn run_stage(
         Execution::new(content, &lookup, &runtime.iteration, source, &opener, report, &mut stop)
             .with_members(members)
             .with_guards(guards)
+            .with_pending_outputs(pending_outputs)
             .expand(&nodes)
     };
     let expansion = match expansion {

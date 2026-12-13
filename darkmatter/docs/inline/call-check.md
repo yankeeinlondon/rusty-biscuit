@@ -73,6 +73,44 @@ The pre-flight walk that `md compose` runs before approving shell commands
 checks the same surfaces, so it rejects the same call with the same earlier
 warnings ([Data contracts](../cli/data-contracts.md#which-diagnostics-in-which-order)).
 
+### Calls in a guarded inclusion target
+
+An inclusion is guarded when something can leave it out before its target
+is read: its own `when=`, an enclosing `::block`, `::map`, or `::filter`
+`when=`, or a collection's selection (the `::filter` predicate, `filter=`,
+`while=`, `until=`). A call inside such a target is still checked before
+anything runs, and a call that can never bind (category 5) still rejects
+the document. A warning about the call (category 3, or a call that is
+always false) is held instead, and reported only if composition reaches
+the target:
+
+```markdown
+---
+$schema:
+  year: string
+  enabled: boolean
+year: "2026"
+enabled: false
+---
+::file "./reports/{{ min(year, 2025) }}.md" when="enabled"
+```
+
+| `enabled` | Result |
+|---|---|
+| `false` | composes with no warning; `--deny all` succeeds |
+| `true` | one `expression/arguments/invalid-type` warning at `year`, reported just before the target is read; `--deny all` stops the document there, before the file is opened |
+
+A target repeated by a `::map` or `::filter` warns once for its authored
+site, however many copies reach it. The guard's own condition is not part
+of the target: its warnings are reported before anything runs, like every
+other condition's. So is a `{{ … }}` outside a target, even inside a
+`::block` whose condition is false.
+
+The reference checks (`md validate refs`, `md graph --validate`, and the
+check `md compose` runs first) report a held warning only for a target
+they reach. The shell-approval walk, which reads every target whatever its
+guard, leaves held warnings to composition.
+
 ## The five argument categories
 
 For every argument of every call, the check compares the argument's declared
@@ -295,7 +333,7 @@ Only syntax the composition would evaluate:
 | Surface | Checked when | Not checked |
 |---|---|---|
 | frontmatter `{{ … }}` in any string value | frontmatter interpolation is enabled | keys the caller excludes, values inherited from a parent or supplied as data, literal tokens, `{{{ … }}}` |
-| body `{{ … }}` (directive targets included) | body interpolation is enabled | fenced and indented code (unless `interpolate_code_blocks`), `{{{ … }}}` |
+| body `{{ … }}` (directive targets included; a guarded target's warnings wait for it to be reached, see [above](#calls-in-a-guarded-inclusion-target)) | body interpolation is enabled | fenced and indented code (unless `interpolate_code_blocks`), `{{{ … }}}` |
 | `::block when="…"` conditions | page blocks are enabled | |
 | `::file` / `::code` `when=…` conditions | a transclusion stage is enabled | |
 | lifecycle `when:` predicates and action operands, in every branch | the host runs a lifecycle (`md compose`, Claudine) | an ignored verb's operand |

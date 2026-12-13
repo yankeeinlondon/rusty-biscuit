@@ -338,6 +338,30 @@ fn a_transclusion_target_after_a_command_sees_its_write() {
     }
 }
 
+/// A quoted path template whose value holds the token's own quote followed
+/// by a space waits for the command before it, then reads as one target:
+/// the file the written value names is included. Without the command, the
+/// initial value names the other file.
+#[test]
+fn a_quoted_target_after_a_command_reads_as_one_token() {
+    let frontmatter = "---\np: d.toml\ns: \"{ a: { b: number } }\"\nname: \"authors' notes\"\nother: one\n---\n";
+    for guard in ["", " when=\"true\""] {
+        let directive = format!("::file './{{{{ load_data(p, s).a.b == 2 ? name : other }}}}.md'{guard}");
+        for (command, expected, unexpected) in [(true, "AUTHORS", "ONE"), (false, "ONE", "AUTHORS")] {
+            let dir = TempDir::new().unwrap();
+            write(dir.path(), "d.toml", "[a]\nb = 1\n");
+            write(dir.path(), "one.md", "ONE\n");
+            write(dir.path(), "authors' notes.md", "AUTHORS\n");
+            let shell = if command { "::shell git config --file d.toml a.b 2\n\n" } else { "" };
+            let doc = write(dir.path(), "doc.md", format!("{frontmatter}Before\n\n{shell}{directive}\n\nAfter\n"));
+            let (text, report) = composed(&doc, shell_options(dir.path(), &DataRuntime::new()));
+            assert!(text.contains(expected) && !text.contains(unexpected), "{directive} (command: {command}): {text}");
+            assert!(text.starts_with("Before") && text.ends_with("After"), "{directive}: {text}");
+            assert!(report.warnings.is_empty(), "{directive}: {:?}", report.warnings);
+        }
+    }
+}
+
 /// A guarded target reads its value once its guards hold, after the command
 /// before it, whether the whole target is one expression or a path template,
 /// and whether the guard itself reads the written value. Without the

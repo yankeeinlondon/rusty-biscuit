@@ -74,7 +74,7 @@ collection's item selection (a `::filter` predicate, `filter=`, `while=`, or
 ```mermaid
 flowchart TD
     A["approval walk (discovery):<br/>every branch and every<br/>candidate collection item"] --> B{"target of the<br/>inclusion"}
-    B -->|"guarded, and absent or<br/>no local file matches"| C["skipped, no error"]
+    B -->|"guarded, and the complete target<br/>is null or empty, or no<br/>local file matches"| C["skipped, no error"]
     B -->|"an existing local child,<br/>or an allowed remote Markdown child"| D["child read;<br/>its commands collected"]
     B -->|"unguarded and missing"| E["ordinary missing-target failure"]
     D --> F["command approval boundary:<br/>one prompt, before anything runs"]
@@ -91,6 +91,49 @@ reads each available Markdown child, so that a command in that child is
 approved before anything runs, even if a guard will leave the child out. A
 guarded site whose target is `null` or `""`, or whose local lookup finds no
 file, has nothing to inspect and is skipped without an error or a warning.
+A path template is judged by the complete target it renders, not by one of
+its values. A `null`, `""`, or unset value contributes empty text, and the
+walk then reads whatever the full path names. With `suffix: ""`,
+`"./child{{ suffix }}.md"` names `./child.md`: if that file exists, the
+walk reads it and offers its commands, exactly as it would for the literal
+`./child.md`. The same holds for a single expression that still produces a
+path, such as `"{{ suffix || './child.md' }}"`. The rendered target stays one
+path whatever its values hold: with `name: authors' notes`,
+`'./notes/{{ name }}.md'` names `./notes/authors' notes.md`, and its
+apostrophe does not end the quoted target. If the rendered target
+names nothing usable, the guarded site is skipped: `"{{ dir }}/notes.md"`
+with `dir: null` renders `/notes.md`, which matches no local file and is
+no URL, so `::file`, `::code`, and `::url` all pass over it without an
+error.
+
+A guarded target whose expression reads a file that does not exist yet,
+such as `load_data('state.json')` before a command writes `state.json`, is
+skipped too, as is one that reads a value a command before it produces.
+Inside a `::map` or `::filter` body, a target that reads the item local
+(`"./{{ i }}.md"`) is judged once per candidate item, with that item bound.
+
+Every other failure keeps its ordinary handling, guard or not, because the
+walk cannot tell which commands the target leads to. With `bad.json`
+holding `{ bad json`, the walk stops with `data/malformed` at the
+directive below, before anything runs:
+
+```md
+::file "{{ load_data('bad.json').path }}" when="false"
+```
+
+The same holds for a malformed target as written (`::file https://` is
+`transclude/malformed-path`), a parse or type error in the expression, and
+a failure inside an existing child, such as its own `::file ""`
+(`directive/malformed`). In a collection, each candidate copy is judged
+with its own item, so a copy whose item names the malformed file fails
+while a copy whose item names a missing one is skipped.
+
+An unset property the expression also reads changes nothing: it reads as
+`null`, so `{{ load_data(prefix + 'bad.json').path }}` with `prefix` left
+out fails with `data/malformed` just as it does with `prefix: ''`. Likewise
+a target that reads an unset property but still renders a concrete value
+is judged by that value.
+
 An unguarded missing target keeps its ordinary failure. For example, with
 `focus` unset, the walk skips the first line below, and it still reads
 `./setup.md` and offers its commands even though `full` is `false`:

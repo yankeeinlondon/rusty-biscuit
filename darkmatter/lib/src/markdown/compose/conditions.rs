@@ -18,7 +18,7 @@ use super::expression::{
     CtxLookup, EvaluationLookup, ExpressionError, ResolutionContext, ResolvedBinding, fm_namespace,
     evaluate,
     evaluate_observed, is_truthy,
-    parse,
+    parse, parse_spanned,
 };
 use super::interpolation::Evaluator;
 use super::body_origin::{AuthoredBody, BodyOrigin};
@@ -26,7 +26,9 @@ use super::directive_targets::{GuardOwner, when_value};
 use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeReport, ComposeWarning};
 use crate::user_events::{Classification, classification::Condition};
-use super::expression::{Expr, ObjectEntry};
+use super::expression::{SpannedExpr, SpannedExprKind};
+use super::parse_utils::Cursor;
+use std::borrow::Cow;
 use biscuit_terminal::errors::SourceContext;
 use serde_json::Value;
 use std::ops::Range;
@@ -215,7 +217,8 @@ impl<'a> AuthoredGuards<'a> {
 
     /// The authored facts of `gate` when its `when=` value, evaluated as
     /// `evaluated`, is authored syntax copied unchanged into the current body
-    /// and the gate guards an authored inclusion: its own, or (a region) one
+    /// (compared once its quoted escapes are [decoded](decoded_value)) and the
+    /// gate guards an authored inclusion: its own, or (a region) one
     /// in its body. `None` otherwise, including for a condition written with
     /// `{{ }}`.
     fn constant_guard(&self, gate: Gate<'_>, evaluated: &str) -> Option<ConstantGuard> {
@@ -237,7 +240,7 @@ impl<'a> AuthoredGuards<'a> {
                 (GuardOwner::of_inclusion(site.kind)?, site.when.clone()?, span.start)
             }
         };
-        let written = self.authored.text().get(when.clone())?;
+        let written = decoded_value(self.authored.text(), &when)?;
         if written != evaluated || written.contains("{{") {
             return None;
         }
@@ -262,27 +265,50 @@ impl<'a> AuthoredGuards<'a> {
     }
 }
 
+/// The value authored at `when` (delimiters excluded) as the gate reads it:
+/// a quoted value with its escapes decoded, a bare value as written. `None`
+/// when the quoted value does not close exactly at `when.end`.
+pub(crate) fn decoded_value<'t>(text: &'t str, when: &Range<usize>) -> Option<Cow<'t, str>> {
+    let written = text.get(when.clone())?;
+    let quote = when.start.checked_sub(1).and_then(|open| text.as_bytes().get(open));
+    let Some(&quote @ (b'"' | b'\'')) = quote else {
+        return Some(Cow::Borrowed(written));
+    };
+    if text.as_bytes().get(when.end) != Some(&quote) {
+        return Some(Cow::Borrowed(written));
+    }
+    let quoted = text.get(when.start - 1..=when.end)?;
+    let mut cursor = Cursor::new(quoted);
+    let mapped = cursor.read_quoted_value_mapped(1).ok()?;
+    cursor.is_eof().then_some(Cow::Owned(mapped.decoded))
+}
+
 /// Whether `expr` reads nothing at all: no property, global, or call in any
 /// branch, including one that evaluation skips. `null` parses as a variable
-/// read and so is not constant. `a && b` parses as the call `and(a, b)`; it
-/// is an operator here.
-fn is_constant(expr: &Expr) -> bool {
-    match expr {
-        Expr::Variable(_) | Expr::CallbackCall { .. } => false,
-        Expr::FunctionCall { name, args } => name == "and" && args.len() == 2 && args.iter().all(is_constant),
-        Expr::StringLiteral(_) | Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => true,
-        Expr::ArrayLiteral(items) => items.iter().all(is_constant),
-        Expr::ObjectLiteral(entries) => entries.iter().all(|entry| match entry {
-            ObjectEntry::Field { value, .. } => is_constant(value),
-            ObjectEntry::Spread { operand } => is_constant(operand),
-        }),
-        Expr::UnaryNot(inner) | Expr::UnaryMinus(inner) | Expr::Paren(inner) => is_constant(inner),
-        Expr::MemberAccess { base, .. } => is_constant(base),
-        Expr::Binary { left, right, .. }
-        | Expr::LogicalOr { left, right }
-        | Expr::Comparison { left, right, .. }
-        | Expr::Index { base: left, index: right } => is_constant(left) && is_constant(right),
-        Expr::Ternary { condition, then_branch, else_branch } => {
+/// read and so is not constant. `a && b` parses as the call `and(a, b)`
+/// spanning from its first operand, which tells it from an authored
+/// `and(a, b)` call: the operator is constant, the call is not.
+fn is_constant(expr: &SpannedExpr) -> bool {
+    match &expr.kind {
+        SpannedExprKind::Variable(_) | SpannedExprKind::CallbackCall { .. } => false,
+        SpannedExprKind::FunctionCall { name, args } => {
+            name == "and"
+                && args.len() == 2
+                && args[0].span.start == expr.span.start
+                && args.iter().all(is_constant)
+        }
+        SpannedExprKind::StringLiteral(_) | SpannedExprKind::NumberLiteral(_) | SpannedExprKind::BoolLiteral(_) => true,
+        SpannedExprKind::ArrayLiteral(items) => items.iter().all(is_constant),
+        SpannedExprKind::ObjectLiteral(entries) => entries.iter().all(|entry| is_constant(entry.value())),
+        SpannedExprKind::UnaryNot(inner) | SpannedExprKind::UnaryMinus(inner) | SpannedExprKind::Paren(inner) => {
+            is_constant(inner)
+        }
+        SpannedExprKind::MemberAccess { base, .. } => is_constant(base),
+        SpannedExprKind::Binary { left, right, .. }
+        | SpannedExprKind::LogicalOr { left, right }
+        | SpannedExprKind::Comparison { left, right, .. }
+        | SpannedExprKind::Index { base: left, index: right } => is_constant(left) && is_constant(right),
+        SpannedExprKind::Ternary { condition, then_branch, else_branch } => {
             is_constant(condition) && is_constant(then_branch) && is_constant(else_branch)
         }
     }
@@ -408,14 +434,14 @@ pub(crate) fn evaluate_condition_observed<L: EvaluationLookup, O: MissingRootObs
 
 /// [`evaluate_condition_observed`], asking `site` for the context, line, and
 /// authored opener a failure names only if it fails. Returns the parsed
-/// condition with its verdict.
+/// condition, spans kept, with its verdict.
 fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
     expr: &str,
     state: &L,
     observer: &mut O,
     site: impl FnOnce() -> (SourceContext, usize, Option<AuthoredSpan>),
-) -> Result<(Expr, bool), ConditionError> {
-    let parsed = match parse(expr) {
+) -> Result<(SpannedExpr, bool), ConditionError> {
+    let parsed = match parse_spanned(expr) {
         Ok(parsed) => parsed,
         Err(error) => {
             let (ctx, line, authored) = site();
@@ -431,7 +457,7 @@ fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
         }
     };
 
-    let value = match evaluate_observed(&parsed, state, observer) {
+    let value = match evaluate_observed(&parsed.erase(), state, observer) {
         Ok(value) => value,
         Err(error) => {
             let (ctx, line, authored) = site();
@@ -765,8 +791,10 @@ mod tests {
             "true ? 0 : 1",
             "false || ''",
             "false && true",
+            "(false) && true && 1 > 2",
+            "!(false && true)",
         ] {
-            assert!(is_constant(&parse(expression).unwrap()), "{expression}");
+            assert!(is_constant(&parse_spanned(expression).unwrap()), "{expression}");
         }
     }
 
@@ -785,9 +813,31 @@ mod tests {
             "{ draft }.draft",
             "lower('A') == 'b'",
             "and(false, draft)",
+            "and(false, true)",
+            "and((false), true)",
+            "and(false, true) && true",
+            "true && and(false, true)",
+            "!and(false, true)",
             "any([1], x => x > 1)",
         ] {
-            assert!(!is_constant(&parse(expression).unwrap()), "{expression}");
+            assert!(!is_constant(&parse_spanned(expression).unwrap()), "{expression}");
+        }
+    }
+
+    /// A quoted `when=` is compared as the gate reads it, escapes decoded; a
+    /// bare value as written.
+    #[test]
+    fn decoded_value_decodes_a_quoted_value_and_keeps_a_bare_one() {
+        let cases: [(&str, &str, Option<&str>); 4] = [
+            (r#"::file x when="\"a\" == \"b\"""#, r#"\"a\" == \"b\""#, Some(r#""a" == "b""#)),
+            ("::file x when='1 > 2'", "1 > 2", Some("1 > 2")),
+            ("::file x when=false", "false", Some("false")),
+            (r#"::file x when="a \\ b""#, r#"a \\ b"#, Some(r"a \ b")),
+        ];
+        for (line, value, expected) in cases {
+            let start = line.find(value).unwrap();
+            let decoded = decoded_value(line, &(start..start + value.len()));
+            assert_eq!(decoded.as_deref(), expected, "{line}");
         }
     }
 

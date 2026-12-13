@@ -133,7 +133,8 @@ pub(crate) enum Halt {
     /// A failure; no partial result is produced.
     Failed(Box<MarkdownError>),
     /// A dry run could not evaluate a gate, source, or callback without an
-    /// effect or a value it does not have. The page block or collection it
+    /// effect or a value it does not have, or a reference check met a source
+    /// waiting on a command it never runs. The page block or collection it
     /// belongs to keeps its authored text and records the deferral, so this
     /// never leaves the traversal.
     Unavailable(Box<DeferralReason>),
@@ -244,6 +245,9 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     discover: bool,
     /// Reports a gate that is always false.
     guards: Option<conditions::AuthoredGuards<'a>>,
+    /// The frontmatter keys whose command a reference check left unrun (see
+    /// [`Self::with_pending_outputs`]).
+    pending_outputs: Option<std::collections::HashSet<String>>,
 }
 
 /// The expansion of a body.
@@ -251,8 +255,8 @@ pub(crate) struct Expansion {
     pub output: String,
     pub splices: Vec<Splice>,
     pub scopes: ScopeRanges,
-    /// Output runs a dry run left as written and inert: a collection it
-    /// could not expand. Later stages read them as data.
+    /// Output runs a dry run or a reference check left as written and inert:
+    /// a collection it could not expand. Later stages read them as data.
     pub inert: Vec<Range<usize>>,
     /// Output runs of `::block` regions a dry run could not decide, kept
     /// with their directive lines; no inclusion in one is read.
@@ -292,7 +296,18 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             member_warnings: RefCell::new(Vec::new()),
             discover: !budget.is_charging(),
             guards: None,
+            pending_outputs: None,
         }
+    }
+
+    /// Leaves as written, like a dry run's unavailable source, a collection
+    /// whose source reads one of `pending`: frontmatter keys whose command
+    /// the reference check ahead of composition never runs, so they hold the
+    /// command's text. Only the run knows the items, and so the copies and
+    /// their inclusions. A discovery traversal reads every source as it is.
+    pub(crate) fn with_pending_outputs(mut self, pending: Option<std::collections::HashSet<String>>) -> Self {
+        self.pending_outputs = pending.filter(|pending| !pending.is_empty() && !self.discover);
+        self
     }
 
     /// Reports each reached gate `guards` proves always false. A discovery
@@ -611,6 +626,18 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         }
 
         let reference = header.source.value.as_str();
+        if let Some(pending) = &self.pending_outputs
+            && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                &format!("{{{{ {reference} }}}}"),
+                pending,
+                scope.map(Arc::as_ref),
+            )
+        {
+            // Only a reference check sets `pending_outputs`, and it records no
+            // deferral (it has no passive session), so the reason is never
+            // published; the source stands in for the command it waits on.
+            return Err(Halt::Unavailable(Box::new(DeferralReason::Command { command: reference.to_string() })));
+        }
         let value = match self.evaluate(scope, &Expr::Variable(reference.to_string())) {
             Ok(value) => value,
             Err(_) if self.discover => return Ok(()),

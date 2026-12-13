@@ -579,6 +579,7 @@ fn collect_document(
     // Where each byte of the prepared body was written, for a directive's
     // parse failure.
     let pending_sections = std::mem::take(&mut prepared_report.pending_sections);
+    let mut excused_targets = std::mem::take(&mut prepared_report.excused_targets);
     let child_options = prepared_report.pending_shell_outputs.take().map(|pending| {
         let mut child_options = options.clone();
         child_options.pending_shell_inputs = Some(pending);
@@ -613,7 +614,8 @@ fn collect_document(
         ops.push(ComposeOperation::CollectionBlocks);
         let mut expanded = markdown.clone();
         let (outcome, failed_warnings) = expanded.run_root_pipeline_collecting(inline_options_for(&ops), None);
-        let report = outcome.inspect_err(|_| options.preflight_failure_warnings.record(failed_warnings))?;
+        let mut report = outcome.inspect_err(|_| options.preflight_failure_warnings.record(failed_warnings))?;
+        excused_targets.append(&mut report.excused_targets);
         let data = report
             .body_data
             .clone()
@@ -1016,18 +1018,18 @@ fn collect_document(
     // optional file never hides its siblings. Only the lookup's own miss is
     // excused; every other failure keeps its handling.
     let inclusion_operations = options.inclusion_operations();
-    // A guarded target that names no file, or that still holds the
-    // expression the target pass could not evaluate, is one the guard may
-    // keep from ever being read.
+    // A guarded target that names no file, or whose complete target the
+    // body passes excused at this site (it names nothing yet; see
+    // `ExcusedTarget`), is one the guard may keep from ever being read.
     let guarded_miss = |directive: &transclusion::BlockDirective, error: &transclusion::TransclusionError| {
-        (error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch)
-            || directive.raw_target.contains("{{"))
-            && scan_authored.is_some_and(|authored| {
-                let keyword = directive_keyword(scan_content, directive);
-                authored
-                    .inclusion_at(scan_content, &keyword)
-                    .is_some_and(|site| authored.inclusion_sites().is_guarded(site, &inclusion_operations))
+        scan_authored.is_some_and(|authored| {
+            let keyword = directive_keyword(scan_content, directive);
+            authored.inclusion_at(scan_content, &keyword).is_some_and(|site| {
+                authored.inclusion_sites().is_guarded(site, &inclusion_operations)
+                    && (error.resolution_failure() == Some(biscuit_file::ResolutionFailure::NoMatch)
+                        || excused_targets.iter().any(|excused| excused.excuses(site.target.as_ref(), &directive.raw_target)))
             })
+        })
     };
     // The site of a directive a collection body repeated, and the
     // children already walked for a repeated site's target and values.

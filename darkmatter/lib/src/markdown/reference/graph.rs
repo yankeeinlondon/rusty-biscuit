@@ -658,6 +658,7 @@ fn build_node(
         scopes,
         warnings,
         passive_warnings,
+        mut held_advisories,
         pending_shell_outputs,
         pending_sections,
         authored_body,
@@ -808,9 +809,11 @@ fn build_node(
         })
         .unwrap_or_default();
     let iteration = crate::markdown::compose::expression::iteration::IterationBudget::new(options.compose.iteration_limits());
-    // Whether a guard around the directive at `start`, its own `when=` or an
-    // enclosing region's, reads a command output the check left pending: only
-    // the run decides it, though preparation read the output's command text.
+    // Whether a guard around the directive at `start` reads a command output
+    // the check left pending: its own `when=`, or an enclosing region's
+    // `when=` or selecting callback (a `::filter` predicate, `filter=`,
+    // `while=`, `until=`). Only the run decides it, though preparation read
+    // the output's command text, so a copy it kept is left to composition.
     let reads_pending_guard = |start: usize| {
         let Some((pending, authored, _)) = &pending_body_targets else {
             return false;
@@ -822,11 +825,22 @@ fn build_node(
             return false;
         };
         let scope = scopes.at(start).map(|site| site.scope.as_ref());
+        // Each guard is read as composition reads it, a quoted value's
+        // escapes decoded, or `when="a != \"off\""` would not parse here.
+        let decoded = |span: &std::ops::Range<usize>| {
+            conditions::decoded_value(authored.text(), span)
+                .unwrap_or(std::borrow::Cow::Borrowed(&authored.text()[span.clone()]))
+        };
         site.when.iter()
             .chain(sites.guards_of(site, &inclusion_operations).filter_map(|region| region.when.as_ref()))
             .any(|when| {
-                let condition = format!("{{{{ {} }}}}", &authored.text()[when.clone()]);
+                let condition = format!("{{{{ {} }}}}", decoded(when));
                 crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(&condition, pending, scope)
+            })
+            || sites.guards_of(site, &inclusion_operations).flat_map(|region| &region.selections).any(|selection| {
+                crate::markdown::compose::shell_expansion::template::candidate::reads_pending_callback(
+                    &decoded(selection), pending, scope,
+                )
             })
     };
     for directive in &directives {
@@ -878,6 +892,9 @@ fn build_node(
         let evaluated;
         let directive = match late {
             Some(crate::markdown::compose::directive_targets::InclusionReach::Late(late)) => {
+                // Reached: its call advisories stand with the document's
+                // other passive warnings, as for an unguarded target.
+                runtime.earlier_warnings.extend(held_advisories.take(late.authored));
                 // Its absent-target warning is composition's to report.
                 let mut scratch = crate::markdown::compose::ComposeReport::new();
                 match crate::markdown::compose::inline::interpolation::evaluate_late_target(
@@ -1606,6 +1623,9 @@ struct PreparedReferenceContent {
     warnings: Vec<ComposeWarning>,
     /// How many of `warnings` the document's passive checks found.
     passive_warnings: usize,
+    /// The passive check's call advisories inside guarded targets, reported
+    /// only for a target the walk reaches.
+    held_advisories: crate::markdown::compose::context::report::HeldAdvisories,
     pending_shell_outputs: Option<std::collections::HashSet<String>>,
     pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
     authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
@@ -1679,6 +1699,7 @@ fn prepare_content(
         scopes: report.body_sites.scopes,
         warnings: report.warnings,
         passive_warnings: report.passive_warnings,
+        held_advisories: report.held_advisories,
         pending_shell_outputs: report.pending_shell_outputs,
         pending_sections: report.pending_sections,
         authored_body: report.body_sites.authored,

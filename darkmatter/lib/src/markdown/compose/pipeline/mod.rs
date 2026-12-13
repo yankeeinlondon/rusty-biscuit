@@ -1171,7 +1171,9 @@ fn interpolate_frontmatter_pass(
 /// warnings found before a rejection are reported with it, as a later
 /// stage's failure keeps the earlier warnings. The undeclared-member
 /// candidates it found are kept on `report` for the evaluating stages
-/// ([`ComposeReport::member_candidates`]).
+/// ([`ComposeReport::member_candidates`]), and so are the call advisories
+/// inside a guarded inclusion target, for the transclusion stage that
+/// reaches it ([`ComposeReport::held_advisories`]).
 ///
 /// Out of line, like `finish_document`: its temporaries would otherwise sit
 /// in the pipeline frame that recurs once per nested composition.
@@ -1186,9 +1188,10 @@ fn run_call_precheck(
     use super::call_precheck::{PrecheckFailure, check_document};
     let site = prepared_schemas.site_schema_for(markdown);
     match check_document(markdown, provenance, options, &site) {
-        Ok((warnings, candidates)) => {
+        Ok((warnings, candidates, held)) => {
             report.add_warnings(warnings);
             report.member_candidates = std::sync::Arc::new(candidates);
+            report.held_advisories = held;
             Ok(())
         }
         Err(PrecheckFailure::Frontmatter { failure, earlier }) => {

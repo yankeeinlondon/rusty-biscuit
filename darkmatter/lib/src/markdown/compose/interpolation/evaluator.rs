@@ -215,6 +215,45 @@ pub struct Evaluator<'a, L: EvaluationLookup> {
     /// The document's undeclared-member candidates and how this surface names
     /// its sites, when it reports member reads.
     member_sites: Option<MemberSiteView<'a>>,
+    /// Where the text being scanned lies in the text the surface's sites
+    /// describe (see [`ScanSite`]).
+    scan_site: std::cell::Cell<ScanSite>,
+}
+
+/// Where the text an [`Evaluator`] is scanning lies in the text its sites
+/// (member keys, missing-root spans) are counted in.
+///
+/// A directive target is evaluated from its decoded token, not from the body
+/// the surface describes, so its spans are shifted to the token's place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ScanSite {
+    /// The scanned text is the described text.
+    #[default]
+    Described,
+    /// The scanned text starts at this offset of the described text, byte
+    /// for byte.
+    At(usize),
+    /// The scanned text stands for this range of the described text but does
+    /// not copy it byte for byte (an escaped token): a missing root is placed
+    /// at the whole range and no member read is reported.
+    Within { start: usize, end: usize },
+}
+
+impl ScanSite {
+    fn place_root(self, span: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        match self {
+            Self::Described => span.clone(),
+            Self::At(offset) => span.start + offset..span.end + offset,
+            Self::Within { start, end } => start..end,
+        }
+    }
+
+    fn place_member(self, span: &std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+        match self {
+            Self::Within { .. } => None,
+            _ => Some(self.place_root(span)),
+        }
+    }
 }
 
 /// What an evaluator that reports member reads keeps.
@@ -234,7 +273,14 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
             presentation_values: None,
             missing_roots: None,
             member_sites: None,
+            scan_site: std::cell::Cell::new(ScanSite::Described),
         }
+    }
+
+    /// Places the spans of the expressions evaluated next (see [`ScanSite`]);
+    /// [`ScanSite::Described`] restores the default.
+    pub(crate) fn set_scan_site(&self, site: ScanSite) {
+        self.scan_site.set(site);
     }
 
     /// Records the member selectors each evaluation reaches, so
@@ -268,7 +314,7 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
             return Vec::new();
         };
         let reached = sites.reached.take();
-        match sites.frame.key(span) {
+        match self.scan_site.get().place_member(span).and_then(|span| sites.frame.key(&span)) {
             Some(key) => sites.candidates.warnings(&key, expression, &reached),
             None => Vec::new(),
         }
@@ -289,11 +335,20 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     }
 
     /// Attributes every root recorded since `mark` to `span` of the scanned text.
+    /// A span of the scanned text is placed by the current [`ScanSite`].
     pub(crate) fn locate_missing_roots(&self, mark: usize, span: Option<std::ops::Range<usize>>) {
+        let span = span.map(|span| self.scan_site.get().place_root(&span));
         if let Some(roots) = &self.missing_roots {
             for root in roots.borrow_mut().iter_mut().skip(mark) {
                 root.span = span.clone();
             }
+        }
+    }
+
+    /// Forgets the roots recorded since `mark`.
+    pub(crate) fn discard_missing_roots_since(&self, mark: usize) {
+        if let Some(roots) = &self.missing_roots {
+            roots.borrow_mut().truncate(mark);
         }
     }
 

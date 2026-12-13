@@ -395,6 +395,24 @@ fn flatten(regions: &[CollectionRegion], plans: &mut Vec<RegionPlan>) {
     }
 }
 
+/// The body of every `::map` / `::filter` region written in `text`, nested
+/// ones included, with the local names its body frame binds (the positional
+/// callback's pattern, or the default `i`).
+///
+/// Structural and lenient: nothing is evaluated, and a region whose header
+/// does not validate binds nothing here.
+pub(crate) fn body_bindings(text: &str) -> Vec<(Range<usize>, Vec<String>)> {
+    if !text.contains("::") {
+        return Vec::new();
+    }
+    let mut plans = Vec::new();
+    flatten(&scan_collection_regions_lenient(text).regions, &mut plans);
+    plans
+        .iter()
+        .map(|plan| (plan.body_span.clone(), plan.body_pattern().names().map(str::to_string).collect()))
+        .collect()
+}
+
 enum Step<'a> {
     Guard(&'a BodyGuard),
     Region(&'a RegionPlan),
@@ -559,4 +577,30 @@ impl BodyScopes {
 /// The authored offset of the first decoded byte.
 pub(super) fn authored_origin(quoted: &QuotedExpression) -> usize {
     quoted.authored_range(0..1.min(quoted.text.len())).map_or(quoted.span.start + 1, |range| range.start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body_bindings;
+
+    /// Each region's body binds its positional pattern, or `i` without one,
+    /// nested regions included; text outside every body binds nothing.
+    #[test]
+    fn body_bindings_name_each_region_body_frame() {
+        let text = "::map names\nA {{ i }}\n::filter names \"n => true\"\nB {{ n }}\n::end-filter\n::end-map\nC\n";
+        let bindings = body_bindings(text);
+        let names_at = |needle: &str| {
+            let offset = text.find(needle).unwrap();
+            let mut names: Vec<&str> = bindings
+                .iter()
+                .filter(|(body, _)| body.contains(&offset))
+                .flat_map(|(_, names)| names.iter().map(String::as_str))
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(names_at("A "), ["i"]);
+        assert_eq!(names_at("B "), ["i", "n"]);
+        assert!(names_at("C\n").is_empty());
+    }
 }

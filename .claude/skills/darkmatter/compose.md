@@ -678,13 +678,23 @@ message). The moving parts:
   unique-occurrence match. `::block`/`::file when=` lines are body-relative,
   so the stage converts them with `unknown_identifiers::directive_locus` before
   rewriting the body. Frontmatter reads locate at their top-level key.
-- Directive targets are not observed. A null `::file {{ x }}` target already
-  warns as a skipped nullable target, and a second warning would duplicate it.
+- A whole-value directive target is not observed. A null `::file {{ x }}`
+  target already warns as a skipped nullable target, and a second warning
+  would duplicate it. A path template target (quoted or not) is evaluated
+  from its decoded token, so `evaluate_inclusion_target` places its reads
+  with `Evaluator::set_scan_site` (`ScanSite::At` the token's content, or
+  `Within` the token when an escape changed it): its undeclared reads join
+  the body pass's in document order (`TargetRoots`, merged by
+  `rewrite_body`), and the target pass's blocking guard judges them.
 - **One target evaluator.** `directive_targets::evaluate_inclusion_target`
   owns a `::file`/`::code`/`::url` target slot: it reads the quote-decoded
   token, so `"{{ x }}"` is a typed whole value like `{{ x }}`; a template is
   rendered as text; a dry-run-unavailable value is
-  `EvaluatedDirectiveTarget::Deferred(reason)`. A concrete value is written
+  `EvaluatedDirectiveTarget::Deferred(reason)`. The early target pass
+  (`rewrite_directive_targets`) evaluates every authored target that holds an
+  expression, whole value or template, quoted or not; a template rendered
+  in place by the body pass could close its token at a value's quote. A
+  concrete value is written
   back as one data token (`encode_target_token`), and the strict parser takes
   the options' start from the cursor's target end, so a value cannot add an
   option or directive. The skipped-target warning is placed at the authored
@@ -709,23 +719,66 @@ message). The moving parts:
   output, evaluate the own `when=`, then read the late target with
   `evaluate_late_target`; an absent or deferred target records no reference.
   An `Unchecked` inclusion is kept as written and never read. Late resolution
-  requires the token to end at whitespace: the scanner reads an unquoted
-  `{{a}}/b.md` as `{{a}}` plus a stray option, so that form keeps early timing.
+  requires the token to end at whitespace; an unquoted token runs through its
+  `{{ … }}` segments to the next whitespace outside one, so `{{a}}/b.md` is
+  one late token.
 - **Constant-false guards warn in composition only.** A reached `when=` goes
   through `conditions::ConditionSite::evaluate_gate`; with `AuthoredGuards`
   (built only in `Compose` mode) a false condition that reads nothing
-  (`is_constant`) and guards an authored inclusion reports one
+  (`is_constant` over the spanned parse: a lowered `&&` call spans from its
+  first operand, an authored `and(…)` does not and is a call; the authored
+  value is compared after `decoded_value` decodes its quoted escapes) and
+  guards an authored inclusion reports one
   `condition/always-false` per authored condition per document composition
   (`ComposeReport` dedup set, reissued on a child cache hit).
-- **Discovery tolerates an unreadable guarded target.** In `Discovery` mode
-  a guarded target whose evaluation fails is left as written
-  (`walk_guarded_targets`, retried passes in
-  `rewrite_targets_guarded`/`rewrite_body`), and `collect_document`'s
-  `guarded_miss` skips a guarded `NoMatch` or still-unevaluated target.
+- **Discovery judges a guarded target by its complete target.** In
+  `Discovery` mode each guarded target token (`walk_guarded_targets`, with
+  its authored site) is judged whole, once per pass, by
+  `judge_guarded_target` in the passes' span selection: it is left as
+  written (every expression of it) only when a whole value is `null` or
+  `""`, an expression reads a collection local its unexpanded region binds
+  (`collection_blocks::scopes::body_bindings`; the expanded copies judge it
+  per item). An absent property reads as `null` and never errors, so a
+  missing root is never taken as a failure's cause: a template whose segment
+  is `null`/`""` (absent or not) is rendered (empty text) and walked, a
+  whole value that reads one but is concrete is that value, and an
+  evaluation that fails after reading one is judged by its typed error like
+  any other. A failure with an excusable typed cause also leaves the token
+  as written (`excusable_target_failure`, at the retry in
+  `rewrite_targets_guarded`/`rewrite_body`: a `NoMatch` file reference,
+  `load_data`'s included, `Unavailable`, `ObservationPending`; a
+  `Callback` judged by its source), as does a late read waiting on a
+  command. Each such token, and each rendered template one of whose
+  segments was `null`/`""` (`{{ dir }}/notes.md` → `/notes.md`, no URL), is
+  an `ExcusedTarget` (authored target start plus decoded complete target)
+  in `ComposeReport::excused_targets`; `collect_document`'s `guarded_miss`
+  passes over a guarded `NoMatch`, or a resolution failure of a guarded
+  directive an entry names by site and equal target, never by substring.
+  Every other failure (malformed data, parse, type, a malformed literal
+  target, a failing existing child) stays fatal.
   Discovery still reads every existing child whatever its guard, so its
   commands are offered; a child that appears later meets normal approval, and
   a repeated (`::map`) copy must match the frozen graph even when it has no
   edges.
+
+### Call advisories in a guarded target
+
+A call warning (never a category 5 rejection) whose span lies in a target the
+body passes leave as written (`InclusionReach::Late`, computed by
+`call_precheck.rs::hold_guarded_target_advisories` through the same
+`directive_targets::inclusion_reach` on the authored body) is held out of the
+upfront warnings and the precheck's `policy.blocking` check, keyed by
+`LateTarget::authored` (the token's authored-body start), in
+`ComposeReport.held_advisories` (per document, never merged from a child).
+The transclusion engine's `Late` branch calls
+`report.deliver_held_advisories(late.authored)` before its `watch.check`, so
+`--deny` stops at reach, before the target runs; the entry is removed on
+first delivery, so collection copies warn once per site. The reference graph
+(`build_node`'s `Late` branch) moves them into `earlier_warnings` only for a
+reached target; approval discovery (`passive_warnings` truncation) never
+sees them. Guard conditions and non-target `{{ }}` stay upfront. Tests:
+`lib/tests/l1/guarded_inclusion.rs::held_advisory_*`,
+`cli/tests/l1/compose_call_warnings.rs::a_*guarded_target*`.
 
 ### Undeclared members (`interpolate/undefined-untyped` or `condition/undefined-untyped`)
 
@@ -735,7 +788,7 @@ warning exists where the precheck found a candidate *and* the evaluator
 reached that selector. Never emit from a static scan alone.
 
 - **Candidates.** `call_precheck.rs::check_document(&SiteSchema)` returns
-  `(warnings, MemberCandidates)`, computed once per document under the
+  `(warnings, MemberCandidates, HeldAdvisories)`, computed once per document under the
   prepared schema (template while slots are pending), at every surface it
   call-checks. `ComposeReport.member_candidates: Arc<MemberCandidates>` is
   per document, never merged from a child report.
@@ -757,7 +810,10 @@ reached that selector. Never emit from a static scan alone.
 - **Routing per surface.** Interpolation: `Evaluator::with_member_sites(candidates,
   MemberFrame::Body | Leaf)` (`set_member_leaf` per frontmatter leaf), warnings
   appended right after `eval` so the next `before_eval` sees them; the
-  discovery pass and the directive-target pass install none. Conditions
+  discovery pass installs none. The directive-target pass and
+  `evaluate_late_target` install `MemberFrame::Body`; a template target's
+  decoded spans are shifted by `ScanSite`, and a whole value (`ScanSite::Within`)
+  reports no member read. Conditions
   (`::block`, `::file`/`::code when=`): `BodyMembers`; a transclusion re-checks
   its `ReportWatch` before composing the child. Collections:
   `Execution::with_members`; callbacks run behind `&self`, so their warnings
@@ -1276,7 +1332,7 @@ Shell approval and shell execution are separate concerns:
   approval walk. An absent target contributes no child edge, but concrete
   siblings in any branch remain discoverable because the walk does not
   evaluate page-block conditions. A guarded local `NoMatch` is skipped too
-  (see "Discovery tolerates an unreadable guarded target"); an unguarded
+  (see "Discovery tolerates a guarded target that has no value yet"); an unguarded
   miss keeps its failure. A permitted remote Markdown child is requested even
   under `when="false"`; remote `::code` is never fetched by discovery, and a
   discovery fetch failure is left for composition to report when reached.

@@ -200,3 +200,44 @@ fn a_call_the_guarded_error_can_never_satisfy_is_refused_before_anything_runs() 
         assert!(stderr.contains("initialize ran"), "{stderr}");
     }
 }
+
+/// A guarded `::file` whose target holds an uncertain call: inactive, the
+/// target is never reached, so `--deny all` composes it and no advisory is
+/// reported; active, the advisory is reported at its authored argument and
+/// `--deny all` stops the document at the target.
+fn guarded_target_document(enabled: bool) -> String {
+    format!(
+        "---\nyear: \"2026\"\nenabled: {enabled}\n$schema:\n  year: string\n  enabled: boolean\n---\nIntro\n\n::file \"./reports/{{{{ min(year, 2025) }}}}.md\" when=\"enabled\"\n\nOutro\n"
+    )
+}
+
+#[test]
+fn an_unreached_guarded_target_reports_no_call_advisory_under_deny_all() {
+    let fixture = CliProcessFixture::named("compose_call_warnings_unreached_target");
+    let document = fixture.write_file("cwd/doc.md", &guarded_target_document(false));
+
+    let output = fixture.command().args(["compose", "--deny", "all", "--output", "json"]).arg(&document).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{report:#}");
+    assert_eq!(report["diagnostics"], serde_json::json!([]), "{report:#}");
+}
+
+#[test]
+fn a_reached_guarded_target_reports_its_call_advisory_and_deny_all_blocks_it() {
+    let fixture = CliProcessFixture::named("compose_call_warnings_reached_target");
+    fixture.write_file("cwd/reports/2025.md", "REPORT\n");
+    let document = fixture.write_file("cwd/doc.md", &guarded_target_document(true));
+
+    let output = fixture.command().args(["compose", "--output", "json"]).arg(&document).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{report:#}");
+    let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("one advisory: {report:#}") };
+    assert_eq!(warning["code"], "expression/arguments/invalid-type", "{warning:#}");
+    assert_eq!((&warning["location"]["line"], &warning["location"]["column"]), (&serde_json::json!(10), &serde_json::json!(26)), "{warning:#}");
+
+    let output = fixture.command().args(["compose", "--deny", "all", "--output", "json"]).arg(&document).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{report:#}");
+    let codes: Vec<_> = report["diagnostics"].as_array().unwrap().iter().map(|diagnostic| diagnostic["code"].clone()).collect();
+    assert_eq!(codes, [serde_json::json!("expression/arguments/invalid-type")], "{report:#}");
+}

@@ -304,7 +304,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
 
 ### Validation and Errors
 
-- **Reference validation** runs automatically before composition when input is a file path. If any references (hyperlinks, images, transclusions, CSS imports, etc.) point to missing targets, compose prints the [reference report](./validate.md#the-reference-report) on stderr, grouped by the document that holds each problem, and exits with status 1. It is passive: body `::shell` directives are not run for it, so a reference only a command's output would contain is checked when the document composes.
+- **Reference validation** runs automatically before composition when input is a file path. If any references (hyperlinks, images, transclusions, CSS imports, etc.) point to missing targets, compose prints the [reference report](./validate.md#the-reference-report) on stderr, grouped by the document that holds each problem, and exits with status 1. It is passive: body `::shell` directives and frontmatter `$( … )` commands are not run for it, so a reference only a command's output would contain is checked when the document composes, as is an inclusion whose guard (a `when=`, or a `::filter` predicate, `filter=`, `while=`, or `until=`) or collection source reads a frontmatter command's output; see [Block transclusion](../transclusion/block-transclusion.md).
 
   ```text
   Broken references in broken.md

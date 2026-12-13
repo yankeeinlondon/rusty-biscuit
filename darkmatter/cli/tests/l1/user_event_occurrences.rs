@@ -725,6 +725,44 @@ fn constant_false_guard_warns_once_per_reached_authored_guard() {
     assert_eq!(nested, [("block".to_string(), 3, 15)]);
 }
 
+/// `md compose` classifies a `when=` as the gate reads it: an escaped
+/// constant comparison warns at its authored condition, and an explicit
+/// `and(…)` call is a call, so exact denial exits 1 / 1 / 0 for `false`,
+/// the escaped comparison, and the call.
+fn assert_cli_constant_shape(name: &str, when: &str, warns: bool) {
+    let fixture = CliProcessFixture::named(name);
+    let doc = fixture.write_file("cwd/doc.md", &format!("Intro\n\n::file ./absent.md when={when}\n\nOutro\n"));
+    let run = |args: &[&str]| fixture.command_builder().build()
+        .args(["compose", "--output", "json"]).args(args).arg(&doc).output().unwrap();
+    // Line 3; the authored condition starts after `when="`, at column 26.
+    let expected: Vec<_> = warns.then(|| ("file".to_string(), 3, 26)).into_iter().collect();
+
+    let allowed = run(&[]);
+    assert_eq!(allowed.status.code(), Some(0), "{}", String::from_utf8_lossy(&allowed.stderr));
+    let envelope: Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(constant_false_warnings(&envelope, &doc), expected, "{envelope:#}");
+
+    let denied = run(&["--deny", "condition/always-false"]);
+    assert_eq!(denied.status.code(), Some(if warns { 1 } else { 0 }), "{}", String::from_utf8_lossy(&denied.stdout));
+    let envelope: Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(constant_false_warnings(&envelope, &doc), expected, "{envelope:#}");
+}
+
+#[test]
+fn constant_false_shape_false_is_denied_by_its_exact_code() {
+    assert_cli_constant_shape("event-constant-shape-false", r#""false""#, true);
+}
+
+#[test]
+fn constant_false_shape_escaped_comparison_is_denied_by_its_exact_code() {
+    assert_cli_constant_shape("event-constant-shape-escaped", r#""\"a\" == \"b\"""#, true);
+}
+
+#[test]
+fn constant_false_shape_and_call_passes_its_exact_denial() {
+    assert_cli_constant_shape("event-constant-shape-and-call", r#""and(false, true)""#, false);
+}
+
 /// A false guard that reads the file system is not constant: the reachable
 /// document composes with no warning even under `--deny all`.
 #[test]

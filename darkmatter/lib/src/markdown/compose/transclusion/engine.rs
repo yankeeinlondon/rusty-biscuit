@@ -899,7 +899,10 @@ impl<'a> TransclusionEngine<'a> {
             let evaluated;
             let directive = match reach {
                 InclusionReach::Late(late) => {
-                    // A blocking finding so far stops before the target runs.
+                    // The target's call advisories are due now that it is
+                    // reached; a blocking one, or any blocking finding so
+                    // far, stops before the target runs.
+                    report.deliver_held_advisories(late.authored);
                     if let Some(watch) = watch.as_deref_mut() {
                         watch.check(report)?;
                     }

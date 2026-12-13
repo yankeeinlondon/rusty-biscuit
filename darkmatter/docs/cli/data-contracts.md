@@ -298,8 +298,11 @@ cause handling, templates and editor support.
   lifecycle stack's calls (event by event, each surface in authored order),
   then the document's calls by authored position: frontmatter first, then
   the body top to bottom, with `{{ … }}` expressions and `::block`/`::file`
-  conditions interleaved where they are written. Transcluded documents report
-  in the order their directives appear.
+  conditions interleaved where they are written. A call warning inside a
+  guarded inclusion target is not a passive one: it is reported when
+  composition reaches that target, just before the target is read
+  ([Calls in a guarded inclusion target](../inline/call-check.md#calls-in-a-guarded-inclusion-target)).
+  Transcluded documents report in the order their directives appear.
 - **A failure** comes after the warnings reported before it. Earlier warnings
   are kept: a category 3 call reported before a failing `{{ 1 / 0 }}` is in
   the failure value too. A rejected call keeps the passive warnings found

@@ -263,9 +263,51 @@ impl<'a> Cursor<'a> {
 
         match ch {
             '\'' | '"' => self.read_quoted_value(line),
+            '{' if self.input[self.pos..].starts_with("{{") => self.read_bare_value(line),
             '{' | '[' => self.read_balanced_value(ch, line),
-            _ => self.read_bare_value(),
+            _ => self.read_bare_value(line),
         }
+    }
+
+    /// Reads an unquoted value as one token: text and balanced `{{ … }}`
+    /// segments (which may contain spaces) up to whitespace outside a segment
+    /// or end of input.
+    ///
+    /// `{{ dir }}/notes.md` and `./x-{{ load_data('a b.json').path }}.md` are
+    /// therefore each one path template, never an interpolation split at its
+    /// first space.
+    ///
+    /// ## Errors
+    ///
+    /// An unterminated `{{` that leads the value is an error, as it always
+    /// was. Later in the value it is plain text to the next whitespace, as a
+    /// bare value always read it.
+    fn read_bare_value(&mut self, line: usize) -> Result<String, CursorError> {
+        let mut out = String::new();
+        while let Some(ch) = self.current() {
+            if ch.is_whitespace() {
+                break;
+            }
+            if self.input[self.pos..].starts_with("{{") {
+                let start = self.pos;
+                match self.read_balanced_value('{', line) {
+                    Ok(segment) => {
+                        out.push_str(&segment);
+                        continue;
+                    }
+                    Err(error) if out.is_empty() => return Err(error),
+                    Err(_) => self.pos = start,
+                }
+                while let Some(ch) = self.current().filter(|ch| !ch.is_whitespace()) {
+                    out.push(ch);
+                    self.advance();
+                }
+                break;
+            }
+            out.push(ch);
+            self.advance();
+        }
+        Ok(out)
     }
 
     fn read_quoted_value(&mut self, line: usize) -> Result<String, CursorError> {
@@ -402,17 +444,6 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn read_bare_value(&mut self) -> Result<String, CursorError> {
-        let mut out = String::new();
-        while let Some(ch) = self.current() {
-            if ch.is_whitespace() {
-                break;
-            }
-            out.push(ch);
-            self.advance();
-        }
-        Ok(out)
-    }
 }
 
 /// Returns true if `ch` can start an identifier.
@@ -730,6 +761,62 @@ mod tests {
             let mapped = Cursor::new(input).read_quoted_value_mapped(1).unwrap();
             assert_eq!(mapped.decoded, plain, "for {input:?}");
         }
+    }
+
+    #[test]
+    fn interpolation_led_value_keeps_its_suffix() {
+        for (input, value, rest) in [
+            ("{{ dir }}/notes.md when=\"dir\"", "{{ dir }}/notes.md", " when=\"dir\""),
+            ("{{ a }}{{ b }}.md", "{{ a }}{{ b }}.md", ""),
+            ("{{ dir }}/{{ name }}.md tail", "{{ dir }}/{{ name }}.md", " tail"),
+            ("{{ load_data('x.json').path }}/n.md", "{{ load_data('x.json').path }}/n.md", ""),
+            ("{{ dir }} next", "{{ dir }}", " next"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+    }
+
+    #[test]
+    fn bare_value_runs_through_mid_token_interpolations() {
+        for (input, value, rest) in [
+            ("./x-{{ load_data('missing.json').path }}.md when=\"false\"", "./x-{{ load_data('missing.json').path }}.md", " when=\"false\""),
+            ("./{{ dir }}/{{ name }}.md tail", "./{{ dir }}/{{ name }}.md", " tail"),
+            ("a{{ b }}c{{ d }}e{{ f }} g", "a{{ b }}c{{ d }}e{{ f }}", " g"),
+            ("./x-{{ '}} ' }}.md next", "./x-{{ '}} ' }}.md", " next"),
+            ("plain/path.md next", "plain/path.md", " next"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+    }
+
+    /// An unterminated `{{` after the first character is plain text to the
+    /// next whitespace, as a bare value always read it; leading the value it
+    /// stays an error.
+    #[test]
+    fn bare_value_reads_an_unterminated_mid_token_brace_as_text() {
+        for (input, value, rest) in [
+            ("./x-{{ open next", "./x-{{", " open next"),
+            ("./x-{{open", "./x-{{open", ""),
+            ("{{ a }}b{{ c d", "{{ a }}b{{", " c d"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+        assert!(Cursor::new("{{ open").read_value(1).is_err());
+    }
+
+    #[test]
+    fn single_brace_json_value_stops_at_its_closer() {
+        let input = r#"{"a": {"b": 1}} next"#;
+        let mut cursor = Cursor::new(input);
+        assert_eq!(cursor.read_value(1).unwrap(), r#"{"a": {"b": 1}}"#);
+        assert_eq!(&input[cursor.pos()..], " next");
+        assert!(Cursor::new("{{ open").read_value(1).is_err());
     }
 
     #[test]

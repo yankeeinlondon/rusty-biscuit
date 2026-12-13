@@ -127,6 +127,11 @@ pub struct ComposeReport {
     /// early reference or approval walk. Never merged from a child report.
     pub(crate) pending_sections: Vec<super::super::frontmatter_interpolation::PendingSectionTarget>,
 
+    /// The guarded inclusion targets approval discovery may pass over when
+    /// they name nothing (see [`ExcusedTarget`]). Never merged from a child
+    /// report.
+    pub(crate) excused_targets: Vec<ExcusedTarget>,
+
     /// The effective frontmatter keys a child of this early walk inherits
     /// before their command output is available.
     pub(crate) pending_shell_outputs: Option<HashSet<String>>,
@@ -182,10 +187,71 @@ pub struct ComposeReport {
     /// merge as warnings.
     pub(crate) member_candidates: std::sync::Arc<crate::markdown::compose::member_sites::MemberCandidates>,
 
+    /// The call advisories this document's passive call check found inside
+    /// a guarded inclusion target, keyed by where the target token starts in
+    /// the authored body. A guard can leave the target unread, so each is
+    /// reported only when its target is reached
+    /// ([`Self::deliver_held_advisories`]). Never merged from a child report.
+    pub(crate) held_advisories: HeldAdvisories,
+
     /// The authored `when=` conditions this document already reported as
     /// always false. Never merged from a child report: a child's conditions
     /// are in another document, and each composition of it reports its own.
     constant_false_conditions: ReportedConditions,
+}
+
+/// One guarded inclusion target approval discovery excuses: the walk passes
+/// over the inclusion at `site` whose complete target is `target` when that
+/// target cannot be established, instead of failing.
+///
+/// It is recorded for a target the body passes left as written (a whole
+/// value that is null or empty, a read of a collection local the pass has
+/// not bound, an evaluation that fails for an excusable typed cause, or a
+/// read waiting on a command), and for a rendered template one of whose
+/// segments was null or empty, which may leave no usable path or URL
+/// (`{{ dir }}/notes.md` with a null `dir`). Reading an absent property
+/// records nothing by itself: it is judged by the value it yields. A
+/// rendered target that resolves is walked like any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExcusedTarget {
+    /// Where the target token starts in the authored body; `None` for a
+    /// token the authored inclusion index does not place.
+    pub(crate) site: Option<usize>,
+    /// The complete target as the directive parser decodes it (quotes and
+    /// escapes removed).
+    pub(crate) target: String,
+}
+
+impl ExcusedTarget {
+    /// Whether this excuses the inclusion whose authored target token is
+    /// `site` and whose decoded target is `target`.
+    pub(crate) fn excuses(&self, site: Option<&std::ops::Range<usize>>, target: &str) -> bool {
+        self.target == target && self.site.is_none_or(|start| site.is_some_and(|site| site.start == start))
+    }
+}
+
+/// Warnings held back until the guarded target holding them is reached (see
+/// [`ComposeReport::held_advisories`]). Bookkeeping only: report equality
+/// ignores it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldAdvisories(std::collections::BTreeMap<usize, Vec<ComposeWarning>>);
+
+impl HeldAdvisories {
+    pub(crate) fn new(held: std::collections::BTreeMap<usize, Vec<ComposeWarning>>) -> Self {
+        Self(held)
+    }
+
+    /// Takes the advisories held for the guarded target whose token starts at
+    /// `authored` in the authored body; empty once taken.
+    pub(crate) fn take(&mut self, authored: usize) -> Vec<ComposeWarning> {
+        self.0.remove(&authored).unwrap_or_default()
+    }
+}
+
+impl PartialEq for HeldAdvisories {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Authored condition ranges in a document's loaded text (its body text when
@@ -621,6 +687,16 @@ impl ComposeReport {
             attributed.push(warning);
         }
         self.add_warnings(attributed);
+    }
+
+    /// Reports the call advisories held for the guarded target whose token
+    /// starts at `authored` in the authored body (see
+    /// [`Self::held_advisories`]), the first time it is reached: a target a
+    /// collection repeats warns once per authored site, as the passive check
+    /// reports any other call.
+    pub(crate) fn deliver_held_advisories(&mut self, authored: usize) {
+        let held = self.held_advisories.take(authored);
+        self.add_warnings(held);
     }
 
     /// Merges another report into this one.

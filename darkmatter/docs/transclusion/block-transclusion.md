@@ -353,12 +353,38 @@ A target that is a single `{{ … }}` expression, quoted or not, and yields
 `null` or `""` is skipped with one `transclude/missing` warning when it is
 reached; a guard that already rules the value out avoids that warning. A
 target that mixes text and an expression, such as `"{{ dir }}/log.md"`, is a
-path template and is resolved as written. Quote a target that holds an
-expression; the quotes keep the whole target together. See
+path template and is resolved as written. Unquoted, a target runs to the
+next space outside any `{{ … }}`, wherever the expression sits, so
+`{{ dir }}/log.md`, `./x-{{ load_data('a.json').path }}.md`, and
+`{{ dir }}/{{ name }}.md` are each one template too:
+a guard decides it as a whole, and its value stays one path even when it
+contains spaces. Quoted or not, a template's value is one path even when it
+holds the quote the template is written in: with `name: authors' notes`,
+`::file './notes/{{ name }}.md'` includes `notes/authors' notes.md`. Quote a
+target that holds an expression; the quotes keep the whole target together
+whatever it starts with. See
 [Nullable directive targets](../topics/darkmatter-expressions.md#nullable-directive-targets).
 
 The authored target text itself is still checked: `::file "" when="false"`
 is `directive/malformed`, because the empty target is what was written.
+
+The same split applies to the calls in a guarded target. A call that can
+never bind still rejects the document before anything runs, but a warning
+about a call that only might be wrong waits until the target is reached.
+With `year: "2026"` declared as `string`, `min(year, 2025)` warns
+`expression/arguments/invalid-type` (text converts to a number only when it
+holds one):
+
+```md
+::file "./reports/{{ min(year, 2025) }}.md" when="enabled"
+```
+
+With `enabled: false` the inclusion composes to nothing with no warning,
+and `md compose --deny all` succeeds. With `enabled: true` the warning is
+reported once, at the argument where it was written, just before the
+target is read, so `--deny all` stops the document there. A guarded target
+in a `::map` or `::filter` body warns once for the site, however many
+copies reach it. See [Checking Function Calls](../inline/call-check.md#calls-in-a-guarded-inclusion-target).
 
 ##### Selecting existing files from a collection
 
@@ -401,6 +427,25 @@ output of a command, keeps the directive or region as written and records
 why it was not checked. Its target adds no warning of its own. See
 [Dry runs](../inline/preflight-checks.md#dry-runs).
 
+The check `md compose` runs before composing does not run frontmatter
+commands either, so a value such as `flag: $(git config --file flag.toml
+flags.value)` holds only the command's text there. When a guard around an
+inclusion reads such a value, the check leaves the inclusion to composition,
+which runs the command and decides: the check neither records nor reports
+it. A guard here is the inclusion's own `when=`, an enclosing region's
+`when=`, or a collection's selection (the `::filter` predicate, `filter=`,
+`while=`, or `until=`). A `::map` or `::filter` whose source reads such a
+value is left as written, since only the run knows its items.
+
+```md
+::filter names "n => flag != 'off'"
+::file ./absent.md
+::end-filter
+```
+
+Here the check does not report `./absent.md`; composition omits the copy
+when the command prints `off`, and reports the missing file otherwise.
+
 ##### Conditions that are always false
 
 A `when=` that can never be true usually means a guard was left behind by
@@ -418,6 +463,10 @@ inclusion, it reports the warning `condition/always-false` at the condition:
 A condition counts as constant only when it reads no property or global,
 calls no function, and is not built by interpolation. `false` and `1 > 2`
 are constant; `draft`, `env.CI`, and `file_exists('./x.md')` are not. The
+operator `false && true` is constant, but the call `and(false, true)` is a
+function call and is not. A quoted condition is judged as it is read, with
+its escapes decoded, so `when="\"a\" == \"b\""` is the constant comparison
+`"a" == "b"` and warns at the condition as written. The
 warning is reported once per authored condition in each composition of a
 document, however many times a collection repeats it, and a guard inside a
 region that is already removed is never reached. `err.detail.directive`

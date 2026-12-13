@@ -25,7 +25,14 @@ absence semantics, with or without quotes around it: `::file "{{log}}"` and
 string, Darkmatter skips that directive and records a `transclude/missing`
 warning at the target instead of turning the value into an authored empty
 target. Literal missing targets, `::file ""`, and mixed targets such as
-`::file "{{dir}}/log.md"` keep their ordinary syntax and path behavior.
+`::file "{{dir}}/log.md"` keep their ordinary syntax and path behavior. An
+unquoted target runs to the next space outside any `{{ ... }}`, wherever the
+expression sits, so `::file {{dir}}/log.md` and `::file ./notes/{{dir}}.md`
+are mixed targets too, and the rendered value stays one path. A quoted mixed
+target's value stays one path as well, even when it holds the quote the
+target is written in (`::file './notes/{{name}}.md'` with
+`name: authors' notes`). An unmatched
+`{{` that does not start the target is ordinary text.
 
 Any other value becomes exactly one target. A path with spaces, quotes, or a
 line break stays one path, and text in it that looks like an option or a

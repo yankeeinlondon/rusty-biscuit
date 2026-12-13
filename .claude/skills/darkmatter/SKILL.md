@@ -733,7 +733,12 @@ found (`NestedCompose::finish` → `PipelineRuntime::record_failed_triggers`).
 `md compose`'s reference check is passive: its graph preparation runs no
 `::shell` (`prepare_content` never re-enables an operation the request
 disabled), and `ComposeOptions::for_reference_check` defers what only
-composition can judge (values waiting on a frontmatter command, an expression
+composition can judge (values waiting on a frontmatter command, including an
+inclusion whose own or enclosing `when=` or collection selection
+(`GuardRegion::selections`: predicate, `filter=`, `while=`, `until=`) reads
+one, `graph.rs::reads_pending_guard` via `candidate::reads_pending_callback`,
+and a `::map`/`::filter` whose source reads one, left inert by
+`Execution::with_pending_outputs`; an expression
 it cannot finish, a failing `when=`, an inclusion whose parser fails, an
 included file that exists but cannot be loaded: composition rejects or
 tolerates them). Every other graph build (`md validate refs`, `md graph`, the

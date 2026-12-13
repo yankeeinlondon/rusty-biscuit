@@ -28,7 +28,13 @@
 //! (`file_exists("https://")`, [`ALWAYS_FALSE_CALL_CODE`]), and a call to a
 //! host function whose analysis is incomplete. Each warning carries the
 //! shared record ([`ComposeWarning::diagnostic`]) located at its authored
-//! argument, so composition and DMLS report the same fields.
+//! argument, so composition and DMLS report the same fields. A warning inside
+//! a guarded inclusion target the body passes leave as written
+//! ([`InclusionReach::Late`](super::directive_targets::InclusionReach::Late))
+//! is held, keyed by the target's authored start, out of the upfront warnings
+//! and the blocking-policy check: the transclusion stage reports it when that
+//! target is reached ([`ComposeReport::held_advisories`](super::ComposeReport::held_advisories)),
+//! so an unreached target warns about nothing.
 //!
 //! The same walk records the document's undeclared-member candidates
 //! ([`expression_member_findings`] on every expression it checks, plus each
@@ -42,7 +48,8 @@
 //! `::block` (when page blocks are enabled, the only case in which a false
 //! block is removed) and the locals of every enclosing `::map` / `::filter`
 //! body ([`BodyScopes`]), including bodies and branches no gate would reach:
-//! a runtime gate never excuses a statically invalid call. A region's static
+//! a runtime gate never excuses a statically invalid call (only an advisory
+//! inside a guarded target waits for its gate). A region's static
 //! defects (source typing, protected names, patterns, sort keys) are
 //! rejected once, before any expression runs, and a waived untyped source is
 //! a warning the blocking policy sees with the others, kept with a later
@@ -54,7 +61,7 @@ use super::body_origin::BodyOrigin;
 use super::context::options::ProseInterpolation;
 use super::interpolation::active_inputs::{active_input_ranges, intersects_active};
 use super::conditions::ConditionError;
-use super::context::report::{ExpressionOrigin, WarningIdentity, WarningSubject};
+use super::context::report::{ExpressionOrigin, HeldAdvisories, WarningIdentity, WarningSubject};
 #[cfg(doc)]
 use super::expression::{ALWAYS_FALSE_CALL_CODE, UNCERTAIN_CALL_CODE};
 use super::expression::{
@@ -274,23 +281,26 @@ fn expression_start(text: &str, location: &ExpressionLocation) -> usize {
 ///
 /// One warning per finding [`CallCheck::diagnostics`] shows without
 /// `expressions.strict`, plus one per incomplete host call, in authored
-/// order; and the document's undeclared-member candidates, one per finding
-/// of [`expression_member_findings`] on the same expressions plus each
-/// frontmatter `$(…)` condition and value branch, keyed by authored site.
+/// order, except those inside a guarded inclusion target; the document's
+/// undeclared-member candidates, one per finding of
+/// [`expression_member_findings`] on the same expressions plus each
+/// frontmatter `$(…)` condition and value branch, keyed by authored site;
+/// and the warnings held for each guarded target, keyed by its authored
+/// start.
 ///
 /// ## Errors
 ///
 /// The first rejected call in authored order, carrying
 /// [`ExpressionError::CallCheck`] and the warnings found before it in
 /// authored order (including those earlier in its own expression; none
-/// after it); or, when no call is rejected, the warnings the request's
-/// blocking policy selects.
+/// after it, and none held for a guarded target); or, when no call is
+/// rejected, the upfront warnings the request's blocking policy selects.
 pub(crate) fn check_document(
     markdown: &Markdown,
     provenance: &FrontmatterProvenance,
     options: &super::ComposeRequest,
     schema: &SiteSchema,
-) -> Result<(Vec<ComposeWarning>, MemberCandidates), PrecheckFailure> {
+) -> Result<(Vec<ComposeWarning>, MemberCandidates, HeldAdvisories), PrecheckFailure> {
     let declared = DeclaredTypes::for_site(schema);
     // A declared host global is a declared root: a collection may iterate it,
     // and a local may not shadow it.
@@ -323,6 +333,7 @@ pub(crate) fn check_document(
         rejected = check_body(markdown, options, &site, &mut advisories)
             .map(|(offset, error)| ((BODY_RANK, offset), Rejection::Body(error)));
     }
+    let held = hold_guarded_target_advisories(markdown, options, &mut advisories);
     if let Some((order, rejection)) = rejected {
         advisories.found.retain(|advisory| advisory.order < order);
         advisories.recovered.retain(|(at, _)| *at < order);
@@ -335,12 +346,65 @@ pub(crate) fn check_document(
     let locator = Locator::new(markdown, options);
     let candidates = member_candidates(&locator, std::mem::take(&mut advisories.members));
     let warnings = advisory_warnings(markdown, options, advisories);
+    let held = HeldAdvisories::new(
+        held.into_iter()
+            .map(|(target, found)| (target, advisory_warnings(markdown, options, Advisories { found, ..Default::default() })))
+            .collect(),
+    );
     let policy = options.blocking_policy();
     if policy.blocking(&warnings).is_empty() {
-        return Ok((warnings, candidates));
+        return Ok((warnings, candidates, held));
     }
     let (blocking, rest) = warnings.into_iter().partition(|warning| policy.blocks_warning(warning));
     Err(PrecheckFailure::Blocked { blocking, rest })
+}
+
+/// Takes out of `advisories` the call warnings found inside a guarded
+/// inclusion target the body passes leave as written
+/// ([`InclusionReach::Late`](super::directive_targets::InclusionReach::Late)),
+/// grouped by where the target token starts in the authored body. A guard
+/// can leave that target unread, so its advisories are reported only when it
+/// is reached; a rejected call there still rejects the document.
+fn hold_guarded_target_advisories(
+    markdown: &Markdown,
+    options: &super::ComposeRequest,
+    advisories: &mut Advisories,
+) -> std::collections::BTreeMap<usize, Vec<Advisory>> {
+    use super::directive_targets::{InclusionReach, inclusion_reach};
+    let mut held = std::collections::BTreeMap::<usize, Vec<Advisory>>::new();
+    if advisories.found.is_empty() || !options.call_check_covers(ComposeOperation::Interpolation) {
+        return held;
+    }
+    // Before any stage ran the body is all authored, so a target's authored
+    // start is its offset here.
+    let body = super::body_origin::BodyProvenance::capture(markdown);
+    let targets: Vec<(usize, std::ops::Range<usize>)> = inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &[],
+        &options.inclusion_operations(),
+    )
+    .into_iter()
+    .filter_map(|(_, reach)| match reach {
+        InclusionReach::Late(late) => Some((late.authored, late.token.span)),
+        _ => None,
+    })
+    .collect();
+    if targets.is_empty() {
+        return held;
+    }
+    let found = std::mem::take(&mut advisories.found);
+    for advisory in found {
+        let target = targets.iter().find(|(_, span)| {
+            advisory.order.0 == BODY_RANK && span.start <= advisory.origin.start && advisory.origin.end <= span.end
+        });
+        match target {
+            Some((authored, _)) => held.entry(*authored).or_default().push(advisory),
+            None => advisories.found.push(advisory),
+        }
+    }
+    held
 }
 
 /// Where the precheck's findings sit in the document as authored: the
