@@ -205,6 +205,92 @@ decisions-for-review:
     guard facts), so there the read stays a missing value. Reversing it
     means dropping the `guards` parameter of `resolve_shell_call`, which
     the guard test will refuse.
+- |-
+    Phase 4, editor: when the editor gives a call action a precise finding
+    (a parser refusal, or a rejection of its outer verb, each with its
+    registered code), it removes schema validation's generic
+    `parameters/invalid-value` / `parameters/invalid-type` problem at the same
+    scalar, so one scalar gets one finding. The alternative is the reverse
+    (keep the schema problem, drop the editor's), which loses the code and
+    the operand range. Reversing it means removing the filter in
+    `darkmatter/dmls/src/diagnostics/frontmatter/action_calls.rs`.
+- |-
+    Phase 4, editor: the editor flags a late `shell(...)` read using only the
+    static approval scope Darkmatter itself uses (`err`, `timing`, `current`
+    are not available at approval). A value that only a host knows to be
+    late, such as Claudine's `seq.index`, and a read a guard proves present
+    are not flagged in the editor; the host's own preflight still refuses
+    them before anything runs. The alternative is to carry each host's
+    approval scope into the editor's host profile, which is new profile
+    data. Reversing it means teaching `action_calls.rs` the host's late
+    roots.
+- |-
+    Phase 4, editor: completion at a call's outer name offers effects,
+    `edit`, `set`, `shell`, communication, and flow verbs, but not pure
+    expression functions (`length`, `snake_case`), which the parser accepts
+    as actions but which change nothing. Accepting an item inserts the name
+    only. The alternative is to offer every verb the parser accepts.
+    Reversing it is a filter change in
+    `darkmatter/dmls/src/providers/frontmatter/action_call.rs`.
+- |-
+    Phase 4, editor: a caret inside a call (an operand or insertion point) is
+    exact only for single-line plain or quoted values; folded and literal
+    block values, tagged values, and aliases are ranged on the whole value
+    (the alias token for an alias). The spec allows a caret only where its
+    position is proven. Finer ranges in block values would extend
+    `ScalarProjection` use in `action_calls.rs`.
+- |-
+    Phase 4, library: the editor needed the parser's own scalar verdict and
+    outer-verb classification, so `scalar_action` and
+    `classify_outer_verb_rejection` became `#[doc(hidden)] pub`, and
+    `call_signatures(verb)` was added to `action_shape.rs`. The alternative
+    was to duplicate that logic in DMLS, which would drift. Reversing it
+    means moving that logic behind a single public editor-facing API.
+- |-
+    Phase 4, capability report: the Example column now shows the call as a
+    YAML list item (`- set("ready", true)`, or `- |-` plus an indented line
+    when the call holds `: ` or ` #`) and no longer shows the old
+    `→ result`. It prints the catalog's double-quoted invocations rather
+    than the plan's `set('ready', true)`, because the catalog in
+    `darkmatter/lib/src/effects/catalog.rs` was left unchanged. The `shell`
+    row is report-only, in its own `Shell` group with a local safety label.
+    Alternatives: keep the result text beside the item, or switch the
+    catalog to single quotes. Either is a change to
+    `claudine/cli/src/commands/context/{effects,format}.rs` (and the catalog
+    for quotes) plus the decode test.
+- |-
+    Phase 4, guides: `lifecycle/invalid-value/call-shape` and
+    `lifecycle/invalid-value/set-destination` are found while the document
+    is prepared, so the document's own handlers never see them. Their
+    `when: "err.code == '…'"` examples are therefore shown in a Claudine
+    `prep` caller, relying on the documented rule that a `prep` target's
+    failure with its own code reaches the caller's handler with that code.
+    No test yet proves this path for call errors. The alternative is to show
+    them only as report output, with no handler example (which the plan
+    asks for). Phase 5's invocation tests should confirm or correct
+    `claudine/docs/topics/flow-control/lifecycle.md#errors-in-a-call` and
+    `darkmatter/docs/topics/lifecycle/error-handling.md`.
+- |-
+    Phase 5, Claudine: a call refused while a document is prepared was
+    reported by Claudine (on the command line and to a `prep` caller's
+    `failure` handler) as the generic schema problem
+    `parameters/invalid-value`, because the registered schema refuses the
+    text before the lifecycle parser classifies it. The spec asks for the
+    registered call codes in every host, and `md` and the editor already
+    used them. Claudine now reports the parser's code instead
+    (`expression/malformed`, `lifecycle/invalid-value/call-shape`,
+    `expression/arguments/*`, `lifecycle/invalid-value/set-destination`,
+    and `lifecycle/unknown` for a call naming an unknown verb), reusing the
+    rule that already did this for retired spellings. A bare unknown verb
+    (`- bogus`) and a mapping (`- bogus: x`) still get the schema's
+    `parameters/*` finding, so a call and its mapping can now report
+    different codes for the same mistake. Alternatives: extend the
+    preference to mappings and bare verbs too (consistent, but changes
+    long-standing codes that existing tests and handlers match), or leave
+    calls on `parameters/*` (and correct the guides, which promise the
+    call codes). Reversing it is a revert of `prefer_removed_grammar` in
+    `claudine/lib/src/composition/schema/mod.rs` and of the expected codes
+    in `claudine/cli/tests/l1/lifecycle_call_form_invocation.rs`.
 source_files_during_phase_1:
 - darkmatter/lib/src/lifecycle/actions.rs
 - darkmatter/lib/src/lifecycle/actions/tests.rs
@@ -386,38 +472,258 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
-message-to-agent: |-
-    Phase 3 made calls run with typed operands and gave `shell` calls byte
-    approval. Facts for Phase 4:
-    - Call operands are never interpolated: `StackExecutor` runs an action
-      with a `call` in `OperandForm::Call` (`lifecycle/executor.rs`).
-    - A `shell` call is resolved once at preflight by
-      `resolve_shell_call` (`lifecycle/preflight/shell_walk.rs`) and stamped
-      into the stack with `stamp_shell_call` (command becomes a literal,
-      `pre_resolved = true`); the executor refuses an unstamped call shell.
-      Late reads, and a missing read a guard proves present, raise
-      `lifecycle/not-allowed/shell-call`.
-    - Shell collection now skips call shells in
-      `collect_lifecycle_shell_commands_for` and
-      `preflight_shell_locations`; call bytes come from
-      `collect_lifecycle_shell_calls_for` and travel as
-      `LifecycleShellAudit.exact_calls` / `ExtraShellSources.exact`.
-      DMLS uses `preflight_shell_locations`, so an editor feature for call
-      shells must read the new collector, not that function.
-    - Claudine: sequence preflight records stamps per prompt reference
-      (`PreflightGraph::record_call_stamps` / `call_stamps_for`) and hands
-      them through `PromptTaskRequest.shell_call_stamps` ->
-      `StepComposeContext` -> `PrepareOptions.shell_call_stamps` ->
-      `ShellWalkOptions.call_stamps`.
-    - No author docs changed in Phase 3. The guides still describe shell
-      approval for mapping templates only; Phase 4's "Update Author Guides"
-      should add: call operands are data, a `shell` call needs an exact
-      approval of its resolved bytes (a template rule never covers it), and
-      late or unhandled-absent reads are refused before anything runs
-      (`claudine/docs/topics/flow-control/sequences.md` near the shell
-      approval section, and Darkmatter's lifecycle topic pages).
-    - Claudine's full run has about 230 pre-existing tests at or above 5 s
-      (claudine-cli dry-run spawn tests).
+source_files_during_phase_4:
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/diagnostics/codes.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter/action_calls.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter/lifecycle_call_form_tests.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/src/providers/frontmatter/action_call.rs
+    - darkmatter/dmls/src/providers/frontmatter/cursor_expression.rs
+    - darkmatter/dmls/src/providers/frontmatter/lifecycle_call_form_tests.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/user_event_migration.rs
+    - claudine/cli/src/commands/context/effects.rs
+    - claudine/cli/src/commands/context/format.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/src/commands/context/tests/lifecycle_call_form.rs
+    - claudine/cli/tests/l1/context_command.rs
+docs_updated_during_phase_4:
+    - claudine/README.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/state-management/side-effects.md
+    - darkmatter/README.md
+    - darkmatter/dmls/docs/autocomplete.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/dmls/docs/hover.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/lifecycle/index.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/lifecycle.md
+    - .claude/skills/darkmatter/user-events.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+source_files_during_phase_5:
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/cli/tests/l1/lifecycle_call_form_invocation.rs
+    - claudine/cli/tests/l1/main.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+docs_updated_during_phase_5:
+    - claudine/docs/topics/flow-control/lifecycle.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/claudine/SKILL.md
+source-code:
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/context/effects.rs
+    - claudine/cli/src/commands/context/format.rs
+    - claudine/cli/src/commands/context/tests.rs
+    - claudine/cli/src/commands/context/tests/lifecycle_call_form.rs
+    - claudine/cli/src/commands/document_check/initialized.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/l1/context_command.rs
+    - claudine/cli/tests/l1/dry_run_initialized_files.rs
+    - claudine/cli/tests/l1/initialize_state_matrix.rs
+    - claudine/cli/tests/l1/lifecycle_call_form_invocation.rs
+    - claudine/cli/tests/l1/lifecycle_root_preparation.rs
+    - claudine/cli/tests/l1/lifecycle_shell_templates.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/error/lifecycle_authoring.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring/tests.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/error/lifecycle_preflight.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts/tests.rs
+    - claudine/lib/src/composition/frontmatter_excerpt.rs
+    - claudine/lib/src/composition/lifecycle/binding_checks.rs
+    - claudine/lib/src/composition/lifecycle/bindings/rename.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/collect.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/collect/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/action_shape_control.rs
+    - claudine/lib/src/composition/lifecycle/tests/grammar.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_checks.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_containers.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_schema.rs
+    - claudine/lib/src/composition/lifecycle/tests/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/preflight/tests.rs
+    - claudine/lib/src/composition/preflight/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/tests.rs
+    - claudine/lib/src/composition/prepare/tests/lifecycle_call_form_shell.rs
+    - claudine/lib/src/composition/report_diagnostics/failure.rs
+    - claudine/lib/src/composition/report_diagnostics/tests.rs
+    - claudine/lib/src/composition/report_diagnostics/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/sequence/grammar.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/containers.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/providers.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/container_calls.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/lifecycle_call_form_shell.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/lifecycle_call_form_sites.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/sequence/task/tests/lifecycle_call_form_stamps.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/shipped_artifacts.rs
+    - claudine/registration/lifecycle-events.yaml
+    - claudine/registration/sequence.yaml
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/diagnostics/codes.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter/action_calls.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter/lifecycle_call_form_tests.rs
+    - darkmatter/dmls/src/overlay/event_views.rs
+    - darkmatter/dmls/src/overlay/expressions.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/src/providers/frontmatter/action_call.rs
+    - darkmatter/dmls/src/providers/frontmatter/cursor_expression.rs
+    - darkmatter/dmls/src/providers/frontmatter/lifecycle_call_form_tests.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/user_event_migration.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/actions.rs
+    - darkmatter/lib/src/lifecycle/actions/tests.rs
+    - darkmatter/lib/src/lifecycle/created_files.rs
+    - darkmatter/lib/src/lifecycle/error.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/lifecycle/md_host/tests.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/preflight.rs
+    - darkmatter/lib/src/lifecycle/preflight/candidates.rs
+    - darkmatter/lib/src/lifecycle/preflight/shell_walk.rs
+    - darkmatter/lib/src/lifecycle/preflight/tests.rs
+    - darkmatter/lib/src/lifecycle/source_map.rs
+    - darkmatter/lib/src/lifecycle/tests.rs
+    - darkmatter/lib/src/lifecycle/tests/lifecycle_call_form.rs
+    - darkmatter/lib/src/lifecycle/tests/lifecycle_call_form_checks.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/preflight/lifecycle.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/schemas/bound_operands.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/verdicts.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+    - darkmatter/lib/tests/l1/execution_user_events.rs
+    - darkmatter/lib/tests/l1/lifecycle_call_form_schema.rs
+    - darkmatter/lib/tests/l1/lifecycle_created_files.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/type_scope_ownership_guard.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_orchestration_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/user-events/expression/arguments/ambiguous/event.md
+    - darkmatter/user-events/expression/arguments/invalid-type/event.md
+    - darkmatter/user-events/expression/arguments/missing/event.md
+    - darkmatter/user-events/expression/arguments/too-many/event.md
+    - darkmatter/user-events/expression/malformed/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/call-shape/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/duration/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/set-destination/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume-setting/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell-call/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell/event.md
+    - darkmatter/user-events/lifecycle/removed/event.md
+documentation:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/lifecycle.md
+    - .claude/skills/darkmatter/user-events.md
+    - claudine/README.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/topics/state-management/side-effects.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/README.md
+    - darkmatter/dmls/docs/autocomplete.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/dmls/docs/hover.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/lifecycle/index.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+completed-phase: 5
+implemented: true
 ---
 
 # Implementation Log for 2026-12-05-lifecycle-call-form (5 phases)
@@ -764,3 +1070,310 @@ claudine-cli `lifecycle_shell_templates::lifecycle_call_form_*` (2).
 - Cross-OS: this phase adds no `#[cfg]` and changes no path, filesystem, or
   process-spawning logic (a stamped command is spawned by the existing shell
   runner), so the cross-OS check is left to the final phase.
+
+## Phase 4
+
+- Work split into three file-disjoint slices run by parallel foreground
+  subagents: DMLS editor support (`darkmatter/dmls`), the Claudine
+  capability report (`claudine/cli/src/commands/context/`), and the author
+  guides and skills (docs only). The phase gates (`just test`, `just lint`,
+  `just check-tier-coverage`) run once afterward, from this session.
+- The first launch started the three subagents in the background by
+  mistake. They were stopped within seconds, before any file changed, and
+  relaunched in the foreground.
+
+### Complete Lifecycle Calls (DMLS)
+
+- `overlay/event_views.rs`: `ActionSlot` and `StackSite::action_slot` decide
+  which scalars may hold a call: a stack root, or a list item, never a whole
+  `then:`/`else:`, a value beside `when:`, or a `side_effect:` task.
+  `scalar_stack_expressions` now yields the whole decoded call scalar there,
+  including an alias to a scalar (`ScalarProjection::for_alias`).
+- `diagnostics/frontmatter/action_calls.rs` (new) runs the host's own
+  `scalar_action` on each action scalar. A refusal becomes one diagnostic
+  with the registered code and typed detail, projected through the scalar,
+  and the schema's generic problem at that scalar is removed. The same file
+  holds the late-`shell(...)` read check (static approval scope).
+  `frontmatter.rs` checks an admitted call's operands as ordinary
+  expressions and never reports the outer verb as an unknown function. The
+  outer verb's rejection is classified by the library's
+  `classify_outer_verb_rejection`, carrying `property` and `event`.
+- `providers/frontmatter/action_call.rs` (new): at the outer name,
+  completion offers the event's applicable verbs with positional signatures;
+  inside the parentheses, normal expression completion. Hover covers the
+  verb. Unfinished quoted and block values follow `decode_scalar_node_prefix`.
+- Library: `scalar_action` and `classify_outer_verb_rejection` are now
+  `#[doc(hidden)] pub`, and `call_signatures` was added (additions only).
+- Tests: `diagnostics::frontmatter::lifecycle_call_form_tests` (10) and
+  `providers::frontmatter::lifecycle_call_form_tests` (6) in-crate, plus L1
+  `registered_error_codes::lifecycle_call_form` (3) and
+  `registered_host_views::lifecycle_call_form` (1). The plan's cases are all
+  covered: projected name and operand ranges, a missing-argument insertion
+  point, CRLF/UTF-16/multibyte, aliases, quoted/escaped/literal/folded
+  values, the late shell read in an unselected branch, `md` ignored verbs,
+  Claudine/relay `lifecycle/unknown`, a gate root, error-code and detail
+  completion and validation, and a temp-dir marker proving no action runs.
+- Docs: `darkmatter/dmls/docs/{diagnostics,autocomplete,hover}.md`,
+  `.claude/skills/darkmatter/dmls.md`, `use-dmls/features.md`.
+
+### Verify Capability Examples (claudine-cli)
+
+- `context/effects.rs::capability_rows()` is the one row source for the
+  renderer and tests: one row per descriptor, plus a report-only
+  `shell(command)` row (`shell('echo ' + ctx.current_package_area)`). The
+  introduction states that signatures use placeholder names and the
+  examples show how to write a call. `format.rs::format_effect_example`
+  emits `- <call>`, or `- |-` with a four-space-indented call when it holds
+  `: ` or ` #`.
+- Tests: `commands::context::tests::lifecycle_call_form::*` (5). Every row
+  has an example; each item decodes back to its call as YAML; each example
+  is admitted in `start` by Claudine's parse and passive checks and binds its
+  row's overload (both `ensure_file` arities); no file is created. The shell
+  example resolves to exactly `echo claudine` from supplied package evidence,
+  and a recording approval handler is asked once, about those bytes. L1
+  `context_command::lifecycle_call_form_side_effects_report_prints_call_examples`
+  proves the CLI wiring. A temporary sabotage (block form removed, shell
+  example reading `err.message`) failed 3 of the 5 tests as intended, and
+  was then reverted.
+- Docs: `claudine/docs/topics/state-management/side-effects.md`.
+
+### Update Author Guides
+
+- `darkmatter/docs/topics/lifecycle/index.md`: the three forms side by side
+  (with the motivating initializer), "Writing an action as a call"
+  (accepted sites, YAML quoting and block scalars, typed single-pass
+  operands, the mapping-only options table, `set` snapshots compared with
+  one mapping, `shell` byte approval and the `seq.index` mapping remedy),
+  and a Mermaid flow covering parse, passive check, approval, and dispatch.
+  `error-handling.md`: "Errors in actions written as calls", with when
+  each code arises and a `when:` example per new code plus a run-time
+  `system/file/not-allowed` example.
+- Claudine `flow-control/lifecycle.md`: the removed `verb(args)` section is
+  replaced by "Actions written as calls" (including "Errors in a call").
+  Stale "only `set: {…}`" and "every value is literal text" statements were
+  fixed in `lifecycle.md`, `sequences.md`, and `composition.md`. Short
+  additions in `pre-flight-checks.md`, `flow-control.md`,
+  `frontmatter-properties.md`, and both READMEs.
+- Skills: `.claude/skills/darkmatter/{lifecycle,user-events}.md`,
+  `.claude/skills/claudine/SKILL.md`; caller skills
+  `use-darkmatter/authoring.md` and `use-claudine/{SKILL,lifecycle,sequences}.md`
+  (with `{{{ … }}}` escaping; not published, which is Phase 5's job).
+- The docs agent documented `resolve_shell_call` as the code behaves: a read
+  a guard proves present gives `shell-call`, while an unguarded absent read
+  gives the mapping's missing-value refusal.
+
+### Gates
+
+- Bracket 1/2: darkmatter-area `just test --no-fail-fast` at first had 1
+  failure: `user_event_migration::editor_codes_have_exact_replacements_and_no_table_entry_is_unchecked`,
+  because the new DMLS code constant `LIFECYCLE_CALL` was not listed in the
+  guard. It was added; the slice passed (8/8), and the full rerun passed
+  21282/21282.
+- Claudine-area `just test --no-fail-fast`: 17942/17942 passed.
+- `just lint` (darkmatter) passed. `just lint` (claudine) first failed in
+  `lint-lifecycle-doc-facets`: the new guide prose named `info(err.message)`.
+  It now says `info(err.code)`, and the rerun passed.
+  `just check-tier-coverage darkmatter` and `just check-tier-coverage claudine`
+  report no stranded tests.
+- Bracket 3 skipped beyond Claudine (which ran in full). The library change
+  only adds exports (`call_signatures`, plus visibility on `scalar_action` and
+  `classify_outer_verb_rejection`), with no changed signature, and no
+  package glob-imports `darkmatter::lifecycle`.
+- Slow tests (Linux), all pre-existing DMLS L1 LSP-session tests that were
+  slow at earlier commits (except two siblings), and none touched here:
+  `claudine_task_guards::{task_guards_check_pid_arguments_and_group_when_stays_unknown,
+  task_guards_leave_data_when_untyped, task_guards_nested_lifecycle}`,
+  `registered_error_codes::container_events::reads::{task_file,inline_group,catalog_file}`,
+  `lifecycle_host_profile::resume_pacing::{a_malformed_resume_delay_is_flagged_at_its_delay_key,
+  resume_completes_delay_backoff_and_backoff_values}`. In the package run
+  they took 5.0–5.9 s; alone, 3.7–4.8 s (four of them measured: 4.1, 4.1,
+  4.4, 4.8 s; `catalog_file` 3.7 s; `resume_completes…` 4.0 s). So the
+  excess is package-run contention on DMLS server start-up against a
+  registered Claudine host. No speed-up attempt was made in this phase, and
+  it is out of scope. Claudine has 228 slow tests, all pre-existing
+  (225 `claudine-cli::l1`, 3 `claudine::l1`), and none is from this fix.
+- Cross-OS: this phase adds no `#[cfg]` and changes no path handling,
+  filesystem access, or process spawning, so the check is left to the final
+  phase.
+
+## Phase 5
+
+### Exercise Invocation Paths
+
+Survey first: Phases 1–4 already cover parser cases in-process
+(`darkmatter/lib/src/lifecycle/tests/lifecycle_call_form*.rs`,
+`executor/tests/call_form.rs`, Claudine's `lifecycle/tests/lifecycle_call_form_*`)
+and several process paths (`compose_lifecycle_approval.rs` shell calls,
+`initialize_state_matrix.rs`, `dry_run_initialized_files.rs`,
+`lifecycle_shell_templates.rs`). This phase added the process paths still
+missing.
+
+**Defect found and fixed (Claudine).** Running the `claudine` binary showed
+that every call refused at preparation reached the CLI, and a `prep`
+caller's `err.code`, as the generic `parameters/invalid-value` (or
+`parameters/invalid-type`): the registered schema's string arm refuses the
+scalar before the lifecycle parser classifies it. `md` already reported the
+registered codes. So both Phase 4 guide claims about Claudine (CLI reports
+the code and property; a `prep` caller's `failure` can match
+`lifecycle/invalid-value/set-destination` etc.) were false. Fix in
+`claudine/lib/src/composition/schema/mod.rs`: `prefer_removed_grammar`,
+which already swapped a schema verdict for the parser's `RemovedGrammar`,
+now also prefers the parser's `LifecycleCall` / `LifecycleCallRejected`, and
+a `LifecycleUnknownVerb` whose value is a call scalar (a bare verb or a
+mapping key keeps the schema's `parameters/*` finding, as before).
+
+Verified with the binary before and after: `set(key, true)`,
+`info('a') + 1`, `info('a'`, `bogus('x')`, `info('a', 'b')`,
+`append_line('trace.log')`, `retry('x')`, `proxy('./next.md', 'extra')`.
+
+Tests added (all L1, `lifecycle_call_form` prefix):
+
+| Requirement | Test |
+| --- | --- |
+| Motivating initializer through Claudine: actual array read back as an array, same bytes as the mapping, rerun round trip | `claudine-cli::l1 lifecycle_call_form_invocation::lifecycle_call_form_the_motivating_initializer_writes_an_actual_empty_array`, `…_the_motivating_initializers_mapping_writes_the_same_array` |
+| Same through `md` | `darkmatter-cli::l1 compose_lifecycle::lifecycle_call_form_the_motivating_initializer_writes_the_array_its_mapping_writes` |
+| `prep` call returns; next action runs; child's `./` path resolves beside the child | `…::lifecycle_call_form_a_prep_call_returns_and_its_childs_call_resolves_beside_the_child` |
+| `proxy` target's call resolves beside the target | `…::lifecycle_call_form_a_proxy_targets_call_resolves_beside_the_target` |
+| Exact code + property: caller `failure` view, live CLI (code, file:line), dry-run JSON record (code, `detail.property`, file); target's `initialize` never ran, nothing launched, `note.md` unchanged | `…::lifecycle_call_form_refused_{malformed,call_shape,unknown_verb,missing_argument,surplus_argument,type_mismatch,set_destination}` |
+| `proxy` surplus argument → `mapping_options: [with]` in the caller's `err.detail`, and the CLI's mapping remedy | `…::lifecycle_call_form_a_proxy_calls_extra_argument_sends_its_mapping_options`, `…_is_reported_with_its_mapping_remedy` |
+| Mutation outside the launch scope: same code/detail as the mapping, nothing written | `…::lifecycle_call_form_a_mutation_outside_the_launch_scope_is_refused_when_it_runs`, `…_reads_as_its_mappings` |
+| Inline vs referenced group stacks run the same calls, each resolving beside its writer | `…::lifecycle_call_form_a_groups_inline_call_stack_resolves_beside_the_sequence`, `…_referenced_call_stack_resolves_beside_its_file` |
+| `isolated` parent state is not passed by a group's `prep` call (control: passed without it) | `…::lifecycle_call_form_a_groups_prep_call_does_not_pass_an_isolated_value`, `…_passes_a_value_that_is_not_isolated` |
+| `md`: refused call runs no handler, changes no file, reports code and property | `darkmatter-cli::l1 compose_lifecycle::lifecycle_call_form_a_refused_call_runs_no_handler_and_changes_nothing` |
+| `md`: refused `shell(...)` call runs `failed` (matching `err.code`, reading `property`/`name`) then `finalize` | `darkmatter-cli::l1 compose_lifecycle_approval::lifecycle_call_form_a_refused_shell_call_runs_failed_which_matches_its_code` |
+
+Notes from the runs:
+
+- Overload ambiguity (`expression/arguments/ambiguous`) cannot arise at a
+  lifecycle call's outer verb with the shipped catalogs: no side effect has
+  two overloads of the same arity (`ensure_file` has 1 and 2). It can arise
+  only in a nested expression call, which keeps its own code and is covered
+  by the expression suites.
+- A nested call's type error (`warn(keys(true))`) is checked by Claudine
+  after `initialize` runs, exactly as the mapping form's
+  `warn: "{{ keys(true) }}"` is; `md` checks it before. Unchanged here
+  (pre-existing, form-independent); the test uses the outer literal
+  mismatch `retry('x')`, which both hosts refuse before `initialize`.
+- `system/file/not-allowed` has no `property` fact; the Claudine guide said
+  "Only the property differs: `start[0]` for the call, `start[0].append_line`
+  for the mapping". Corrected in
+  `claudine/docs/topics/flow-control/lifecycle.md` to say the codes and
+  detail are the same.
+- Pre-existing, not changed: Claudine's `--dry-run` lists a refused action
+  twice, the lifecycle code and the schema's `parameters/*` row at the same
+  scalar; mapping forms do the same (`bogus: x` → `lifecycle/unknown` +
+  `parameters/unknown`). Its JSON location carries the file but no line.
+- Pre-existing, not changed: `set_frontmatter` drops the target body's
+  trailing newline (call and mapping alike); the tests assert parity, not
+  that newline.
+
+### Run Package Gates
+
+Brackets (Linux, this host):
+
+1. **Changed symbols.** The one production change is
+   `prefer_removed_grammar` in Claudine's `composition/schema/mod.rs`; its
+   readers are the removed-grammar and call-form paths. Slice
+   `test(lifecycle_call_form) | test(/^compose_removed_grammar::/)` in
+   `claudine/`: 121 passed. The `md` tests:
+   `test(/compose_lifecycle::lifecycle_call_form/) | test(/compose_lifecycle_approval::lifecycle_call_form/)`
+   in `darkmatter/`: 6 passed.
+2. **Changed packages in full.**
+   - `darkmatter/` `just test --no-fail-fast`: 21285 passed, 10 skipped,
+     2 slow (both pre-existing, below).
+   - `claudine/` `just test --no-fail-fast`: the first run hung for 20 min
+     in nextest's test listing (the `claudine` lib test binary blocked writing
+     its `--list` output to a pipe nextest had stopped reading; every nextest
+     thread waited on a futex). Killed it; the rerun completed: 17958 passed,
+     16 skipped, 240 slow.
+   - `just lint` in `darkmatter/` and `claudine/`: pass.
+   - `just check-tier-coverage claudine` / `darkmatter`: nothing stranded.
+   - `just -f darkmatter/justfile user-event-catalog --check` (162 templates,
+     176 classifications), `just -f darkmatter/justfile shipped-schemas --check`,
+     `just -f claudine/justfile shipped-schemas --check`: pass. The event
+     gallery and registered host profile are checked by the darkmatter suite
+     (`user_event_catalog`, `registered_host_views`), which passed.
+   - `is_set_call`, `rewrite_to_positional`, `LifecycleShortFormRemoved`, and
+     `short_form_removed` have no live references outside specs; the other
+     `lifecycle/removed` cases (`compose_removed_grammar::*`, the catalog and
+     gallery tests) pass.
+3. **Dependents.** `claudine`'s only dependents are `claudine-cli` and
+   `claudine-contract`, both in the `claudine` area run above. Darkmatter
+   changed only tests this phase. The scope calculator also schedules a
+   `test-toolkit` lint row; `just lint` in `tools/`: pass.
+
+Scope calculator (`git status … | xargs python3 scripts/ci/affected_scope.py`):
+`packages: [claudine, claudine-cli, darkmatter, darkmatter-cli, darkmatter-lsp, test-toolkit]`,
+`change_class: package`, so no gate was skipped.
+
+Slow tests (Linux):
+
+| Test | Alone | Package run | Notes |
+| --- | --- | --- | --- |
+| `darkmatter-lsp::l1 claudine_task_guards::task_guards_check_pid_arguments_and_group_when_stays_unknown` | 3.7–4.8 s (Phase 4) | 5.13 s | pre-existing, untouched by this fix |
+| `darkmatter-lsp::l1 registered_error_codes::container_events::reads::task_file` | 3.7–4.8 s (Phase 4) | 5.73 s | pre-existing |
+| `claudine-cli::l1 dry_run_initialized_files::lifecycle_call_form_a_referenced_prompts_inclusion_of_a_call_initialized_file_is_not_checked::unrelated` | 3.86 s | 5.21 s | Phase 3 test; fast alone, slow only under the package's load; shares its cost (a dry run over a prompts tree) with 14 pre-existing slow peers in `dry_run_initialized_files` |
+| 239 other `claudine-cli::l1` tests (72 `dry_run_task_turn_writes`, 32 `dry_run_body_mode`, 20 `dry_run_later_state`, …) | — | ≥ 5 s | pre-existing; Phase 4 counted 228 |
+
+No attempt changed these tests: none is from this phase, and the
+call-form one is a row of a pre-existing dry-run fixture whose cost is
+the dry run itself. The new tests in this phase were split to one process
+run per test after the first measurement put two sequence tests at 5.3 and
+6.0 s; they now run in 2.6–3.4 s in the slice.
+
+### Publish Caller Skills
+
+`just publish-skills /tmp/p5-skills` in `darkmatter/` and `claudine/` first
+(builds the repository `md` through `_repo_md`), then inspected: the
+motivating `set_frontmatter(spec, 'open-rulings', [])` examples, the
+`err.code == '…'` handlers, `err.detail.mapping_options`, and the
+`lifecycle/not-allowed/shell-call` text compose intact; no escaped
+`{{{ … }}}` remains outside the one fenced triple-brace literal example in
+`use-claudine/lifecycle.md`, which is meant to stay verbatim. Then
+`just publish-skills` in both areas installed `use-darkmatter`, `use-dmls`,
+and `use-claudine` in `~/.claude/skills/`; each installed copy is identical
+to the inspected one (`diff -rq`).
+
+### Cross-OS check
+
+Needed for the plan as a whole: earlier phases changed diagnostics text and
+process spawning (`shell` calls), and the blast radius is five packages.
+`just cross-check <package> --os <os>` for `darkmatter`, `darkmatter-cli`,
+`darkmatter-lsp`, `claudine`, `claudine-cli`, one process per OS, run
+concurrently, every run to completion:
+
+| OS (rig) | darkmatter | darkmatter-cli | darkmatter-lsp | claudine | claudine-cli |
+| --- | --- | --- | --- | --- | --- |
+| macOS (`bolt`) | 15120 pass | 3424 pass | 2722 pass | 8279 pass | 9357 pass |
+| Windows (`build-win`) | 15036 pass | 3400 pass | 2715 pass | 8180 pass | 7940 pass |
+| WSL2 (`build-wsl`) | 15119 pass | 3422 pass | 2721 pass | 8279 pass | 9358 pass |
+
+No failures, so no fix rounds. On Windows the new Claudine CLI tests are not
+compiled: like the other `launch_recorder` suites (`lifecycle_prep`,
+`container_prep_state`) the module is `#[cfg(unix)]`, because the recording
+provider stub is Unix-only. The `md` tests ran on all three.
+
+Timing on the rigs: the rigs' own load puts many pre-existing tests at or
+over 5 s (WSL `claudine-cli` took 49 min). Of this phase's tests, only
+`lifecycle_call_form_the_motivating_initializer_writes_the_array_its_mapping_writes`
+(Claudine) reached 5.4 s, on macOS; it spawned four runs. It, the `proxy`
+surplus test (4.7 s on macOS, four runs), and the outside-root test were
+then split so each test spawns at most three runs; the slice now runs all
+19 in 0.8–3.8 s on Linux (slowest: the referenced group, 3.8 s). The rigs
+ran the tree before that split; the split changes only the test file.
+
+### Departures and limits for review
+
+- Claudine now reports a refused call under the parser's registered code;
+  a bare unknown verb and a mapping keep `parameters/*` (see the last
+  `decisions-for-review` item).
+- `expression/arguments/ambiguous` is unreachable at a lifecycle call's
+  outer verb with the shipped catalogs, so no invocation test asserts it.
+- `lifecycle/unknown`'s message for an unknown verb does not name the
+  property in prose; the record's `detail.property` and the excerpt's
+  marked line do. Template unchanged.
+- Pre-existing and form-independent, left as they are: Claudine's dry run
+  lists a refused action twice (the lifecycle code and the schema's
+  `parameters/*` row), with no line in its JSON location; Claudine checks a
+  nested call's type error after `initialize` (as for a mapping's template);
+  `set_frontmatter` drops the body's trailing newline.

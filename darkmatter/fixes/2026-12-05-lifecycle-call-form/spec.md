@@ -14,7 +14,7 @@ reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-05
 review-iterations: 0
-implemented: false
+implemented: true
 depends-on:
 - 2026-12-05-event-templates-own-their-messages
 $schema:
@@ -38,6 +38,7 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+implemented-by: "claude/opus"
 ---
 
 # Accept the call form for lifecycle actions
