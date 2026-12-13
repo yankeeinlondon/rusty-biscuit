@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: 'true'
 source_files_during_phase_1:
@@ -37,6 +37,156 @@ packages:
     - darkmatter
     - claudine
     - claudine-cli
+    - darkmatter-lsp
+    - darkmatter-cli
+source_files_during_phase_2:
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/error/lifecycle_authoring.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring/tests.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts/tests.rs
+    - claudine/lib/src/composition/frontmatter_excerpt.rs
+    - claudine/lib/src/composition/lifecycle/binding_checks.rs
+    - claudine/lib/src/composition/lifecycle/bindings/rename.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_checks.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_containers.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_schema.rs
+    - claudine/lib/src/composition/lifecycle/tests/mod.rs
+    - claudine/lib/src/composition/report_diagnostics/failure.rs
+    - claudine/lib/src/composition/report_diagnostics/tests.rs
+    - claudine/lib/src/composition/report_diagnostics/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/sequence/grammar.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/container_calls.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/lifecycle_call_form_sites.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/shipped_artifacts.rs
+    - claudine/registration/lifecycle-events.yaml
+    - claudine/registration/sequence.yaml
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/dmls/tests/l1/recursive_schema_editor.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/error.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/source_map.rs
+    - darkmatter/lib/src/lifecycle/tests.rs
+    - darkmatter/lib/src/lifecycle/tests/lifecycle_call_form.rs
+    - darkmatter/lib/src/lifecycle/tests/lifecycle_call_form_checks.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/schemas/bound_operands.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/verdicts.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+    - darkmatter/lib/tests/l1/execution_user_events.rs
+    - darkmatter/lib/tests/l1/lifecycle_call_form_schema.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/type_scope_ownership_guard.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_orchestration_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/user-events/expression/arguments/ambiguous/event.md
+    - darkmatter/user-events/expression/arguments/invalid-type/event.md
+    - darkmatter/user-events/expression/arguments/missing/event.md
+    - darkmatter/user-events/expression/arguments/too-many/event.md
+    - darkmatter/user-events/expression/malformed/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/call-shape/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/duration/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/set-destination/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume-setting/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell-call/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell/event.md
+    - darkmatter/user-events/lifecycle/removed/event.md
+docs_updated_during_phase_2:
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/schemas/definition.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/created_files.rs
+    - darkmatter/lib/tests/l1/lifecycle_created_files.rs
+    - darkmatter/lib/src/lifecycle/preflight.rs
+    - darkmatter/lib/src/lifecycle/preflight/shell_walk.rs
+    - darkmatter/lib/src/lifecycle/preflight/candidates.rs
+    - darkmatter/lib/src/lifecycle/preflight/tests.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/markdown/compose/preflight/lifecycle.rs
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/collect.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/collect/tests.rs
+    - claudine/lib/src/composition/error/lifecycle_preflight.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/preflight/tests.rs
+    - claudine/lib/src/composition/preflight/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/tests.rs
+    - claudine/lib/src/composition/prepare/tests/lifecycle_call_form_shell.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/containers.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/providers.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests/lifecycle_call_form.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/lifecycle_call_form_shell.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/sequence/task/tests/lifecycle_call_form_stamps.rs
+    - claudine/cli/src/commands/document_check/initialized.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/l1/dry_run_initialized_files.rs
+    - claudine/cli/tests/l1/initialize_state_matrix.rs
+    - claudine/cli/tests/l1/lifecycle_shell_templates.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Accept the call form for lifecycle actions
@@ -89,41 +239,41 @@ unchanged.
 
 ## Phase 2 — Validate authored calls and publish their contracts
 
-- [ ] **Check Scoped Operands**
+- [x] **Check Scoped Operands**
   - Extend `darkmatter/lib/src/lifecycle/{source_map,validate}.rs` to retain each call scalar once and attach its outer binding check and nested operand findings to that site. Avoid indexing whole calls as interpolated mapping text. Feed both branches to the shared checker under the host event declarations and guard facts. Use `CallCheck` and `CallBindingError` for proven type, arity, and ambiguity failures and preserve ordinary expression diagnostics for nested calls and member access.
   - Wire Darkmatter's `reject_incompatible_calls`, the `md` lifecycle precheck, and Claudine's `prepare.rs` and `lifecycle/binding_checks.rs` to consume these surfaces, including removed-name checks. In `sequence/preflight/mod.rs`, run the same checker on the typed container events with the effective schema and registry scopes. Keep authoring errors before effects can run and dispatch/evaluation errors on the established lifecycle routes. Test nullable operands guarded in each branch, guard invalidation after a `set` call, invalid expressions in unreachable branches, and deferred execution-dependent values.
 
 ### Wave 1
 
-- [ ] **Register Typed Events**
+- [x] **Register Typed Events**
   - Own `darkmatter/user-events/`, Darkmatter `lifecycle/error.rs` and `user_events/execution.rs`, and Claudine `composition/error/` and `composition/report_diagnostics/failure.rs`. Replace `LifecycleShortFormRemoved` with the located payload. Remove `short_form_removed` from the `lifecycle/removed` template and producers, retaining unrelated removed grammar. That template's `authored` and `suggestion` detail declarations are read only by the `short_form_removed` blocks, and the catalog check refuses a declaration no template reads, so remove those two declarations with the blocks; give every fact a new template declares a read in its body or a `detail-usage` entry. Run `just user-event-catalog --write` and then `--check` from `darkmatter/` after the template changes. Replace the obsolete renderer fixtures and tests in both hosts.
   - Register `lifecycle/invalid-value/call-shape` and `lifecycle/invalid-value/set-destination`, with the parent reasons `call_shape` and `set_destination`. The destination event carries `property`, `event`, `action`, and `certain`. Register `lifecycle/not-allowed/shell-call` as an optional child, add `late_bound_shell_call` to its raisable parent, and carry `property`, `event`, `action`, `certain`, and `name`, plus one unavailable-read cause with no cause of its own. Reuse the existing argument contracts and add optional `event: string` to the malformed and four argument contracts and optional `mapping_options: string[]` to `expression/arguments/too-many`. Use `reason: parse` and `via: frontmatter` for malformed calls, `reason: arity` for missing and surplus operands, and the binding classifier's existing type and ambiguity reasons. Register the codes in `schemas/partials/classification.yaml`, `user_events/catalog.rs`, and `producer_contracts.rs`. Update existing siblings of `lifecycle/not-allowed/shell-call` to retain the expanded parent reason enum. Templates own the explanations and mapping advice. Use `template_value(err.location)`, the `::code` excerpt, and the conditional `mapping_options` block specified in the spec.
   - Generate the event inventory and gallery with `just -f darkmatter/justfile user-event-catalog --write`. Verify registered children retain the parent detail shape and delivery, normal expression calls omit `mapping_options`, and `host_profile.rs::builtin_error_codes` exports the codes and fields for both hosts.
 
-- [ ] **Admit Stack Scalars**
+- [x] **Admit Stack Scalars**
   - Own `md-lifecycle.yaml`, `claudine/registration/lifecycle-events.yaml`, and `markdown/schemas/bound_operands.rs`. Add the scalar arms to `md-stack` and `md-initialize-stack`, retaining the existing `md` item string type and keeping nested body types list-or-mapping. Split Claudine `stack`, `initialize-stack`, and `cancelled-stack` from their new `branch-stack`, `initialize-branch-stack`, and `cancelled-branch-stack` body types. Keep each body's existing list and mapping alternatives and include `call-action: string` in each root and item. Retain `loop.gate` as a root and leave the sequence and group imports pointing at those roots. Show that an action written beside `when:` still requires a mapping and the removed `action:` wrapper stays rejected. Update stale root/item schema comments and the `sequence.yaml` field descriptions where those roots are imported.
   - Use the shared call checks for schema diagnostics on lifecycle scalar slots in Markdown and registered whole-YAML documents. Extend the existing binding/scope traversal for nested sequence and group root paths, including authored list indexes. Deduplicate schema and lifecycle findings for the same rejected scalar. Preserve the existing mapping checks, control alternatives, and `md` ignored actions. Add actual-source fixtures through Darkmatter schema validation and Claudine profile preparation for an event root, a loop gate, an inline and a referenced container, branch items, a whole branch scalar, and a separate `side_effect` call refusal. Mutate control fixtures once per shared stack validator to exercise bad whole-field types, mixed and all-invalid lists, empty string, and omission, explicit null, and empty containers. A bad shape produces a located error and runs and publishes nothing. Omitted and null ordinary events mean no actions. `cancelled: []` opts in and `cancelled: null` fails. `gate: []` is an explicit empty gate, while null and `{}` fail. An explicit branch needs a nonempty list or dictionary. Keep loader duplicate-key and invalid-document checks in their existing suites.
 
 ### Integration checkpoint
 
-- [ ] **Refresh Shipped Contracts**
+- [x] **Refresh Shipped Contracts**
   - After Wave 1, run root `just shipped-schemas`. Inspect the changes to Darkmatter and Claudine shipped schemas and `claudine/lib/generated/globals.lifecycle.json`. Verify the exported error detail fields and root/branch distinction with the embedded profile and the passive schema corpus. Keep existing per-verb mapping generation untouched. Run `cargo run --color=never -p darkmatter --example lifecycle_schema_generator` and compare the emitted marked regions to `darkmatter/schemas/partials/lifecycle.yaml`. The default generator mode is read-only.
 
 ## Phase 3 — Execute calls and preserve approval state
 
 ### Wave 2
 
-- [ ] **Run Typed Operands**
+- [x] **Run Typed Operands**
   - Own `darkmatter/lib/src/lifecycle/executor.rs`. Select direct evaluation for calls at `execute_action_inner`, including `dispatch_side_effect`, `invoke_expression_function`, communication, `dispatch_edit`, `resolve_control`, `run_prep`, and `dispatch_runtime_set`. Evaluate an operand at most once on its normal eager or lazy path. Forward each bound result to the existing dispatch, file resolution, mutation, editor, and commit operation. Pass `proxy` and `prep` through the normal child launch and state propagation.
   - At the action boundary, keep typed binding and expression failures as evaluation errors. Preserve dispatch errors and current handler routing, including `err.code` and typed `err.detail` for failures that reach an error event. Test identical results for calls and mappings with separate source-location assertions. Include a fixed effect, both `ensure_file` overloads, `info(and(true, true, true))`, typing of object/array results, `edit` via its stub service, returning `prep`, and literal text that resembles interpolation or command-reading syntax. Use the existing fake effects and shell runner. Skip call operands in Claudine `lifecycle/prewarm` so speech prewarm cannot resolve their expressions before the event. Phase 3's shell task edits the executor after this wave.
 
-- [ ] **Account Passive Writes**
+- [x] **Account Passive Writes**
   - Own `darkmatter/lib/src/lifecycle/created_files.rs`, `claudine/lib/src/composition/initializer_writes.rs`, `claudine/cli/src/commands/document_check/`, and the write-accounting symbols in Claudine's `sequence/preflight/{check,providers,mod}.rs`. Use the parsed call operand for passive path evaluation, the existing target resolver for literals, and the existing read deferral for unresolved targets. Keep mutation-boundary enforcement and the current conservative handling of computed keys and object spreads. Test `ensure_file('./generated.md')` in `initialize` before a dependent read and verify dry run makes no file.
   - Collect `RuntimeSet` destinations from the actual document, sequence, and group stacks for provider prediction, including already prepared group and sequence configs. Read raw mappings only through the existing typed one-verb task boundary. Test a literal `set('agent', …)` invalidating passive provider prediction and an unrelated data property named `set` providing no write evidence.
 
 ### Shell approval checkpoint
 
-- [ ] **Freeze Shell Commands**
+- [x] **Freeze Shell Commands**
   - After Wave 2, extend `darkmatter/lib/src/lifecycle/preflight/{shell_walk,candidates}.rs`, `validate.rs::collect_lifecycle_shell_commands_for`, and `StackExecutor::run_shell_action`. Check approval-time availability on the retained operand tree without running guards or other actions. Resolve one string and stamp it before discovery. Collect only stamped bytes, with the scalar property and source evidence. Carry calls in `LifecycleShellAudit::exact_calls` and expose them as exact command entries through `lifecycle/md_host.rs` to `markdown/compose/preflight/lifecycle.rs` and `darkmatter/cli/src/commands/compose/lifecycle.rs`. Preserve exact-call provenance in Claudine through `Loader::record_resolved_bytes`, graph discovery, and `approve_commands`. Require exact membership for these sites under closed approvals and remove their keys from `shape_only` in open approval. `approve_commands` currently lets a shape candidate account for the same resolved command, so test a mapping and call that resolve to identical text. Preserve the shell runner's existing denial and exit reporting.
   - In Claudine, extend `composition/preflight.rs::{resolve_document_shell_approvals,resolve_graph_shell_approvals,resolve_lifecycle_shell_approvals}`, `prepare.rs`, and `sequence/preflight/containers.rs::prepare_container_events`. Use the shared call resolver for normal and container event stacks, including gates. Extend `ShellAuditBindings` with AST-based approval diagnostics under the same host views. Preserve the existing template path for mappings, including its task and loop checks. The obsolete `setup`/`teardown` task grammar stays removed. Keep their internal stack helpers on the same rules wherever used by the library.
   - Carry the sequence-prompt stamp from `PreflightGraph::prompt_references` to `task_run.rs` and the JIT/closed prepare route using the retained prompt reference index. Pass that index through nested steps and groups with their existing `TaskIdentity`; use the closed preparation path for the same graph occurrence. Bind stdout/exit handling to the normal runner and use the execution bytes stored for that exact occurrence. The ordinary approval set authorizes those bytes but never provides a replacement command. Retain the stamp for retries and loop passes through the same prepared scope. Check missing and changed stamps using the existing closed approval refusal, including a reread of the authored document.
