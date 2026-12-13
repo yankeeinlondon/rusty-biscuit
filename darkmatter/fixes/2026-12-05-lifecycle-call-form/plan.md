@@ -3,9 +3,40 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 1
-agent: "codex/gpt-6.2-sol"
-yolo: "true"
+phase: 2
+agent: codex/gpt-6.2-sol
+yolo: 'true'
+source_files_during_phase_1:
+    - darkmatter/lib/src/lifecycle/actions.rs
+    - darkmatter/lib/src/lifecycle/actions/tests.rs
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/error.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/tests.rs
+    - darkmatter/lib/src/lifecycle/tests/lifecycle_call_form.rs
+    - darkmatter/lib/src/lifecycle/md_host/tests.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/user_event_orchestration_producers.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/report_diagnostics/failure.rs
+    - claudine/lib/src/composition/lifecycle/tests/action_shape_control.rs
+    - claudine/lib/src/composition/lifecycle/tests/grammar.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/cli/tests/l1/lifecycle_root_preparation.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+    - darkmatter
+    - claudine
+    - claudine-cli
 ---
 
 # Accept the call form for lifecycle actions
@@ -48,11 +79,11 @@ unchanged.
 - **Shell command representation.** Keep `ShellAction`, with parsed call provenance and a dedicated byte-only resolved-command state. Resolve the one operand exactly once with the existing approval lookup and expression services, then collect and judge those bytes through the existing command discovery and permission checks. Use `ShellAction::call_bytes: Option<ResolvedShellCall>` with immutable execution bytes, exact approval keys, and a clone-shared settlement bit initially false, following `LifecycleShellTemplate`'s sharing pattern. `settle_lifecycle_shell_modes` records exact membership and the shared executor checks settlement before dispatch. `MdShellRunner` also checks membership, while Claudine's `DocumentShellRunner::run` delegates directly to the system runner. A call never produces a `LifecycleShellTemplate`. A string from the calculation is the command to audit, with no interpolation or shape parsing. Keep the host's normalization, blacklist, exclusions, initialization ban, and shell permission barrier. An unstamped or unapproved call cannot reach the runner. `LifecycleShellSites::stamp`, `collect_lifecycle_shell_audit`, and `StackExecutor::run_shell_action` already define those boundaries for mappings.
 - **Shell approval scope and retention.** Evaluate each authored call in both branches using `ShellAuditBindings` and its document or container's byte-approval scope. Use AST static reads, the existing unavailable-root diagnostics, and `DeferredShellRoots::late_roots_of_expr`, including derived and explicit deferred inputs. A guard can refine a type but cannot supply a missing approval-time value. A deferred, unavailable, or absent approval-time read produces `lifecycle/not-allowed/shell-call` with the existing classified unavailable-read cause. Explicit `null` in available state follows normal expression and result-type rules. Other expression failures keep their codes. For `md` and directly prepared Claudine stacks, keep the stamp on the prepared action. For sequence containers keep it on their prepared `LifecycleConfig`. For Claudine prompt documents that reparse at the task boundary, carry the approved stamp forward per `PromptReference` through the graph and task-specific prepare options. Use `PreflightTask::prewarm_prompt_call` as the index into the reference-specific stamps, and carry a reference index for each approved prompt or compose task that currently records a reference without retaining its index. Within that reference, key each call by source path, lifecycle property, and decoded authored scalar. `resolve_graph_shell_approvals` creates a temporary config for each reference and `prepare.rs` builds a fresh one, so a global set of approved strings cannot recover the original per-reference command. A new or changed call after approval goes through the existing closed-graph refusal with its authored site. Never refresh an existing stamp from runtime state or use another reference's stamp. Include loop gate and delayed sequence cases in this handoff.
 
-- [ ] **Capture Call Shape**
+- [x] **Capture Call Shape**
   - Add the retained call payload and call parser. Derive name and closing-parenthesis positions with `lex_spanned`. Require the root to begin with an identifier and opening parenthesis whose matching close is the final non-EOF token. `Parser::parse_logical_and` synthesizes a call node for `&&`, so the AST variant alone is insufficient. Cover infix `&&`, a suffixed call, nested parentheses, and a call with trailing whitespace. Reuse Simplified Schema as-is. Keep nested calls inside operands and share the outer parser with preflight and DMLS. Introduce `LifecycleError::Call` with a boxed `LifecycleCallFailure` in this phase so the parser can return typed findings before Phase 2 wires delivery.
   - Update every `LifecycleAction` constructor to carry the form explicitly. Apply existing ignored-action, placement, directive-order, and effect checks. Remove `is_set_call`, `rewrite_to_positional`, and the string-splitting helpers. Replace their test coverage with placement and grammatical controls. Keep bare `set` and `set: [key, value]` on their current diagnostic paths.
 
-- [ ] **Share Action Signatures**
+- [x] **Share Action Signatures**
   - Add the shared positional metadata, bind and build call actions through the existing kinds, and add `RuntimeSet::from_call`. Separate parser count/destination checks from declaration-based checking and runtime binding. Preserve typed failure facts for Phase 2.
   - Add parser cases to `darkmatter/lib/src/lifecycle/tests` and Claudine's `composition/lifecycle/tests/action_shape_control.rs`. Check roots, list items, nested branches, flags, ignored and strict profiles, zero-argument controls, a returning `prep`, directive order, and the unchanged one-verb `side_effect` boundary.
 
