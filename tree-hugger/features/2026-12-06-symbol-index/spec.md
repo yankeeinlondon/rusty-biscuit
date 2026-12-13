@@ -1,12 +1,11 @@
 ---
 kind: feature
 created: 2026-12-06
-status: human-in-the-loop
+status: finalized-spec
 area: tree-hugger
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
-required-rulings:
-    - Choose how older tools share the cache after the symbol index ships.
+needs-rulings: false
+required-rulings: []
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-12
@@ -37,8 +36,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-open-rulings:
-    - "How should older tools share the cache after the symbol index ships? Version the shared layout and coordinate the upgrade (recommended), or keep the verified layout compatible and make the index additive."
+open-rulings: []
 ---
 
 # A symbol index for Tree Hugger
@@ -333,8 +331,9 @@ cannot touch a recreated entry. Keep read-only inspection read-only and
 make updated clear and prune account for the index and its dependencies.
 If a long-running provider keeps maintenance from acquiring exclusive
 access, it must release its cache connections between work units so
-maintenance gets a chance to run. The cache layout and mixed-version
-rollout need the author decision below.
+maintenance gets a chance to run. The symbol index uses a versioned shared
+cache layout (layout 2) with a coordinated upgrade across tools; see
+[Rulings](#rulings).
 
 ## Spikes
 
@@ -372,7 +371,7 @@ the new index lookup or first publication.
 ## Delivery and acceptance
 
 The deliverable of this design is the storage schema, query and refresh
-contracts, and staged delivery plan. Choose the rollout, run the short
+contracts, and staged delivery plan. Run the short
 spikes, and settle the table layout and index lookup paths before
 re-evaluating `2026-12-06-cache-eviction`,
 `2026-12-06-blast-radius-search-loops`, and
@@ -401,41 +400,23 @@ itself is insufficient to produce a runnable test selector.
    maintenance and rollout in the Tree Hugger and Darkmatter docs when
    those behaviors ship.
 
-## Open Questions
+## Rulings
 
-### How should older tools share the cache after the symbol index ships?
+On December 13, 2026, the author closed the cache rollout question:
 
-The author called for a database format change to support indexed scope
-queries. The eviction fix also promises that old and new tools can use
-the same SQLite file. Today, a tool that opens an unknown layout runs
-uncached, while an older tool that opens its known layout can clear or
-change the existing inventory without knowing about the new index.
-The chosen rollout determines what a developer running different builds
-of `hug`, `md` and Claudine sees.
-[Cache layout verification](tree-hugger/docs/cache-design/entry-format.md#the-database-file)
-
-1. **Recommended: version the shared layout and coordinate the upgrade.**
-   For example, an updated `hug` and `md` share a verified layout-2 cache
-   with declaration and link tables. An old `hug` that opens it uses its
-   existing uncached fallback. The layout can enforce one set of
-   publication and deletion rules, and maintenance can account for
-   analyses and index rows together. The cost is temporary loss of
-   caching for older tools and a possible cold start. Define compatible
-   readers, an atomic upgrade or rebuild of a verified legacy cache, and
-   a rollback path that restores or recreates the old cache. Leave
-   foreign or unrecognized files untouched. Recommend this because
-   current answers depend on all writers obeying the same inventory and
-   invalidation rules.
-2. **Keep the verified layout compatible and make the index additive.**
-   For example, old `hug` still reads its file analyses while new
-   `hug` can also read link tables with their own version and
-   completion state. Older tools keep cache hits during rollout. The
-   cost is preserving every legacy write, clear and cleanup path,
-   including the dormant inventory if it is reused. New readers need
-   reliable invalidation when old writers change or clear base rows,
-   and old maintenance must not strand or pin index data beyond the
-   cleanup policy. Demonstrate those properties with old and new
-   writers before choosing this layout.
+- **Version the shared cache layout (layout 2) and coordinate the upgrade.**
+  Updated tools (`hug`, `md`, and Claudine) share a verified layout-2 SQLite
+  database containing the declaration, scope inventory, and link tables under
+  one set of publication, invalidation, and deletion rules, with maintenance
+  accounting for analyses and index rows together. Older tools opening a
+  layout-2 cache use their existing uncached fallback without modifying the
+  file. The design must define compatible readers, an atomic upgrade or
+  rebuild of a verified layout-1 cache, and a rollback path that restores or
+  recreates the layout-1 cache, while leaving foreign or unrecognized files
+  untouched. Current multi-file answers depend on all writers obeying the same
+  inventory and invalidation rules; temporary loss of caching for un-upgraded
+  tools and a possible one-time cold start are acceptable costs.
+  [Cache layout verification](tree-hugger/docs/cache-design/entry-format.md#the-database-file)
 
 ## Non-goals
 
