@@ -16,7 +16,9 @@ decisions-for-review:
         undeclared-property advisories and warning order, because that pass
         drops missing-root observations. Until a later phase routes them, an
         unquoted template whose value has a space still splits as before
-        (a quoted template is safe). If the reviewer wants templates moved
+        (surrounding quotes preserve spaces, but a matching quote followed by
+        whitespace in a value can still end the token during discovery;
+        see the dated Review 3 correction below). If the reviewer wants templates moved
         now, `rewrite_directive_targets` drops its `whole_value_span` filter
         and the early pass must start reporting the templates' missing roots.
     - |-
@@ -1126,3 +1128,37 @@ Round 2 (after the fixes), full package runs unless noted:
 
 - All three plan tasks are done. Implementation complete, ready for review.
 - `os-failing` is not set: every package passes on macOS, Windows, and WSL.
+
+## Review 3 record correction — 2026-12-12
+
+The Phase 1 decision above said that “a quoted template is safe.” That was
+too broad before the Review 3 repair: surrounding quotes preserved a space
+in an interpolated path, but during approval discovery a matching quote
+followed by whitespace in the value could close the target token. With `name: authors' notes` and an
+existing `notes/authors' notes.md`, the target
+`'./notes/{{ name }}.md'` failed with `directive/malformed`; its unquoted and
+whole-expression controls succeeded. Direct reached composition and reference
+validation preserved the value; discovery's ordinary body rewrite did not.
+
+Verified using the public `Markdown::compose_preflight` result over the
+existing guarded-inclusion temporary-file fixtures and direct shipped
+`md compose --output json` runs on Linux. The file and code commands exited
+1 for the quoted mixed template and 0 for both controls. The statement is
+qualified in place; the implementation defect and its complete sibling
+sweep are recorded in [Review 3](./review-3.md), finding R3-F1.
+
+## Review 4 record correction — 2026-12-12
+
+The preceding correction described the quoted-template failure in the
+present tense after its repair had landed. It now describes the behavior
+before that repair. Quoted mixed targets now pass through the complete-target
+encoder: `name: authors' notes` with `'./notes/{{ name }}.md'` successfully
+includes the existing file, directly and through a wrapper child.
+
+Verified on Linux with the shipped CLI process test
+`compose_transclusion::compose_a_quoted_template_whose_value_holds_its_quote`
+(exit 0 and the expected child text in both documents), all 42
+`guarded_inclusion::quoted_name_*` discovery cases, and the quoted-target
+composition and reference tests. The omitted-prefix malformed-data CLI test
+also exits 1 with `data/malformed`, directly and through a wrapper; both
+Review 3 findings are verified fixed in [Review 4](./review-4.md).

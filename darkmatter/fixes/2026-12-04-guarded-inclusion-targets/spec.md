@@ -8,9 +8,9 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-06
-review-iterations: 0
+review-iterations: 4
 implemented: true
-implemented-by: "claude/opus"
+implemented-by: claude/opus
 related:
     - 2026-11-16-warn-or-error
     - 2026-11-30-log-entries
@@ -35,6 +35,8 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+ready: true
+human-review: false
 ---
 
 # Guarded inclusion targets
