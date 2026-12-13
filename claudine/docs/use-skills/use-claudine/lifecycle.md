@@ -51,14 +51,16 @@ failure:
   effect: cartoon-cry
 ```
 
-- **Values.** Every value is text. Use `{{{ … }}}` to interpolate. For
-  literal braces, use a triple-brace literal (three braces on each side):
+- **Values.** In a mapping every value is text. Use `{{{ … }}}` to
+  interpolate. For literal braces, use a triple-brace literal (three braces
+  on each side):
 
   ```yaml
   note: "{{{ name }}}"   # the text {{ name }}, never evaluated
   ```
 
-  Only `when`, `while`, and `until` are evaluated as expressions.
+  Only `when`, `while`, `until`, and a call's arguments (below) are
+  evaluated as expressions.
 - **Conditionals.** `when`/`then`/`else` nest up to five levels. There's no
   `elif`, and `then: []` is an error.
 - **Directives.** The first directive that runs ends the whole event (`prep`
@@ -69,6 +71,57 @@ failure:
   `create_new` and `gui`) take a boolean or Boolean-like text such as
   `"yes"`, never a number or a template; `null` is the same as leaving the
   flag out. `no_error` is refused beside `then`/`else` and on `set`.
+
+### Actions written as calls
+
+An action can also be one call, in the notation
+`claudine context --side-effects` prints:
+
+```yaml
+spec: ./review.md
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])        # writes a real empty array
+  - "merge_frontmatter(spec, {status: 'ready'})"      # `: ` inside: quote the whole YAML value
+start:
+  - say('Reviewing ' + fm.title)
+  - set('count', count + 1)                          # each set call is its own write
+  - shell('echo ' + ctx.current_package_area)        # bytes fixed at pre-flight
+  - proxy('./next.md')                               # `with` needs the long form
+finalize: info('done')                               # one call can be a whole event
+```
+
+- **Arguments are expressions**, evaluated once when the action runs, typed
+  (`[]` is an array, `{…}` an object), and never interpolated:
+  `say('$(whoami)')` says that text. Quote string arguments:
+  `say(All done)` is `expression/malformed`; write `say('All done')`.
+- **Where.** A list item (also inside `then:`/`else:` lists) or a whole
+  stack root: an event, a loop `gate:`, a sequence's or group's events.
+  Never a whole `then:`/`else:` value, never beside `when:`, never a
+  sequence `side_effect:` task (it keeps `side_effect: { verb: … }`). At a
+  root write `stop()`, not `stop`.
+- **Positional only.** `no_error`, `shell`'s `on_error`, `edit`'s
+  `create_new`/`gui`, `proxy`/`prep`'s `with`, `retry`'s `delay`/`backoff`/`with`,
+  `resume`'s `max_attempts`/`delay`/`backoff`, and `break`'s `code` need the
+  long form. An extra argument is `expression/arguments/too-many` with
+  `err.detail.mapping_options` naming them.
+- **`set('name', value)`** needs a quoted name (`set(key, 1)` is
+  `lifecycle/invalid-value/set-destination`). Two `set` calls see each
+  other's writes; one `set:` mapping computes all its values from the state
+  before it.
+- **`shell(…)`** is resolved once at pre-flight and runs those bytes; only a
+  byte approval (`exact`, `prefix`, or approving the command) covers it, never
+  a `template` rule. A value with none at approval (`seq.index`, `err`, or one
+  only a `when:` proves present) is refused before launch with
+  `lifecycle/not-allowed/shell-call`; write `shell: "echo {{{ seq.index }}}"`,
+  approved by shape.
+- **Checked before launch, both branches.** Malformed calls, a non-call
+  expression (`lifecycle/invalid-value/call-shape`), an unknown verb
+  (`lifecycle/unknown`), wrong arguments, and a computed `set` name stop the
+  document before any event; its own handlers never see them, but a `prep`
+  caller's `failure` does, under the target's code. A call that passes runs
+  like its mapping and fails with the same codes.
+
+Full rules: `claudine/docs/topics/flow-control/lifecycle.md#actions-written-as-calls`.
 
 ## Actions
 
@@ -330,7 +383,7 @@ failure:
 
 An action written where it cannot run fails with `lifecycle/not-allowed` and
 a `detail.reason` token (`no_live_session`, `action_placement`,
-`misplaced_when`, …). Three refusals have their own child codes:
+`misplaced_when`, …). Four refusals have their own child codes:
 
 - `lifecycle/not-allowed/resume`: the refresh before a `resume` changed a
   launch setting (agent, model, permission mode, interactivity, MCP servers,
@@ -343,6 +396,9 @@ a `detail.reason` token (`no_live_session`, `action_placement`,
   names such as `system_prompt`, never values.
 - `lifecycle/not-allowed/shell`: a `shell` action reached `initialize`,
   directly or through a `proxy`'s `with:`. Move it to `start`.
+- `lifecycle/not-allowed/shell-call`: a `shell(…)` call reads a value that has
+  none when commands are approved (`err.detail.name`, such as `seq.index`).
+  Refused before launch; use a `shell:` mapping.
 
 `err.code == 'lifecycle/not-allowed'` matches the parent only. Each `when`
 item is checked on its own, so a resume refusal here runs the first two

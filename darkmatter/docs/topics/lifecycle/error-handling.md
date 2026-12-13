@@ -47,8 +47,10 @@ flowchart TD
 `md` opens the root document and parses every stack before any action runs.
 An unreadable root, malformed frontmatter, or a malformed stack (`then`
 without `when`, `info: { bogus: x }`, `shell` in `initialize`, `skip` in
-`composed`) is reported and nothing runs: no event fires and no cleanup stack
-executes, because a stack that failed to parse cannot be trusted to clean up.
+`composed`, or an action written as a call that does not parse or does not
+fit its verb, such as `info('a') + 1`) is reported and nothing runs: no event
+fires and no cleanup stack executes, because a stack that failed to parse
+cannot be trusted to clean up.
 
 ### `initialize` and preflight: `failed`, then `finalize`
 
@@ -226,6 +228,76 @@ The terminal log entry and the JSON diagnostic prepare their message from the
 same occurrence that `failed` and `finalize` read. Pass `md compose
 --timestamps doc.md` to show that occurrence's local time in the terminal
 header. The JSON diagnostic and `err.at` keep its UTC time.
+
+### Errors in actions written as calls
+
+An action written as a call, such as `- set_frontmatter(spec, 'status',
+'ready')`, can fail at three different moments. When it fails decides who
+sees the error:
+
+| When | Codes | Who sees it |
+|---|---|---|
+| The stacks are parsed and checked, before any action runs | `expression/malformed`, `lifecycle/invalid-value/call-shape`, `lifecycle/invalid-value/set-destination`, `lifecycle/unknown`, and the `expression/arguments/*` codes when the argument is proven wrong | The report alone. The document is refused; none of its handlers run |
+| Commands are approved, after `initialize` | `lifecycle/not-allowed/shell-call` | `failed` and `finalize`, like any refused command |
+| The action runs | The same codes the mapping spelling of that action would raise, such as `system/file/not-allowed` | The usual route for an error in that event |
+
+**Before any action runs.** A malformed call is a defect of the document, so
+it is reported by whatever reads the document first: `md compose`, `md schema
+validate`, or the editor (DMLS). Each names the code, the property (such as
+`composed[0]`), and quotes the call with the line marked. For example,
+`- set(key, true)` reports `lifecycle/invalid-value/set-destination` at that
+item, and `- info('a') + 1` reports `lifecycle/invalid-value/call-shape`.
+A handler in the same document never runs for these, so match them only in
+a handler that can receive another document's failure, such as a Claudine
+`prep` caller (see
+[Claudine's Composition Lifecycle](claudine/docs/topics/flow-control/lifecycle.md#errors-in-a-call)):
+
+```yaml
+failure:   # Claudine's name for the failure outcome
+    - when: "err.code == 'lifecycle/invalid-value/call-shape'"
+      warn: "{{ err.detail.property }} is not one action call."
+    - when: "err.code == 'lifecycle/invalid-value/set-destination'"
+      warn: "{{ err.detail.property }} must name its property as a quoted string."
+```
+
+**While commands are approved.** A `shell` call whose command reads a value
+that does not exist yet is refused while `md` approves commands, which
+happens after `initialize`. That is a preflight failure, so `failed` and
+`finalize` run and read it. `err.detail.name` is the value the command read:
+
+```yaml
+composed:
+    - when: "message"
+      then:
+          - shell('git commit -m ' + message)   # message is missing when commands are approved
+failed:
+    - when: "err.code == 'lifecycle/not-allowed/shell-call'"
+      warn: "{{ err.detail.property }} reads {{ err.detail.name }}; write it as a shell: mapping."
+```
+
+The fix is the mapping `shell: "git commit -m {{ message }}"`, which is
+approved by its shape and reads `message` when it runs (see
+[`shell` calls](./index.md#shell-calls)).
+
+**When the action runs.** Once a call passes those checks, it runs as the
+equivalent mapping does, and its failures are classified the same way. Only
+the property differs: the call's error names its item (`composed[0]`), where
+the mapping's names the verb under it (`composed[0].append_line`). A value
+that turns out wrong only at run time, such as an argument computed from a
+property that is not an object where one is needed, is an evaluation error in
+that event. A refused write is the usual file error:
+
+```yaml
+log: /tmp/report.log
+composed:
+    - append_line(log, 'composed ' + title)   # /tmp is outside the working tree
+finalize:
+    - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+      warn: "{{ err.detail.path }} is outside {{ err.detail.root }}; nothing was appended."
+```
+
+The error is raised in `composed`, so under `md` only `finalize` runs after
+it (see [`composed` and the document write](#composed-and-the-document-write-finalize-without-failed)).
 
 ## Cancellation
 
@@ -410,7 +482,7 @@ editor's full rules.
 A refused lifecycle action is `lifecycle/not-allowed`, with a `detail.reason`
 token such as `before_preflight` for a `shell` reached before shells unlock.
 Exact equality does not match its children (`lifecycle/not-allowed/shell`,
-and Claudine's `lifecycle/not-allowed/resume` and
+`lifecycle/not-allowed/shell-call`, and Claudine's `lifecycle/not-allowed/resume` and
 `lifecycle/not-allowed/resume-setting`); test the type and subtype to handle
 the family:
 

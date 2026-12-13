@@ -14,7 +14,7 @@ last_updated: 2026-11-06
     - Write rosters as [list documents](./docs/topics/list-documents.md) (`kind: list`): `load_data` returns their rows with template defaults, generated IDs, and per-row `$state` checks applied
 - Render to [multiple output formats](./docs/topics/output-formats.md)
     - Render [focused terminal code excerpts](./docs/topics/code-blocks.md) with source line numbers and gap markers in one panel
-- Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
+- Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, with actions written as mappings or as [calls](./docs/topics/lifecycle/index.md#writing-an-action-as-a-call) such as `set_frontmatter(spec, 'status', 'ready')`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
 - Compose supports body `::shell` expansion, `::shell-block` / `::end-block` multi-command blocks, and top-level frontmatter `$(...)` shell expansion with shared approval and timeout controls
 - [Shell approval](./docs/inline/preflight-checks.md) supports exact commands and
   reusable typed shapes such as `template ls {{ string }}/build`. Shape-approved

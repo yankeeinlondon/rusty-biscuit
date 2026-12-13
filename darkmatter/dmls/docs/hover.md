@@ -603,6 +603,18 @@ failed:
 Outside every stack, such as `{{ err }}` in the document body, `err` is the
 frontmatter key again and hovers with its static value.
 
+An action written as one call hovers in two parts. The name is the
+lifecycle verb, shown with the event it runs in and its positional
+signatures, never as an expression function; each operand hovers like any
+expression of that event. A bare verb item (`- stop`) keeps the schema's
+hover.
+
+```yaml
+composed:
+    - info(err.message)               # hover `info`: lifecycle action in `composed`, info(text)
+                                      # hover `err`: unavailable in composed, and why
+```
+
 Hover on an event key itself is the ordinary schema hover, so it shows the
 description of whichever schema types the key. Under Claudine's schema, for
 example, `composed` and `failed` hover with the guidance to use Claudine's

@@ -344,7 +344,7 @@ A task declares **exactly one** executable field:
 | `inline-compose: <file-ref>` | The referenced inline-compose document, run inline; any other [document class](#document-classes) is refused |
 | `prompt: <file-ref>` | The referenced compose document, inline-compose document, or child sequence, as determined by its [document class](#document-classes) |
 | `shell: <string \| string[]>` | One or more shell commands |
-| `side_effect: <action>` | One Darkmatter side effect, written as a one-verb lifecycle dictionary in short or long form (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`) |
+| `side_effect: <action>` | One Darkmatter side effect, written as a one-verb lifecycle dictionary in short or long form (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`). A call such as `side_effect: set_frontmatter('state.md', 'status', 'done')` is refused here; calls belong in lifecycle stacks |
 | `group: <group-ref \| inline group>` | A [group](#groups) |
 | `sequence: <list \| file-ref>` | An ordered nested container returning an array |
 | `task: <file-ref>` | An externalized `kind: task` file |
@@ -1717,6 +1717,26 @@ including sources made available by `initialize`:
   exact rules take priority; shape approval fills each containing argument at dispatch. A first
   task reading a late value still requires a template.
 
+  A lifecycle `shell` action written as a call
+  (`- shell('echo ' + ctx.current_package_area)`) has no shape to approve.
+  Preflight resolves its command once, in every task position, from the
+  values available now, and only an approval of those bytes covers it; a
+  `template` rule never does. The task later runs exactly those bytes, even
+  when an earlier step changed a value the call read. A call that reads a late
+  value (`seq`, `loop`, or `group`, or a value derived from one) or a value
+  that never exists at approval (`err`, `timing`, `current`) is refused here,
+  before the first task, with `lifecycle/not-allowed/shell-call`. Use the
+  mapping form for such a command; it is approved by its shape:
+
+  ```yaml
+  start:
+    - shell('echo ' + seq.index)      # refused: seq.index has no value at approval
+    - shell: "echo {{ seq.index }}"   # approved by shape, filled at the task's turn
+  ```
+
+  A document that loops is prepared again for each iteration, so a `shell`
+  call in it is resolved and approved again with that iteration's values.
+
   The group scheduler applies one late-value barrier across the entire group
   before any command runs. Referenced documents
   retain the checked late inputs; ordinary values still read current state at
@@ -1961,13 +1981,17 @@ side_effect:
         ready: "{{ true }}"
 ```
 
-- Lifecycle YAML accepts only the mapping form `set: {property: value}`. A
-  one-entry mapping, a multi-entry mapping, and an empty mapping are all valid.
+- A `side_effect:` task takes only the mapping form `set: {property: value}`.
+  A one-entry mapping, a multi-entry mapping, and an empty mapping are all
+  valid. A lifecycle event also accepts the call `set('ready', true)`, which
+  writes one property whose name is a quoted string (see
+  [Lifecycle — `set` and `shell` calls](lifecycle.md#set-and-shell-calls)).
 - a whole-value `{{ expr }}` span carries its typed value — the example above
   writes boolean `true`, not the string `"true"`
 - all values in one mapping read the same pre-write snapshot, and the complete
-  mapping commits atomically; use two consecutive `set` actions when the second
-  assignment must observe the first
+  mapping commits atomically; use two consecutive `set` actions (or two `set`
+  calls in a lifecycle event) when the second assignment must observe the
+  first
 - it writes to the **in-memory runtime layer**, never to disk. That is what
   distinguishes it from `set_frontmatter`, which targets a file.
 - the value it stores is the evaluation's result, so later steps read it as
@@ -1976,9 +2000,10 @@ side_effect:
 - outside a sequence it still works, mutating the state visible to later
   lifecycle actions and loop iterations in the same run
 
-Do not confuse this lifecycle YAML action with the capability and loop-control
-API spelled `set(key, value)`. That positional API remains unchanged; only
-Claudine lifecycle YAML uses `set: {property: value}`.
+Do not confuse the lifecycle call `set('ready', true)`, whose first argument
+is a quoted property name and whose second is an expression, with the loop
+`action:` operation `set(prop, value)`, which has its own grammar (see
+[Looping — Actions](looping.md#actions)).
 
 Mutations are visible to subsequent lifecycle actions, loop iterations, and later steps. `seq`, `seq.previous`, and `seq.next` remain immutable
 runtime views; runtime mutation flows through ordinary frontmatter keys.

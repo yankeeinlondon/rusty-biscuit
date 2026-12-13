@@ -442,6 +442,44 @@ finalize:
 - `skip` in `initialize` writes nothing and exits 0. Ctrl-C runs `cancelled`
   and `finalize`, then exits 130.
 - Transcluded documents never fire their own lifecycle events.
+- **An action can be a call** instead of a mapping, in the notation of a
+  signature:
+
+  ```yaml
+  spec: ./review.md
+  initialize:
+    - set_frontmatter(spec, 'open-rulings', [])            # writes a real empty array
+    - "merge_frontmatter(spec, {status: 'ready'})"          # `: ` inside, so quote the YAML value
+  composed:
+    - set('count', count + 1)                              # each set call is its own write
+    - shell('echo ' + ctx.current_package_area)            # bytes fixed at preflight
+  finalize: info('done')                                   # one call can be a whole event
+  ```
+
+  - Arguments are expressions: `spec` reads the property, `'x'` is a string,
+    `[]`/`{…}` are typed. Each is evaluated once when the action runs and
+    never interpolated (`info('$(date)')` prints the text). Quote string
+    arguments (`say('All done')`; `say(All done)` is `expression/malformed`).
+  - A call is a list item (inside `then:`/`else:` lists too) or a whole
+    event; never a whole `then:`/`else:` value, never beside `when:`. At a
+    root a bare name is refused: write `stop()` or `[stop]`. `- stop` in a
+    list is still fine.
+  - Positional arguments only: `no_error`, `shell`'s `on_error`, and `edit`'s
+    `create_new`/`gui` need the mapping. An extra argument is
+    `expression/arguments/too-many`, with `err.detail.mapping_options`.
+  - `set('ready', true)` needs a quoted name (`set(key, 1)` is
+    `lifecycle/invalid-value/set-destination`). Two `set` calls see each
+    other's writes; one `set:` mapping computes every value from the state
+    before it.
+  - A `shell` call needs its exact bytes approved; a `template` rule never
+    covers it. A value with none at approval (`err`, or a value only a `when:`
+    proves present) is `lifecycle/not-allowed/shell-call`; use
+    `shell: "echo {{{ x }}}"`, approved by shape.
+  - Parse-time call errors (including `lifecycle/invalid-value/call-shape`
+    for `info('a') + 1`) stop the document before any event; `failed`
+    never sees them. `md` skips a call to a verb it does not run, with a
+    warning. Full rules: `docs/topics/lifecycle/index.md#writing-an-action-as-a-call`
+    and `docs/topics/lifecycle/error-handling.md#errors-in-actions-written-as-calls`.
 - `edit: "notes/{{{ slug }}}.md"` (or `{file, create_new, gui}`) opens the file
   in your editor, waits for it to close, then runs the next action. A missing
   file is created first; `create_new: true` refuses an existing one; `gui`

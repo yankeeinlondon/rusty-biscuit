@@ -936,6 +936,29 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   Passive: no refresh, no provider. A schema problem's diagnostic carries the
   library's message without the declared description; guidance such as
   "use `start`" on Claudine's `composed` shows in hover only.
+- Lifecycle actions written as calls (`- info('x')`, `finalize: stop()`):
+  `StackSite::action_slot` marks a stack root or list item (never a whole
+  `then:`/`else:`, a key beside `when:`, or `side_effect`) as an
+  `ActionSlot`; `scalar_stack_expressions` yields its whole decoded scalar
+  (an alias as its target's text, ranged on the alias via
+  `ScalarProjection::for_alias`). `diagnostics/frontmatter/action_calls.rs`
+  admits each slot with `LifecycleHost::admit_scalar` (the library's
+  `scalar_action`, the parser's own verdict under the host's unknown-verb
+  policy) and reports `LifecycleError::Call`/`LifecycleUnknownVerb` through
+  `document_events::lifecycle` at the failure span projected through the
+  scalar; a `shell(…)` operand reading `MdShellAuditBindings` late roots is
+  `LateBoundShell`. The resulting `Verdict` gates the expression checks:
+  only an admitted call's operands are checked (the outer verb never as a
+  function); the surface's outer check is tagged `CallDiagnostic::of_action`
+  and classified with `classify_outer_verb_rejection`. Every classified
+  call finding withdraws the schema's generic problem at the same
+  `instance_path` (`withdraw_schema_problems`). Completion and hover:
+  `providers/frontmatter/action_call.rs` (`region` splits name and operands
+  by `lex_spanned`; `LifecycleHost::call_verbs` lists verbs; unfinished
+  quoted/block values via `unplaced_completion` and
+  `decode_scalar_node_prefix`). Tests: `lifecycle_call_form_tests` in both
+  modules, `registered_error_codes::lifecycle_call_form`,
+  `registered_host_views::lifecycle_call_form`.
 - Classified diagnostics and handler authoring: built-in `md` and Claudine
   hosts have closed active inventories from
   `lifecycle::host_profile::builtin_error_codes`; the existing lifecycle

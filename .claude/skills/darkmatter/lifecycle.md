@@ -15,7 +15,8 @@ pages with the behavior.
 |---|---|---|
 | Event registry | `registry.rs` | `EventRegistry`: Darkmatter's five `CoreEvent`s, host renames (`composed`/`failed` only), host events by `Position` × `Role`, one `OutcomePair` with downgrades, per-event `BindingView` (`generic_view`: `err`, `timing`) and `ActionTypes`, host late globals; fixed once cloned (`RunStarted`). Maps events to `LifecycleSignal` slots (`signal`, `id_of`, `name_of`); `resolve_key`, `authored_event_keys` (the deferred lifecycle keys), `host_globals`, `check_emission` (`EmissionError`). `EventRegistry::md()` is core-only; Claudine's registration is `claudine::composition::claudine_registry()` |
 | Parser, action shapes, signatures, validation, source paths | `parse.rs`, `action_shape.rs`, `actions.rs`, `signatures.rs`, `validate.rs`, `source_map.rs` | `LifecycleParseOptions` injects the host's `registry` (which keys are stacks; a renamed Darkmatter spelling is `LifecycleRenamedEvent`, a host-only key under `md` is data), the effect catalog, and `UnknownVerbPolicy` (`Reject`, Claudine's; `Ignore` keeps an unknown verb as an opaque `LifecycleActionKind::Ignored { verb, path }` whose operand is never read) |
-| Authoring errors | `error.rs` | `LifecycleError` (27 variants). Claudine maps each to its same-named `CompositionError` twin with identical `Display` |
+| Authoring errors | `error.rs` | `LifecycleError` (27 variants). Claudine maps each to its same-named `CompositionError` twin with identical `Display`, except `LifecycleError::Call(LifecycleCallFailure)`, which Claudine carries whole as `CompositionError::LifecycleCall` |
+| Call form | `actions.rs`, `parse.rs`, `action_shape.rs`, `error.rs` | See [Actions written as calls](#actions-written-as-calls) below |
 | Typed shell templates, presence decision | `shell_template.rs` | `placeholder_guard`, `lifecycle_declared_types` (typed against the registry's `host_globals`), `walk_scoped` (in `actions.rs`) are reviewed sites in Claudine's `type_scope_ownership_guard.rs`, which also scans this directory |
 | Preflight | `preflight.rs`, `preflight/{shell_walk,candidates}.rs` | `PreflightPlan` (host checks registered once, in run order) → `PreflightRun::{check, skip, ready}`; a `CheckStage::InRun` failure is `HostFailure { stage: Preflight }`, a `BeforeRun` one fires nothing. The approval-free lifecycle shell walk: `LifecycleShellSites::stamp` fixes bytes/typed templates through the host's `ShellAuditBindings`; `collect_lifecycle_shell_audit` (condition-blind), `settle_lifecycle_shell_modes`. Errors are `PreflightError` (Claudine twins in `composition/error/lifecycle_preflight.rs`). Claudine keeps the prompting approval and registers its checks in `composition/preflight/checks.rs` |
 | `err`/`timing` envelope | `envelope.rs`, `context.rs` | `DiagnosticSnapshot` data and `LifecycleErrorInfo`; classification is the host's `DiagnosticCatalog` |
@@ -27,6 +28,60 @@ pages with the behavior.
 | Request/reply driver | `run.rs`, `run/protocol.rs` | `Run::{start, pending, reply, cancel, shell_permission}`; tickets bind run/document/attempt/iteration/generation; a stale, duplicate, foreign, wrong-kind, or post-cancel reply is a `ReplyError` and changes nothing |
 | The `md` host | `md_host.rs` (+ CLI `darkmatter/cli/src/commands/compose/lifecycle.rs`) | Core-only profile (`registry()` is `EventRegistry::md()`, `UnknownVerbPolicy::IgnoreUnprovided(UNPROVIDED_VERBS.into())`: another host's verb or an unknown one is an inert `Ignored` node, warned once per reached occurrence; every verb `md` runs parses strictly, and per-event action types are enforced); `MdStackHost`, `MdShellRunner` (permission → exact approval per segment → built-in blacklist; exclusions were judged at preflight, and `MdStackHost::shell_exclusions` serves the template executor), `MdDiagnostics` (its `DiagnosticCatalog::event_name` gives `md` spellings in default texts), and `drive`, the request/reply loop over `Run`. Only documents authoring a core event key take the lifecycle path; on a root a registered host identifies, only the stacks of `md_host::execution_projection` (the events `md` shares with the host by name) parse and run, the host's event keys are deferred (`foreign_deferred_keys`), and its globals are unavailable through `MdStackHost`'s bindings (`ComposeOptions::with_selected_host`); an `initialize` error is reported as the preparation failure so `failed` runs; a `composed` error or a failed write ends failed without `failed`. `stamp_lifecycle_shells` types placeholders by the root document's effective schema (as body `::shell` does), so a value the schema rejects is refused before the command runs. Nothing runs unless `drive` is called. The CLI's `TerminalEffects` styles a `stdout` action only when stdout is a terminal; on a pipe the text joins the document as authored. The locked-shell message names the host's unlock event through `DiagnosticCatalog::event_name(Start)` (`executor.rs::error_or_action`), so `md` says `composed` while `ShellRunError::BeforePreflight`'s `Display` keeps Claudine's traced `start`. `MdDiagnostics` finds a `markdown::lists::ListError` in the failure chain (`ListError::find_in`). Public `to_value` serializes the captured event with its active list classification and omits unknown optional detail. The internal snapshot retains its native code and nullable fields. Typed action failures attach `lifecycle/failed`. The native catalog (`ListErrorCode`, `LIST_DIAGNOSTIC_CODES`, detail field types) lives in `markdown/lists/error.rs`. The public surface derives its codes and detail from the event registry. Tests: `list_error_catalog.rs` |
 | Host lifecycle artifact | `host_profile.rs` (read by `config::registration::load_lifecycle`) | A host's `EventRegistry` and `LifecycleParseOptions` as passive JSON (format 3; `errors` lists the host's registered error codes with their detail field names, written by `lifecycle_artifact_with_errors` and read as `HostLifecycleProfile::error_codes()`), the `lifecycle` member of its registration bundle, versioned by the namespace catalog hash (`config::registration::namespaces::namespace_catalog_hash` over the namespace files and every bundled file they read; `global_catalog: true` requires `host_globals` ⊆ the catalog): `lifecycle_artifact(&options, effect_names, catalog_hash)` writes it (Claudine: `composition::lifecycle::lifecycle_artifact`, staged by the root `just shipped-schemas` into `claudine/lib/generated/globals.lifecycle.json` after `check_lifecycle_artifact` loads it, freshness test in `claudine/lib/tests/l1/host_catalog.rs`); `HostLifecycleProfile::from_artifact_at(catalog, hash, path, artifact)` rebuilds both through the registration calls (strict reader; any problem is a reason, never a default). DMLS's only route to a host's events, renames, per-event globals, and verbs. Runtime data is owned, never leaked: `GlobalRequirement` names and `declare_host_global` take `Cow<'static, str>`, `register_global_catalog` takes a `CatalogHandle` (`&'static` or `Arc`), `IgnoreUnprovided` holds a `VerbList` (static slice or `Arc<[String]>`); compiled hosts keep one-line registrations. Schema roots are never searched for a host catalog or artifact; a registered host's profile is its only source |
+
+## Actions written as calls
+
+An action may be one scalar call (`- set_frontmatter(spec, 'k', [])`) as a list
+item or as a whole stack root (event, `loop.gate`, container events), never a
+whole `then`/`else` body and never a Claudine `side_effect:` task
+(`parse_single_action_with` refuses it). User docs:
+`darkmatter/docs/topics/lifecycle/index.md#writing-an-action-as-a-call`.
+
+- **Parse.** `parse.rs::scalar_action` (shared with schema validation) sends a
+  scalar through `parse_call_scalar`: the shared expression parser, then one
+  outer call, then the host's `UnknownVerbPolicy` *before* operands are read
+  (an ignored call keeps no `call` payload), then arity from
+  `action_shape.rs::parser_verb_shape` (positional parameters; `long_form`
+  minus positional is `mapping_options`) or the catalog signatures, then
+  `call_operand_types` for literal operands of parser-owned verbs. A bare list
+  item (`- stop`) stays a bare verb; at a root every string is a call. The
+  parsed call is `actions.rs::LifecycleCall` (authored scalar, whole/name
+  spans, `SpannedExpr` operands) on `LifecycleAction.call`; the action kind is
+  the same one the mapping builds. `set` takes a string-literal destination
+  only. Never turn a call back into synthetic YAML or template text: spans
+  and the data/template distinction would be lost.
+- **Failures.** `LifecycleCallFailure` (`kind`: `Malformed`, `Shape`,
+  `Arity`, `ArgumentType`, `SetDestination`, `LateBoundShell`; `code()`,
+  `facts()`, `located_site` projects the decoded span into quoted and block
+  scalars and drops the caret when unproven). Producer contract
+  `darkmatter.lifecycle_call`.
+- **Passive checks.** `validate.rs`: a call is one `Surface` at its own path
+  (`initialize[0]`), checked by the outer verb's binding
+  (`call_check.rs::check_call_with_registration`, fed by
+  `inspect_call_registration`/`parser_verb_registration`) and then its nested
+  calls, both branches, typed at the guarded scope;
+  `classify_outer_verb_rejection` adds `property`, `event`, and
+  `mapping_options` (contract `darkmatter.lifecycle_call_check`). The source
+  map records each call scalar once. `markdown/schemas/bound_operands.rs` runs
+  the same admission and checks at schema time, without frontmatter types.
+- **Execution.** `StackExecutor` re-enters through `for_call()` in
+  `OperandForm::Call`, so `is_template` is false and every operand takes
+  `eval_expr`; a nested stack (`prep`, control flow) re-enters in mapping
+  mode. `created_files` treats every call literal as data.
+- **Shell calls.** `preflight/shell_walk.rs::resolve_shell_call` evaluates
+  the one operand once with the host's approval bindings; an unavailable read,
+  a sequence deferred root, or a null read a guard proves present is
+  `LateBoundShell` (`lifecycle/not-allowed/shell-call`); an unguarded null
+  read is the mapping's missing-value refusal (it must consult
+  `placeholder_guard`, which `type_scope_ownership_guard` enforces).
+  `stamp_shell_call` makes the bytes a literal (`pre_resolved`); the executor
+  refuses an unstamped call shell. Call bytes travel apart from template
+  candidates (`collect_lifecycle_shell_calls_for` →
+  `LifecycleShellAudit.exact_calls` → `ExtraShellSources.exact`) and always
+  need a byte approval; `preflight_shell_locations` and
+  `collect_lifecycle_shell_commands_for` skip calls. Refusals reach hosts as
+  `PreflightError::LifecycleCall`. `ShellWalkOptions::call_stamps` lets a
+  host (Claudine's sequence preflight) supply bytes approved earlier.
 
 ## Rules
 

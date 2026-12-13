@@ -363,14 +363,19 @@ omission does not opt into sibling cancellation, an empty list or dictionary
 opts in without actions, and null is invalid.
 
 **A list** runs its items in the order written. Each item is one verb, a
-dictionary of several verbs (a *bundle*), or a guarded `when` item:
+dictionary of several verbs (a *bundle*), a guarded `when` item, or one
+action written as a [call](#actions-written-as-calls):
 
 ```yaml
 success:
   - message: "build complete"
   - shell: "git status --short"
+  - info('checked ' + fm.title)   # a call: its argument is an expression
   - stop
 ```
+
+**One call** can also be the whole event when the event does one thing:
+`finalize: info('review closed')`.
 
 **A dictionary** is a compact spelling for a short, unguarded event. It runs
 in the fixed [canonical order](#dictionary-bundles-and-canonical-order), not
@@ -421,9 +426,12 @@ The rules:
   `- else:` item, and `then` or `else` without `when` is an error.
 - `else` requires `then`. A `when` item has either `then` (optionally with
   `else`) or sibling verbs, never both.
-- A `then` or `else` body accepts exactly what an event accepts: a list or a
-  dictionary of verbs. An explicitly written body must contain at least one
+- A `then` or `else` body accepts a list or a dictionary of verbs, as an
+  event does, but not a single call: write `then: ["info('ready')"]`, never
+  `then: info('ready')`. An explicitly written body must contain at least one
   action; `then: []`, `then: {}`, and `then: null` are errors.
+- An action written beside `when` is a mapping (`info: ready`); a call is
+  never a key, so put a call under `then`.
 - An item holding only `when` (or only `when` and `no_error`) is an error.
 
 All of these shape errors are `LifecycleStackInvalidShape`, naming the authored
@@ -739,11 +747,13 @@ Lifecycle strings keep their authored `{{{ … }}}` spans through the prepare st
 
 ### The `shell` exception
 
-`shell` commands (short form `shell: "…"` and long-form `command:`) are the single early-binding exception, and so are the commands inside a `set` value written as a whole-value `$( … )` (see [Reading a Command's Result](#reading-a-commands-result)). They are approved during pre-flight, so they are resolved **then**, against early-binding surfaces only (`fm.*`, `ctx.*`, `env.*`, document properties, read-side functions, and inside a loop the iteration's `loop` values). A command approved as its bytes is byte-identical to the executed command, including sequence task commands, which run the bytes sequence approval fixed. Sequence approval resolves those under the launch environment; a task whose own captured environment would change the text is refused before it runs (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)). A `shell` action's child process starts from the document's environment, so `$X` in the command reads the value `{{ env.X }}` resolved. A read of `err`, `timing`, or `current` inside a shell command is rejected at prepare time, even in a branch that would never run: these values cannot be approved before their event. `group` outside a group is also refused. Within a sequence group, `group.*` is instead a late value approved only by a typed template and checked at execution; `fm.group` still reads the document's own property. A command approved by its shape instead keeps its placeholders and reads them when it runs; see [Shell actions approved by their shape](#shell-actions-approved-by-their-shape).
+`shell` commands (short form `shell: "…"` and long-form `command:`) are the single early-binding exception, and so are the commands inside a `set` value written as a whole-value `$( … )` (see [Reading a Command's Result](#reading-a-commands-result)). They are approved during pre-flight, so they are resolved **then**, against early-binding surfaces only (`fm.*`, `ctx.*`, `env.*`, document properties, read-side functions, and inside a loop the iteration's `loop` values). A command approved as its bytes is byte-identical to the executed command, including sequence task commands, which run the bytes sequence approval fixed. Sequence approval resolves those under the launch environment; a task whose own captured environment would change the text is refused before it runs (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)). A `shell` action's child process starts from the document's environment, so `$X` in the command reads the value `{{ env.X }}` resolved. A read of `err`, `timing`, or `current` inside a shell command is rejected at prepare time, even in a branch that would never run: these values cannot be approved before their event. `group` outside a group is also refused. Within a sequence group, `group.*` is instead a late value approved only by a typed template and checked at execution; `fm.group` still reads the document's own property. A command approved by its shape instead keeps its placeholders and reads them when it runs; see [Shell actions approved by their shape](#shell-actions-approved-by-their-shape). A `shell(…)` call is resolved at pre-flight too, but it has no shape: it always runs the bytes approved then, and a read it cannot resolve then is refused before launch (see [`set` and `shell` calls](#set-and-shell-calls)).
 
-Lifecycle YAML accepts only `set: {property: value}`; the positional
-`set(key, value)` spelling belongs to the separate capability and loop-control
-API. Mapping-based lifecycle `set` evaluates every value against one pre-write snapshot. Its
+A lifecycle `set` is written as a mapping, `set: {property: value}`, or as a
+call with one quoted property name, `set('ready', true)` (see
+[`set` and `shell` calls](#set-and-shell-calls)). The loop's `action:` has a
+`set(prop, value)` operation of its own grammar (see
+[Looping](looping.md#actions)). Mapping-based lifecycle `set` evaluates every value against one pre-write snapshot. Its
 destination keys are declared bindings: an absent destination reads as null,
 while an existing value is retained for evaluation. A whole-value expression
 preserves null; null embedded in text renders empty. Any other absent property
@@ -991,10 +1001,25 @@ ends. See [Messaging → Delivery tracking](../messaging.md#delivery-tracking).
 
 ## Action Forms
 
-Every action is a verb and its value, written in **short form** or **long
-form**. Both follow one evaluation rule:
+Every action is a verb and its arguments, written in **short form**, **long
+form**, or as a **call**:
 
-> **Every value in a lifecycle action is literal text. Use `{{ … }}` to inject a variable or expression, and `{{{ … }}}` to write the literal text `{{ … }}`. The only expression-evaluated keys in the entire lifecycle surface are the boolean predicates `when`, `until`, and `while`.**
+```yaml
+spec: ./review.md
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])            # call
+  - set_frontmatter: ["{{ spec }}", "status", "draft"]   # short form
+  - info:                                                # long form
+      text: "Updated {{ spec }}"
+```
+
+The short and long forms follow one evaluation rule:
+
+> **Every value in a short- or long-form action is literal text. Use `{{ … }}` to inject a variable or expression, and `{{{ … }}}` to write the literal text `{{ … }}`. Besides a call's arguments, the only expression-evaluated keys in the entire lifecycle surface are the boolean predicates `when`, `until`, and `while`.**
+
+A call's arguments are expressions instead, evaluated once to typed values
+and never interpolated (see
+[Actions written as calls](#actions-written-as-calls)).
 
 **Short form** — `verb: value`. The value carries the verb's required
 argument(s):
@@ -1077,7 +1102,7 @@ configuration lives in `~/.claudine/config.yaml`.
 
 #### Typed argument values
 
-A value whose trimmed content is exactly one `{{ expr }}` span resolves to the expression's **typed** value, matching Darkmatter's whole-value frontmatter rule — so `set_frontmatter: ["s.md", "ready", "{{ true }}"]` writes boolean `true`, `"{{ 3 }}"` writes number `3`, and `"3"` writes the string `"3"`. A bare token is always literal text, never a variable: `set_frontmatter: ["s.md", "status", "done"]` writes the literal string `done`.
+In the short and long forms, a value whose trimmed content is exactly one `{{ expr }}` span resolves to the expression's **typed** value, matching Darkmatter's whole-value frontmatter rule — so `set_frontmatter: ["s.md", "ready", "{{ true }}"]` writes boolean `true`, `"{{ 3 }}"` writes number `3`, and `"3"` writes the string `"3"`. A bare token is always literal text, never a variable: `set_frontmatter: ["s.md", "status", "done"]` writes the literal string `done`.
 
 #### Braces inside a quoted literal are inert
 
@@ -1093,7 +1118,7 @@ Darkmatter's document body and mixed frontmatter strings are single-pass too: th
 
 #### Object-valued arguments
 
-Some side-effect verbs take an object argument (`merge_frontmatter`, `append_jsonl`, `http_post`). Direct nested YAML maps are **not** accepted as argument values. Place the object in frontmatter or context and pass it through a whole-value `{{ … }}` span:
+Some side-effect verbs take an object argument (`merge_frontmatter`, `append_jsonl`, `http_post`). Direct nested YAML maps are **not** accepted as argument values. Write the action as a call with an object literal (`- "merge_frontmatter('state.md', {owner: 'ken'})"`), or place the object in frontmatter or context and pass it through a whole-value `{{ … }}` span:
 
 ```yaml
 payload:
@@ -1109,9 +1134,218 @@ success:
 
 A literal nested map used as an argument value (`merge_frontmatter: { file: "state.md", obj: { owner: ken } }`) is a typed object-data-through-interpolation error. The one mapping-valued parameter is `with`, on `proxy`, `retry`, and `prep`.
 
-#### The removed `verb(args)` spelling
+### Actions written as calls
 
-The `verb(args)` spelling (`say(All done)`, `shell(git push)`, `set_frontmatter('a','b','c')`) is **removed**. A document still using it fails with a typed did-you-mean error that prints the short-form rewrite (`success("x")` → `success: "x"`; `set_frontmatter('a','b','c')` → `set_frontmatter: ["a","b","c"]`). The error highlights the offending frontmatter line in TTY output and stays escape-free in non-color output. A bare verb name with no parentheses (`- stop`) is unaffected: it is the zero-argument short form.
+A call writes an action the way `claudine context --side-effects` prints its
+signature: the verb, then its arguments in parentheses.
+
+```yaml
+spec: ./review.md
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])
+```
+
+`spec` reads the document's `spec` property, `'open-rulings'` is a string, and
+`[]` is an empty array, so `review.md` gets `open-rulings: []`. The arguments
+are ordinary Darkmatter expressions, parsed like a `when:` condition. The
+host-neutral rules, with a diagram of how a call is parsed, approved, and run,
+are in Darkmatter's
+[Writing an action as a call](darkmatter/docs/topics/lifecycle/index.md#writing-an-action-as-a-call);
+this section covers what you need for Claudine documents.
+
+#### Where a call can stand
+
+A call is one YAML string holding exactly one call. Write it as a list item
+anywhere a list item is accepted, including inside a `then:` or `else:` list,
+or as the whole value of a stack root: an event, a `loop:` block's `gate:`,
+and a sequence's or group's own events.
+
+```yaml
+finalize: info('review closed')     # a whole event
+loop:
+  max: 3
+  until: "fm.done"
+  gate: info('again')               # a whole gate
+success:
+  - when: "fm.ready"
+    then: ["say('Ready')"]          # a call as an item of a branch list
+```
+
+A call is refused as a whole `then:` or `else:` body (write it as a list item),
+beside `when:` in the same item (a call is never a key), and as an operator
+expression around a call (`info('a') + 1`). At a root every string is read as
+a call, so `finalize: stop` is refused: write `finalize: stop()` or
+`finalize: [stop]`. A bare verb name as a list item (`- stop`) is still the
+zero-argument short form.
+
+A sequence's `side_effect:` task is not a stack: it keeps its one-verb
+mapping (`side_effect: { set_frontmatter: ["state.md", "status", "done"] }`)
+and refuses a call. See [Sequences](sequences.md#steps-and-tasks).
+
+#### Quoting and typed values
+
+Quote the whole YAML value when it contains `: ` or ` #`, and use double
+quotes outside so the expression's single quotes stay as they are. A block
+scalar holds a long call:
+
+```yaml
+start:
+  - say('All done')                                        # the argument is quoted for the expression
+  - "merge_frontmatter(spec, {status: 'ready', labels: ['review']})"
+  - |-
+    info('Review: ' + spec)
+```
+
+An old spelling that relied on implicit text, such as `say(All done)`, is now
+a malformed expression (`expression/malformed`): quote the argument.
+
+- **Each argument is evaluated once, when the action runs,** against the live
+  state, so an earlier action's write is visible, and it reads the event's
+  globals as a mapping does (`err` in `failure`).
+- **The value keeps its type:** `[]` is an array, `{status: 'ready'}` an
+  object, `true` a boolean.
+- **An argument is never interpolated.** `say('$(whoami)')` speaks that text
+  and runs nothing. A `{{ … }}` inside a string literal is refused while the
+  document is prepared
+  ([`LifecycleNestedSpanInLiteral`](#lifecyclenestedspaninliteral)); build
+  the text with `+`.
+- **A bare name reads a property.** `edit(fqn)` opens the file `fqn` names;
+  `edit: fqn` opens a file called `fqn`.
+- A function inside an argument is an ordinary expression function; an action
+  verb or a side effect cannot run there.
+
+Preparation checks every call in both branches of every conditional, against
+the document's declared types, and runs nothing: `merge_frontmatter(spec, 5)`
+is refused even under `when: "false"`, while `info(err.code)` in `failure`
+is left to the event. `--dry-run`, the launch schema verdict, and the editor
+make the same checks. Claudine refuses a call to an unknown verb
+(`lifecycle/unknown`); `md compose` skips one with a warning.
+
+#### Positional arguments only
+
+A call passes the arguments the verb's short form takes. Options that exist
+only as named parameters stay in the long form:
+
+| Call | Long-form-only options |
+|---|---|
+| `say(text)`, `speak(text)`, `effect(name)`, `message(text)`, `notify(text)`, `stdout(text)`, `stderr(text)`, `info(text)`, `warn(text)`, `success(text)` | none |
+| `set('name', value)` | none |
+| side effects and expression functions, such as `append_line(file, line)` | none |
+| `stop()`, `skip()`, `error(reason)` | none |
+| `shell(command)` | `on_error` |
+| `edit(file)` | `create_new`, `gui` |
+| `proxy(target)`, `prep(target)` | `with` |
+| `retry(max_attempts)` | `delay`, `backoff`, `with` |
+| `resume(message)` | `max_attempts`, `delay`, `backoff` |
+| `break(reason)` | `code` |
+| every verb but `set` | `no_error` |
+
+```yaml
+failure:
+  - when: "err.code == 'agent/rate-limited'"
+    then:
+      - proxy('./review-codex.md')           # no inputs to pass
+  - proxy:                                   # `with` needs the long form
+      target: ./review-codex.md
+      with: { model: null }
+```
+
+An extra argument fails with `expression/arguments/too-many`; for a verb with
+long-form-only options, `err.detail.mapping_options` lists them (`proxy('./a.md',
+{spec: 1})` lists `with`), and the message points to the long form.
+
+#### `set` and `shell` calls
+
+`set('ready', true)` is the same single write as `set: { ready: true }`. Its
+first argument must be the property name as a quoted string; `set(key, true)`
+is refused before launch (`lifecycle/invalid-value/set-destination`). Each
+`set` call is a separate write, so a second call reads what the first wrote,
+while one mapping computes every value from the state before it writes:
+
+```yaml
+count: 1
+start:
+  - set('count', count + 1)    # count is 2
+  - set('double', count * 2)   # reads 2: double is 4
+```
+
+```yaml
+count: 1
+start:
+  - set:                       # both values read count 1
+      count: "{{ count + 1 }}"     # count is 2
+      double: "{{ count * 2 }}"    # double is 2
+```
+
+A string a `set` call produces is stored as text: `set('note', '$(whoami)')`
+stores `$(whoami)`, never runs it, and is allowed in `initialize`. To store a
+command's output, use the mapping's whole-value `$( … )` (see
+[Reading a Command's Result](#reading-a-commands-result)).
+
+A `shell` call's command is resolved **once**, at pre-flight, from the values
+available then, and runs exactly those bytes even if a later `set` changes a
+value it read. It needs an approval of those bytes (an `exact` or `prefix`
+rule, or the exact, prefix, or once choice). A `template` rule or the
+"command shape" choice never covers it, because a string built with `+` has
+no argument boundaries to check. A read that has no value at approval is
+refused before anything runs with `lifecycle/not-allowed/shell-call`, in every
+branch: a sequence value such as `seq.index`, `err`, `timing`, `current`, or a
+value missing then that an enclosing `when:` proves present. For a value known
+only when the action runs, use the mapping, which is approved by its shape and
+filled when it runs:
+
+```yaml
+start:
+  - shell('echo ' + ctx.current_package_area)   # approved and run as its bytes
+  - shell: "echo {{ seq.index }}"               # approved by shape, filled when it runs
+```
+
+A value missing at approval with no guard is refused like a missing mapping
+placeholder, unless the expression handles the absence (`x || 'none'`). A
+command that is not a string is `expression/arguments/invalid-type`. A
+`shell` call in `initialize` is refused like any shell. In a sequence, the
+bytes are fixed at the sequence's pre-flight for every task, not only the
+first (see [Sequences — Phase 1](sequences.md#phase-1--static-preflight)).
+
+#### Errors in a call
+
+A call that does not parse, is not one call, names an unknown verb, has the
+wrong number of arguments, a literal argument of the wrong type, or a computed
+`set` name is refused while the document is prepared, before any event fires,
+so the document's own handlers never see it. `compose`, `inline-compose`,
+`sequence`, and `--dry-run` all report it with its code, its property (such
+as `start[0]`), and the call quoted with the offending argument marked. The
+codes are listed in the [Validation](#validation) table.
+
+A document that `prep` runs is prepared when the `prep` is reached, and a
+failure with a code of its own reaches the caller's handler with that code
+(see [Flow Control — `prep`](flow-control.md#prep)). That is where a handler
+can match these codes:
+
+```yaml
+start:
+  - prep('./setup.md')    # setup.md writes `- set(key, true)` in its own stack
+failure:
+  - when: "err.code == 'lifecycle/invalid-value/set-destination'"
+    warn: "{{ err.detail.property }} in the prep target must name its property as a quoted string."
+  - when: "err.code == 'lifecycle/invalid-value/call-shape'"
+    warn: "{{ err.detail.property }} in the prep target is not one action call."
+  - when: "err.code == 'lifecycle/not-allowed/shell-call'"
+    warn: "{{ err.detail.property }} reads {{ err.detail.name }}; write it as a shell: mapping."
+```
+
+A call that passes preparation runs as its mapping does, and its run-time
+failures carry the same codes and detail, routed like any error in that
+event. A handler matches them exactly as it matches the mapping's:
+
+```yaml
+log: /tmp/review.log
+start:
+  - append_line(log, 'started ' + fm.title)   # /tmp is outside the working tree
+failure:
+  - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+    warn: "{{ err.detail.path }} is outside {{ err.detail.root }}; nothing was logged."
+```
 
 ### Flow Control Actions
 
@@ -2158,7 +2392,8 @@ the parser below is the authority. The most common errors:
 |-------|-------|
 | `RemovedGrammar` | An [old spelling](#removed-spellings), such as `stack:`, `- action:`, `say_first`, or a `_loop_*` read |
 | `LifecycleStackInvalidShape` | A malformed event, item, or body: wrong type, empty explicit `then`/`else`, orphan `then`/`else`, a sixth nesting level, a misplaced `no_error`, long form in a several-verb bundle, `when` in a root dictionary or at the `loop:` root, loose loop verbs beside `gate:` |
-| `LifecycleUnknownVerb` | A key that is not a verb (`- sya: "hi"`); suggests a spelling when one is close |
+| `LifecycleUnknownVerb` | A key that is not a verb (`- sya: "hi"`), or a call to one (`- sya('hi')`); suggests a spelling when one is close |
+| `LifecycleCall` | An [action written as a call](#actions-written-as-calls) that does not parse (`expression/malformed`), is not one call (`lifecycle/invalid-value/call-shape`), has missing, extra, or mistyped arguments (`expression/arguments/missing`, `too-many`, `invalid-type`), or names a `set` property it computes (`lifecycle/invalid-value/set-destination`); at pre-flight, a `shell` call that reads a value it cannot have yet (`lifecycle/not-allowed/shell-call`) |
 | `LifecycleActionInvalidLongForm` | An unknown or ill-typed long-form parameter (`shell: { command: "x", cwd: "/tmp" }`), or an operand whose `{{ … }}` span does not parse, whole value or inside mixed text (`info: "status {{ fm. }}"` names `start[0].info.text`) |
 | `LifecycleActionOrder` | An action follows an unconditional directive in the same list |
 | `LifecycleMultipleLifecycleActions` | Two directives in one bundle |

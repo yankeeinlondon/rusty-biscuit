@@ -206,7 +206,7 @@ success:
 
 ### Communication Verbs
 
-These verbs appear as list items (`- say: "…"`) or as keys of a dictionary stack. Each takes its text as the short form, or `{ text: "…", no_error: true }` as the long form. A dictionary bundle runs them in this order: `stdout`, `stderr`, `info`, `warn`, `success`, `message`, `notify`, `effect`, `say`/`speak`. Audio is published to Playa in the order the actions run, so in a list `effect` before `say` plays the effect first. The full verb inventory is in [lifecycle.md](flow-control/lifecycle.md).
+These verbs appear as list items (`- say: "…"`) or as keys of a dictionary stack. Each takes its text as the short form, `{ text: "…", no_error: true }` as the long form, or an expression as a call (`- say('Review of ' + fm.title + ' done')`). A dictionary bundle runs them in this order: `stdout`, `stderr`, `info`, `warn`, `success`, `message`, `notify`, `effect`, `say`/`speak`. Audio is published to Playa in the order the actions run, so in a list `effect` before `say` plays the effect first. The full verb inventory is in [lifecycle.md](flow-control/lifecycle.md).
 
 | Property | Description | Details | Symbols |
 |----------|-------------|---------|---------|

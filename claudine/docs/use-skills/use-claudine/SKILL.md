@@ -55,7 +55,8 @@ editor support of Claudine documents, load `use-dmls`.
    Darkmatter's grammar. Claudine adds the provider choice, lifecycle
    events, Claudine's own frontmatter keys, and the agent launch.
 5. **Every shell command must be approved before the run starts.** That
-   covers `::shell`, `$(…)`, and lifecycle `shell:`, in every branch. On a
+   covers `::shell`, `$(…)`, lifecycle `shell:`, and `shell(…)` calls (approved
+   only as their bytes), in every branch. On a
    terminal you're asked once. Without a terminal, an unapproved command
    fails the run, so an unattended run needs its rules saved first. `--yolo`
    approves no shell command; see [composition.md](composition.md).

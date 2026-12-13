@@ -70,6 +70,13 @@ edit adds a command, or changes a command's text or shape. The full rule and
 its table are in `claudine/docs/topics/pre-flight-checks.md`, under "Which
 document types a placeholder".
 
+A lifecycle `shell(…)` call has no shape. Its command is resolved once at the
+sequence's pre-flight, in any task position, needs those bytes approved, and
+runs them at the task's turn even if an earlier step changed a value it read.
+A call reading `seq`, `loop`, `group`, or a value derived from them is refused
+before the first task (`lifecycle/not-allowed/shell-call`); write
+`shell: "echo {{{ seq.index }}}"` instead.
+
 A YAML task can also call the Markdown sequence using
 `sequence: ./review.md`. The child starts with its authored frontmatter and
 inherits every caller value the caller's schema does not isolate; a value
@@ -99,7 +106,7 @@ A task can name one executable.
 | `inline-compose: <file-ref>` | an inline-compose document (`prompt` and no `sequence`), run inline |
 | `prompt: <file-ref>` | a prompt document or a Markdown or data sequence, with its own lifecycle |
 | `shell: "cmd"` or `["cmd1", "cmd2"]` | shell commands (default `timeout:` 30s each) |
-| `side_effect: { verb: … }` | one lifecycle side-effect verb |
+| `side_effect: { verb: … }` | one lifecycle side-effect verb, as a mapping (a call such as `set_frontmatter(…)` is refused here) |
 | `sequence: [...]` or `<file-ref>` | a nested sequence; it may have its own `loop:` and lifecycle events |
 | `group: {...}` or a file, or `name@catalog.yaml` | tasks that run concurrently |
 | `task: <file-ref>` | a `kind: task` file |

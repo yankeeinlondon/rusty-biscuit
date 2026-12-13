@@ -339,10 +339,30 @@ into ordered `LifecycleNode`s — a leaf `LifecycleAction` or a
 `LifecycleConditional` (`when` + `then`/`else` bodies, at most five levels) —
 and every node carries its authored `LifecyclePath`
 (`failure[0].else[1].shell`), which is what diagnostics name. A dictionary
-bundle expands in a fixed canonical order at parse time. Every retired spelling
+bundle expands in a fixed canonical order at parse time. An action may also be
+one scalar call (`- set_frontmatter(spec, 'k', [])`, a call's path is the
+scalar's own, `start[0]`) as a list item or a whole root, parsed by
+Darkmatter (see the `darkmatter` skill's `lifecycle.md`, "Actions written as
+calls"); its failure is `CompositionError::LifecycleCall` carrying the
+`LifecycleCallFailure` whole, located through `FrontmatterHighlight::Call`.
+Claudine rejects an unknown called verb (`LifecycleUnknownVerb`). A
+`side_effect:` task is not a stack and refuses a call. `shell` call bytes are
+resolved at approval: standalone in `prepare.rs` through the shared shell
+walk, in a sequence at preflight (`PreflightGraph::record_call_stamps`, carried
+by `PromptTaskRequest.shell_call_stamps` → `PrepareOptions.shell_call_stamps`
+→ `ShellWalkOptions.call_stamps`; a task with no stamp is refused at launch),
+and `preflight.rs::approve_commands` requires a byte approval for them
+(`DiscoveredCommand::exact_call`). Prewarm skips a `say` call. Every retired spelling
 (the old stack/aggregator keys, the speech-ordering flag, communication
 `message`/`sound`/`route` parameters, and the retired loop-value names) is
-`CompositionError::RemovedGrammar` with a replacement hint. The directive
+`CompositionError::RemovedGrammar` with a replacement hint. When the
+registered schema refuses a document, `schema/mod.rs::prefer_removed_grammar`
+reports the lifecycle parser's error instead of the schema's `parameters/*`
+problem for a retired spelling and for an action written as a call
+(`LifecycleCall`, `LifecycleCallRejected`, and `LifecycleUnknownVerb` whose
+value is a call scalar), so a call keeps its registered code on the CLI and in
+a `prep` caller's `err.code`; a bare verb or a mapping keeps the schema's
+finding. The directive
 verbs live in one list (`signatures.rs::LIFECYCLE_CONTROL_VERBS`); `prep` is
 the one directive that returns (`LifecycleControlAction::returns`), so it is
 exempt from the last-item rule. `edit` (open a file in the user's editor

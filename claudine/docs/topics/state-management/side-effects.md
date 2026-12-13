@@ -15,9 +15,30 @@ Run:
 claudine context --side-effects
 ```
 
-This command **only displays documentation**. It does not run the operations, change files, or send requests. The report groups operations by purpose and shows their names, descriptions, and safety classifications. It also shows examples when the terminal is at least 70 columns wide.
+This command **only displays documentation**. It does not run the operations, change files, or send requests. The report groups operations by purpose and shows each one's signature, description, and safety classification. When the terminal is at least 70 columns wide it also shows an `Example` column.
 
-An operation appearing in the report does not mean a particular workflow is allowed to use it. The caller's configuration and permissions still apply.
+The two columns answer different questions:
+
+- **Capability** is the signature, written with placeholder parameter names: `set_frontmatter(file, prop, value)` says the operation takes a file, a property name, and a value. An operation with more than one form, such as `ensure_file(file)` and `ensure_file(file, content)`, has one row per form.
+- **Example** is a concrete call written as one YAML list item, ready to paste into a lifecycle event's list:
+
+  ```yaml
+  start:
+    - ensure_file("new.txt", "hello")
+    - set("ready", true)
+  ```
+
+  YAML ends a plain value at `: ` or ` #`, so an example containing either is printed as a block value instead. Paste it as shown:
+
+  ```yaml
+  start:
+    - |-
+        merge_frontmatter("d.md", {"owner": "ken"})
+  ```
+
+The report also lists the lifecycle `shell(command)` action, in its own `Shell` group with the `ShellCommand` safety class. It is not a Darkmatter side effect; it appears here so the call form is shown beside the operations. Its example, `shell('echo ' + ctx.current_package_area)`, builds the command from an expression. Before any event runs, Claudine resolves that expression once, for example to `echo claudine`, and asks for approval of exactly those bytes. Only the approved bytes run. A command that reads a value known only when the event runs, such as `seq.index`, is refused with `lifecycle/not-allowed/shell-call`; write it as a `shell:` mapping instead.
+
+An operation appearing in the report does not mean a particular workflow is allowed to use it. The caller's configuration and permissions still apply, and so do the event's rules: for example, `initialize` runs no shell command.
 
 ## When side effects run
 
@@ -48,7 +69,7 @@ Darkmatter's document composition pipeline does not invoke this effects engine. 
 
 `set(key, value)` changes a top-level value in the caller's runtime state and returns the previous value, or `null` if the key was absent. It does not write the value to disk.
 
-This differs from `set_frontmatter`, which saves a change to a Markdown file. The catalog uses function-style names; Claudine lifecycle YAML expresses an in-memory update as `set: {ready: true}`. See [Lifecycle](../flow-control/lifecycle.md) for the action syntax.
+This differs from `set_frontmatter`, which saves a change to a Markdown file. In Claudine lifecycle YAML, write an in-memory update as the call `set('ready', true)` or the mapping `set: {ready: true}`; the call's first operand must be a literal key name. See [Lifecycle](../flow-control/lifecycle.md) for the action syntax.
 
 ### Markdown frontmatter
 
@@ -159,7 +180,9 @@ Building an engine configures it; calling a mutating method performs the change.
 
 The catalog in [`effects/catalog.rs`](../../../../darkmatter/lib/src/effects/catalog.rs) contains an `EffectDescriptor` for each documented operation: its signature, description, category, safety classification, display order, and example. `effect_descriptors()` exposes the `EFFECT_DESCRIPTORS` collection.
 
-Claudine's [`render_side_effects_report`](../../../cli/src/commands/context/effects.rs) reads that collection directly. Adding a catalog entry therefore updates the report without changing its renderer. Descriptors also implement the shared `Described` trait for exact lookup, suggestions, and error descriptions.
+Claudine's [`render_side_effects_report`](../../../cli/src/commands/context/effects.rs) prints the rows `capability_rows()` returns: one per descriptor, in catalog order, followed by the lifecycle `shell` row. Adding a catalog entry therefore updates the report without changing its renderer. The `Example` column prints each descriptor's `example().invocation`. Descriptors also implement the shared `Described` trait for exact lookup, suggestions, and error descriptions.
+
+The tests in [`context/tests/lifecycle_call_form.rs`](claudine/cli/src/commands/context/tests/lifecycle_call_form.rs) read the same rows. For every row they check that the printed list item decodes back to its invocation, that Claudine accepts it in a `start` list with the same parse and design-time checks preparation runs, and that it binds the form its row names (for example, `ensure_file("new.txt")` binds `ensure_file(file)`). The `shell` example is resolved with a supplied package area and approved by a test handler, which must see only the exact bytes `echo claudine`. None of the examples runs. A catalog entry without an example fails these tests.
 
 The engine exposes typed Rust methods, rather than a dispatcher that executes an arbitrary operation name. The catalog describes those capabilities; callers such as Claudine provide their own action syntax and dispatch.
 

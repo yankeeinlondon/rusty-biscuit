@@ -239,6 +239,20 @@ guide's "Author and verify a template"; internals:
       names the missing terminal stream). `lifecycle/failed` words a typed
       cause from that cause's own facts (`reason`, `root`, `exit_code`,
       `variable`, `os_error`) inside a block proving that exact cause code.
+    - Lifecycle call failures have two producers:
+      `darkmatter.lifecycle_call` (`lifecycle/error.rs::facts` over
+      `LifecycleCallFailure`: `expression/malformed`, the
+      `expression/arguments/*` arity and type codes,
+      `lifecycle/invalid-value/{call-shape,set-destination}`, and
+      `lifecycle/not-allowed/shell-call`, whose `cause` is the unavailable
+      read) and `darkmatter.lifecycle_call_check`
+      (`lifecycle/validate.rs::classify_outer_verb_rejection`, the passive
+      check's verdict on an outer verb). Only a lifecycle call's outer verb
+      sends `event` and `mapping_options`; a call nested in its arguments keeps
+      the plain expression record. Proofs in
+      `lib/tests/l1/user_event_orchestration_producers.rs` (including
+      `an_ordinary_too_many_call_omits_the_lifecycle_call_facts`) and
+      `lifecycle/tests/lifecycle_call_form{,_checks}.rs`.
     - `sequence/*` producers sit under `// phase-4:sequence`:
       `claudine.sequence_facts` (`composition/error/user_events/sequence_facts.rs`),
       `claudine_cli.document_check_sequence`, `darkmatter.missing_document.sequence`,

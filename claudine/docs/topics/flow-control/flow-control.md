@@ -137,7 +137,7 @@ failure:
 
 ## Writing a directive
 
-Each directive can be written in a **short form**, `verb: value`, or a **long form**, `verb: { parameters }`. Use the long form when you need an optional parameter:
+Each directive can be written in a **short form**, `verb: value`, a **long form**, `verb: { parameters }`, or as a **call**, `verb(arguments)`, such as `retry(2)` or `proxy('./next.md')`. Use the long form when you need an optional parameter such as `delay` or `with`; a call passes only the positional arguments:
 
 ```yaml
 failure:
@@ -152,7 +152,7 @@ failure:
           delay: "30s"
 ```
 
-Values are literal text. To insert a variable or expression, wrap it in `\{{ … }}`, for example `resume: "Fix the \{{ err.code }} error"`. [Lifecycle — Action Forms](lifecycle.md#action-forms) covers both forms in detail.
+In the short and long forms, values are literal text. To insert a variable or expression, wrap it in `\{{ … }}`, for example `resume: "Fix the \{{ err.code }} error"`. A call's arguments are expressions instead: `resume('Fix the ' + err.code + ' error')`. [Lifecycle — Action Forms](lifecycle.md#action-forms) covers all three forms in detail.
 
 ## `stop`
 

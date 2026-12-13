@@ -191,6 +191,39 @@ composed:
   - |      # offers `info`, `warn`, `shell`, `set`, `stop`, ...; not `say`
 ```
 
+#### Actions written as calls
+
+An item or a stack root written as one call (`- info('done')`,
+`finalize: info('done')`, a `loop:` block's `gate: say('again')`) completes
+in two parts:
+
+- **On the name**, the verbs the host runs in that event, each with its
+  positional signatures as the detail (`set_frontmatter` shows
+  `set_frontmatter(file, prop, value)`). The same policy as above applies:
+  `md` does not offer `say` or `proxy`, and `shell` is not offered in
+  `initialize`. A pure expression function (`length`, `snake_case`) is a
+  valid action but changes nothing, so it is not offered. Accepting an item
+  inserts the name only; type `(` yourself.
+- **After `(`**, the operands complete like any expression of that event:
+  document properties, namespaces, functions, and the event's globals
+  (`err` in `failed`, not in `composed`).
+
+```yaml
+initialize:
+  - set_fr|                     # offers set_frontmatter
+  - set_frontmatter(sp|         # offers spec, a document property
+finalize:
+  - info(er|                    # offers err
+```
+
+A value still being typed completes the same way: a double-quoted value
+whose closing quote is not there yet (`- "info('a' + len|`), and a literal
+block (`- |-` followed by `info(sp|`). No verb is offered where a call cannot
+stand: as a whole `then:` or `else:` value, as a key beside `when:`, in a
+mapping item's key (`- wa|rn: …` completes the key), or in a sequence's
+`side_effect:` task, which keeps its one-verb mapping. Hovering a call's
+name shows the verb, the event, and its signatures.
+
 Inside a `{{ … }}` span or a `when` condition in such a stack, the
 interpolation candidates (described below) also include the globals that
 event may read: `err` and its members in `failed`, but not in `composed`.

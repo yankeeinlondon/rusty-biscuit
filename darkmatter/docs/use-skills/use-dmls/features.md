@@ -65,6 +65,21 @@ globs match the file, matching trigger files, and the document's own
   `err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'`,
   `err.detail.*` completes that event's fields (`category`, `property`,
   `namespace_file`, …) and flags any it does not declare.
+- **Actions written as calls** (`- set_frontmatter(spec, 'x', [])`,
+  `finalize: info('done')`): the name completes the verbs the host runs in
+  that event, with their signatures, and the operands complete like any
+  expression of the event. Each call the host would refuse before running
+  is one error with the host's own code, so a `failure` handler can match
+  it: `expression/malformed` (at the bad token),
+  `lifecycle/invalid-value/call-shape` (`info('a') + 1`, or a bare
+  `finalize: stop`), `expression/arguments/missing` (an empty range where
+  the operand goes), `…/too-many`, `…/invalid-type`,
+  `lifecycle/invalid-value/set-destination`, `lifecycle/unknown` (an
+  unknown verb under Claudine; `md` ignores one), and
+  `lifecycle/not-allowed/shell-call` (a `shell(…)` command that reads
+  `err` or `timing`, which have no value when commands are approved). The
+  outer name is never reported as an unknown function. Nothing runs while
+  the editor checks.
 - **Namespace categories:** in a namespace file (`kind: namespace-schema`)
   with a `categories:` list, a `category(...)` the list does not name
   (matched exactly, case included) is a `schema/unknown` error. When the

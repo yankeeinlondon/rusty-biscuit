@@ -306,6 +306,7 @@ list alone. See [DMLS Indexing](../../docs/lsp/indexing.md).
 | `style/unknown` | A `style:` key the style schema does not recognize. |
 | `style/deprecated` | A deprecated `style:` key (a canonical replacement exists). |
 | `expression/malformed` | An `expression`-typed value that does not parse. Emitted only for untagged single-line plain and quoted scalars; block and tagged values keep the schema problem. Pending `{{ … }}` / `$(…)` values are deferred. |
+| `expression/malformed` or `lifecycle/invalid-value/call-shape` or `lifecycle/unknown` or `expression/arguments/missing` or `expression/arguments/too-many` or `expression/arguments/invalid-type` or `lifecycle/invalid-value/set-destination` or `lifecycle/not-allowed/shell-call` | **Error.** A lifecycle action written as one call (`- info('done')`, `finalize: stop()`) that the document's host refuses before anything runs. One finding per refused scalar, ranged on what went wrong. See [Lifecycle actions written as calls](#lifecycle-actions-written-as-calls). Source `darkmatter.frontmatter`. |
 | `condition/undefined-untyped` or `interpolate/undefined-untyped` | **Warning (advisory).** A bare root of an `expression`-typed value that is an undeclared document property: valid, of unknown type, and `null` unless supplied at runtime. A root is classified against the binding view of its site: inside a lifecycle stack of the document's host (md's `initialize`, `composed`, `failed`, `cancelled`, `finalize`, or a host's events from its [lifecycle artifact](../../docs/topics/lifecycle/host-artifact.md), such as Claudine's `start` and `success`) that event's view, which declares `err` and `timing`; elsewhere Darkmatter's baseline view, where `err` and `timing` are document properties like any other. A global the document's host declares (a registered host's global catalog, its `namespace-schema` files: Claudine's `seq`, `loop`, and `group`) is never reported, inside a stack or not. `current` is a reserved namespace and is never reported. |
 | `condition/undefined-untyped` or `interpolate/undefined-untyped` | **Warning (advisory)**, matching `md compose`'s code, message, and severity, under both `expressions.strict` settings. A constant member read (`server.nmae`, `fm.server.nmae`, `server["nmae"]`) whose base's known type is a closed object, or a union of closed objects and `null`, that does not declare the member, in a frontmatter `{{ … }}` span, an `expression`-typed value, or the condition or either value branch of a top-level frontmatter `$( … )` ternary. Ranged on the member name (on the quoted key of a bracket read). Every branch and callback body is checked, including ones composition would not run, by the same classifier and absence rules as `md compose` (see [Misspelled members](../../docs/topics/darkmatter-expressions.md#misspelled-members)). While the document's schema still has unresolved slots and no resolved schema has been published, members are checked against the unresolved schema, whose declarations slots never change. Both value branches of a `$( … )` ternary are checked without running anything, as is a piece holding a `{{ … }}` placeholder inside a quoted string (the placeholder is checked as its own span, once); a piece whose placeholder sits outside a string is skipped, as composition skips it. Ternary pieces get member warnings only, never call findings, as in composition. Not reported inside a lifecycle stack, with one exception: in a stack of a host whose lifecycle artifact publishes its error codes, an `err.detail.<field>` read where a guard proves the code (`err.code == '<code>'` before it in a `&&` chain, in a ternary's condition when the read is in its `then` branch, or in the `when` of an enclosing item whose `then:` holds it) is reported, on the field name (the quoted key of `err.detail['<field>']`), when no proven code declares the field; `err.cause.detail.<field>` is checked the same way under a guard proving `err.cause.code` ([Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler)). |
 | `expression/unknown` | **Error.** A call to a function outside Darkmatter's closed catalog, ranged on the function name, in every branch. Compose fails on the call. Also checked in every `{{ … }}` span and `when` condition inside a lifecycle stack of the document's host. |
@@ -348,6 +349,73 @@ The pointer is the same one `md schema validate --output json` reports as
 `path`: a missing or unknown key's pointer names the parent object, and the
 message names the key. A file-reference failure carries both keys,
 `{"instance_path": "/spec", "resolution_failure": "NoMatch"}`.
+
+#### Lifecycle actions written as calls
+
+A lifecycle action can be written as one call in a YAML string, as a list
+item or as the whole value of a stack root (an event, or a `loop:` block's
+`gate:`):
+
+```yaml
+initialize:
+  - set_frontmatter(spec, 'open-rulings', [])
+finalize: info('done')
+```
+
+DMLS gives each such string to the host's own lifecycle parser, the one
+that reads the document before it runs, and reports what that parser
+refuses. Nothing is run to find out. Every refusal is one **Error** with the
+code the host would raise, so a `failure` handler can match the same
+`err.code`:
+
+| You wrote | Code | Ranged on |
+|-----------|------|-----------|
+| `- info('a' +)` | `expression/malformed` | the token the parser stopped at (`)`) |
+| `- info('a') + 1`, or `finalize: stop` (a root string is always a call: write `stop()` or `[stop]`) | `lifecycle/invalid-value/call-shape` | the whole value |
+| `- bogus('x')` under a host that rejects unknown verbs (Claudine) | `lifecycle/unknown` | the verb's name |
+| `- set_frontmatter(spec, 'x')` | `expression/arguments/missing` | an empty range before `)`, where the operand goes |
+| `- info('a', 'b')` | `expression/arguments/too-many` | the first operand too many (`'b'`) |
+| `- shell(true)`, `- shell(keys(spec))` | `expression/arguments/invalid-type` | the operand |
+| `- set(key, true)` with a computed destination | `lifecycle/invalid-value/set-destination` | the destination |
+| `- shell('echo ' + err.message)` | `lifecycle/not-allowed/shell-call` | the read (`err.message`) |
+
+Each finding carries the parser's typed detail in its event
+(`data.user_event.detail`): `property` (the authored path, such as
+`composed[0]` or `loop.gate`), `event`, and the facts of its kind, such as
+`name`, `argument_count`, and `signatures` for an operand count, and
+`mapping_options` when the verb's mapping form takes options the call cannot
+pass (`edit('./a.md', true)`).
+
+What else to know:
+
+- **The outer name is a verb, not a function.** `info` in `info('done')` is
+  never reported as an unknown expression function. Each operand is an
+  ordinary expression of the event it is in, checked like a `{{ … }}` span:
+  `- info(unknownfn(1))` reports `expression/unknown` on `unknownfn`, and
+  `- info(err.message)` in an event without `err` reports
+  `expression/not-allowed` on `err.message`.
+- **The host's policy decides an unknown verb.** `md` ignores a verb it does
+  not know or does not provide (`say`, `proxy`, …), so `- say('hi')` in an
+  `md` document reports nothing, not even about its operands. Claudine
+  rejects one.
+- **A `shell(…)` command is fixed before any event fires.** Its bytes are
+  approved before the document runs, so a read of a value that only exists
+  later (`err`, `timing`) is refused in every branch, including a `when:`
+  branch that never runs. A value only the host knows to be late (a
+  sequence's `seq.index`) is left to the host.
+- **One finding per scalar.** The schema validator reads the same string
+  with the same parser and would report a generic `parameters/invalid-value`
+  or `parameters/invalid-type` at the same `data.instance_path`; DMLS drops
+  that one and keeps the classified finding.
+- **Where a call cannot stand, the schema reports it.** A call as a whole
+  `then:` or `else:` value, or as a key beside `when:`, keeps the schema's
+  `parameters/invalid-value`. A bare verb item (`- stop`) and a mapping
+  action (`- info: "…"`) are not calls.
+- **Quoting does not change the verdict.** A single-quoted, double-quoted
+  (with escapes), literal block (`|`), or folded block (`>`) value is decoded
+  first. A single-line plain or quoted value is ranged exactly; a block,
+  folded, or tagged value, and an alias (`- *call`), is ranged on the whole
+  value as written, the alias token for an alias.
 
 #### Whole YAML documents
 
@@ -530,6 +598,7 @@ The expression family follows one ladder: a **warning** means the construct
 | `dm.expression.incomplete_analysis` | Warning (nothing is known about the call; it may still be right) |
 | `lifecycle/unknown` | Warning (the key is data here, which may be what the author meant) |
 | `lifecycle/invalid-value/duration` | Error (the host refuses the document) |
+| A lifecycle call's `expression/malformed`, `lifecycle/invalid-value/call-shape`, `lifecycle/unknown`, `expression/arguments/*`, `lifecycle/invalid-value/set-destination`, or `lifecycle/not-allowed/shell-call` | Error (the host refuses the document) |
 | `integration/conflict`, `integration/malformed`, or `integration/missing-file`, `integration/always-true`, `integration/ambiguous` | Warning (analysis continues as `md`) |
 | `schema/conflict` | Error (the host's schema cannot be prepared; `md` refuses the document too) |
 

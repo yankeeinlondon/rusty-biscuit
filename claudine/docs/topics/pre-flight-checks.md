@@ -12,7 +12,7 @@ Shell commands can appear in these places during a Claudine session:
 
 1. **Template `::shell` and `::shell-block` directives** — Darkmatter's compose pipeline executes these during document composition. A prompt like `commit.md` might contain `::shell sniff repo packages` to inject dynamic content.
 2. **Frontmatter `$(cmd)` expressions** — top-level frontmatter string values of the form `$(command arg ...)` are evaluated by Darkmatter's frontmatter shell expansion phase, with the command's trimmed `stdout` written back into the frontmatter. Example: `today: $(date +%Y-%m-%d)`.
-3. **Lifecycle `shell` stack actions** — short-form `shell: "…"` and long-form `shell: { command: "…" }` actions declared in any reachable lifecycle stack (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`), in both the `then` and `else` bodies of every `when` guard, and every command a lifecycle `set` value written as a whole-value `$( … )` can run (both branches of a ternary). Some are conditional (guarded by `when:` or reachable only on a recovery path) but they still need pre-authorization because there is no opportunity to prompt the user mid-session. A `set` value's command is approved under its bare bytes: `set: { clean: "$(git diff --quiet)::ok" }` approves `git diff --quiet`.
+3. **Lifecycle `shell` stack actions** — short-form `shell: "…"`, long-form `shell: { command: "…" }`, and call `shell('…')` actions declared in any reachable lifecycle stack (`initialize`, `start`, `success`, `blocked`, `failure`, `finalize`, `loop`), in both the `then` and `else` bodies of every `when` guard, and every command a lifecycle `set` value written as a whole-value `$( … )` can run (both branches of a ternary). Some are conditional (guarded by `when:` or reachable only on a recovery path) but they still need pre-authorization because there is no opportunity to prompt the user mid-session. A `set` value's command is approved under its bare bytes: `set: { clean: "$(git diff --quiet)::ok" }` approves `git diff --quiet`.
 
 4. **Sequence `shell:` tasks** — primary commands in the root sequence, nested sequences, and group legs, plus their container lifecycle commands. Their approval mode depends on task position and whether they read values produced by the run; see [Sequence Execution](#sequence-execution).
 
@@ -251,7 +251,7 @@ Shell actions in `initialize` are validation errors, including false branches;
 no permission or cached approval can allow them. The error is
 `lifecycle/not-allowed/shell`, also when a `proxy` overlay installed the action.
 
-After composition, Claudine walks every reachable lifecycle stack in the effective frontmatter and discovers its `shell` actions — short-form `shell: "…"` and long-form `shell: { command: "…" }` actions, in every `then` and `else` body, across `start`, `success`, `blocked`, `failure`, `finalize`, and `loop` — and the commands of every `set` value written as a whole-value `$( … )`. Resolved-byte approval fixes early-binding bytes; shape approval retains the template and validator for execution; see [Reading a Command's Result](flow-control/lifecycle.md#reading-a-commands-result).
+After composition, Claudine walks every reachable lifecycle stack in the effective frontmatter and discovers its `shell` actions — short-form `shell: "…"`, long-form `shell: { command: "…" }`, and call `shell('…')` actions, in every `then` and `else` body, across `start`, `success`, `blocked`, `failure`, `finalize`, and `loop` — and the commands of every `set` value written as a whole-value `$( … )`. Resolved-byte approval fixes early-binding bytes; shape approval retains the template and validator for execution; see [Reading a Command's Result](flow-control/lifecycle.md#reading-a-commands-result).
 
 These commands flow through the same `resolve_shell_approvals` function and the same shared approval cache. Any command already approved in phase 1 is a cache hit. Only genuinely new commands trigger additional prompts.
 
@@ -274,7 +274,9 @@ With `template git add {{ string }}` in your `permissions.shell-commands`, the a
 
 Approved bytes run through the host's shell: `sh -c` on macOS, Linux, and WSL2, and `cmd.exe /D /C` on native Windows. The exact key is spelled with POSIX quoting either way, so `''` and `""` both appear in it as `""`. `cmd.exe` has no single quotes, though. On native Windows, `git commit -m ''` is approved as `exact git commit -m ""` but passes `git` the two characters `''` rather than an empty argument. Write an empty argument as `""` in a command that must behave the same on Windows; `sh` and `cmd.exe` both pass it as an empty argument.
 
-A value that inserts command syntax (`;`, a pipe, an unbalanced quote) leaves no readable bytes, so such a command can then be approved only by its shape. See [Lifecycle → Shell actions approved by their shape](flow-control/lifecycle.md#shell-actions-approved-by-their-shape) for what a template-mode action reads and how it fails.
+A value that inserts command syntax (`;`, a pipe, an unbalanced quote) leaves no readable bytes, so such a command can then be approved only by its shape.
+
+A `shell` action written as a call, `shell('git add ' + target)`, is the exception to shape approval. Its command is an expression, resolved once here into bytes, and only the first row of the table covers it: a `template` rule or the "command shape" choice never does, because a string built with `+` has no argument boundaries to check. The action runs those bytes even if `target` changes before it runs. A call whose command reads a value that has none yet (`err`, `timing`, `current`, a sequence's `seq`, or a value a `when:` guard proves present only when its branch runs) is refused with `lifecycle/not-allowed/shell-call`; write it as `shell: "git add {{ target }}"` to approve it by shape. See [Lifecycle — `set` and `shell` calls](flow-control/lifecycle.md#set-and-shell-calls). See [Lifecycle → Shell actions approved by their shape](flow-control/lifecycle.md#shell-actions-approved-by-their-shape) for what a template-mode action reads and how it fails.
 
 ### Re-Audits: Handoffs, Retries, and Loop Iterations
 
@@ -744,7 +746,7 @@ Pre-flight is especially important for non-interactive sessions where there is n
 
 ### Lifecycle Shell Actions
 
-Shell actions declared anywhere in the lifecycle stacks (short-form `shell: "…"` and long-form `shell: { command: "…" }` actions, in either branch of a `when` guard) are included in the pre-flight scan. This means all shell commands across the entire session lifecycle are authorized upfront, not just those in the template.
+Shell actions declared anywhere in the lifecycle stacks (short-form `shell: "…"`, long-form `shell: { command: "…" }`, and call `shell('…')` actions, in either branch of a `when` guard) are included in the pre-flight scan. This means all shell commands across the entire session lifecycle are authorized upfront, not just those in the template.
 
 ### Sequence Execution
 
