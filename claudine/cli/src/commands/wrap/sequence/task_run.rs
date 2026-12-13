@@ -986,6 +986,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         context.invocation = document;
         context.run_evidence = request.run_evidence.as_ref();
         context.deferred_shell_roots = request.deferred_shell_roots.clone();
+        context.shell_call_stamps = request.shell_call_stamps.clone();
         context.document_shell_values = Some(request.document_shell_values.clone());
         // The barrier composes the document as its run will: inside the
         // enclosing container's loop.
@@ -1149,6 +1150,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         prompt_compose_context.run_evidence = request.run_evidence.as_ref();
         prompt_compose_context.invocation = &document;
         prompt_compose_context.deferred_shell_roots = request.deferred_shell_roots.clone();
+        prompt_compose_context.shell_call_stamps = request.shell_call_stamps.clone();
         prompt_compose_context.document_shell_values = Some(request.document_shell_values.clone());
         prompt_compose_context.loop_values = request.loop_values.clone();
         let (planned_target, document_env_overrides) = self.document_target(&document, &request.task_identity);

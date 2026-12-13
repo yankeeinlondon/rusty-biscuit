@@ -914,3 +914,42 @@ fn the_md_lifecycle_artifact_publishes_the_source_built_inventory() {
         .collect();
     assert_eq!(root["errors"], serde_json::Value::Array(expected));
 }
+
+/// The lifecycle call codes and their typed fields reach both built-in
+/// hosts' inventories, so DMLS completes `err.code` and `err.detail` for
+/// them in a `failure` handler.
+#[test]
+fn builtin_error_codes_export_the_lifecycle_call_form_codes_and_fields() {
+    use darkmatter::lifecycle::host_profile::builtin_error_codes;
+
+    for host in ["md", "claudine"] {
+        let codes = builtin_error_codes(host);
+        for (code, fields) in [
+            ("lifecycle/invalid-value/call-shape", &["reason", "property", "event"][..]),
+            ("lifecycle/invalid-value/set-destination", &["reason", "property", "event", "action", "certain"][..]),
+            ("lifecycle/not-allowed/shell-call", &["reason", "property", "event", "action", "certain", "name"][..]),
+            ("expression/arguments/too-many", &["event", "mapping_options"][..]),
+            ("expression/arguments/missing", &["event"][..]),
+            ("expression/arguments/invalid-type", &["event"][..]),
+            ("expression/arguments/ambiguous", &["event"][..]),
+            ("expression/malformed", &["event"][..]),
+        ] {
+            let exported = codes.get(code).unwrap_or_else(|| panic!("{host}: {code} is not exported"));
+            for field in fields {
+                assert!(exported.iter().any(|name| name == field), "{host}: {code} lacks `{field}`: {exported:?}");
+            }
+        }
+        // A registered child keeps every field of its parent.
+        for (child, parent) in [
+            ("lifecycle/invalid-value/call-shape", "lifecycle/invalid-value"),
+            ("lifecycle/invalid-value/set-destination", "lifecycle/invalid-value"),
+            ("lifecycle/not-allowed/shell-call", "lifecycle/not-allowed"),
+        ] {
+            for field in &codes[parent] {
+                assert!(codes[child].contains(field), "{host}: {child} drops `{field}` of {parent}");
+            }
+            let selector: darkmatter::user_events::ClassificationPrefix = parent.parse().unwrap();
+            assert!(selector.matches(child.parse().unwrap()), "a handler selecting {parent} receives {child}");
+        }
+    }
+}

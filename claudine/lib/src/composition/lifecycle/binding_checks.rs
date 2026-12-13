@@ -25,7 +25,8 @@ use crate::composition::error::CompositionError;
 /// [`bindings::binding_view`] declares `err` unavailable in `initialize`,
 /// `start`, `success`, and `loop` (`claudine.event-has-no-error`), and every
 /// authored surface [`walk_stack`] yields, in both branches, is prepared from
-/// its authored text and checked against that view. Group membership is not known yet, so
+/// its authored text and checked against that view; each operand of an
+/// action written as a call is prepared as the expression it is. Group membership is not known yet, so
 /// `group` is deferred to runtime. `fm.err` reads the document everywhere.
 /// Nothing is evaluated and no provider runs.
 ///
@@ -53,6 +54,11 @@ pub fn validate_no_err_in_no_error_events(
         );
         let mut authored: Vec<(String, &str, AuthoredMode)> = Vec::new();
         for (_, path, surface) in surfaces.iter().filter(|(owner, ..)| *owner == signal) {
+            // A call operand is one expression, read from the call's scalar.
+            if let Some(operand) = surface.call {
+                authored.push((path.to_string(), operand.text(), AuthoredMode::Expression));
+                continue;
+            }
             if let Some(AuthoredValue::Text(text)) = sources.get(path) {
                 let mode = if surface.predicate {
                     AuthoredMode::Expression
@@ -89,9 +95,10 @@ pub fn validate_no_err_in_no_error_events(
 /// authored path and the retired name and `loop` member it names.
 ///
 /// Stacks are walked in [`LifecycleSignal::ALL`] order through both branches.
-/// A guard is read as the condition it is; an operand that stayed literal text
-/// (`"pass {{ _loop_count }}"`) is read through its `{{ … }}` spans, so a quoted
-/// literal or plain text naming `_loop_count` is data, never a read.
+/// A guard or a call operand is read as the expression it is; a mapping operand
+/// that stayed literal text (`"pass {{ _loop_count }}"`) is read through its
+/// `{{ … }}` spans, so a quoted literal or plain text naming `_loop_count` is
+/// data, never a read.
 pub(crate) fn find_removed_loop_read(
     lifecycle: &LifecycleConfig,
 ) -> Option<(LifecyclePath, (&'static str, &'static str))> {
@@ -102,7 +109,7 @@ pub(crate) fn find_removed_loop_read(
                 return;
             }
             let retired = match surface.expr {
-                Expr::StringLiteral(text) if !surface.predicate => {
+                Expr::StringLiteral(text) if !surface.is_expression() => {
                     bindings::removed_loop_read_in_text(text)
                 }
                 expr => bindings::removed_loop_read(expr),

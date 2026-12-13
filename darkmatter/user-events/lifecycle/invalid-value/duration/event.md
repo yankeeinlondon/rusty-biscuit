@@ -24,7 +24,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action, malformed, non_positive, out_of_range; required) -> malformed, non_positive, or out_of_range for this classification
+        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action, malformed, non_positive, out_of_range, call_shape, set_destination; required) -> malformed, non_positive, or out_of_range for this classification
         property: string -> the authored path of the invalid value
         name: string -> the key as written
         expression: string -> the authored interpolation given in place of a mapping, or the `max` template whose result is refused

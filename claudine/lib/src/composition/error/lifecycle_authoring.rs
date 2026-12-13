@@ -247,17 +247,6 @@ impl From<LifecycleError> for CompositionError {
                 fault,
             },
             LifecycleError::Call(failure) => Self::LifecycleCall(failure),
-            LifecycleError::LifecycleShortFormRemoved {
-                source_path,
-                property,
-                raw,
-                rewrite,
-            } => Self::LifecycleShortFormRemoved {
-                source_path,
-                property,
-                raw,
-                rewrite,
-            },
             LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
                 source_path,
                 property,

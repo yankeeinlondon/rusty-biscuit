@@ -153,7 +153,7 @@ fn a_valid_expression_that_is_not_one_call_is_refused_as_a_call_shape() {
         assert_eq!(refused.kind, LifecycleCallFailureKind::Shape, "{text}");
         assert_eq!((refused.property.as_str(), refused.event.as_str()), ("start[0]", "start"), "{text}");
         assert_eq!(refused.span, None, "{text}: the whole action is the anchor");
-        assert_eq!(refused.code(), "lifecycle/invalid-type", "{text}");
+        assert_eq!(refused.code(), "lifecycle/invalid-value/call-shape", "{text}");
     }
 
     // At a root, every string is a call, so a bare name is not one.
@@ -400,5 +400,22 @@ fn a_call_failure_classifies_under_its_registered_code_with_typed_facts() {
     let detail = occurrence.facts().detail();
     assert_eq!(detail["name"], "proxy");
     assert_eq!(detail["property"], "start[0]");
+    assert_eq!(detail["event"], "start");
     assert_eq!(detail["signatures"], json!(["proxy(target)"]));
+    assert!(detail.get("mapping_options").is_none(), "a missing operand names no mapping option");
+
+    for (text, code, facts) in [
+        ("set(key, true)", "lifecycle/invalid-value/set-destination", json!({"reason": "set_destination", "action": "set"})),
+        ("info('a') + 1", "lifecycle/invalid-value/call-shape", json!({"reason": "call_shape"})),
+        ("proxy('./a.md', 1)", "expression/arguments/too-many", json!({"reason": "arity", "mapping_options": ["with"]})),
+    ] {
+        let refused = failure(json!({"start": [text]}));
+        let mut record = crate::findings::Diagnostic::projected("dm.lifecycle.failure", crate::findings::Severity::Error, refused.to_string(), None);
+        crate::user_events::execution::lifecycle_error(&mut record, &LifecycleError::Call(Box::new(refused)));
+        let occurrence = record.event.occurrence().expect("the failure is classified");
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{text}");
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["property"].as_str(), detail["event"].as_str()), (Some("start[0]"), Some("start")), "{text}");
+        for (name, fact) in facts.as_object().unwrap() { assert_eq!(&detail[name], fact, "{text}: {name}"); }
+    }
 }

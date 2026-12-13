@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action, malformed, non_positive, out_of_range; required) -> what is wrong with the value, as a token a lifecycle handler can match
+        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action, malformed, non_positive, out_of_range, call_shape, set_destination; required) -> what is wrong with the value, as a token a lifecycle handler can match
         property: string -> the authored path of the invalid value
         name: string -> the key as written
         expression: string -> the authored interpolation given in place of a mapping, or the `max` template whose result is refused

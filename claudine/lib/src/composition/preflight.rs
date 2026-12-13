@@ -147,6 +147,7 @@ fn resolve_approvals(
 ) -> Result<PreFlightResult, CompositionError> {
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
     let mut candidates: Vec<ShellCandidate> = Vec::new();
+    let mut exact: HashSet<String> = HashSet::new();
 
     // -- Source 1: Template ::shell directives ---------------------------------
     // Darkmatter discovers condition-blind: every command that could run under
@@ -167,13 +168,14 @@ fn resolve_approvals(
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| std::path::PathBuf::from("<lifecycle-stack>"));
         let audit = collect_lifecycle_shell_audit(lifecycle_config, &LifecycleSignal::ALL, &source_file);
-        for (command, _property_path) in audit.commands {
+        exact.extend(audit.exact_calls.iter().map(|(command, _)| command.clone()));
+        for (command, _property_path) in audit.commands.into_iter().chain(audit.exact_calls) {
             all_commands.push((command, source_file.clone(), CommandLocation::default()));
         }
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands_by_source(all_commands, &candidates, approval_options, per_source)?;
+    let result = approve_commands_by_source(all_commands, &candidates, &exact, approval_options, per_source)?;
     if let Some(lifecycle_config) = lifecycle {
         settle_lifecycle_shell_modes(
             lifecycle_config,
@@ -221,12 +223,14 @@ pub fn resolve_graph_shell_approvals(
     graph.record_shell_authorization(ShellPreApprovals::new(), approval_options.permissions.clone());
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
     let mut candidates: Vec<ShellCandidate> = graph.template_candidates.clone();
+    let mut exact: HashSet<String> =
+        graph.shell_commands.iter().filter(|command| command.exact_call).map(|command| command.command.clone()).collect();
 
     for command in &graph.shell_commands {
         all_commands.push((command.command.clone(), command.source_file.clone(), CommandLocation::default()));
     }
 
-    for reference in &graph.prompt_references {
+    for (index, reference) in graph.prompt_references.iter().enumerate() {
         let Some(document) = graph.prompt_document(&reference.path) else {
             continue;
         };
@@ -262,11 +266,16 @@ pub fn resolve_graph_shell_approvals(
             options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options),
         )?;
         let audit = collect_lifecycle_shell_audit(&lifecycle, &LifecycleSignal::ALL, &document.path);
-        all_commands.extend(audit.commands.into_iter().map(|(command, _)| (command, document.path.clone(), CommandLocation::default())));
+        // The occurrence runs these bytes when its task prepares, whatever
+        // state it meets then.
+        graph.record_call_stamps(index, audit.exact_calls.clone());
+        exact.extend(audit.exact_calls.iter().map(|(command, _)| command.clone()));
+        all_commands.extend(audit.commands.into_iter().chain(audit.exact_calls)
+            .map(|(command, _)| (command, document.path.clone(), CommandLocation::default())));
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands_by_source(all_commands, &candidates, approval_options, per_source)?;
+    let result = approve_commands_by_source(all_commands, &candidates, &exact, approval_options, per_source)?;
     graph.record_shell_authorization(result.approved_commands.clone(), approval_options.permissions.clone());
     Ok(result)
 }
@@ -441,11 +450,12 @@ fn publish_discovered(
 fn approve_commands_by_source(
     all_commands: Vec<DiscoveredCommand>,
     candidates: &[ShellCandidate],
+    exact: &HashSet<String>,
     approval_options: &ShellApprovalOptions,
     per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
     let Some(per_source) = per_source.filter(|_| approval_options.closed_approvals.is_none()) else {
-        return approve_commands(all_commands, candidates, approval_options);
+        return approve_commands(all_commands, candidates, exact, approval_options);
     };
     let mut sources: Vec<std::path::PathBuf> = Vec::new();
     let mut sites: HashMap<std::path::PathBuf, Vec<ShellCandidate>> = HashMap::new();
@@ -475,6 +485,7 @@ fn approve_commands_by_source(
         let result = approve_commands(
             bytes.remove(&source).unwrap_or_default(),
             sites.get(&source).map_or(&[][..], Vec::as_slice),
+            exact,
             options.as_ref(),
         )?;
         merged.approved_commands.extend(result.approved_commands);
@@ -524,18 +535,23 @@ fn source_approval_options<'a>(
 /// offers the shape beside the exact bytes. The bytes of a site approved by
 /// its shape are still checked against the built-in blacklist; they join the exact
 /// set only when another site needs them as bytes.
+///
+/// The bytes in `exact` belong to `shell` calls, which run only as those
+/// bytes: they always need an exact approval, which a site approved by its
+/// shape and resolving to the same text never supplies.
 fn approve_commands(
     all_commands: Vec<DiscoveredCommand>,
     candidates: &[ShellCandidate],
+    exact: &HashSet<String>,
     approval_options: &ShellApprovalOptions,
 ) -> Result<PreFlightResult, CompositionError> {
     if let Some(approved) = &approval_options.closed_approvals {
         let uncovered = candidates.iter().find(|candidate| !candidate.authorized_by(approved))
             .map(|candidate| (candidate.display_command(), None))
             .or_else(|| all_commands.iter().find(|(command, _, _)| {
-                !approved.contains_exact(command) && !candidates.iter().any(|candidate| {
+                !approved.contains_exact(command) && (exact.contains(command) || !candidates.iter().any(|candidate| {
                     candidate.authorized_by(approved) && candidate.resolved.as_ref().is_some_and(|keys| keys.contains(command))
-                })
+                }))
             }).map(|(command, file, _)| (command.clone(), Some(file))));
         if let Some((command, file)) = uncovered {
             return Err(CompositionError::SequenceShellResolution {
@@ -586,7 +602,8 @@ fn approve_commands(
             None => by_bytes.extend(keys.iter().cloned()),
         }
     }
-    let shape_only: HashSet<String> = by_shape.difference(&by_bytes).cloned().collect();
+    let shape_only: HashSet<String> =
+        by_shape.difference(&by_bytes).filter(|command| !exact.contains(*command)).cloned().collect();
     let mut result = approve_discovered_commands_with(all_commands, &shape_only, approval_options)?;
     // A site answered at its own prompt leaves its bytes looking whitelisted
     // to the byte pass, which runs after the answer was recorded.
@@ -620,12 +637,14 @@ pub fn resolve_lifecycle_shell_approvals(
     approval_options: &ShellApprovalOptions,
 ) -> Result<PreFlightResult, CompositionError> {
     let audit = collect_lifecycle_shell_audit(lifecycle, signals, lifecycle_source_path);
+    let exact = audit.exact_calls.iter().map(|(command, _)| command.clone()).collect();
     let commands = audit
         .commands
         .into_iter()
+        .chain(audit.exact_calls)
         .map(|(command, _property)| (command, lifecycle_source_path.to_path_buf(), CommandLocation::default()))
         .collect();
-    let result = approve_commands(commands, &audit.candidates, approval_options)?;
+    let result = approve_commands(commands, &audit.candidates, &exact, approval_options)?;
     settle_lifecycle_shell_modes(
         lifecycle,
         signals,
@@ -864,6 +883,7 @@ pub fn lifecycle_blacklist_refusals(lifecycle: &LifecycleConfig, source_path: &P
     let commands: Vec<DiscoveredCommand> = audit
         .commands
         .into_iter()
+        .chain(audit.exact_calls)
         .map(|(command, _)| (command, source_path.to_path_buf(), CommandLocation::default()))
         .collect();
     blacklist_refusals(&commands, &audit.candidates)
@@ -1007,6 +1027,7 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
             pre_approved_commands: options.pre_approved_commands.as_ref(),
             validate_deferred_shell_values: options.validate_deferred_shell_values,
             document_shell_values: options.document_shell_values.as_ref(),
+            call_stamps: options.shell_call_stamps.as_deref(),
         }),
     };
     sites.stamp(lifecycle, || {
@@ -1016,8 +1037,8 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
 }
 
 /// Claudine's binding catalog as the lifecycle shell walk reads it.
-struct ClaudineShellAuditBindings<'a> {
-    enclosing_loop: EnclosingLoop<'a>,
+pub(crate) struct ClaudineShellAuditBindings<'a> {
+    pub(crate) enclosing_loop: EnclosingLoop<'a>,
 }
 
 impl ShellAuditBindings for ClaudineShellAuditBindings<'_> {

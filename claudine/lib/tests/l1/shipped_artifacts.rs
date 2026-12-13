@@ -350,10 +350,12 @@ fn the_inline_composition_union_keeps_its_arms_and_recursive_definitions() {
         }
     }
 
-    // `stack` and `item` reach each other: every `$ref` they hold names a
-    // definition of the same root schema, and `stack` names `item`.
+    // `branch-stack` (a `then`/`else` body) and `item` reach each other:
+    // every `$ref` they hold names a definition of the same root schema, and
+    // `branch-stack` names `item`. A stack root is written inline at each
+    // event, so it is no definition.
     let defs = served.json_schema["$defs"].as_object().expect("a restored `$defs`");
-    for name in ["stack", "item"] {
+    for name in ["branch-stack", "item"] {
         let mut refs = Vec::new();
         members_named(&defs[name], "$ref", &mut refs);
         assert!(!refs.is_empty(), "`{name}` refers to other definitions");
@@ -362,13 +364,14 @@ fn the_inline_composition_union_keeps_its_arms_and_recursive_definitions() {
             assert!(defs.contains_key(target), "`{name}` names `{target}`, which this schema defines");
         }
     }
+    assert!(!defs.contains_key("stack"), "a stack root is inlined at its events");
     let mut stack_refs = Vec::new();
-    members_named(&defs["stack"], "$ref", &mut stack_refs);
-    assert!(stack_refs.contains(&&json!("#/$defs/item")), "`stack` recurses through `item`");
+    members_named(&defs["branch-stack"], "$ref", &mut stack_refs);
+    assert!(stack_refs.contains(&&json!("#/$defs/item")), "`branch-stack` recurses through `item`");
 
     // The typed table: the same two definitions, each `Ref` a key of the same table.
     let table = &served.definitions;
-    for name in ["stack", "item"] {
+    for name in ["branch-stack", "item"] {
         let key = table.key_for_json(name).unwrap_or_else(|| panic!("`{name}` is allocated"));
         let body = serde_json::to_value(&table.get(key).expect("stored").body).unwrap();
         let mut refs = Vec::new();
@@ -380,7 +383,7 @@ fn the_inline_composition_union_keeps_its_arms_and_recursive_definitions() {
         }
     }
     let item = table.key_for_json("item").unwrap().clone();
-    let stack_body = serde_json::to_value(&table.get(table.key_for_json("stack").unwrap()).unwrap().body).unwrap();
+    let stack_body = serde_json::to_value(&table.get(table.key_for_json("branch-stack").unwrap()).unwrap().body).unwrap();
     let mut refs = Vec::new();
     members_named(&stack_body, "Ref", &mut refs);
     assert!(refs.iter().any(|target| serde_json::from_value::<DefKey>((*target).clone()).unwrap() == item));
@@ -1760,13 +1763,17 @@ fn every_composition_record_references_one_pooled_loop_body() {
 }
 
 /// Each lifecycle bundle (`bundle`, `initialize-bundle`, `cancelled-bundle`)
-/// is stored once per record, and the event's flattened `item` and `stack`
-/// both reference it among their ordered arms: `stack` is an array of
-/// `item`, then `item`'s arms through the bundle.
+/// is stored once per record, and the event's flattened `item` and
+/// `then`/`else` body (`branch-stack`) both reference it among their ordered
+/// arms: a body is an array of `item`, then `item`'s arms through the
+/// bundle, and admits no call. A stack root (`start`, `initialize`,
+/// `cancelled`), written inline at each event, is the same arms plus one
+/// call written as a string.
 #[test]
 fn each_lifecycle_bundle_is_referenced_by_its_item_and_stack() {
     let (_, artifact) = pooled_artifact();
     let records = artifact["payload"]["registered"].as_array().expect("registered records");
+    let composition = registered_record(artifact, "schemas/composition.yaml");
     let mut checked = 0;
     for record in records.iter().map(|record| &record["payload"]).filter(|payload| payload.is_object()) {
         let reaches_items = record["json_schema"]["$defs"].as_array().is_some_and(|digests| {
@@ -1776,21 +1783,21 @@ fn each_lifecycle_bundle_is_referenced_by_its_item_and_stack() {
             continue;
         }
         checked += 1;
-        for (bundle, item, stack) in [
-            ("bundle", "item", "stack"),
-            ("initialize-bundle", "initialize-item", "initialize-stack"),
-            ("cancelled-bundle", "cancelled-item", "cancelled-stack"),
+        for (bundle, item, branch, event) in [
+            ("bundle", "item", "branch-stack", "start"),
+            ("initialize-bundle", "initialize-item", "initialize-branch-stack", "initialize"),
+            ("cancelled-bundle", "cancelled-item", "cancelled-branch-stack", "cancelled"),
         ] {
             typed_definition(artifact, record, "action.yaml", bundle);
             json_definition(artifact, record, bundle);
-            for (item_arms, stack_arms) in [
+            for (item_arms, branch_arms) in [
                 (
                     typed_arm_refs(typed_definition(artifact, record, "lifecycle-events.yaml", item).1),
-                    typed_arm_refs(typed_definition(artifact, record, "lifecycle-events.yaml", stack).1),
+                    typed_arm_refs(typed_definition(artifact, record, "lifecycle-events.yaml", branch).1),
                 ),
                 (
                     json_arm_refs(json_definition(artifact, record, item).1),
-                    json_arm_refs(json_definition(artifact, record, stack).1),
+                    json_arm_refs(json_definition(artifact, record, branch).1),
                 ),
             ] {
                 let through = item_arms
@@ -1799,8 +1806,30 @@ fn each_lifecycle_bundle_is_referenced_by_its_item_and_stack() {
                     .unwrap_or_else(|| panic!("`{item}` references `{bundle}`: {item_arms:?}"));
                 let mut expected = vec![Some(format!("{item}[]"))];
                 expected.extend_from_slice(&item_arms[..=through]);
-                assert_eq!(stack_arms, expected, "`{stack}` flattens `{item}` through `{bundle}`");
+                assert_eq!(branch_arms, expected, "`{branch}` flattens `{item}` through `{bundle}`, with no call arm");
             }
+            if !std::ptr::eq(record, composition) {
+                continue;
+            }
+            // The root: the body's arms, then the call.
+            let typed_root = &record["shape"]["properties"][event]["Single"]["ty"];
+            let json_root = &record["json_schema"]["properties"][event];
+            let typed_branch = typed_definition(artifact, record, "lifecycle-events.yaml", branch).1;
+            let json_branch = json_definition(artifact, record, branch).1;
+            let mut expected = typed_arm_refs(typed_branch);
+            expected.push(None);
+            assert_eq!(typed_arm_refs(typed_root), expected, "typed `{event}` is the body's arms and a call");
+            let call = typed_root["Union"].as_array().and_then(|arms| arms.last()).expect("a call arm");
+            assert_eq!(call["ty"], json!({ "Primitive": "String" }), "typed `{event}` call arm: {call}");
+            assert!(call["constraints"].as_array().is_some_and(|constraints| constraints.contains(&json!("NoCoerce"))));
+            let mut expected = vec![None];
+            expected.extend(json_arm_refs(json_branch));
+            expected.push(None);
+            assert_eq!(json_arm_refs(json_root), expected, "lowered `{event}` is null, the body's arms, and a call");
+            let arms = json_root["anyOf"].as_array().expect("a lowered union");
+            assert_eq!(arms[0], json!({ "type": "null" }), "lowered `{event}`");
+            assert_eq!(arms.last().unwrap()["type"], json!("string"), "lowered `{event}` call arm");
+            assert_eq!(arms.last().unwrap()["x-darkmatter-no-coerce"], json!(true), "lowered `{event}` call arm");
         }
     }
     assert!(checked >= 2, "the composition records reach the lifecycle items");

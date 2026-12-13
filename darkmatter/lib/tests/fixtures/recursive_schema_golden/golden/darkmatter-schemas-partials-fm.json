@@ -6545,7 +6545,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -6657,7 +6657,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -6769,7 +6769,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -6785,6 +6785,11 @@
         },
         {
           "$ref": "#/$defs/md-initialize-bundle"
+        },
+        {
+          "type": "string",
+          "x-darkmatter-no-coerce": true,
+          "description": "one action written as a call, such as info('done'); the lifecycle parser checks it"
         }
       ]
     },
@@ -7209,7 +7214,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -7327,7 +7332,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -7445,7 +7450,7 @@
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -7464,6 +7469,11 @@
         },
         {
           "$ref": "#/$defs/md-bundle"
+        },
+        {
+          "type": "string",
+          "x-darkmatter-no-coerce": true,
+          "description": "one action written as a call, such as info('done'); the lifecycle parser checks it"
         }
       ]
     }

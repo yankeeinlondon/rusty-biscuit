@@ -777,20 +777,104 @@ fn contains_expression(value: &Value) -> bool {
     value_text(value).is_some_and(|text| text.contains("{{"))
 }
 
-/// Every key a lifecycle `set` (or a `side_effect`'s `set`) in `value` writes,
-/// at any depth, with an `fm.` prefix removed. Over-collects on purpose: a
-/// mapping named `set` that is plain data only moves a hint to the launch.
-pub fn collect_written_keys(value: &Value, written: &mut HashSet<String>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::Object(set)) = map.get("set") {
-                written.extend(set.keys().map(|key| key.strip_prefix("fm.").unwrap_or(key).to_string()));
-            }
-            map.values().for_each(|nested| collect_written_keys(nested, written));
+/// Every key a `set` action in `nodes` writes, through both branches of
+/// every conditional, with an `fm.` prefix removed. A mapping
+/// `set: {agent: codex}` and a call `set('agent', 'codex')` write the same
+/// key. Only a parsed action counts: a data property that happens to be
+/// named `set` (inside a `with:` or a frontmatter value) writes nothing.
+pub fn collect_written_keys(nodes: &[darkmatter::lifecycle::actions::LifecycleNode], written: &mut HashSet<String>) {
+    darkmatter::lifecycle::actions::for_each_action(nodes, &mut |action| {
+        if let darkmatter::lifecycle::actions::LifecycleActionKind::RuntimeSet(set) = &action.kind {
+            written.extend(set.iter().map(|(key, _)| key.strip_prefix("fm.").unwrap_or(key).to_string()));
         }
-        Value::Array(items) => items.iter().for_each(|nested| collect_written_keys(nested, written)),
-        _ => {}
+    });
+}
+
+/// [`collect_written_keys`] over `config`'s `signals` stacks.
+pub(crate) fn collect_config_written_keys(
+    config: &crate::composition::LifecycleConfig,
+    signals: &[crate::composition::lifecycle::LifecycleSignal],
+    written: &mut HashSet<String>,
+) {
+    for signal in signals {
+        collect_written_keys(config.stack(*signal), written);
     }
+}
+
+/// [`collect_written_keys`] over the `signals` events of the document or
+/// container mapping `frontmatter`, authored in `origin`, including the
+/// `loop:` block's gate when `signals` holds [`LifecycleSignal::Loop`]. A
+/// mapping whose events do not parse writes nothing here: its parse
+/// failure is reported where the walk reads it.
+///
+/// [`LifecycleSignal::Loop`]: crate::composition::lifecycle::LifecycleSignal::Loop
+pub(crate) fn collect_events_written_keys(
+    frontmatter: &Map<String, Value>,
+    origin: &Path,
+    signals: &[crate::composition::lifecycle::LifecycleSignal],
+    written: &mut HashSet<String>,
+) {
+    use crate::composition::lifecycle::LifecycleSignal;
+    let events: Map<String, Value> = signals
+        .iter()
+        .filter(|signal| **signal != LifecycleSignal::Loop)
+        .filter_map(|signal| frontmatter.get_key_value(signal.property_name()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !events.is_empty()
+        && let Ok(config) = crate::composition::parse_lifecycle_config(&Value::Object(events), origin)
+    {
+        collect_config_written_keys(&config, signals, written);
+    }
+    if signals.contains(&LifecycleSignal::Loop)
+        && let Some(Value::Object(block)) = frontmatter.get("loop")
+        && let Ok(gate) = crate::composition::lifecycle::parse_loop_gate(block, origin, "loop", &darkmatter::lifecycle::AuthoredOrder::default())
+    {
+        collect_written_keys(&gate, written);
+    }
+}
+
+/// The keys a container's rows write before the walk reaches them: each
+/// `side_effect:` row's one-verb action ([`collect_side_effect_written_keys`]),
+/// and every event of an inline group (`group:`) or inline list
+/// (`sequence: [...]`) row, with that container's own rows. `container` is a
+/// sequence document, an inline list's task entry, or a group object,
+/// authored in `origin`; its rows are its `sequence:` or `tasks:` list.
+pub(crate) fn collect_rows_written_keys(container: &Map<String, Value>, origin: &Path, written: &mut HashSet<String>) {
+    use crate::composition::lifecycle::LifecycleSignal;
+    let rows = ["sequence", "tasks"].into_iter().filter_map(|key| container.get(key).and_then(Value::as_array)).flatten();
+    for row in rows.filter_map(Value::as_object) {
+        if let Some(action) = row.get("side_effect") {
+            collect_side_effect_written_keys(action, origin, written);
+        }
+        if let Some(Value::Object(group)) = row.get("group") {
+            collect_events_written_keys(group, origin, &LifecycleSignal::ALL, written);
+            collect_rows_written_keys(group, origin, written);
+        }
+        if row.get("sequence").is_some_and(Value::is_array) {
+            collect_events_written_keys(row, origin, &LifecycleSignal::ALL, written);
+            collect_rows_written_keys(row, origin, written);
+        }
+    }
+}
+
+/// The keys a `side_effect:` task's action `action`, authored in `origin`,
+/// writes, read through the task's one-verb action parser: a `set:` action's
+/// destinations, and nothing for any other verb or an action that does not
+/// parse.
+pub(crate) fn collect_side_effect_written_keys(action: &Value, origin: &Path, written: &mut HashSet<String>) {
+    if let Some(action) = side_effect_action(action, origin) {
+        collect_written_keys(&[darkmatter::lifecycle::actions::LifecycleNode::Action(action)], written);
+    }
+}
+
+/// A `side_effect:` task's action `action`, authored in `origin`, parsed as
+/// the task parses it; `None` when it does not parse.
+pub(crate) fn side_effect_action(action: &Value, origin: &Path) -> Option<darkmatter::lifecycle::actions::LifecycleAction> {
+    crate::composition::lifecycle::parse_single_action(
+        crate::composition::lifecycle::LifecycleSignal::Start, action, origin, "side_effect",
+    )
+    .ok()
 }
 
 #[cfg(test)]

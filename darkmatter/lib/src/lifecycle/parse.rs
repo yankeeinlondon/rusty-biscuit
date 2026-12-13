@@ -928,90 +928,21 @@ impl StackParser<'_> {
     }
 
     /// A bare verb name as a list item: a zero-argument action such as
-    /// `- stop`, or empty text.
+    /// `- stop`, or empty text ([`bare_verb_action`]), placed in this event.
     fn parse_bare_verb(&self, raw: &str, item: &LifecyclePath) -> Result<LifecycleAction, LifecycleError> {
-        let verb = raw.trim();
-        let property = item.to_string();
-        if verb.is_empty() {
-            return Err(LifecycleError::LifecycleActionInvalidShortForm {
-                source_path: self.source_file.to_path_buf(),
-                property,
-                raw: raw.to_string(),
-                message: "action cannot be empty".to_string(),
-            });
-        }
-        if verb == "set" {
-            return Err(LifecycleError::LifecycleSetNotMapping {
-                source_path: self.source_file.to_path_buf(),
-                property,
-                path: "set".to_string(),
-                actual: "bare name".to_string(),
-            });
-        }
-        let path = item.field(verb);
-        let property = path.to_string();
-        if self.options.unknown_verbs.ignores(verb) {
-            return Ok(ignored_action(verb, path));
-        }
-        if !is_known_lifecycle_verb(verb) {
-            return Err(unknown_verb(self.source_file, &property, verb));
-        }
-        let kind = validate_positional_arity_and_build(self.signal, verb, Vec::new(), self.source_file, &property)?;
-        let action = LifecycleAction {
-            kind,
-            no_error: false,
-            path,
-            call: None,
-        };
+        let ignores = |verb: &str| self.options.unknown_verbs.ignores(verb);
+        let action = bare_verb_action(raw, item, self.signal, self.source_file, &ignores)?;
         self.check_placement(&action)?;
         Ok(action)
     }
 
-    /// One action written as a call scalar, at the scalar's own `path`.
-    ///
-    /// Once the outer name and call shape are recognized, a verb the profile
-    /// ignores becomes an [`IgnoredAction`] with its operands unread, and an
-    /// unknown one is refused; otherwise the operands bind to the verb's
-    /// positions ([`build_call_action`]) and the action meets the same
-    /// placement and effect checks as a mapping.
+    /// One action written as a call scalar, at the scalar's own `path`
+    /// ([`call_action`]), meeting the same placement and effect checks as a
+    /// mapping.
     fn parse_call(&self, raw: &str, path: &LifecyclePath) -> Result<LifecycleAction, LifecycleError> {
-        let property = path.to_string();
-        let fail = |kind: LifecycleCallFailureKind, span: Option<std::ops::Range<usize>>| {
-            LifecycleError::Call(Box::new(LifecycleCallFailure {
-                source_path: self.source_file.to_path_buf(),
-                property: property.clone(),
-                event: event_name(self.options.registry, self.signal).to_string(),
-                authored: raw.to_string(),
-                kind,
-                span,
-            }))
-        };
-        let scalar = parse_call_scalar(raw).map_err(|error| match error {
-            CallScalarError::Malformed { error, span } => fail(LifecycleCallFailureKind::Malformed(error), Some(span)),
-            CallScalarError::Shape { span } => fail(LifecycleCallFailureKind::Shape, span),
-        })?;
-        let verb = scalar.verb.as_str();
-        if self.options.unknown_verbs.ignores(verb) {
-            return Ok(ignored_action(verb, path.clone()));
-        }
-        if !is_known_lifecycle_verb(verb) {
-            return Err(unknown_verb(self.source_file, &property, verb));
-        }
-        let call = LifecycleCall {
-            verb: scalar.verb,
-            authored: raw.to_string(),
-            span: scalar.span,
-            name_span: scalar.name_span,
-            close: scalar.close,
-            operands: scalar.operands,
-        };
-        let kind = build_call_action(self.signal, &call, self.source_file, &property, &fail)?;
-        let action = LifecycleAction {
-            kind,
-            no_error: false,
-            path: path.clone(),
-            call: Some(Box::new(call)),
-        };
+        let ignores = |verb: &str| self.options.unknown_verbs.ignores(verb);
+        let event = event_name(self.options.registry, self.signal);
+        let action = call_action(raw, path, self.signal, event, self.source_file, &ignores)?;
         self.check_placement(&action)?;
         self.check_effect(&action)?;
         Ok(action)
@@ -1709,6 +1640,127 @@ pub fn parse_call_scalar(raw: &str) -> Result<CallScalar, CallScalarError> {
         name_span: name.span.clone(),
         close: tokens[close].span.start,
         operands,
+    })
+}
+
+/// One string a stack slot holds, as the lifecycle parser admits it before
+/// the event's placement and effect checks: a list item (`item`) of bare text
+/// is a zero-argument verb ([`bare_verb_action`]), and any other string is
+/// one call ([`call_action`]). `ignores` is the profile's unknown-verb policy
+/// ([`UnknownVerbPolicy::ignores`]); `event` names the event in a call
+/// failure. Schema validation runs this on every string its stack types
+/// admit, so a string match never stands for an accepted action.
+pub(crate) fn scalar_action(
+    raw: &str,
+    item: bool,
+    path: &LifecyclePath,
+    signal: LifecycleSignal,
+    event: &str,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    if item && is_bare_verb_text(raw) {
+        bare_verb_action(raw, path, signal, source_file, ignores)
+    } else {
+        call_action(raw, path, signal, event, source_file, ignores)
+    }
+}
+
+/// A bare verb name as a list item (`- stop`) at `item`: a zero-argument
+/// action, or an [`IgnoredAction`] where `ignores` says so. Empty text and a
+/// bare `set` are refused.
+fn bare_verb_action(
+    raw: &str,
+    item: &LifecyclePath,
+    signal: LifecycleSignal,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    let verb = raw.trim();
+    let property = item.to_string();
+    if verb.is_empty() {
+        return Err(LifecycleError::LifecycleActionInvalidShortForm {
+            source_path: source_file.to_path_buf(),
+            property,
+            raw: raw.to_string(),
+            message: "action cannot be empty".to_string(),
+        });
+    }
+    if verb == "set" {
+        return Err(LifecycleError::LifecycleSetNotMapping {
+            source_path: source_file.to_path_buf(),
+            property,
+            path: "set".to_string(),
+            actual: "bare name".to_string(),
+        });
+    }
+    let path = item.field(verb);
+    let property = path.to_string();
+    if ignores(verb) {
+        return Ok(ignored_action(verb, path));
+    }
+    if !is_known_lifecycle_verb(verb) {
+        return Err(unknown_verb(source_file, &property, verb));
+    }
+    let kind = validate_positional_arity_and_build(signal, verb, Vec::new(), source_file, &property)?;
+    Ok(LifecycleAction {
+        kind,
+        no_error: false,
+        path,
+        call: None,
+    })
+}
+
+/// One action written as a call scalar, at the scalar's own `path`.
+///
+/// Once the outer name and call shape are recognized, a verb `ignores`
+/// names becomes an [`IgnoredAction`] with its operands unread, and an
+/// unknown one is refused; otherwise the operands bind to the verb's
+/// positions ([`build_call_action`]).
+fn call_action(
+    raw: &str,
+    path: &LifecyclePath,
+    signal: LifecycleSignal,
+    event: &str,
+    source_file: &Path,
+    ignores: &dyn Fn(&str) -> bool,
+) -> Result<LifecycleAction, LifecycleError> {
+    let property = path.to_string();
+    let fail = |kind: LifecycleCallFailureKind, span: Option<std::ops::Range<usize>>| {
+        LifecycleError::Call(Box::new(LifecycleCallFailure {
+            source_path: source_file.to_path_buf(),
+            property: property.clone(),
+            event: event.to_string(),
+            authored: raw.to_string(),
+            kind,
+            span,
+        }))
+    };
+    let scalar = parse_call_scalar(raw).map_err(|error| match error {
+        CallScalarError::Malformed { error, span } => fail(LifecycleCallFailureKind::Malformed(error), Some(span)),
+        CallScalarError::Shape { span } => fail(LifecycleCallFailureKind::Shape, span),
+    })?;
+    let verb = scalar.verb.as_str();
+    if ignores(verb) {
+        return Ok(ignored_action(verb, path.clone()));
+    }
+    if !is_known_lifecycle_verb(verb) {
+        return Err(unknown_verb(source_file, &property, verb));
+    }
+    let call = LifecycleCall {
+        verb: scalar.verb,
+        authored: raw.to_string(),
+        span: scalar.span,
+        name_span: scalar.name_span,
+        close: scalar.close,
+        operands: scalar.operands,
+    };
+    let kind = build_call_action(signal, &call, source_file, &property, &fail)?;
+    Ok(LifecycleAction {
+        kind,
+        no_error: false,
+        path: path.clone(),
+        call: Some(Box::new(call)),
     })
 }
 

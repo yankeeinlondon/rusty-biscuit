@@ -21,6 +21,10 @@ impl Loader<'_> {
         &mut self, lifecycle: &mut LifecycleConfig, owner: Option<ContainerOwner<'_>>, origin: &Path, label: &str,
         state: &EffectiveState, placement: Placement,
     ) -> Result<(), CompositionError> {
+        // The file and property that wrote the events, as a refused call
+        // there is named; `None` for the root and a computed row.
+        let written_at = owner.as_ref().and_then(|owner| owner.authored.file_address())
+            .map(|(path, pointer)| (path.unwrap_or(origin).to_path_buf(), super::source_resolution::pointer_property(pointer)));
         if let Some(owner) = owner {
             self.check_container_calls(&owner, origin)?;
         }
@@ -30,11 +34,23 @@ impl Loader<'_> {
                 ..placement
             };
             let mut result = Ok(());
+            let event = crate::composition::lifecycle::claudine_registry().name_of(signal).unwrap_or_default();
             crate::composition::lifecycle_actions::for_each_action_mut(lifecycle.stack_mut(signal), &mut |action| {
                 if result.is_err() { return; }
                 let property = action.path.to_string();
                 let scope = SiteScope { origin, label, property, state, placement, guard: None };
                 result = (|| {
+                    if let (LifecycleActionKind::Shell(shell), Some(call)) = (&mut action.kind, action.call.as_deref()) {
+                        return self.prepare_shell_call(call, shell, &scope, event)
+                            .map_err(|error| match (error, &written_at) {
+                                (CompositionError::LifecycleCall(mut failure), Some((file, owner))) => {
+                                    failure.source_path = file.clone();
+                                    failure.property = property_child(owner, &failure.property);
+                                    CompositionError::LifecycleCall(failure)
+                                }
+                                (error, _) => error,
+                            });
+                    }
                     match &mut action.kind {
                         LifecycleActionKind::Shell(shell) => {
                             if let Expr::StringLiteral(raw) = &shell.command {
@@ -75,6 +91,34 @@ impl Loader<'_> {
             result?;
         }
         self.graph.container_lifecycles.push(lifecycle.clone());
+        Ok(())
+    }
+
+    /// A container's `shell` call, resolved once, at approval, by the shared
+    /// call resolver and recorded as bytes only an exact approval admits.
+    /// A read of a value the container's commands cannot know when they are
+    /// approved (`seq.index`, a task's late root) refuses it.
+    fn prepare_shell_call(
+        &mut self, call: &darkmatter::lifecycle::actions::LifecycleCall,
+        shell: &mut crate::composition::lifecycle::actions::ShellAction, scope: &SiteScope<'_>, event: &str,
+    ) -> Result<(), CompositionError> {
+        let source_context = self.source_context_for(scope.origin);
+        let files = source_context.as_ref().map(SourceContext::file_resolution_context).unwrap_or(&self.file_resolution_context).clone();
+        let resolution = crate::composition::document_expression_resolution_context(scope.origin, Some(&self.context), &files, None)?;
+        let roots = sequence_deferred_roots();
+        let bindings = crate::composition::preflight::ClaudineShellAuditBindings {
+            enclosing_loop: crate::composition::lifecycle::bindings::EnclosingLoop::Outside,
+        };
+        let calls = darkmatter::lifecycle::preflight::ShellCallScope {
+            source_path: scope.origin, event, bindings: &bindings, state: scope.state, resolution_ctx: &resolution,
+            deferred_roots: Some(&roots),
+        };
+        let bytes = darkmatter::lifecycle::preflight::resolve_shell_call(&calls, None, call, &scope.property)?;
+        self.graph.push_shell_command(DiscoveredCommand {
+            command: bytes.clone(), source_file: scope.origin.to_path_buf(), origin: scope.label.to_string(),
+            property: self.checking().then(|| scope.property.clone()), exact_call: true,
+        });
+        darkmatter::lifecycle::preflight::stamp_shell_call(shell, bytes);
         Ok(())
     }
 

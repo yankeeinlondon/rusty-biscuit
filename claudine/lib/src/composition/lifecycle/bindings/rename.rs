@@ -123,7 +123,7 @@ fn visit_lifecycle_reads(
                 report(removed_read(source, property, site, found))
             };
             result = match surface.expr {
-                Expr::StringLiteral(text) if !surface.predicate => text_reads(text, &declared).try_for_each(emit),
+                Expr::StringLiteral(text) if !surface.is_expression() => text_reads(text, &declared).try_for_each(emit),
                 expr => reads(expr, &declared).try_for_each(&mut emit),
             };
         });

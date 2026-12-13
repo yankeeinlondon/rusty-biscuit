@@ -94,9 +94,6 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         E::LifecycleSetPositionalRemoved { source_path, property, path } => {
             (json!({"reason": "set_positional_removed", "property": format!("{property}.{path}")}), Some(source_path))
         }
-        E::LifecycleShortFormRemoved { source_path, property, raw, rewrite } => {
-            (json!({"reason": "short_form_removed", "property": property, "authored": raw, "suggestion": rewrite}), Some(source_path))
-        }
         E::LifecycleRenamedEvent { source_path, authored, replacement } => {
             (json!({"reason": "renamed_event", "property": authored, "name": authored, "replacement": replacement}), Some(source_path))
         }

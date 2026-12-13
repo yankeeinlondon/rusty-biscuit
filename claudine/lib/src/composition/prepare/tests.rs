@@ -2654,3 +2654,5 @@ fn a_schema_template_deferral_counts_only_in_the_preparation_that_made_it() {
     assert!(dry_run_deferred_schema(Some(&later)), "the same template, deferred again by this preparation");
     assert!(!dry_run_deferred_schema(None), "a real run");
 }
+
+mod lifecycle_call_form_shell;

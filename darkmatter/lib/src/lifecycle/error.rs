@@ -490,26 +490,6 @@ pub enum LifecycleError {
         fault: ShapeFault,
     },
 
-    /// The short-form lifecycle action grammar `verb(args)` has been removed.
-    ///
-    /// The `rewrite` field carries the `verb: value` equivalent for the
-    /// did-you-mean message.
-    #[error(
-        "short-form lifecycle action `{raw}` in `{property}` has been removed ({source_path}).\n\n\
-         Use the short form (`verb: value`) or the long form instead: {rewrite}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    LifecycleShortFormRemoved {
-        /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
-        /// The authored path of the offending action or node (e.g. `start[1].shell`).
-        property: String,
-        /// The raw short-form string exactly as authored.
-        raw: String,
-        /// Positional-form did-you-mean rewrite.
-        rewrite: String,
-    },
-
     /// A variadic expression-function action was authored in long form.
     ///
     /// Variadic functions (`and`, `or`) have no deterministic named-parameter
@@ -707,6 +687,13 @@ pub enum LifecycleCallFailureKind {
     /// A `set` call's destination is not a string literal.
     #[error("computes its `set` destination; the first operand of `set(…)` must be a string literal")]
     SetDestination,
+    /// A `shell` call's command reads a value that has none when commands
+    /// are approved; `read` is that refused read, the event's cause.
+    #[error("builds its command from `{}`, which has no value when commands are approved", .read.path)]
+    LateBoundShell {
+        #[allow(missing_docs)]
+        read: Box<crate::markdown::compose::expression::binding::UnavailableBinding>,
+    },
 }
 
 fn arity_message(verb: &str, supplied: usize, too_many: bool, signatures: &[String]) -> String {
@@ -719,43 +706,47 @@ impl LifecycleCallFailure {
     pub fn code(&self) -> &'static str {
         match &self.kind {
             LifecycleCallFailureKind::Malformed(_) => "expression/malformed",
-            LifecycleCallFailureKind::Shape => "lifecycle/invalid-type",
+            LifecycleCallFailureKind::Shape => "lifecycle/invalid-value/call-shape",
             LifecycleCallFailureKind::Arity { too_many: true, .. } => "expression/arguments/too-many",
             LifecycleCallFailureKind::Arity { too_many: false, .. } => "expression/arguments/missing",
             LifecycleCallFailureKind::ArgumentType { .. } => "expression/arguments/invalid-type",
-            LifecycleCallFailureKind::SetDestination => "lifecycle/invalid-value",
+            LifecycleCallFailureKind::SetDestination => "lifecycle/invalid-value/set-destination",
+            LifecycleCallFailureKind::LateBoundShell { .. } => "lifecycle/not-allowed/shell-call",
         }
     }
 
-    /// The typed facts of [`Self::code`]'s template.
+    /// The typed facts of [`Self::code`]'s template. `mapping_options` is
+    /// sent only when the verb has options a call cannot pass.
     pub fn facts(&self) -> serde_json::Value {
         use serde_json::json;
         let authored = self.authored.trim();
         match &self.kind {
             LifecycleCallFailureKind::Malformed(error) => {
                 let mut detail = json!({
-                    "reason": "parse", "property": self.property, "expression": authored, "via": "frontmatter",
+                    "reason": "parse", "property": self.property, "event": self.event, "expression": authored, "via": "frontmatter",
                 });
                 if let Some(detail) = detail.as_object_mut() {
                     crate::markdown::compose::directive_failure::write_syntax_facts(&error.failure, detail);
                 }
                 detail
             }
-            LifecycleCallFailureKind::Shape => json!({
-                "reason": "stack_invalid_shape", "property": self.property, "rule": "item_type", "actual_type": "expression",
-            }),
-            LifecycleCallFailureKind::Arity { verb, supplied, minimum, maximum, signatures, .. } => {
+            LifecycleCallFailureKind::Shape => json!({"reason": "call_shape", "property": self.property, "event": self.event}),
+            LifecycleCallFailureKind::Arity { verb, supplied, minimum, maximum, signatures, mapping_options, .. } => {
                 let mut detail = json!({
                     "reason": "arity", "name": verb, "argument_count": supplied, "minimum": minimum,
-                    "signatures": signatures, "property": self.property, "expression": authored, "via": "frontmatter",
+                    "signatures": signatures, "property": self.property, "event": self.event, "expression": authored,
+                    "via": "frontmatter",
                 });
                 if let Some(maximum) = maximum {
                     detail["maximum"] = (*maximum).into();
                 }
+                if !mapping_options.is_empty() {
+                    detail["mapping_options"] = json!(mapping_options);
+                }
                 detail
             }
             LifecycleCallFailureKind::ArgumentType { verb, signature, index, parameter, expected, actual } => json!({
-                "reason": "type", "name": verb, "signatures": [signature], "property": self.property,
+                "reason": "type", "name": verb, "signatures": [signature], "property": self.property, "event": self.event,
                 "expression": authored, "via": "frontmatter",
                 "arguments": [{
                     "signature": signature, "parameter": parameter, "position": index + 1,
@@ -763,10 +754,81 @@ impl LifecycleCallFailure {
                 }],
             }),
             LifecycleCallFailureKind::SetDestination => json!({
-                "reason": "set_dynamic_key", "property": self.property,
+                "reason": "set_destination", "property": self.property, "event": self.event, "action": "set",
+            }),
+            LifecycleCallFailureKind::LateBoundShell { read } => json!({
+                "reason": "late_bound_shell_call", "property": self.property, "event": self.event, "action": "shell",
+                "name": read.path,
             }),
         }
     }
+
+    /// The refused read a [`LifecycleCallFailureKind::LateBoundShell`] reports
+    /// as its cause.
+    pub fn refused_read(&self) -> Option<crate::markdown::compose::expression::ExpressionError> {
+        use crate::markdown::compose::expression::{ExpressionError, binding::BindingError};
+        match &self.kind {
+            LifecycleCallFailureKind::LateBoundShell { read } => {
+                Some(ExpressionError::Binding(Box::new(BindingError::Unavailable(read.clone()))))
+            }
+            _ => None,
+        }
+    }
+
+    /// The authored site of this call in `source`, the loaded text of
+    /// [`Self::source_path`] (named `file` in the site): a Markdown
+    /// document's frontmatter, or a whole YAML file when `markdown` is
+    /// false. The site marks the action's property, and its caret is the
+    /// failure's span when the scalar there still decodes to
+    /// [`Self::authored`] and the span projects into it. An alias or an
+    /// unproven projection keeps the property anchor alone. `None` when
+    /// `source` does not write the property.
+    pub fn located_site(
+        &self,
+        file: Option<PathBuf>,
+        source: std::sync::Arc<str>,
+        markdown: bool,
+    ) -> Option<crate::user_events::source::CapturedSite> {
+        use crate::user_events::source::{CapturedSite, authored_path};
+        let path = authored_path(&self.property)?;
+        let site = if markdown {
+            CapturedSite::frontmatter_property(file, std::sync::Arc::clone(&source), &path)?
+        } else {
+            CapturedSite::data_property(file, std::sync::Arc::clone(&source), &path)?
+        };
+        let Some(span) = self.span.clone() else { return Some(site) };
+        let Some(segments) = value_path(&self.property) else { return Some(site) };
+        let locate = if markdown { crate::markdown::compose::locate_frontmatter_span } else { crate::markdown::compose::locate_yaml_span };
+        // For a scalar that does not decode to the parsed text, the locator
+        // returns an alias token whole, which is the use site and not a range
+        // inside the call.
+        let projected = locate(&source, segments, &self.authored, span)
+            .filter(|range| !source.get(range.clone()).is_some_and(|text| text.starts_with('*')));
+        Some(match projected {
+            Some(range) => site.with_caret(range.start),
+            None => site,
+        })
+    }
+}
+
+/// The frontmatter path of an authored property such as `start[0]` or
+/// `sequence[1].group.failure[0]`: dotted keys and bracketed list indexes.
+/// `None` for a property written with a quoted key, which no call site uses.
+fn value_path(property: &str) -> Option<Vec<crate::markdown::compose::value_origin::ValuePathSegment>> {
+    use crate::markdown::compose::value_origin::ValuePathSegment;
+    let mut segments = Vec::new();
+    for part in property.split('.') {
+        let (key, mut indexes) = part.split_once('[').unwrap_or((part, ""));
+        if !key.is_empty() {
+            segments.push(ValuePathSegment::Key(key.to_string()));
+        }
+        while !indexes.is_empty() {
+            let (index, rest) = indexes.split_once(']')?;
+            segments.push(ValuePathSegment::Index(index.parse().ok()?));
+            indexes = rest.strip_prefix('[').unwrap_or(rest);
+        }
+    }
+    (!segments.is_empty()).then_some(segments)
 }
 
 impl LifecycleError {

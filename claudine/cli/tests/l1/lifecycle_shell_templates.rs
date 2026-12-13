@@ -783,3 +783,42 @@ fn a_resume_whose_effective_bypass_changed_is_refused_before_a_second_launch() {
     assert!(codex_bypassed(&codex_launch(&provider, 1).unwrap()));
     assert!(codex_launch(&provider, 2).is_none(), "the refused resume launched nothing: {stderr}");
 }
+
+// ============================================================================
+// A lifecycle `shell` call runs its approval-time bytes, approved exactly
+// ============================================================================
+
+const SHELL_CALL_DOCUMENT: &str = r#"---
+x: hello
+start:
+    - "shell('argv-recorder call ' + x)"
+---
+Body.
+"#;
+
+/// A `shell` call resolves once, at approval, to bytes an exact rule
+/// approves, and those bytes run.
+#[test]
+fn lifecycle_call_form_a_shell_call_runs_its_exactly_approved_bytes() {
+    let document = Document::new(SHELL_CALL_DOCUMENT);
+    document.whitelist("exact argv-recorder call hello\n");
+
+    let outcome = document.run(&[]);
+
+    assert!(outcome.success, "{}", outcome.stderr);
+    assert_eq!(document.runs(), vec![argv(&["call", "hello"])]);
+}
+
+/// A shape covering the call's text never approves a call: pre-flight
+/// refuses naming its bytes, and nothing runs.
+#[test]
+fn lifecycle_call_form_a_shape_rule_does_not_approve_a_shell_call() {
+    let document = Document::new(SHELL_CALL_DOCUMENT);
+    document.whitelist("template argv-recorder call {{ string }}\n");
+
+    let outcome = document.run(&[]);
+
+    assert!(!outcome.success, "{}", outcome.stderr);
+    assert!(outcome.names("argv-recorder call hello"), "{}", outcome.stderr);
+    assert!(document.runs().is_empty());
+}

@@ -480,7 +480,6 @@ pub fn is_document_failure(error: &CompositionError) -> bool {
         | E::LifecycleWithEvaluationFailed { .. }
         | E::LifecycleWithUnsupported { .. }
         | E::LifecycleWrongArity { .. }
-        | E::LifecycleShortFormRemoved { .. }
         | E::LifecycleExpressionFunctionKeyValueUnsupported { .. }
         | E::LifecycleActionPlacement { .. }
         | E::LifecycleRenamedEvent { .. }
@@ -562,6 +561,11 @@ pub fn darkmatter_diagnostics_as(
         // The authored edit owns the primary record. Its I/O verdict
         // belongs to the independently classified cause.
         Some(CompositionError::LifecycleEditFailed { .. }) => return None,
+        // A rejected call action's outer verb is classified where it was
+        // checked, with the lifecycle facts its source does not carry.
+        Some(CompositionError::LifecycleCallRejected { diagnostic, .. }) if diagnostic.event.occurrence().is_some() => {
+            vec![(**diagnostic).clone()]
+        }
         _ => error_diagnostics_as(error, refused),
     };
     // The check that rejected the call located it; its verdict names no file.

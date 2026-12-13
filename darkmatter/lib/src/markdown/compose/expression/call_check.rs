@@ -1235,30 +1235,45 @@ pub fn check_call_with_definitions(
     definitions: &DefinitionTable,
 ) -> Option<CallCheck> {
     functions::inspect_registration(name, |registration| {
-        let mut check = CallCheck {
-            function: name.to_string(),
-            span,
-            arguments: Vec::new(),
-            argument_spans,
-            problem: None,
-            binding_error: None,
-            always_false: None,
-            data_problem: None,
-        };
-        classify_call(registration, arguments, definitions, &mut check);
-        if check.problem.is_none() && registration.name() == LOAD_DATA {
-            let options_bind = !binder_refuses(&check, 2);
-            let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
-            check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
-        }
-        if !check.is_rejected() {
-            check.always_false = registration.malformed_reference_parameter().filter(|index| {
-                matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
-                    if !super::resolve_ctx::is_well_formed_reference(text))
-            });
-        }
-        check
+        check_call_with_registration(registration, name, arguments, span, argument_spans, definitions)
     })
+}
+
+/// [`check_call_with_definitions`] against `registration` instead of the
+/// expression registry's entry for `name`: the same passive binder for a
+/// callable the registry does not hold, such as a lifecycle verb's
+/// positions. `name` is the function as written, which the findings name.
+pub fn check_call_with_registration(
+    registration: &FunctionRegistration,
+    name: &str,
+    arguments: &[ArgumentType],
+    span: SourceSpan,
+    argument_spans: Vec<SourceSpan>,
+    definitions: &DefinitionTable,
+) -> CallCheck {
+    let mut check = CallCheck {
+        function: name.to_string(),
+        span,
+        arguments: Vec::new(),
+        argument_spans,
+        problem: None,
+        binding_error: None,
+        always_false: None,
+        data_problem: None,
+    };
+    classify_call(registration, arguments, definitions, &mut check);
+    if check.problem.is_none() && registration.name() == LOAD_DATA {
+        let options_bind = !binder_refuses(&check, 2);
+        let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
+        check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
+    }
+    if !check.is_rejected() {
+        check.always_false = registration.malformed_reference_parameter().filter(|index| {
+            matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
+                if !super::resolve_ctx::is_well_formed_reference(text))
+        });
+    }
+    check
 }
 
 fn classify_call(

@@ -7,7 +7,8 @@
 /// (`"a {{ … }} b"`) rescans and resolves, and a short-form action body is a
 /// synthesized literal, so neither is examined. Surfaces read authored text
 /// from [`LifecycleSourceMap`], never the parsed `Expr` tree (spec D2,
-/// Invariant 3).
+/// Invariant 3); a call's operand reads the authored text its retained
+/// scalar spans ([`CallOperand::text`]) and is linted as one expression.
 ///
 /// Events are walked in [`LifecycleSignal::ALL`] order and the first lint
 /// aborts.
@@ -63,6 +64,13 @@ fn reject_nested_spans<'n>(
             }
         }
         for (_, path, surface) in surfaces.iter().filter(|(owner, ..)| *owner == signal) {
+            // A call operand is read from the call's own parsed scalar: it is
+            // one expression, evaluated once, so its literals are linted as
+            // a predicate's are.
+            if let Some(operand) = surface.call {
+                reject_nested_span(source_path, &path.to_string(), operand.text(), true)?;
+                continue;
+            }
             match sources.get(path) {
                 Some(AuthoredValue::Text(text)) => {
                     reject_nested_span(source_path, &path.to_string(), text, surface.predicate)?;
@@ -133,6 +141,10 @@ pub struct LifecycleSurfaceCalls {
     /// Every call whose category is not 1, with spans relative to the
     /// authored scalar.
     pub checks: Vec<PreparedCallCheck>,
+    /// For an action written as a call, the whole call's span: the check
+    /// with this span binds the outer lifecycle verb, every other check a
+    /// call inside its operands. `None` for a mapping value or a predicate.
+    pub outer_call: Option<std::ops::Range<usize>>,
 }
 
 /// The design-time call check of every lifecycle expression surface, each
@@ -140,7 +152,10 @@ pub struct LifecycleSurfaceCalls {
 ///
 /// Every surface [`walk_stack`] yields is checked, `when` predicates and
 /// operands alike, in both branches of every conditional, from its authored
-/// text. `err` is typed by the record contracts of the registry's host, when
+/// text. An action written as a call is one surface at its scalar's path,
+/// whose text is the decoded scalar: its outer verb is bound against the
+/// verb's lifecycle signature, and the calls inside its operands are checked
+/// by the ordinary expression rules ([`call_checks`]). `err` is typed by the record contracts of the registry's host, when
 /// it is built in. Its expressions are typed by the declared layer
 /// [`lifecycle_declared_types`](super::shell_template::lifecycle_declared_types)
 /// builds from `schema` and `registry`, with each event's globals as the
@@ -189,7 +204,25 @@ pub fn lifecycle_call_checks_with_event_types(
         // Each event starts from its declarations alone; guards narrow
         // inside the walk.
         let site = TypeScope::unguarded(&event);
+        let mut checked_call: Option<&LifecycleCall> = None;
         walk_stack_scoped(lifecycle.stack(signal), site, &mut |path, surface, scope| {
+            if let Some(CallOperand { call, .. }) = surface.call {
+                // Every operand of one call shares its site and its scope;
+                // the call is checked once, at its first.
+                if checked_call.is_some_and(|checked| std::ptr::eq(checked, call)) {
+                    return;
+                }
+                checked_call = Some(call);
+                found.push(LifecycleSurfaceCalls {
+                    signal,
+                    property: path.clone(),
+                    location: sources.location(path).unwrap_or_default().to_vec(),
+                    text: call.authored.clone(),
+                    checks: call_checks(call, scope),
+                    outer_call: Some(call.span.clone()),
+                });
+                return;
+            }
             let Some(AuthoredValue::Text(text)) = sources.get(path) else {
                 return;
             };
@@ -207,10 +240,37 @@ pub fn lifecycle_call_checks_with_event_types(
                 location: sources.location(path).unwrap_or_default().to_vec(),
                 text: text.to_string(),
                 checks: check_prepared_calls(&prepared, scope),
+                outer_call: None,
             });
         });
     }
     found
+}
+
+/// The design-time checks of one call action, spans in its scalar: the
+/// outer verb bound against its lifecycle signature
+/// ([`inspect_call_registration`]), then every call inside its operands by
+/// the ordinary expression rules, each operand typed at `scope`. As in
+/// [`check_prepared_calls`], only checks whose category is not 1, or that
+/// are always false, are kept.
+fn call_checks(call: &LifecycleCall, scope: &TypeScope<'_>) -> Vec<PreparedCallCheck> {
+    let shown = |check: &CallCheck| check.category() != ArgumentCategory::Compatible || check.always_false.is_some();
+    let outer = inspect_call_registration(&call.verb, |registration| {
+        let types = call.operands.iter().map(|operand| ArgumentType::of(operand, scope)).collect::<Vec<_>>();
+        let spans = call.operands.iter().map(|operand| operand.span.clone()).collect();
+        check_call_with_registration(registration, &call.verb, &types, call.span.clone(), spans, scope.definitions())
+    });
+    let nested = call.operands.iter().flat_map(|operand| check_expression_calls(operand, scope));
+    outer
+        .into_iter()
+        .chain(nested)
+        .filter(shown)
+        .map(|check| PreparedCallCheck {
+            pointer: String::new(),
+            expression: call.authored.clone(),
+            check,
+        })
+        .collect()
 }
 
 /// Rejects the first lifecycle call the design-time check proves wrong
@@ -237,6 +297,8 @@ pub fn lifecycle_call_checks_with_event_types(
 /// call's shared category 5 record, located in `authored` exactly as a
 /// warning is, and the warnings found before it in that order: every
 /// earlier surface's, and those of its own surface that start before it.
+/// The record of a call action's outer verb is already classified, with the
+/// action's `property` and `event` among its facts.
 pub fn reject_incompatible_calls(
     frontmatter: &serde_json::Value,
     lifecycle: &LifecycleConfig,
@@ -317,16 +379,56 @@ pub fn reject_incompatible_calls_at(
         };
         warnings.extend(surface_warnings(surface, site, finding.span.start, &excerpt));
         let position = surface.position(&finding, site);
+        let mut diagnostic = finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position));
+        let property = site.property(&surface.property);
+        if surface.outer_call.as_ref() == Some(&found.check.span) {
+            let event = super::parse::event_name(registry, surface.signal);
+            classify_outer_verb_rejection(&mut diagnostic, &found.check, finding.argument, &property, event);
+        }
         return Err(LifecycleError::LifecycleCallRejected {
             source_path: source_path.to_path_buf(),
-            property: site.property(&surface.property),
+            property,
             expression: found.expression.clone(),
-            diagnostic: Box::new(finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position))),
+            diagnostic: Box::new(diagnostic),
             earlier: warnings,
             source: Box::new(ExpressionError::CallCheck(Box::new(found.check.clone()))),
         });
     }
     Ok(warnings)
+}
+
+/// Classifies `diagnostic`, the rejection of a call action's outer verb, as
+/// any rejected call is classified, then adds the facts a lifecycle call
+/// carries and an ordinary expression call does not: the action's
+/// `property` and `event`, and on `expression/arguments/too-many` the verb's
+/// `mapping_options` when it has any, as the parser's own call refusals
+/// send them. A field the selected template does not declare is not sent.
+pub(super) fn classify_outer_verb_rejection(
+    diagnostic: &mut crate::markdown::compose::expression::Diagnostic,
+    check: &CallCheck,
+    argument: Option<usize>,
+    property: &str,
+    event: &str,
+) {
+    use crate::user_events::document::declares_detail;
+    crate::markdown::compose::report_diagnostics::document_events::call(diagnostic, check, argument, true);
+    let Some(occurrence) = diagnostic.event.occurrence() else { return };
+    let code = occurrence.facts().classification.as_str();
+    let mut fields = serde_json::Map::new();
+    for (name, value) in [("property", property), ("event", event)] {
+        if declares_detail(code, name) {
+            fields.insert(name.into(), value.into());
+        }
+    }
+    let mapping_options: Vec<&str> = super::action_shape::parser_verb_shape(&check.function)
+        .map(|shape| shape.mapping_options().collect())
+        .unwrap_or_default();
+    if code == "expression/arguments/too-many" && !mapping_options.is_empty() {
+        fields.insert("mapping_options".into(), mapping_options.into());
+    }
+    if !fields.is_empty() {
+        diagnostic.event = occurrence.with_detail_fields(fields).into();
+    }
 }
 
 /// The warnings of one lifecycle surface's checks that start before byte
@@ -422,6 +524,35 @@ pub struct Surface<'a> {
     pub expr: &'a Expr,
     /// A `when` predicate: condition text rather than an action value.
     pub predicate: bool,
+    /// The operand of an action written as a call, whose authored text is
+    /// an expression rather than a mapping value: a string literal in it is
+    /// data and is never interpolated. Its path is the call scalar's own.
+    pub call: Option<CallOperand<'a>>,
+}
+
+impl<'a> Surface<'a> {
+    /// Whether the surface's authored text is read as one expression (a
+    /// `when` predicate or a call operand) rather than as a mapping value,
+    /// whose text a `{{ … }}` span interpolates.
+    pub fn is_expression(&self) -> bool {
+        self.predicate || self.call.is_some()
+    }
+}
+
+/// One operand of a call action ([`Surface::call`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CallOperand<'a> {
+    #[allow(missing_docs)]
+    pub call: &'a LifecycleCall,
+    /// The operand as parsed, with its span in [`LifecycleCall::authored`].
+    pub operand: &'a SpannedExpr,
+}
+
+impl<'a> CallOperand<'a> {
+    /// The operand's authored text.
+    pub fn text(&self) -> &'a str {
+        &self.call.authored[self.operand.span.clone()]
+    }
 }
 
 /// Visit every expression surface of a stack, in authored order, through both
@@ -434,20 +565,23 @@ pub struct Surface<'a> {
 /// missed. Each surface is named by its authored path: a guard is
 /// `{item}.when`; an operand hangs off its action's verb path
 /// (`failure[0].else[1].shell.command`, `start[0].say.text`,
-/// `success[0].set.key`, `failure[0].retry.with.reason`).
+/// `success[0].set.key`, `failure[0].retry.with.reason`). Every operand of
+/// an action written as a call is at the call scalar's own path
+/// (`initialize[0]`) and carries its parsed form ([`Surface::call`]).
 pub fn walk_stack<'a>(
     nodes: &'a [LifecycleNode],
     visit: &mut impl FnMut(&LifecyclePath, Surface<'a>),
 ) {
     for node in nodes {
         match node {
-            LifecycleNode::Action(action) => walk_action(&action.kind, &action.path, visit),
+            LifecycleNode::Action(action) => walk_action_node(action, visit),
             LifecycleNode::Conditional(conditional) => {
                 visit(
                     &conditional.path.field("when"),
                     Surface {
                         expr: &conditional.when,
                         predicate: true,
+                        call: None,
                     },
                 );
                 walk_stack(&conditional.then, visit);
@@ -474,13 +608,14 @@ pub fn walk_stack_scoped<'a, 'd>(
     for node in nodes {
         match node {
             LifecycleNode::Action(action) => {
-                walk_action(&action.kind, &action.path, &mut |path, surface| visit(path, surface, &scope));
+                walk_action_node(action, &mut |path, surface| visit(path, surface, &scope));
                 scope = scope_after_action(&scope, action);
             }
             LifecycleNode::Conditional(conditional) => {
                 let when = Surface {
                     expr: &conditional.when,
                     predicate: true,
+                    call: None,
                 };
                 visit(&conditional.path.field("when"), when, &scope);
                 let (then_scope, else_scope) = branch_scopes(&scope, conditional);
@@ -491,6 +626,28 @@ pub fn walk_stack_scoped<'a, 'd>(
         }
     }
     scope
+}
+
+/// Visit every operand of one action. A mapping's operands hang off its
+/// verb path; a call's are each at the call scalar's own path, in authored
+/// order, carrying their parsed form ([`Surface::call`]). A `set` call's
+/// destination is a literal key, not a surface.
+fn walk_action_node<'a>(action: &'a LifecycleAction, visit: &mut impl FnMut(&LifecyclePath, Surface<'a>)) {
+    let Some(call) = action.call.as_deref() else {
+        return walk_action(&action.kind, &action.path, visit);
+    };
+    let operands = match action.kind {
+        LifecycleActionKind::RuntimeSet(_) => call.operands.get(1..).unwrap_or_default(),
+        _ => &call.operands,
+    };
+    // The action body holds each operand's erased tree in authored order.
+    let mut erased = Vec::with_capacity(operands.len());
+    walk_action(&action.kind, &action.path, &mut |_, surface| erased.push(surface.expr));
+    debug_assert_eq!(erased.len(), operands.len(), "a call's action holds one tree per operand");
+    for (expr, operand) in erased.into_iter().zip(operands) {
+        let call = Some(CallOperand { call, operand });
+        visit(&action.path, Surface { expr, predicate: false, call });
+    }
 }
 
 /// Visit every operand of one action body under its verb path `prefix`.
@@ -505,6 +662,7 @@ fn walk_action<'a>(
             Surface {
                 expr,
                 predicate: false,
+                call: None,
             },
         );
     };
@@ -662,6 +820,9 @@ pub fn collect_lifecycle_shell_commands_for(
     let mut commands = Vec::new();
     for signal in LifecycleSignal::ALL.into_iter().filter(|signal| signals.contains(signal)) {
         for_each_action(lifecycle.stack(signal), &mut |action| match &action.kind {
+            // A call's bytes are proven exactly: see
+            // [`collect_lifecycle_shell_calls_for`].
+            LifecycleActionKind::Shell(_) if action.call.is_some() => {}
             LifecycleActionKind::Shell(shell) => {
                 let template_only = shell.template.as_ref().is_some_and(|site| site.resolved().is_none());
                 let fields = (!template_only)
@@ -693,6 +854,29 @@ pub fn collect_lifecycle_shell_commands_for(
     commands
 }
 
+/// The bytes of every `shell` call reachable from `signals` that preflight
+/// resolved, each with its call's authored path (`start[1]`),
+/// condition-blind.
+///
+/// A call runs only the bytes resolved at approval, so approval must hold
+/// them exactly: a shape that resolves to the same text never accounts for
+/// them. A call preflight never resolved contributes nothing, and refuses to
+/// run.
+pub fn collect_lifecycle_shell_calls_for(lifecycle: &LifecycleConfig, signals: &[LifecycleSignal]) -> Vec<(String, String)> {
+    let mut calls = Vec::new();
+    for signal in LifecycleSignal::ALL.into_iter().filter(|signal| signals.contains(signal)) {
+        for_each_action(lifecycle.stack(signal), &mut |action| {
+            if let (LifecycleActionKind::Shell(shell), Some(_)) = (&action.kind, &action.call)
+                && shell.pre_resolved
+                && let Some(bytes) = expr_as_string_literal(&shell.command)
+            {
+                calls.push((bytes, action.path.to_string()));
+            }
+        });
+    }
+    calls
+}
+
 /// Where `frontmatter` writes each shell text with a `{{ … }}` span that
 /// preflight fixes before any event fires: a `shell` command, its `on_error`
 /// text, and a `set` value's `$( … )`. A command written as one whole-value
@@ -715,6 +899,8 @@ pub fn preflight_shell_locations(
     };
     for signal in LifecycleSignal::ALL {
         for_each_action(lifecycle.stack(signal), &mut |action| match &action.kind {
+            // A call's operand is an expression, never interpolated text.
+            LifecycleActionKind::Shell(_) if action.call.is_some() => {}
             LifecycleActionKind::Shell(shell) => {
                 let fields = std::iter::once(("command", &shell.command))
                     .chain(shell.on_error.as_ref().map(|on_error| ("on_error", on_error)));
@@ -750,10 +936,12 @@ fn expr_as_string_literal(expr: &Expr) -> Option<String> {
 }
 
 use super::*;
-use super::actions::{WithValue, branch_scopes, for_each_action, scope_after_action};
+use super::action_shape::inspect_call_registration;
+use super::actions::{LifecycleCall, WithValue, branch_scopes, for_each_action, scope_after_action};
 use super::source_map::{AuthoredSegment, AuthoredValue, LifecycleSourceMap};
 use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::expression::{
-    AuthoredMode, ExpressionError, ExpressionLintKind, PreparedCallCheck, TypeScope, check_prepared_calls,
+    ArgumentCategory, ArgumentType, AuthoredMode, CallCheck, ExpressionError, ExpressionLintKind, PreparedCallCheck,
+    SpannedExpr, TypeScope, check_call_with_registration, check_expression_calls, check_prepared_calls,
     is_whole_value_span, lint_expression, prepare_value,
 };

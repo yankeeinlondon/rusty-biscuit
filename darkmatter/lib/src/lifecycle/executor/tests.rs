@@ -97,6 +97,9 @@ struct FakeHost {
     interrupted: bool,
     /// The registry's catalog extends `current`.
     extends_current: bool,
+    /// `prep` runs and records its target; otherwise it is unavailable.
+    runs_prep: bool,
+    prepped: RefCell<Vec<String>>,
 }
 
 impl LifecycleHost for FakeHost {
@@ -149,8 +152,12 @@ impl LifecycleHost for FakeHost {
     fn record_break(&self, _: Option<String>, _: u8) {
         unreachable!("the fake host is never in a loop");
     }
-    fn prep(&self, _: &PrepRequest<'_>) -> Result<(), PrepError> {
-        Err(PrepError::Unavailable)
+    fn prep(&self, request: &PrepRequest<'_>) -> Result<(), PrepError> {
+        if !self.runs_prep {
+            return Err(PrepError::Unavailable);
+        }
+        self.prepped.borrow_mut().push(request.target.to_string());
+        Ok(())
     }
     fn shell_exclusions(
         &self,
@@ -1616,3 +1623,5 @@ fn a_prep_request_debug_names_overlay_properties_but_never_a_value() {
     assert!(!rendered.contains(SECRET), "{rendered}");
     assert!(rendered.contains("api_token") && rendered.contains("./target.md"), "{rendered}");
 }
+
+mod call_form;

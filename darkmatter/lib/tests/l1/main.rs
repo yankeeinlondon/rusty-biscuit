@@ -443,6 +443,7 @@ mod lifecycle_created_files;
 mod lifecycle_passive_compose;
 mod lifecycle_schema_generation;
 mod lifecycle_schema_parity;
+mod lifecycle_call_form_schema;
 mod yaml_serializer_guard;
 
 mod user_event_authoring;

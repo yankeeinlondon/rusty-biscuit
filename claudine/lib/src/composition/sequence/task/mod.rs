@@ -208,6 +208,9 @@ pub struct PromptTaskRequest {
     pub document_epoch: std::sync::Arc<std::sync::Mutex<Option<crate::invocation_context::DocumentEpoch>>>,
     /// Fresh per-execution snapshot filled before task setup.
     pub document_shell_values: darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues,
+    /// The `shell` call bytes the graph audit resolved for this occurrence,
+    /// as `(bytes, property)`; `None` before approval.
+    pub shell_call_stamps: Option<Vec<(String, String)>>,
     /// Static position and late roots retained from graph discovery.
     pub deferred_shell_roots: darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots,
     /// The canonical document path resolved at preflight.
@@ -1059,6 +1062,7 @@ impl TaskExecution<'_> {
             prepared_context: Default::default(),
             document_epoch: Default::default(),
             document_shell_values: Default::default(),
+            shell_call_stamps: self.graph.call_stamps_for(path, self.task.position, &with),
             deferred_shell_roots: self.graph.prompt_references.iter()
                 .find(|candidate| candidate.path == path && candidate.position == self.task.position)
                 .map(|candidate| candidate.deferred_shell_roots())

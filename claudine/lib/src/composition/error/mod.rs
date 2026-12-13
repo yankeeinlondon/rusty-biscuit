@@ -1276,27 +1276,6 @@ pub enum CompositionError {
     #[error(transparent)]
     LifecycleCall(Box<darkmatter::lifecycle::error::LifecycleCallFailure>),
 
-    /// The short-form lifecycle action grammar `verb(args)` has been removed.
-    ///
-    /// Authors must use short form (`verb: value`) or long form
-    /// (`verb: { param: value }`). The `rewrite` field carries the short-form
-    /// equivalent for the did-you-mean message.
-    #[error(
-        "short-form lifecycle action `{raw}` in `{property}` has been removed ({source_path}).\n\n\
-         Use the short form (`verb: value`) or the long form instead: {rewrite}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    LifecycleShortFormRemoved {
-        /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
-        /// The authored path of the offending action or node (e.g. `start[1].shell`).
-        property: String,
-        /// The raw short-form string exactly as authored.
-        raw: String,
-        /// Positional-form did-you-mean rewrite.
-        rewrite: String,
-    },
-
     /// A variadic expression-function action was authored in long form.
     ///
     /// Variadic functions (`and`, `or`) accept a variable number of positional
@@ -5026,10 +5005,29 @@ impl CompositionError {
         stderr_is_tty: bool,
     ) -> Self {
         if matches!(self, Self::WithFrontmatter { .. }) { return self; }
+        // A lifecycle call is located only in the text of the file that wrote
+        // it; another file can write the same property.
+        if let Self::LifecycleCall(failure) = self.presented()
+            && failure.source_path != source.resolved_path
+        {
+            return self;
+        }
         match self.enrich_supplied_frontmatter(&source.original_text, supplied, stderr_is_tty) {
             Self::WithFrontmatter { inner, excerpt } => Self::WithFrontmatter {
                 inner, excerpt: excerpt.in_document(&source.resolved_path),
             },
+            other => other,
+        }
+    }
+
+    /// [`Self::enrich_frontmatter_text`] where `source_text` is the text of
+    /// `document`: a Markdown document, or a whole YAML or JSON file. The
+    /// excerpt names that file, so a report locates the failure there even
+    /// when it reports on another document.
+    #[must_use]
+    pub(crate) fn enrich_document_text(self, source_text: &str, document: &Path, stderr_is_tty: bool) -> Self {
+        match self.enrich_frontmatter_text(source_text, stderr_is_tty) {
+            Self::WithFrontmatter { inner, excerpt } => Self::WithFrontmatter { inner, excerpt: excerpt.in_document(document) },
             other => other,
         }
     }
@@ -5071,6 +5069,10 @@ impl CompositionError {
     /// position its raising layer proved, else the value of the property
     /// the refusal names, or that key when the key itself is refused.
     ///
+    /// A lifecycle call failure in the events of a sequence or group the
+    /// document writes is located at its action's property, with a caret
+    /// inside the call scalar where the text proves one.
+    ///
     /// Unchanged for any other failure, for a site in another file, for an
     /// unpositioned property under a `supplied` top-level key, and for a
     /// position or property the text does not hold.
@@ -5087,6 +5089,14 @@ impl CompositionError {
             return self;
         }
         let presented = self.presented();
+        // A lifecycle call in a sequence's or group's events: its action's
+        // property, with the caret its scalar proves.
+        if let Self::LifecycleCall(failure) = presented {
+            if failure.source_path != source.resolved_path || supplied.contains(top_level_key(&failure.property)) {
+                return self;
+            }
+            return self.enrich_document_text(&source.original_text, &source.resolved_path, stderr_is_tty);
+        }
         let (file, property, position) = match presented {
             Self::WhenMisplaced { source_path, property, .. }
             | Self::SequenceDeclarationMisplaced { source_path, property, .. }
@@ -5283,6 +5293,9 @@ impl CompositionError {
             FrontmatterHighlight::Property(property) => authored(&property)
                 .then(|| FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty))
                 .flatten(),
+            FrontmatterHighlight::Call(failure) => authored(&failure.property)
+                .then(|| FrontmatterExcerpt::capture_call(source_text, &failure, stderr_is_tty))
+                .flatten(),
             // The document's line for a supplied anchor holds the value the
             // run displaced, so the failure has no site in this document.
             FrontmatterHighlight::Properties { properties, anchor } => authored(&anchor)
@@ -5360,7 +5373,6 @@ impl CompositionError {
             | CompositionError::LifecycleObjectDataThroughInterpolationPositional { property, .. }
             | CompositionError::LifecycleObjectDataThroughInterpolationParameter { property, .. }
             | CompositionError::LifecycleWrongArity { property, .. }
-            | CompositionError::LifecycleShortFormRemoved { property, .. }
             | CompositionError::LifecycleActionPlacement { property, .. }
             | CompositionError::LifecycleMultipleLifecycleActions { property, .. }
             | CompositionError::LifecycleActionOrder { property, .. }
@@ -5378,7 +5390,7 @@ impl CompositionError {
             CompositionError::LifecycleRenamedEvent { authored, .. } => {
                 Some(FrontmatterHighlight::Property(authored.clone()))
             }
-            CompositionError::LifecycleCall(failure) => Some(FrontmatterHighlight::Property(failure.property.clone())),
+            CompositionError::LifecycleCall(failure) => Some(FrontmatterHighlight::Call(failure.clone())),
             CompositionError::LifecycleEvaluationError {
                 property: Some(property),
                 ..
@@ -5556,6 +5568,9 @@ enum FrontmatterHighlight {
     /// the document sets one, and at its `$schema` declaration (in every arm
     /// of a union).
     SchemaProperties(Vec<String>),
+    /// A lifecycle call scalar: its action's property, with a caret at the
+    /// failure's span when the scalar proves it.
+    Call(Box<darkmatter::lifecycle::error::LifecycleCallFailure>),
     /// Highlight a 1-based document line (used for delimiter-level errors).
     Line(usize),
     /// Highlight a schema property whose type-and-constraint string failed to

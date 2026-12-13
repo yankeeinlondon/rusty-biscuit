@@ -122,8 +122,8 @@ pub use call_binding::{
 pub use call_check::{
     ALWAYS_FALSE_CALL_CODE, AlwaysFalseFinding, ArgumentCategory, ArgumentCheck, ArgumentType, CallCheck, CallFinding,
     CallProblem, DataProblem, INVALID_SPREAD_OPERAND_CODE, PreparedCallCheck, SPREAD_CHECK_NAME, check_call,
-    check_call_with_definitions, check_expression_calls, check_prepared_calls, classify_argument,
-    classify_argument_with_definitions, expression_type,
+    check_call_with_definitions, check_call_with_registration, check_expression_calls, check_prepared_calls,
+    classify_argument, classify_argument_with_definitions, expression_type,
 };
 pub use catalog::{
     CatalogCategory, EXPRESSION_FUNCTION_PAGES, ExpressionFunctionDescriptor, ExpressionFunctionPage, FunctionCatalog,

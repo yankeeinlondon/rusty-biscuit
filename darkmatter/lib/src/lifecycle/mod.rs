@@ -128,14 +128,15 @@ pub use parse::{
 };
 #[doc(hidden)]
 pub use parse::{CallScalar, CallScalarError, action_type, parse_call_scalar, runs_a_shell, with_mapping_shape};
-pub(crate) use parse::{ActionMapPosition, AuthoredSource, placement_rule};
+pub(crate) use parse::{ActionMapPosition, AuthoredSource, placement_rule, scalar_action};
+pub(crate) use action_shape::inspect_call_registration;
 #[doc(hidden)]
 pub use source_map::{AuthoredValue, LifecycleSourceMap};
 pub use source_map::AuthoredSegment;
 #[doc(hidden)]
-pub use validate::{Surface, event_surfaces, preflight_shell_locations, walk_stack, walk_stack_scoped};
+pub use validate::{CallOperand, Surface, event_surfaces, preflight_shell_locations, walk_stack, walk_stack_scoped};
 pub use validate::{
-    LifecycleSurfaceCalls, collect_lifecycle_shell_commands, collect_lifecycle_shell_commands_for,
+    LifecycleSurfaceCalls, collect_lifecycle_shell_calls_for, collect_lifecycle_shell_commands, collect_lifecycle_shell_commands_for,
     lifecycle_call_checks, lifecycle_call_checks_with_event_types, reject_incompatible_calls, reject_incompatible_calls_at, LifecycleCallSite, validate_no_nested_spans_in_literals,
     validate_no_nested_spans_in_literals_in,
 };

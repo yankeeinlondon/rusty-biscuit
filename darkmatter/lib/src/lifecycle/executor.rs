@@ -158,6 +158,18 @@ pub struct StackExecutor<'a> {
     inputs: StackInputs<'a>,
     effects: &'a dyn LifecycleEffects,
     catalog: &'a dyn DiagnosticCatalog,
+    operands: OperandForm,
+}
+
+/// How the action being run spells its operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OperandForm {
+    /// A mapping: an authored literal holding `{{ … }}` is a template,
+    /// interpolated once ([`is_template_operand`]).
+    Mapping,
+    /// A call scalar: every operand is an ordinary expression, so a string
+    /// literal is data whatever it contains.
+    Call,
 }
 
 /// What a single action did.
@@ -260,7 +272,12 @@ impl<'a> StackExecutor<'a> {
         effects: &'a dyn LifecycleEffects,
         catalog: &'a dyn DiagnosticCatalog,
     ) -> Self {
-        Self { inputs, effects, catalog }
+        Self {
+            inputs,
+            effects,
+            catalog,
+            operands: OperandForm::Mapping,
+        }
     }
 
     /// The inputs this executor runs against.
@@ -384,7 +401,25 @@ impl<'a> StackExecutor<'a> {
             },
             effects: self.effects,
             catalog: self.catalog,
+            operands: self.operands,
         }
+    }
+
+    /// This executor for an action written as a call, whose operands are
+    /// evaluated as expressions ([`OperandForm::Call`]).
+    fn for_call(&self) -> StackExecutor<'_> {
+        StackExecutor {
+            inputs: self.inputs.clone(),
+            effects: self.effects,
+            catalog: self.catalog,
+            operands: OperandForm::Call,
+        }
+    }
+
+    /// Whether `expr` is a template operand of the action being run: never
+    /// for a call.
+    fn is_template(&self, expr: &Expr) -> bool {
+        self.operands == OperandForm::Mapping && is_template_operand(expr)
     }
 
     /// [`LifecycleErrorInfo::from_expr_error_with`] in this executor's catalog.
@@ -540,14 +575,14 @@ impl<'a> StackExecutor<'a> {
 
     /// Evaluate one action operand at event time.
     ///
-    /// An authored literal body with `{{ … }}` spans is a template: its spans
-    /// are interpolated once. Every other expression — a whole-value span such
+    /// A mapping's authored literal body with `{{ … }}` spans is a template:
+    /// its spans are interpolated once. A call's operand never is. Every other expression — a whole-value span such
     /// as `{{ frontmatter('log.md', 'note') }}` — yields data, returned as is:
     /// text it produced is never scanned again, so an agent-written `{{ … }}`
     /// or `$( … )` arrives exactly as written.
     fn evaluate_operand(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
         match expr {
-            Expr::StringLiteral(text) if is_template_operand(expr) => self.resolve_string_value(text, fm),
+            Expr::StringLiteral(text) if self.is_template(expr) => self.resolve_string_value(text, fm),
             _ => self.eval_expr(expr, fm),
         }
     }
@@ -726,6 +761,9 @@ impl<'a> StackExecutor<'a> {
     /// `location` is the proxy-provenance identity; `property` is the authored
     /// path the same action reports in diagnostics. The two differ for a task
     /// `setup:`/`teardown:` stack, whose signal is synthetic.
+    ///
+    /// An action written as a call runs on the same paths as its mapping, with
+    /// its operands evaluated as expressions ([`OperandForm::Call`]).
     fn execute_action_inner(
         &self,
         action: &LifecycleAction,
@@ -733,6 +771,9 @@ impl<'a> StackExecutor<'a> {
         property: &str,
         working: &mut SharedFrontmatter,
     ) -> Result<Option<StackControl>, ActionFailure> {
+        if action.call.is_some() && self.operands == OperandForm::Mapping {
+            return self.for_call().execute_action_inner(action, location, property, working);
+        }
         match &action.kind {
             // `prep` returns: the event continues with the next item.
             LifecycleActionKind::LifecycleControl(LifecycleControlAction::Prep { target, with }) => {
@@ -823,6 +864,12 @@ impl<'a> StackExecutor<'a> {
             return Err(ActionFailure::Evaluation(
                 self.error_or_action("shell", &ShellRunError::BeforePreflight),
             ));
+        }
+        // A call runs only the bytes preflight resolved and approval proved;
+        // it is never evaluated here.
+        if self.operands == OperandForm::Call && !shell.pre_resolved {
+            self.ensure_shell_permitted("shell")?;
+            return Err(self.not_approved("shell", property, &shell.command.to_string()));
         }
         if let Some(site) = &shell.template {
             match site.mode() {
@@ -1514,14 +1561,14 @@ impl<'a> StackExecutor<'a> {
     /// the lifecycle/status style.
     ///
     /// Operands follow the action-operand rule ([`Self::evaluate_operand`]):
-    /// a template operand (`"n={{ fm.count }}"`) is interpolated once and the
+    /// a mapping's template operand (`"n={{ fm.count }}"`) is interpolated once and the
     /// function receives the text it renders, never the template itself. A
     /// call with no template operand evaluates as the expression call it
     /// spells, so a context function keeps its caller-file provenance. A lazy
     /// function (`and`, `or`) still evaluates its operands one at a time and
     /// stops at the short-circuit, templates included.
     fn invoke_expression_function(&self, function: &str, args: &[Expr], fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
-        let value = if args.iter().any(is_template_operand) {
+        let value = if args.iter().any(|arg| self.is_template(arg)) {
             self.call_with_operand_values(function, args, fm)?
         } else {
             let call = Expr::FunctionCall {

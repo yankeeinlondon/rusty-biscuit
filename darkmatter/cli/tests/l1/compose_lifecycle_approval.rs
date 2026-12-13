@@ -299,3 +299,58 @@ fn a_guarded_value_a_set_cleared_fails_the_reached_shell_before_it_runs() {
     assert!(document.runs().is_empty(), "nothing launched");
     assert!(!ran.stdout.contains("body"), "{}", ran.stdout);
 }
+
+// ── `shell` calls ────────────────────────────────────────────────────────
+
+/// A `shell` call resolves once, at approval, to exact bytes: an exact rule
+/// for them runs those bytes, whatever a `set` in `composed` wrote first.
+#[test]
+fn lifecycle_call_form_a_shell_call_runs_its_exactly_approved_bytes_after_a_composed_set() {
+    let document = Document::new(
+        "lifecycle-approval-call-exact",
+        &format!("---\nx: plain\ncomposed:\n  - set('x', 'changed')\n  - shell('argv-recorder ' + x)\n{CLEANUP}---\nbody\n"),
+        "exact argv-recorder plain\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(0), "{}", ran.stderr);
+    assert_eq!(document.runs(), argv(&["plain"]));
+    assert_eq!(ran.events(), ["finalize"], "{}", ran.stderr);
+}
+
+/// A template rule covers a mapping's shape, never a call's bytes: the call
+/// beside it is refused before anything runs.
+#[test]
+fn lifecycle_call_form_a_template_rule_never_approves_a_shell_calls_bytes() {
+    let document = Document::new(
+        "lifecycle-approval-call-template-rule",
+        &format!("---\nx: plain\ncomposed:\n  - shell('argv-recorder ' + x)\n{CLEANUP}---\nbody\n"),
+        "template argv-recorder {{ string }}\n",
+    );
+
+    let ran = document.compose();
+
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.names("argv-recorder plain"), "the refusal names the bytes: {}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
+}
+
+/// A call whose command reads a value that has none when commands are
+/// approved is refused at preparation, located at the call, and nothing runs.
+#[test]
+fn lifecycle_call_form_a_late_read_in_a_shell_call_is_refused_before_anything_runs() {
+    let document = Document::new(
+        "lifecycle-approval-call-late",
+        &format!("---\ncomposed:\n  - info: \"event:composed\"\n  - shell('argv-recorder ' + err.message)\n{CLEANUP}---\nbody\n"),
+        "prefix argv-recorder\n",
+    );
+
+    let ran = document.compose();
+
+    assert_ne!(ran.status, Some(0), "{}", ran.stderr);
+    assert!(ran.names("err.message"), "{}", ran.stderr);
+    assert!(ran.names("composed[1]"), "located at the call: {}", ran.stderr);
+    assert!(document.runs().is_empty(), "nothing ran");
+    assert!(!ran.events().contains(&"composed"), "{}", ran.stderr);
+}

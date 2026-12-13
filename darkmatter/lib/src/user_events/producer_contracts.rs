@@ -55,12 +55,13 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "property", "action", "event", "certain",
             "changed[].property", "changed[].before", "changed[].after", "provider", "settings", "duration_fault", "unit"],
     },
-    // A `lifecycle/invalid-value/duration` template repeats every fact of its
+    // Each `lifecycle/invalid-value/*` template repeats every fact of its
     // parent; the family's producers between them send the parent's facts.
     ProducerContract {
         id: "lifecycle.invalid_value_family",
-        owner: "darkmatter/lib/src/user_events/execution.rs::{lifecycle_error,attach_run_failure} and claudine/lib/src/composition/error/user_events.rs::attach_user_event",
-        codes: &["lifecycle/invalid-value", "lifecycle/invalid-value/duration"],
+        owner: "darkmatter/lib/src/user_events/execution.rs::{lifecycle_error,attach_run_failure}, darkmatter/lib/src/lifecycle/error.rs::facts, and claudine/lib/src/composition/error/user_events.rs::attach_user_event",
+        codes: &["lifecycle/invalid-value", "lifecycle/invalid-value/call-shape", "lifecycle/invalid-value/duration",
+            "lifecycle/invalid-value/set-destination"],
         supplies: &["reason", "property", "name", "expression", "event", "target", "action", "owner", "iteration",
             "action_index", "total_actions", "rule", "actual_type", "value_rule", "value", "found", "subject", "count",
             "expected_count", "suggestion", "allowed", "certain", "duration_fault", "unit"],
@@ -572,18 +573,30 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "darkmatter.lifecycle_grammar",
         owner: "darkmatter/lib/src/user_events/execution.rs::lifecycle_error",
         codes: &["lifecycle/conflict", "lifecycle/unknown", "lifecycle/invalid-type", "lifecycle/invalid-value", "lifecycle/removed"],
-        supplies: &["reason", "property", "name", "action", "suggestion", "expected", "actual_type", "expression", "authored",
+        supplies: &["reason", "property", "name", "action", "suggestion", "expected", "actual_type", "expression",
             "replacement", "rule", "subject", "parameters", "count", "maximum", "accepted", "certain"],
     },
     ProducerContract {
         id: "darkmatter.lifecycle_call",
         owner: "darkmatter/lib/src/lifecycle/error.rs::facts",
         codes: &["expression/malformed", "expression/arguments/missing", "expression/arguments/too-many",
-            "expression/arguments/invalid-type", "lifecycle/invalid-type", "lifecycle/invalid-value"],
-        supplies: &["reason", "property", "expression", "via", "syntax", "expected", "found", "failure", "binding", "protected",
-            "field", "entry_type", "value", "name", "argument_count", "minimum", "maximum", "signatures", "arguments[].signature",
-            "arguments[].parameter", "arguments[].position", "arguments[].expected_type", "arguments[].actual_type", "rule",
-            "actual_type", "certain"],
+            "expression/arguments/invalid-type", "lifecycle/invalid-value/call-shape", "lifecycle/invalid-value/set-destination",
+            "lifecycle/not-allowed/shell-call"],
+        supplies: &["reason", "property", "event", "action", "expression", "via", "syntax", "expected", "found", "failure", "binding",
+            "protected", "field", "entry_type", "value", "name", "argument_count", "minimum", "maximum", "signatures",
+            "mapping_options", "arguments[].signature", "arguments[].parameter", "arguments[].position", "arguments[].expected_type",
+            "arguments[].actual_type", "certain"],
+    },
+    // A call action's outer verb that the passive check proves wrong: the
+    // binding verdict of any rejected call, plus the lifecycle call's facts.
+    ProducerContract {
+        id: "darkmatter.lifecycle_call_check",
+        owner: "darkmatter/lib/src/lifecycle/validate.rs::classify_outer_verb_rejection",
+        codes: &["expression/arguments/ambiguous", "expression/arguments/invalid-type", "expression/arguments/missing",
+            "expression/arguments/too-many"],
+        supplies: &["reason", "name", "property", "event", "mapping_options", "signatures", "exact", "argument_count", "minimum", "maximum",
+            "arguments[].signature", "arguments[].parameter", "arguments[].position", "arguments[].expected_type",
+            "arguments[].actual_type", "arguments[].problem", "certain"],
     },
     ProducerContract {
         id: "darkmatter.lifecycle_expression",
@@ -615,7 +628,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/composition/error/user_events/lifecycle_facts.rs::facts",
         codes: &["lifecycle/conflict", "lifecycle/unknown", "lifecycle/invalid-type", "lifecycle/invalid-value", "lifecycle/removed",
             "lifecycle/failed", "loop/never-ends"],
-        supplies: &["reason", "property", "name", "action", "suggestion", "expected", "actual_type", "authored", "replacement",
+        supplies: &["reason", "property", "name", "action", "suggestion", "expected", "actual_type", "replacement",
             "rule", "subject", "parameters", "value", "count", "minimum", "maximum", "accepted", "expression", "expected_count",
             "allowed", "stage", "target", "exit_code", "edit_failure", "editor", "owner", "iteration", "action_index", "total_actions",
             "authored_message", "limit", "certain"],

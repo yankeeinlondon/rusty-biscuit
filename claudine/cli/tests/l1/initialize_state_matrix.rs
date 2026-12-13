@@ -41,6 +41,12 @@ enum Mutation {
     Unrelated,
     /// Control: no `initialize`.
     None,
+    /// [`Self::Set`] as the call `set('target', './new.md')`.
+    SetCall,
+    /// [`Self::RewriteOwnFrontmatter`] as a `set_frontmatter(…)` call.
+    RewriteOwnFrontmatterCall,
+    /// [`Self::CreateFile`] as an `ensure_file(…)` call.
+    CreateFileCall,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +83,9 @@ impl Mutation {
             Self::AppendToFile => "initialize:\n  - append_line: [old.md, \"OLD-APPENDED\"]\n",
             Self::Unrelated => "initialize:\n  - set: {other: ./new.md}\n",
             Self::None => "",
+            Self::SetCall => "initialize:\n  - \"set('target', './new.md')\"\n",
+            Self::RewriteOwnFrontmatterCall => "initialize:\n  - \"set_frontmatter('doc.md', 'target', './new.md')\"\n",
+            Self::CreateFileCall => "initialize:\n  - \"ensure_file('old.md', 'OLD-CREATED')\"\n",
         }
     }
 }
@@ -261,6 +270,14 @@ matrix! {
     sequence_prologue_after_an_unrelated_set: Sequence, Unrelated, Prologue, false;
     sequence_file_without_initialize: Sequence, None, File, false;
     sequence_prologue_without_initialize: Sequence, None, Prologue, false;
+
+    lifecycle_call_form_compose_file_after_rewriting_its_own_frontmatter: Compose, RewriteOwnFrontmatterCall, File, false;
+    lifecycle_call_form_compose_file_after_creating_it: Compose, CreateFileCall, File, false;
+    lifecycle_call_form_loop_compose_file_after_a_set: LoopCompose, SetCall, File, false;
+    lifecycle_call_form_sequence_file_after_a_set: Sequence, SetCall, File, false;
+    lifecycle_call_form_sequence_prologue_after_a_set: Sequence, SetCall, Prologue, false;
+    lifecycle_call_form_sequence_file_after_rewriting_its_own_frontmatter: Sequence, RewriteOwnFrontmatterCall, File, false;
+    lifecycle_call_form_sequence_file_after_creating_it: Sequence, CreateFileCall, File, false;
 }
 
 /// A sequence whose required `topic` only an `initialize` branch under

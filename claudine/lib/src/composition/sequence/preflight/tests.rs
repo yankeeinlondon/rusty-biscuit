@@ -4076,6 +4076,7 @@ mod per_source_shell_policy {
         for file in [first, second] {
             graph.push_shell_command(DiscoveredCommand {
                 command: "ls -la".into(), source_file: file.to_path_buf(), origin: "task → shell".into(), property: Some("shell".into()),
+                exact_call: false,
             });
         }
         let policy = crate::composition::PerSourcePolicy { invocation: &invocation, owner: first };

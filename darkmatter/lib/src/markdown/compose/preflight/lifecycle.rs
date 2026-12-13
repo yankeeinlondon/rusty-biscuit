@@ -193,6 +193,7 @@ impl Markdown {
         let options = request.options();
         report.entries.extend(extra.entries);
         report.candidates.extend(extra.candidates);
+        let exact = extra.exact;
 
         let ctx = self.source_context_for_errors();
         let entries_by_key: HashMap<&str, &ShellCommandEntry> =
@@ -200,7 +201,7 @@ impl Markdown {
 
         // The built-in blacklist first, for every resolved-byte command and
         // every shape, before the permissions are read or anything is asked.
-        for entry in &report.entries {
+        for entry in report.entries.iter().chain(&exact) {
             if let Some(reason) = check_builtin_blacklist(&entry.executable, &entry.args) {
                 return Err(blacklisted(entry.context.as_deref().unwrap_or(&ctx), &entry.normalized, reason, &entry.origin));
             }
@@ -213,7 +214,7 @@ impl Markdown {
             }
         }
 
-        let has_shells = !report.entries.is_empty() || !report.candidates.is_empty();
+        let has_shells = !report.entries.is_empty() || !report.candidates.is_empty() || !exact.is_empty();
         let mut policy = SitePolicy {
             source: &options.source,
             ctx: &ctx,
@@ -248,6 +249,9 @@ impl Markdown {
                 policy.decide_entry(entry)?;
             }
         }
+        for entry in &exact {
+            policy.decide_entry(entry)?;
+        }
 
         let template_sites = report
             .candidates
@@ -257,7 +261,7 @@ impl Markdown {
         Ok(ComposePreflightApprovals {
             pre_approved_commands: policy.approved,
             stats: PreflightApprovalStats {
-                total_discovered: report.entries.len() + template_sites,
+                total_discovered: report.entries.len() + exact.len() + template_sites,
                 already_whitelisted: policy.already_whitelisted,
                 user_approved: policy.user_approved,
                 slot_reads_asked,
@@ -329,6 +333,10 @@ pub struct ExtraShellSources {
     pub entries: Vec<ShellCommandEntry>,
     /// Sites holding a placeholder.
     pub candidates: Vec<ShellCandidate>,
+    /// Commands that run only as their exact bytes, one entry per chain
+    /// segment: each is decided on its bytes even when a site's shape
+    /// resolves to the same text, because that shape never lets them run.
+    pub exact: Vec<ShellCommandEntry>,
 }
 
 /// The policy one preflight approval run judges every site against, and the
@@ -1003,6 +1011,36 @@ mod lifecycle_tests {
 
     /// A handler that replies `AllowCommandPersist` is accepted: the
     /// command is added to the pre-approved set just like `AllowOnce`.
+    /// A lifecycle `shell` call runs only its exact bytes, so a mapping whose
+    /// shape approval resolves to the same text never accounts for them: the
+    /// call's bytes are asked about on their own and approved exactly.
+    #[test]
+    fn lifecycle_call_form_a_shell_calls_bytes_need_an_exact_approval_beside_a_shape_of_the_same_text() {
+        let temp = TempDir::new().unwrap();
+        let frontmatter = serde_json::json!({
+            "area": "docs",
+            "composed": [{ "shell": "echo {{ area }}" }, "shell('echo ' + area)"],
+        });
+        let md: Markdown = "Body\n".into();
+        let request = crate::markdown::compose::test_request(build_options(temp.path()));
+        let source = std::path::Path::new("doc.md");
+        let mut config = crate::lifecycle::md_host::parse_lifecycle(&frontmatter, source, None).unwrap();
+        crate::lifecycle::md_host::stamp_lifecycle_shells(&mut config, &frontmatter, &md, &request, source).unwrap();
+        let extra = crate::lifecycle::md_host::lifecycle_shell_sources(&config, source);
+        let exact: Vec<_> = extra.exact.iter().map(|entry| entry.normalized.as_str()).collect();
+        assert_eq!(exact, ["echo docs"]);
+        let handler = Arc::new(PerCallHandler::new(|request| match request.template {
+            Some(_) => ShellApprovalDecision::AllowTemplatePersist,
+            None => ShellApprovalDecision::AllowOnce,
+        }));
+
+        let approvals = md.compose_preflight_approvals_with(&request, Some(handler.clone()), extra).unwrap();
+
+        let asked: Vec<_> = handler.calls().into_iter().map(|call| (call.normalized_exact, call.template.is_some())).collect();
+        assert_eq!(asked, [("echo docs".to_string(), true), ("echo docs".to_string(), false)], "the site, then the call's bytes");
+        assert!(approvals.pre_approved_commands.contains_exact("echo docs"));
+    }
+
     #[test]
     fn preflight_lifecycle_accepts_allow_command_persist() {
         let temp = TempDir::new().unwrap();

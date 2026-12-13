@@ -56,7 +56,7 @@ fn shell_terminal_and_approval_failures_keep_legacy_fields_and_typed_facts() {
 fn lifecycle_parser_shapes_placement_and_conflict_keep_authored_properties() {
     for (input, code) in [
         (json!({"composed": 1}), "lifecycle/invalid-type"),
-        (json!({"composed": "1"}), "lifecycle/invalid-type"),
+        (json!({"composed": "1"}), "lifecycle/invalid-value/call-shape"),
         (json!({"initialize": [{"shell": "echo hi"}]}), "lifecycle/not-allowed/shell"),
         (json!({"composed": [{"info": {"text": null}}]}), "lifecycle/invalid-type"),
         (json!({"composed": [{"info": {"text": "{{ ( }}"}}]}), "expression/malformed"),

@@ -43,13 +43,21 @@ pub(super) struct RootInitialize {
 }
 
 impl RootInitialize {
-    /// The stack of `root` before it runs: the keys its `set` actions write.
-    /// Its rewrites of the root are added by [`Self::with_rewrites`] once
-    /// their destinations resolve.
+    /// The stack of `root` before it runs: the keys its parsed `set`
+    /// actions write, mapping and call alike. A stack that does not parse
+    /// assigns nothing here; its failure is the check's own row. Its rewrites
+    /// of the root are added by [`Self::with_rewrites`] once their
+    /// destinations resolve.
     pub(super) fn pending(root: &ResolvedCompositionSource) -> Self {
         let mut assigned = HashSet::new();
-        if let Some(initialize) = root.markdown.frontmatter().as_map().get("initialize") {
-            claudine::composition::collect_written_keys(initialize, &mut assigned);
+        let frontmatter = root.markdown.frontmatter().as_map();
+        if frontmatter.contains_key("initialize")
+            && let Ok(config) = claudine::composition::parse_lifecycle_config(
+                &serde_json::Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect()),
+                &root.resolved_path,
+            )
+        {
+            claudine::composition::collect_written_keys(config.stack(claudine::composition::LifecycleSignal::Initialize), &mut assigned);
         }
         Self { assigned, ..Self::default() }
     }

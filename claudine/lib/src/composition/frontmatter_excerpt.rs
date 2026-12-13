@@ -357,6 +357,31 @@ impl FrontmatterExcerpt {
         Some(excerpt)
     }
 
+    /// Capture the authored site of a lifecycle call `failure` in its
+    /// document's text: the action's property, with the caret Darkmatter
+    /// proves inside the call scalar (an operand, a token, or an insertion
+    /// point). The focused line is the caret's, or the property's when no
+    /// range inside the scalar is proven.
+    ///
+    /// ## Returns
+    ///
+    /// `None` when the property is not written in `source_text`.
+    pub(crate) fn capture_call(
+        source_text: &str,
+        failure: &darkmatter::lifecycle::error::LifecycleCallFailure,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        let source: Arc<str> = Arc::from(source_text);
+        let markdown = super::sequence::data::is_markdown(&failure.source_path);
+        let site = failure.located_site(None, Arc::clone(&source), markdown)?;
+        let line = site.caret().map_or_else(|| site.line(), |caret| 1 + source[..caret].matches('\n').count());
+        let block = if markdown { capture_frontmatter_block(source_text)? } else { source_text.to_string() };
+        let mut excerpt = Self::focus(&block, vec![line], stderr_is_tty)?;
+        excerpt.retained.source = Some(source);
+        excerpt.retained.captured = Some(Arc::new(site));
+        Some(excerpt)
+    }
+
     /// Focus `block` (whose line 1 is the source file's line 1) on `lines`.
     fn focus(block: &str, lines: Vec<usize>, stderr_is_tty: bool) -> Option<Self> {
         let context = SourceContext::with_frontmatter(

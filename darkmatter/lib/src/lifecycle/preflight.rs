@@ -54,7 +54,9 @@ pub use candidates::{
     LifecycleShellAudit, collect_lifecycle_shell_audit, lifecycle_document_roots, lifecycle_shell_candidates,
     settle_lifecycle_shell_modes,
 };
-pub use shell_walk::{LifecycleShellSites, ShellWalkOptions, approval_failure};
+pub use shell_walk::{
+    LifecycleShellSites, ShellCallScope, ShellWalkOptions, approval_failure, resolve_shell_call, stamp_shell_call,
+};
 
 /// Where a failed check leaves the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +277,11 @@ pub enum PreflightError {
         #[source]
         source: Option<Box<MarkdownError>>,
     },
+    /// A `shell` call the walk refused: its command reads a value that has
+    /// none when commands are approved, or is not a string. Always a
+    /// [`LifecycleError::Call`](super::error::LifecycleError::Call).
+    #[error("lifecycle `shell` call failed pre-flight resolution")]
+    LifecycleCall(#[source] Box<super::error::LifecycleError>),
     /// Building the early-binding state the walk reads failed.
     #[error(
         "pre-flight shell approval failed: lifecycle shell pre-flight: \

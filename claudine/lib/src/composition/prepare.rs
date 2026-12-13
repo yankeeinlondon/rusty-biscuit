@@ -132,6 +132,10 @@ pub struct PrepareOptions {
     pub validate_deferred_shell_values: bool,
     /// The current task's validated document late inputs.
     pub document_shell_values: Option<darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues>,
+    /// The bytes sequence approval resolved for this occurrence's lifecycle
+    /// `shell` calls, as `(bytes, property)`; `None` outside a sequence's
+    /// approved graph, where each call resolves when the document prepares.
+    pub shell_call_stamps: Option<Vec<(String, String)>>,
     /// Extra environment variables to inject into the composition context.
     pub env_overrides: BTreeMap<String, String>,
     /// Enable Darkmatter composition performance collection.
@@ -389,6 +393,7 @@ impl PrepareOptions {
             deferred_shell_roots: Default::default(),
             validate_deferred_shell_values: false,
             document_shell_values: None,
+            shell_call_stamps: None,
             env_overrides: BTreeMap::new(),
             perf_enabled: false,
             source_repo_root: None,

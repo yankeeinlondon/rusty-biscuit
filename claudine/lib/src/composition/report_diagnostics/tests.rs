@@ -969,3 +969,5 @@ fn a_line_located_frontmatter_failure_keeps_darkmatters_site_and_context() {
     let lines: Vec<_> = excerpt(&site, 2).lines.iter().map(|line| (line.marked, line.text.clone())).collect();
     assert_eq!(lines, [(true, "----".to_string()), (false, "name: cross-platform".to_string()), (false, "description: near-miss fence".to_string())]);
 }
+
+mod lifecycle_call_form;

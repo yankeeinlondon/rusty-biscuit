@@ -566,6 +566,17 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
     if let Call(failure) = error {
         if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(failure.source_path.clone()))); }
         attach(record, failure.code(), failure.facts());
+        // A late-bound `shell` call keeps the refused read as its cause,
+        // classified as that read is everywhere else.
+        if let Some(read) = failure.refused_read()
+            && let Some(occurrence) = record.event.occurrence()
+        {
+            let mut cause = Diagnostic::projected("dm.lifecycle.failure", record.severity, read.to_string(), None);
+            crate::markdown::compose::report_diagnostics::document_events::expression(&mut cause, &read, true);
+            if let Some(cause) = cause.event.occurrence() {
+                record.event = occurrence.clone().with_cause(cause.clone()).into();
+            }
+        }
         return;
     }
     let (code, property, file) = match error {
@@ -591,7 +602,6 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         | LifecycleSetNotMapping { property, source_path, .. }
         | LifecycleWithNotMapping { property, source_path, .. } => ("lifecycle/invalid-type", property.as_str(), Some(source_path.as_path())),
         LifecycleSetPositionalRemoved { property, source_path, .. }
-        | LifecycleShortFormRemoved { property, source_path, .. }
         | LifecycleRenamedEvent { authored: property, source_path, .. } => ("lifecycle/removed", property.as_str(), Some(source_path.as_path())),
         LifecycleSetInvalidKey { property, source_path, .. }
         | LifecycleWithWholeMapping { property, source_path, .. }
@@ -631,7 +641,6 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleUnknownVerb { .. } => Some("unknown_verb"),
         RemovedGrammar { .. } => Some("removed_grammar"),
         LifecycleSetPositionalRemoved { .. } => Some("set_positional_removed"),
-        LifecycleShortFormRemoved { .. } => Some("short_form_removed"),
         LifecycleRenamedEvent { .. } => Some("renamed_event"),
         LifecycleStackInvalidShape { .. } => Some("stack_invalid_shape"),
         LifecycleActionInvalidShortForm { .. } => Some("empty_action"),
@@ -687,10 +696,6 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleSetInvalidKey { key, .. } if !key.is_empty() => detail["name"] = key.clone().into(),
         LifecycleWithDynamicKey { key, .. } => detail["name"] = key.clone().into(),
         LifecycleWithWholeMapping { raw, .. } => detail["expression"] = raw.clone().into(),
-        LifecycleShortFormRemoved { raw, rewrite, .. } => {
-            detail["authored"] = raw.clone().into();
-            detail["suggestion"] = rewrite.clone().into();
-        }
         LifecycleRenamedEvent { authored, replacement, .. } => {
             detail["name"] = authored.clone().into();
             detail["replacement"] = replacement.clone().into();

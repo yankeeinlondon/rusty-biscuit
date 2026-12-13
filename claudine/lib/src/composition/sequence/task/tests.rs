@@ -2628,6 +2628,23 @@ mod side_effect_tasks {
         );
     }
 
+    /// A `side_effect:` task keeps its one-verb mapping: an action written
+    /// as a call there is refused before anything is emitted.
+    #[test]
+    fn lifecycle_call_form_side_effect_call_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let source = one_step_source(dir.path(), json!({ "name": "alpha", "side_effect": "info('not work')" }));
+        let fixture = Fixture::build(dir, &source).unwrap();
+        let recorder = Recorder::default();
+        let shell = FakeTaskShell::default();
+
+        let outcome = fixture.execute(&Wiring::new(&recorder, &shell));
+
+        assert_eq!(outcome.status, TaskStatus::Failed);
+        assert!(failure_message(&outcome).contains("one-verb dictionary"), "{}", failure_message(&outcome));
+        assert!(recorder.events().is_empty(), "a refused side effect must not emit: {:?}", recorder.events());
+    }
+
     #[test]
     fn an_edit_side_effect_is_refused_without_opening_or_creating_anything() {
         let dir = TempDir::new().unwrap();
@@ -6848,3 +6865,6 @@ mod declaration_writes;
 
 #[path = "tests/authoring_documents.rs"]
 mod authoring_documents;
+
+#[path = "tests/lifecycle_call_form_stamps.rs"]
+mod lifecycle_call_form_stamps;

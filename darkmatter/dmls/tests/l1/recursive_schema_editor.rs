@@ -1106,10 +1106,16 @@ fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
             .unwrap();
     let schema = &resolved.json_schema;
     assert_eq!(refs_below(&schema["properties"]["loop"]), ["#/$defs/loop"], "{schema:#}");
-    // `start` is a `stack`, whose item arms flatten `bundle`.
-    assert_eq!(refs_below(&schema["properties"]["start"]), ["#/$defs/stack"], "{schema:#}");
-    let stack = refs_below(&schema["$defs"]["stack"]);
-    assert!(stack.iter().any(|pointer| pointer == "#/$defs/bundle"), "{stack:?}");
+    // `start` is a `stack` root. Only the `then`/`else` `branch-stack` is on
+    // the recursive cycle, so the root is inlined: its dictionary arm
+    // references the stored `bundle` and its list arm the stored `item`.
+    let start = refs_below(&schema["properties"]["start"]);
+    assert!(!start.iter().any(|pointer| pointer == "#/$defs/stack"), "{start:?}");
+    for stored in ["#/$defs/bundle", "#/$defs/item"] {
+        assert!(start.iter().any(|pointer| pointer == stored), "{stored}: {start:?}");
+    }
+    let branch = refs_below(&schema["$defs"]["branch-stack"]);
+    assert!(branch.iter().any(|pointer| pointer == "#/$defs/bundle"), "{branch:?}");
 
     let mut fixture = session(&workspace);
     let incomplete = "loop:\n  max: 2\n  \nstart:\n  - info: starting\n    \nother: 1\n";
@@ -1125,6 +1131,55 @@ fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
         let opened = dmls::work_counters::definition_lookups();
         assert!(labels(&items).contains(&key), "{case}: {items:?}");
         assert!(opened.iter().any(|name| name == definition), "{case} opens `{definition}`: {opened:?}");
+    }
+
+    fixture.shutdown();
+}
+
+/// A `then`/`else` body is a `branch-stack`, which admits no call string
+/// where a root `stack` does, but shares the root's `item` type: an empty
+/// branch item, root item, and `loop.gate` item complete the same verbs
+/// and bare verbs, and an entry inside a branch completes the bundle keys.
+#[test]
+fn lifecycle_call_form_branch_bodies_complete_like_stack_roots() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let mut fixture = session(&workspace);
+    let incomplete = concat!(
+        "loop:\n",
+        "  max: 2\n",
+        "  gate:\n",
+        "    - \n",
+        "start:\n",
+        "  - \n",
+        "  - when: ready\n",
+        "    then:\n",
+        "      - \n",
+        "    else:\n",
+        "      - info: starting\n",
+        "        \n",
+        "other: 1\n",
+    );
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "branches.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    let sorted = |items: &[(String, u64, Option<String>)]| {
+        let mut labels: Vec<String> = labels(items).into_iter().map(str::to_string).collect();
+        labels.sort();
+        labels
+    };
+    let root = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "start:\n  - \n", 0, 11)));
+    for expected in ["stop", "break", "info", "when", "shell"] {
+        assert!(root.iter().any(|label| label == expected), "root item offers `{expected}`: {root:?}");
+    }
+    let gate = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "gate:\n    - \n", 0, 12)));
+    assert_eq!(gate, root, "a `loop.gate` item completes like a root item");
+    let branch = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "then:\n      - \n", 0, 14)));
+    assert_eq!(branch, root, "a `then` item completes like a root item");
+
+    let entry = completion_at(&mut fixture, &document, offset(&document.text, "info: starting\n        ", 0, 23));
+    for key in ["warn", "no_error"] {
+        assert!(labels(&entry).contains(&key), "an `else` entry offers `{key}`: {entry:?}");
     }
 
     fixture.shutdown();

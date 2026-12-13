@@ -716,8 +716,10 @@ fn validate_container_events(
             root.insert((*key).into(), value.clone());
             if let Err(mut error) = super::super::lifecycle::parse_lifecycle_config(&Value::Object(root), origin) {
                 // The event parser reads a synthetic top-level stack.
-                if let CompositionError::LifecycleStackInvalidShape { property: node, .. } = &mut error {
-                    *node = child_property(property, node);
+                match &mut error {
+                    CompositionError::LifecycleStackInvalidShape { property: node, .. } => *node = child_property(property, node),
+                    CompositionError::LifecycleCall(failure) => failure.property = child_property(property, &failure.property),
+                    _ => {}
                 }
                 return Err(error);
             }

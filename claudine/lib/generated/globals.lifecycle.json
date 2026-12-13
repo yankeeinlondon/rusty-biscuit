@@ -838,6 +838,7 @@
         "supplier_key",
         "supplier_event",
         "setter_argument",
+        "event",
         "certain",
         "list"
       ]
@@ -857,6 +858,7 @@
         "supplier_key",
         "supplier_event",
         "setter_argument",
+        "event",
         "certain",
         "list"
       ]
@@ -932,6 +934,7 @@
         "supplier_key",
         "supplier_event",
         "setter_argument",
+        "event",
         "certain",
         "list"
       ]
@@ -953,6 +956,8 @@
         "supplier_key",
         "supplier_event",
         "setter_argument",
+        "event",
+        "mapping_options",
         "certain",
         "list"
       ]
@@ -1002,6 +1007,7 @@
         "entry_type",
         "value",
         "actual_type",
+        "event",
         "certain",
         "list"
       ]
@@ -1377,6 +1383,33 @@
       ]
     },
     {
+      "code": "lifecycle/invalid-value/call-shape",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain"
+      ]
+    },
+    {
       "code": "lifecycle/invalid-value/duration",
       "detail": [
         "reason",
@@ -1403,6 +1436,33 @@
         "certain",
         "duration_fault",
         "unit"
+      ]
+    },
+    {
+      "code": "lifecycle/invalid-value/set-destination",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain"
       ]
     },
     {
@@ -1449,6 +1509,17 @@
       ]
     },
     {
+      "code": "lifecycle/not-allowed/shell-call",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain",
+        "name"
+      ]
+    },
+    {
       "code": "lifecycle/removed",
       "detail": [
         "reason",
@@ -1459,8 +1530,6 @@
         "replacement",
         "owner",
         "value",
-        "authored",
-        "suggestion",
         "certain"
       ]
     },

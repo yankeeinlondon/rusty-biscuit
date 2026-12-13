@@ -21,7 +21,14 @@ use crate::markdown::schemas::EffectiveSchema;
 use crate::markdown::{MarkdownError, SourceRef};
 
 use super::{PreflightError, ShellAuditBindings, unavailable_root};
-use crate::lifecycle::actions::{LifecycleActionKind, SetShellValue, shell_value_error_message, walk_scoped};
+use crate::lifecycle::actions::{
+    LifecycleActionKind, LifecycleCall, SetShellValue, ShellAction, shell_value_error_message, walk_scoped,
+};
+use crate::lifecycle::error::{LifecycleCallFailure, LifecycleCallFailureKind, LifecycleError};
+use crate::markdown::compose::context::merge::json_type_name;
+use crate::markdown::compose::expression::binding::{BindingError, UnavailabilityReason, UnavailableBinding};
+use crate::markdown::compose::expression::evaluate;
+use crate::markdown::compose::subtree::layered_session;
 use crate::lifecycle::registry::EventRegistry;
 use crate::lifecycle::shell_template::{
     LifecycleShellTemplate, lifecycle_declared_types, placeholder_guard, reads_as_command, retime_guarded,
@@ -47,6 +54,11 @@ pub struct ShellWalkOptions<'a> {
     pub validate_deferred_shell_values: bool,
     /// The task's validated late values.
     pub document_shell_values: Option<&'a DocumentShellValues>,
+    /// The bytes sequence approval resolved for this occurrence's `shell`
+    /// calls, each with its call's authored path (`start[1]`). A call runs
+    /// these, never a re-evaluation against the state it meets now; one with
+    /// no stamp here was never approved.
+    pub call_stamps: Option<&'a [(String, String)]>,
 }
 
 /// One document's lifecycle shell sites, ready to be fixed at preflight.
@@ -121,9 +133,26 @@ impl LifecycleShellSites<'_> {
         // Each event's stack starts from the document's declarations alone: no
         // guard fact crosses an event, a retry, a resume, or a proxy handoff.
         let declared = lifecycle_declared_types(self.owner_schema, self.registry);
+        let calls = ShellCallScope {
+            source_path: self.source_path,
+            event: "",
+            bindings: self.bindings,
+            state: &state,
+            resolution_ctx: walk.resolution_ctx,
+            deferred_roots: self.options.map(|options| options.deferred_shell_roots),
+        };
         for signal in LifecycleSignal::ALL {
+            let calls = ShellCallScope { event: crate::lifecycle::parse::event_name(self.registry, signal), ..calls };
             walk_scoped(lifecycle.stack_mut(signal), TypeScope::unguarded(&declared), &mut |action, scope| {
                 let prefix = action.path.to_string();
+                if let (LifecycleActionKind::Shell(shell), Some(call)) = (&mut action.kind, action.call.as_deref()) {
+                    let bytes = match self.options.and_then(|options| options.call_stamps) {
+                        Some(stamps) => approved_call_stamp(stamps, call, &prefix, self.source_path)?,
+                        None => resolve_shell_call(&calls, Some(scope), call, &prefix)?,
+                    };
+                    stamp_shell_call(shell, bytes);
+                    return Ok(());
+                }
                 match &mut action.kind {
                     LifecycleActionKind::RuntimeSet(set) => set.shell_values_mut().try_for_each(|(key, shell)| {
                         let property = format!("{prefix}.{key}");
@@ -192,6 +221,190 @@ impl LifecycleShellSites<'_> {
         }
         Ok(())
     }
+}
+
+/// What resolving a `shell` call's command at approval reads.
+#[derive(Clone, Copy)]
+pub struct ShellCallScope<'a> {
+    pub source_path: &'a Path,
+    /// The authored event holding the call, as a refusal names it.
+    pub event: &'a str,
+    pub bindings: &'a dyn ShellAuditBindings,
+    /// The early-binding state the command reads.
+    pub state: &'a EffectiveState,
+    pub resolution_ctx: &'a ResolutionContext,
+    /// A sequence task's roots read when the task runs; a call that reads one
+    /// is refused like a late global.
+    pub deferred_roots: Option<&'a DeferredShellRoots>,
+}
+
+/// The command a `shell` call runs, resolved once, at approval, to the bytes
+/// approval sees and the action runs.
+///
+/// The operand is an expression: it is checked in the host's approval scope
+/// and then evaluated there, so no guard, predicate, or other action runs.
+/// It must yield a string; its text is data and is never interpolated or
+/// split into arguments.
+///
+/// `guards` is the type scope at the call's site, which tells a value an
+/// enclosing guard proves present; `None` where the host walks a site with no
+/// guard facts (a sequence container's events).
+///
+/// ## Errors
+///
+/// - [`PreflightError::LifecycleCall`] with
+///   [`LifecycleCallFailureKind::LateBoundShell`] for a read with no value
+///   when commands are approved (`err`, `seq.index`, a task's deferred root,
+///   or a value missing now that a guard in `guards` proves present),
+///   and with [`LifecycleCallFailureKind::ArgumentType`] when the operand is
+///   not a string;
+/// - [`PreflightError::LifecycleShellResolution`] for a read the operand does
+///   not handle that is missing and no guard proves present, as a mapping's
+///   missing placeholder is, and
+///   for any other finding or evaluation failure.
+pub fn resolve_shell_call(
+    scope: &ShellCallScope<'_>,
+    guards: Option<&TypeScope<'_>>,
+    call: &LifecycleCall,
+    property: &str,
+) -> Result<String, PreflightError> {
+    let [operand] = call.operands.as_slice() else {
+        unreachable!("the parser binds `shell(…)` to exactly one operand");
+    };
+    let text = &call.authored[operand.span.clone()];
+    let refuse = |kind: LifecycleCallFailureKind| {
+        PreflightError::LifecycleCall(Box::new(LifecycleError::Call(Box::new(LifecycleCallFailure {
+            source_path: scope.source_path.to_path_buf(),
+            property: property.to_string(),
+            event: scope.event.to_string(),
+            authored: call.authored.clone(),
+            kind,
+            span: Some(operand.span.clone()),
+        }))))
+    };
+    let resolution = |message: String, cause: Option<ExpressionError>| PreflightError::LifecycleShellResolution {
+        source_path: scope.source_path.to_path_buf(),
+        property: property.to_string(),
+        raw: call.authored.trim().to_string(),
+        message,
+        source: cause.map(|cause| Box::new(approval_failure(text, cause))),
+    };
+    let (view, globals) = scope.bindings.approval_bindings();
+    // The walk reads `{{ … }}` text; one whole-value span is exactly the
+    // operand.
+    if let Some(finding) = scope.bindings.approval_findings(&format!("{{{{ {text} }}}}")).into_iter().next() {
+        if let ExpressionError::Binding(binding) = &finding
+            && let BindingError::Unavailable(read) = binding.as_ref()
+        {
+            return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: read.clone() }));
+        }
+        return Err(resolution(finding.to_string(), Some(finding)));
+    }
+    let expr = operand.erase();
+    if let Some(roots) = scope.deferred_roots
+        && let Some(late) = roots.late_roots_of_expr(&expr, &derived_deferred_keys(scope.state.data().iter(), roots, &Default::default()))
+    {
+        let root = late.into_iter().next().unwrap_or_default();
+        let read = UnavailableBinding {
+            path: first_read_of(operand, &root).unwrap_or_else(|| root.clone()),
+            root,
+            scope: view.scope().clone(),
+            reason: UnavailabilityReason::new(TASK_DEFERRED_UNAVAILABLE),
+            span: None,
+        };
+        return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(read) }));
+    }
+    let view_scope = view.scope().clone();
+    let session = match layered_session(scope.state, globals, Some(view), Some(scope.resolution_ctx.clone())) {
+        Ok(session) => session,
+        Err(error) => {
+            let error = ExpressionError::Binding(Box::new(error));
+            return Err(resolution(error.to_string(), Some(error)));
+        }
+    };
+    // As for a mapping's placeholder, a command never runs with a missing
+    // value: a read the expression does not handle (`x || 'none'`,
+    // `default(x, …)`) must have one.
+    for read in crate::markdown::compose::expression::static_variable_reads(operand) {
+        if read.handles_absence {
+            continue;
+        }
+        if evaluate(&Expr::Variable(read.path.to_string()), &session).is_ok_and(|value| value.is_null()) {
+            // A guard that proves the read present proves it only when the
+            // action is reached, after approval froze the bytes: the value
+            // is late, not missing.
+            if guards.is_some_and(|guards| placeholder_guard(read.path, guards).is_some()) {
+                let late = UnavailableBinding {
+                    path: read.path.to_string(),
+                    root: read.root().to_string(),
+                    scope: view_scope,
+                    reason: UnavailabilityReason::new(GUARDED_UNAVAILABLE),
+                    span: None,
+                };
+                return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(late) }));
+            }
+            return Err(missing_value(call.authored.trim(), read.path, property, scope.source_path));
+        }
+    }
+    match evaluate(&expr, &session) {
+        Ok(Value::String(bytes)) => Ok(bytes),
+        Ok(other) => Err(refuse(LifecycleCallFailureKind::ArgumentType {
+            verb: "shell".to_string(),
+            signature: "shell(command: string)".to_string(),
+            index: 0,
+            parameter: "command".to_string(),
+            expected: "string".to_string(),
+            actual: json_type_name(&other).to_string(),
+        })),
+        Err(error) => Err(resolution(error.to_string(), Some(error))),
+    }
+}
+
+/// Why a task's deferred root has no value when commands are approved.
+const TASK_DEFERRED_UNAVAILABLE: &str = "lifecycle.read-when-task-runs";
+
+/// Why a read that an enclosing guard proves present has no value when
+/// commands are approved.
+const GUARDED_UNAVAILABLE: &str = "lifecycle.read-when-guard-holds";
+
+/// The full path of the first read of `root` in `expr`, as authored.
+fn first_read_of(expr: &crate::markdown::compose::expression::SpannedExpr, root: &str) -> Option<String> {
+    crate::markdown::compose::expression::static_variable_reads(expr)
+        .into_iter()
+        .find(|read| read.root() == root)
+        .map(|read| read.path.to_string())
+}
+
+/// The bytes sequence approval stamped for the call at `property`.
+///
+/// ## Errors
+///
+/// [`PreflightError::LifecycleShellResolution`] when approval stamped no call
+/// there: the occurrence holds a call approval never saw.
+fn approved_call_stamp(
+    stamps: &[(String, String)],
+    call: &LifecycleCall,
+    property: &str,
+    source_path: &Path,
+) -> Result<String, PreflightError> {
+    stamps.iter().find(|(_, stamped)| stamped == property).map(|(bytes, _)| bytes.clone()).ok_or_else(|| {
+        PreflightError::LifecycleShellResolution {
+            source_path: source_path.to_path_buf(),
+            property: property.to_string(),
+            raw: call.authored.trim().to_string(),
+            message: "the `shell` call was not approved at sequence preflight".to_string(),
+            source: None,
+        }
+    })
+}
+
+/// Fix a `shell` call to the bytes [`resolve_shell_call`] resolved: it runs
+/// them as they stand, in no other mode, and approval proves them exactly.
+pub fn stamp_shell_call(shell: &mut ShellAction, bytes: String) {
+    shell.command = Expr::StringLiteral(bytes);
+    shell.pre_resolved = true;
+    shell.template = None;
+    shell.authored_command = None;
 }
 
 /// The state one [`LifecycleShellSites::stamp`] reads at every site.

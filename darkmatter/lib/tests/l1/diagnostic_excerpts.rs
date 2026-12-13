@@ -425,6 +425,42 @@ fn a_lifecycle_placement_refusal_captures_the_property_that_authored_it() {
     assert_eq!(event.facts().location.as_ref().and_then(|location| location.line).map(usize::from), Some(4));
 }
 
+/// An `md` lifecycle call failure is located inside its call scalar: the
+/// record's line and column are the surplus operand's, through plain,
+/// quoted, and block scalars, and an aliased call keeps only its anchor.
+#[test]
+fn a_lifecycle_call_form_failure_is_located_inside_its_scalar() {
+    use darkmatter::lifecycle::md_host;
+    use darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource;
+
+    let dir = TempDir::new().unwrap();
+    for (name, text, caret) in [
+        ("plain.md", "---\ncomposed:\n  - shell('echo', 1)\n---\nbody\n", true),
+        ("double.md", "---\ncomposed:\n  - \"shell('echo', 1)\"\n---\nbody\n", true),
+        ("block.md", "---\ncomposed:\n  - >-\n    shell('echo',\n    1)\n---\nbody\n", true),
+        ("alias.md", "---\nx: &call \"shell('echo', 1)\"\ncomposed:\n  - *call\n---\nbody\n", false),
+    ] {
+        let path = write(dir.path(), name, text);
+        let md = Markdown::try_from(path.as_path()).unwrap();
+        let error = md_host::parse_lifecycle(&serde_json::to_value(md.frontmatter().as_map()).unwrap(), &path, Some(md.frontmatter())).expect_err("one operand too many");
+        let records = error_diagnostics(&WithAuthoredSource::new(error, &path, &md));
+        let record = records.iter().find(|record| record.event.occurrence().is_some()).unwrap_or_else(|| panic!("{records:#?}"));
+        let occurrence = record.event.occurrence().unwrap();
+        assert_eq!(occurrence.facts().classification.as_str(), "expression/arguments/too-many", "{name}");
+        assert_eq!(occurrence.facts().detail()["mapping_options"], json!(["on_error"]), "{name}");
+        let source = record.source.as_ref().unwrap();
+        if caret {
+            let operand = text.rfind("1)").unwrap();
+            let before = &text[..operand];
+            let expected = (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap().chars().count() + 1);
+            assert_eq!((source.line, source.column), (Some(expected.0), Some(expected.1)), "{name}");
+            assert_eq!(captured_of(record).caret(), Some(operand), "{name}");
+        } else {
+            assert_eq!(source.column, None, "{name}: an alias is never projected into");
+        }
+    }
+}
+
 #[test]
 fn moving_a_finding_drops_a_capture_that_no_longer_proves_its_site() {
     let dir = TempDir::new().unwrap();

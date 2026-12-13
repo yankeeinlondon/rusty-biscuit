@@ -6,7 +6,10 @@
 # depth and the resolver stores each once as a definition. Every container
 # event is typed with the same family as the document's event of that name:
 # `initialize` with `initialize-stack`, `cancelled` with `cancelled-stack`, and
-# the others with `stack`. The task parser accepts unlimited nesting, and the
+# the others with `stack`. Each is a stack root, so a container event, like a
+# document's, is a list, a dictionary, or one call (`finalize: info('done')`),
+# while its `then`/`else` bodies take the family's branch type, which admits
+# no call. The task parser accepts unlimited nesting, and the
 # schema adds no container-depth limit; each event stack starts its own
 # conditional-depth count, which the lifecycle parser checks.
 #

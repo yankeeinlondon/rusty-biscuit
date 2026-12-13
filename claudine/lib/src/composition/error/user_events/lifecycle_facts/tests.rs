@@ -135,8 +135,6 @@ fn grammar_wrappers_send_their_tokens_and_operands() {
             replacement: "a loop has no `fail_fast`".into(), site: None }, "lifecycle/removed", "removed_grammar"),
         (CompositionError::LifecycleSetPositionalRemoved { source_path: doc.clone(), property: "start[0]".into(), path: "set".into() },
             "lifecycle/removed", "set_positional_removed"),
-        (CompositionError::LifecycleShortFormRemoved { source_path: doc.clone(), property: "start[0]".into(), raw: "info(\"hi\")".into(),
-            rewrite: "- info: \"hi\"".into() }, "lifecycle/removed", "short_form_removed"),
         (CompositionError::LifecycleRenamedEvent { source_path: doc.clone(), authored: "composed".into(), replacement: "start".into() },
             "lifecycle/removed", "renamed_event"),
     ];

@@ -202,13 +202,15 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleWrongArity { .. }),
         ),
         (
-            LifecycleError::LifecycleShortFormRemoved {
+            LifecycleError::Call(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
                 source_path: path(),
                 property: s("start[0]"),
-                raw: s("say(\"hi\")"),
-                rewrite: s("say: \"hi\""),
-            },
-            |e| matches!(e, CompositionError::LifecycleShortFormRemoved { .. }),
+                event: s("start"),
+                authored: s("say('hi') + 1"),
+                kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+                span: None,
+            })),
+            |e| matches!(e, CompositionError::LifecycleCall(failure) if failure.event == "start" && failure.property == "start[0]"),
         ),
         (
             LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
@@ -319,3 +321,5 @@ fn a_typed_cause_survives_the_conversion() {
     let source = std::error::Error::source(&converted).expect("a source");
     assert!(source.downcast_ref::<darkmatter::markdown::compose::expression::ParseError>().is_some());
 }
+
+mod lifecycle_call_form;

@@ -277,6 +277,10 @@ const LIFECYCLE_PROBES: &[ExportProbe] = &[
     ("cancelled-stack", "[stop, { info: hi }]", "[retry]"),
     ("cancelled-item", "{ shell: ls }", "{ retry: 2 }"),
     ("cancelled-conditional", "{ when: \"ctx.x\", then: [stop] }", "{ when: \"ctx.x\", else: [stop] }"),
+    ("call-action", "info('hi')", "[1]"),
+    ("branch-stack", "[stop, { info: hi }]", "info('hi')"),
+    ("initialize-branch-stack", "[{ info: hi }]", "info('hi')"),
+    ("cancelled-branch-stack", "[stop]", "info('hi')"),
 ];
 
 /// Every export of the recursive container family. Each container type is a
@@ -428,15 +432,17 @@ sequence_export_tests! {
 /// a reason to raise it.
 const PAYLOAD_LIMIT_BYTES: usize = 1_000_000;
 
-/// The recursive event families, each stored once as a definition.
+/// The recursive event families, each stored once as a definition. A
+/// family's cycle runs through its branch type; its root type, which only
+/// adds a call to it, is not in the cycle.
 const EVENT_FAMILIES: &[(&str, &str)] = &[
-    ("lifecycle-events.yaml", "stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
     ("lifecycle-events.yaml", "item"),
     ("lifecycle-events.yaml", "conditional"),
-    ("lifecycle-events.yaml", "initialize-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
     ("lifecycle-events.yaml", "initialize-item"),
     ("lifecycle-events.yaml", "initialize-conditional"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
     ("lifecycle-events.yaml", "cancelled-item"),
     ("lifecycle-events.yaml", "cancelled-conditional"),
 ];
@@ -447,9 +453,9 @@ const CONTAINER_FAMILIES: &[(&str, &str)] = &[
     ("sequence.yaml", "step"),
     ("sequence.yaml", "task"),
     ("sequence.yaml", "group"),
-    ("lifecycle-events.yaml", "stack"),
-    ("lifecycle-events.yaml", "initialize-stack"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
 ];
 
 /// Names of the retired unrolled and loose types, by their authored file.

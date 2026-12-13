@@ -92,6 +92,20 @@ pub(super) fn root_lifecycle(
         })
 }
 
+/// A failure of the lifecycle shell walk as the run reports it: a refused
+/// `shell` call is classified at its authored call, as a grammar refusal is.
+fn shell_walk_failure(error: darkmatter::lifecycle::preflight::PreflightError, md: &Markdown, source_path: &Path) -> Report {
+    match error {
+        darkmatter::lifecycle::preflight::PreflightError::LifecycleCall(error) => {
+            use darkmatter::markdown::compose::report_diagnostics::{WithAuthoredSource, error_diagnostics};
+            let message = eyre!("{error}");
+            let records = error_diagnostics(&WithAuthoredSource::new(*error, source_path, md));
+            ClassifiedFailure::about_document(ClassifiedFailure::report(message, records))
+        }
+        other => Report::new(other),
+    }
+}
+
 /// Rejects a lifecycle call the design-time check proves wrong, against the
 /// effective schema `request` composes `md` with, before the run starts.
 ///
@@ -155,7 +169,8 @@ fn lifecycle_frontmatter(md: &Markdown, foreign: Option<&RegisteredHostProfile>)
 /// The lifecycle's shell commands for the report-only `--shell` mode,
 /// collected without running a stack.
 pub(super) fn report_candidates(config: &LifecycleConfig, source_path: &Path) -> Vec<ShellCommandEntry> {
-    md_host::lifecycle_shell_sources(config, source_path).entries
+    let sources = md_host::lifecycle_shell_sources(config, source_path);
+    sources.entries.into_iter().chain(sources.exact).collect()
 }
 
 fn frontmatter_value(md: &Markdown) -> Value {
@@ -554,7 +569,7 @@ impl<'a> ComposeHost<'a> {
 
         let effective = Value::Object(self.live.lock().expect("live frontmatter lock").to_map());
         md_host::stamp_lifecycle_shells(&mut self.config, &effective, self.md, state.request(), &self.source_path)
-            .map_err(|error| ("shell", Report::new(error)))?;
+            .map_err(|error| ("shell", shell_walk_failure(error, self.md, &self.source_path)))?;
 
         let extra = md_host::lifecycle_shell_sources(&self.config, &self.source_path);
         let options = state.request().options();
@@ -563,7 +578,7 @@ impl<'a> ComposeHost<'a> {
             || options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
         // Lifecycle shells are audited whether or not a body shell operation
         // is enabled; disabling one never authorizes the other.
-        let slot_grants = if body_shells || !extra.entries.is_empty() || !extra.candidates.is_empty() {
+        let slot_grants = if body_shells || !extra.entries.is_empty() || !extra.candidates.is_empty() || !extra.exact.is_empty() {
             let approvals = self
                 .md
                 .compose_preflight_approvals_with(state.request(), self.approval_handler.clone(), extra)

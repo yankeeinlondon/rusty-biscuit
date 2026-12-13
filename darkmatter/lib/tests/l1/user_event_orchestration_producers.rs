@@ -67,23 +67,83 @@ fn the_lifecycle_parser_sends_a_token_for_each_grammar_verdict() {
 }
 
 /// A lifecycle call the parser refuses reaches the public record under the
-/// code of what is wrong with it, with the call's typed facts.
+/// code of what is wrong with it, with the call's typed facts: the action's
+/// property and event, and `mapping_options` only for a verb whose mapping
+/// form takes options a call cannot pass.
 #[test]
 fn the_lifecycle_parser_classifies_each_call_refusal() {
     let cases = [
         (json!({"composed": ["info(\"hi\""]}), "expression/malformed", "parse"),
-        (json!({"composed": ["info('a') + 1"]}), "lifecycle/invalid-type", "stack_invalid_shape"),
+        (json!({"composed": ["info('a') + 1"]}), "lifecycle/invalid-value/call-shape", "call_shape"),
         (json!({"composed": ["info()"]}), "expression/arguments/missing", "arity"),
         (json!({"composed": ["error('a', 'b')"]}), "expression/arguments/too-many", "arity"),
+        (json!({"composed": ["shell('echo', 1)"]}), "expression/arguments/too-many", "arity"),
         (json!({"composed": ["shell(5)"]}), "expression/arguments/invalid-type", "type"),
-        (json!({"composed": ["set(key, 1)"]}), "lifecycle/invalid-value", "set_dynamic_key"),
+        (json!({"composed": ["set(key, 1)"]}), "lifecycle/invalid-value/set-destination", "set_destination"),
     ];
     for (input, code, reason) in cases {
         let (occurrence, native) = parse_failure(input.clone());
-        let (paths, _) = proven("darkmatter.lifecycle_call", &occurrence, code, reason, &native);
+        let (paths, event) = proven("darkmatter.lifecycle_call", &occurrence, code, reason, &native);
         assert!(paths.iter().any(|path| path == "property"), "{input}: {paths:?}");
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["property"].as_str(), detail["event"].as_str()), (Some("composed[0]"), Some("composed")), "{input}");
         assert_eq!(occurrence.facts().location.as_ref().unwrap().file, "doc.md", "{input}");
+        assert!(event.message().contains("`composed`"), "{input}: the message names the event: {}", event.message());
+        let shell = input["composed"][0].as_str().unwrap().starts_with("shell('echo'");
+        assert_eq!(detail.get("mapping_options").is_some(), shell, "{input}: {detail:#}");
     }
+    let (occurrence, _) = parse_failure(json!({"composed": ["shell('echo', 1)"]}));
+    let event = rendered(&occurrence);
+    assert_eq!(occurrence.facts().detail()["mapping_options"], json!(["on_error"]));
+    assert!(event.message().contains("- `on_error`") && event.message().contains("`- shell: { on_error: … }`"), "{}", event.message());
+    let (occurrence, _) = parse_failure(json!({"composed": ["set(key, 1)"]}));
+    assert_eq!(occurrence.facts().detail()["action"], "set");
+}
+
+/// An ordinary expression call with too many arguments keeps its record:
+/// no lifecycle `event` and no `mapping_options`, and the mapping advice
+/// does not render.
+#[test]
+fn an_ordinary_too_many_call_omits_the_lifecycle_call_facts() {
+    use darkmatter::markdown::compose::expression::ExpressionError;
+    use darkmatter::markdown::compose::expression::call_binding::{CallBindingError, CandidateFailure, SignatureProblem};
+    let too_many = CallBindingError::Arity { function: "lower".into(), supplied: 2, candidates: vec![CandidateFailure {
+        signature: "lower(text: string): string".into(), problem: SignatureProblem::Arity { min: 1, max: Some(1), supplied: 2 } }] };
+    let records = error_diagnostics(&ExpressionError::Call(Box::new(too_many)));
+    let occurrence = records.iter().find_map(|record| record.event.occurrence().cloned()).expect("the call is classified");
+    assert_eq!(occurrence.facts().classification.as_str(), "expression/arguments/too-many");
+    let detail = occurrence.facts().detail();
+    assert!(detail.get("mapping_options").is_none() && detail.get("event").is_none(), "{detail:#}");
+    let event = rendered(&occurrence);
+    assert!(!event.message().contains("mapping form") && !event.message().contains("lifecycle action"), "{}", event.message());
+}
+
+/// A `shell` call whose command reads a late value is classified as
+/// `lifecycle/not-allowed/shell-call` with the refused read as its cause,
+/// which carries no cause of its own.
+#[test]
+fn a_late_bound_shell_call_keeps_the_refused_read_as_its_cause() {
+    use darkmatter::lifecycle::error::{LifecycleCallFailure, LifecycleCallFailureKind};
+    use darkmatter::markdown::compose::expression::binding::{ScopeId, UnavailabilityReason, UnavailableBinding};
+    let read = UnavailableBinding {
+        root: "seq".into(), path: "seq.index".into(), scope: ScopeId::new("start"),
+        reason: UnavailabilityReason::new("execution_dependent"), span: None,
+    };
+    let failure = LifecycleCallFailure {
+        source_path: PathBuf::from("doc.md"), property: "start[0]".into(), event: "start".into(),
+        authored: "shell('echo ' + seq.index)".into(), span: Some(15..24),
+        kind: LifecycleCallFailureKind::LateBoundShell { read: Box::new(read) },
+    };
+    let occurrence = grammar(&LifecycleError::Call(Box::new(failure)));
+    let (paths, event) = proven("darkmatter.lifecycle_call", &occurrence, "lifecycle/not-allowed/shell-call", "late_bound_shell_call", "");
+    assert_eq!(paths.len(), 6, "{paths:?}");
+    let detail = occurrence.facts().detail();
+    assert_eq!((detail["action"].as_str(), detail["event"].as_str(), detail["name"].as_str()), (Some("shell"), Some("start"), Some("seq.index")));
+    let cause = occurrence.cause().expect("the refused read is the cause");
+    assert_eq!(cause.facts().classification.as_str(), "expression/not-allowed");
+    assert_eq!(cause.facts().detail()["reason"], "unavailable_global");
+    assert!(cause.cause().is_none(), "the cause has no cause of its own");
+    assert!(event.message().contains("`seq.index`") && event.message().contains("- shell:"), "{}", event.message());
 }
 
 /// Each refusal reaches the public record as its rule token and operands;
@@ -175,8 +235,6 @@ fn every_lifecycle_grammar_variant_supplies_only_its_claimed_facts() {
             raw: "{{ payload }}".into() }, "lifecycle/invalid-value", "with_whole_mapping"),
         (LifecycleError::LifecycleWithDynamicKey { source_path: doc.clone(), property: "failure[0].retry".into(), path: "with".into(),
             key: "{{ name }}".into() }, "lifecycle/invalid-value", "with_dynamic_key"),
-        (LifecycleError::LifecycleShortFormRemoved { source_path: doc.clone(), property: "start[0]".into(), raw: "info(\"hi\")".into(),
-            rewrite: "- info: \"hi\"".into() }, "lifecycle/removed", "short_form_removed"),
         (LifecycleError::LifecycleRenamedEvent { source_path: doc.clone(), authored: "composed".into(), replacement: "start".into() },
             "lifecycle/removed", "renamed_event"),
         (LifecycleError::LifecycleMultipleLifecycleActions { source_path: doc.clone(), property: "start[0]".into() },

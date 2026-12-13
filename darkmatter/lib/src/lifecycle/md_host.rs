@@ -306,42 +306,48 @@ fn document_schema(document: &Markdown, request: &ComposeRequest) -> Option<Effe
 }
 
 /// The lifecycle's shell commands and sites as extra sources of the
-/// document's preflight approval, condition-blind across every event.
+/// document's preflight approval, condition-blind across every event; a
+/// `shell` call's bytes are [`ExtraShellSources::exact`].
 ///
 /// A command is one entry per chain segment, so its approval matches what
 /// [`MdShellRunner`] checks before it runs. Text that does not tokenize is
 /// one entry of its own bytes, which approval refuses like any other.
 pub fn lifecycle_shell_sources(config: &LifecycleConfig, source_path: &Path) -> ExtraShellSources {
     let audit = collect_lifecycle_shell_audit(config, &LifecycleSignal::ALL, source_path);
-    let mut entries = Vec::new();
-    for (command, property) in audit.commands {
-        let origin = ShellCommandOrigin::Frontmatter { key: property, line: None };
-        match command_pipeline(&command, source_path) {
-            Ok(pipeline) => {
-                for action in &pipeline.actions {
-                    entries.push(ShellCommandEntry {
-                        raw_command: command.clone(),
-                        executable: action.command.executable.clone(),
-                        args: action.command.args.clone(),
-                        normalized: normalize_command(&action.command.executable, &action.command.args),
-                        source_file: source_path.to_path_buf(),
-                        origin: origin.clone(),
-                        context: None,
-                    });
-                }
-            }
-            Err(_) => entries.push(ShellCommandEntry {
+    let segments = |commands: Vec<(String, String)>| {
+        commands.into_iter().flat_map(|(command, property)| command_entries(command, property, source_path)).collect()
+    };
+    ExtraShellSources { entries: segments(audit.commands), candidates: audit.candidates, exact: segments(audit.exact_calls) }
+}
+
+/// One approval entry per chain segment of `command`, authored at `property`;
+/// text that does not tokenize is one entry of its own bytes.
+fn command_entries(command: String, property: String, source_path: &Path) -> Vec<ShellCommandEntry> {
+    let origin = ShellCommandOrigin::Frontmatter { key: property, line: None };
+    match command_pipeline(&command, source_path) {
+        Ok(pipeline) => pipeline
+            .actions
+            .iter()
+            .map(|action| ShellCommandEntry {
                 raw_command: command.clone(),
-                executable: command.clone(),
-                args: Vec::new(),
-                normalized: command.clone(),
+                executable: action.command.executable.clone(),
+                args: action.command.args.clone(),
+                normalized: normalize_command(&action.command.executable, &action.command.args),
                 source_file: source_path.to_path_buf(),
-                origin,
+                origin: origin.clone(),
                 context: None,
-            }),
-        }
+            })
+            .collect(),
+        Err(_) => vec![ShellCommandEntry {
+            raw_command: command.clone(),
+            executable: command.clone(),
+            args: Vec::new(),
+            normalized: command,
+            source_file: source_path.to_path_buf(),
+            origin,
+            context: None,
+        }],
     }
-    ExtraShellSources { entries, candidates: audit.candidates }
 }
 
 /// Records on each lifecycle shell site the mode `approved` grants it.

@@ -873,3 +873,123 @@ fn a_templated_rewrite_is_scoped_to_its_matching_document_and_field() {
     assert_eq!(session.rewritten_field(&other, "prologue"), None);
     assert!(session.named_rewrites(&other).is_empty());
 }
+
+/// A write's verb, change, reference, template flag, properties, and
+/// conditional flag.
+type ListedWrite = (String, InitializerChange, String, bool, Option<Vec<String>>, bool);
+
+/// What a listing says about each write, beside the authored path that
+/// differs between a call and its mapping.
+fn listed_writes(found: &[darkmatter::lifecycle::CreatedFile]) -> Vec<ListedWrite> {
+    found
+        .iter()
+        .map(|file| (file.verb.clone(), file.change(), file.reference.clone(), file.template, file.properties.clone(), file.conditional))
+        .collect()
+}
+
+/// A call's string literal is the destination its mapping writes as plain
+/// text: listed as a literal, resolved by the same target resolver, and
+/// with the same frontmatter keys. Only the authored path differs, since a
+/// call has no verb key.
+#[test]
+fn lifecycle_call_form_a_literal_call_operand_is_listed_like_its_mapping() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("doc.md");
+    let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+    let mappings = initialize(json!([
+        { "ensure_file": "./generated.md" },
+        { "ensure_file": ["./b.md", "content"] },
+        { "append_line": ["c.yaml", "kind: task"] },
+        { "set_frontmatter": ["g.md", "ready", true] },
+        { "merge_frontmatter": ["g.md", "{{ {ready: true, dest: 'x'} }}"] },
+        { "when": "flag", "then": [{ "ensure_file": "e.md" }] },
+    ]));
+    let calls = initialize(json!([
+        "ensure_file('./generated.md')",
+        "ensure_file('./b.md', 'content')",
+        "append_line('c.yaml', 'kind: task')",
+        "set_frontmatter('g.md', 'ready', true)",
+        "merge_frontmatter('g.md', {ready: true, dest: 'x'})",
+        { "when": "flag", "then": ["ensure_file('e.md')"] },
+    ]));
+
+    assert_eq!(listed_writes(&calls), listed_writes(&mappings));
+    assert!(calls.iter().all(|file| !file.template));
+    assert_eq!(calls[3].properties, Some(vec!["ready".to_string()]));
+    for (call, mapping) in calls.iter().zip(&mappings) {
+        assert_eq!(call.target(&source, &context, dir.path()), mapping.target(&source, &context, dir.path()));
+    }
+    assert_eq!(calls[0].target(&source, &context, dir.path()), Some(dir.path().join("generated.md")));
+    assert_eq!(calls[0].path.to_string(), "initialize[0]");
+    assert_eq!(mappings[0].path.to_string(), "initialize[0].ensure_file");
+}
+
+/// A computed call operand names no file before the event runs: it is
+/// listed as the whole-value expression it equals, bounded by the same
+/// pattern, and a computed frontmatter key or spread object leaves its keys
+/// unknown, as the mapping's does.
+#[test]
+fn lifecycle_call_form_a_computed_call_operand_is_deferred_like_a_whole_value_expression() {
+    let dir = TempDir::new().unwrap();
+    let source = dir.path().join("doc.md");
+    let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+    let mappings = initialize(json!([
+        { "ensure_file": "{{ target }}" },
+        { "set_frontmatter": ["g.md", "{{ key }}", true] },
+        { "merge_frontmatter": ["g.md", "{{ {...patch} }}"] },
+    ]));
+    let calls = initialize(json!([
+        "ensure_file(target)",
+        "set_frontmatter('g.md', key, true)",
+        "merge_frontmatter('g.md', {...patch})",
+    ]));
+
+    assert_eq!(listed_writes(&calls), listed_writes(&mappings));
+    assert!(calls[0].template && calls[0].reference == "{{ target }}", "{:?}", calls[0]);
+    assert_eq!(calls[0].target(&source, &context, dir.path()), None, "a computed operand names no file before it runs");
+    assert_eq!(calls[1].properties, None);
+    assert_eq!(calls[2].properties, None);
+    let pattern = calls[0].pattern(&source, &context, dir.path()).unwrap();
+    assert!(pattern.matches(&dir.path().join("any/where.md")));
+    assert!(!pattern.matches(&dir.path().parent().unwrap().join("elsewhere.md")), "the effect writes only below its mutation root");
+
+    // A concatenation is one computed operand, never a file named by its text.
+    let concatenated = initialize(json!(["ensure_file('gen/' + day + '.md')"]));
+    assert!(concatenated[0].template, "{:?}", concatenated[0]);
+    assert_eq!(concatenated[0].target(&source, &context, dir.path()), None);
+}
+
+/// A dry run declares the file a call creates in `initialize` before the
+/// body's read of it, exactly as it declares the mapping's: the read is left
+/// for launch with the same reason, and nothing is written.
+#[test]
+fn lifecycle_call_form_an_initialized_call_leaves_a_dependent_read_unchecked_and_writes_nothing() {
+    let outcome = |initialize: &str| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("doc.md");
+        std::fs::write(&path, format!("---\ninitialize:\n  - {initialize}\n---\n\nRead:\n\n::file ./generated.md\n")).unwrap();
+        let markdown = Markdown::try_from(path.as_path()).unwrap();
+        let options = md_host::parse_options(None);
+        let frontmatter = serde_json::to_value(markdown.frontmatter().as_map()).unwrap();
+        let config = parse_lifecycle_config_with(&frontmatter, &path, &options).unwrap();
+        let context = biscuit_file::FileResolutionContext::new(dir.path()).with_repository_root(dir.path());
+        let compose = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), ""))
+            .with_source_file(path.clone())
+            .with_dry_run();
+        let session = compose.passive_session().cloned().unwrap();
+        for write in created_files(config.stack(LifecycleSignal::Initialize)) {
+            let target = write.target(&path, &context, dir.path()).expect("a literal destination resolves");
+            session.declare_initializer_write(&target, write.change(), created(&write.reference));
+        }
+        let composed = markdown.compose_with(&crate::request_support::request(compose)).map(|(composed, _)| composed.content().to_string());
+        let body = composed.unwrap();
+        assert!(body.contains("::file ./generated.md"), "{body}");
+        assert!(!dir.path().join("generated.md").exists(), "a dry run creates no file");
+        deferred(&session)
+    };
+
+    let mapping = outcome("ensure_file: ./generated.md");
+    let call = outcome("\"ensure_file('./generated.md')\"");
+    assert_eq!(call, mapping);
+    assert!(call.contains(&(DeferredConstruct::Transclusion, created("./generated.md"))), "{call:?}");
+}

@@ -209,7 +209,8 @@ struct LayeredView {
 const SEQUENCE_HOST_GLOBALS: [&str; 5] = ["seq", "loop", "group", "err", "timing"];
 
 /// The root's events that run before task one.
-const ROOT_ENTRY_EVENTS: [&str; 2] = ["initialize", "start"];
+const ROOT_ENTRY_SIGNALS: [crate::composition::lifecycle::LifecycleSignal; 2] =
+    [crate::composition::lifecycle::LifecycleSignal::Initialize, crate::composition::lifecycle::LifecycleSignal::Start];
 
 /// A shell command discovered during preflight that may run as resolved bytes,
 /// with the location that contributed it. The `command` is the resolved byte
@@ -225,7 +226,13 @@ pub struct DiscoveredCommand {
     /// The task field for a passive finding. A live approval uses the
     /// command's ordinary audit location.
     pub property: Option<String>,
+    /// A `shell` call's bytes, which run only as an exact approval of them:
+    /// a site's shape resolving to the same text never accounts for them.
+    pub exact_call: bool,
 }
+
+/// One occurrence's `shell` call bytes, as `(bytes, property)`.
+type CallStamps = Vec<(String, String)>;
 
 /// A `prompt:` document reached from the task graph.
 #[derive(Debug, Clone)]
@@ -268,6 +275,9 @@ pub struct PreflightGraph {
     pub root_lifecycle: Option<crate::composition::LifecycleConfig>,
     /// Authorization granted by the graph audit, separate from discovery.
     shell_authorization: std::sync::Arc<std::sync::Mutex<GraphShellAuthorization>>,
+    /// The `shell` call bytes the graph audit resolved for each
+    /// [`Self::prompt_references`] occurrence, by its position there.
+    call_stamps: std::sync::Arc<std::sync::Mutex<HashMap<usize, CallStamps>>>,
     /// The invocation's parses of container sources and referenced data
     /// documents, shared by every nested preparation that runs under this
     /// graph.
@@ -603,6 +613,24 @@ impl PreflightGraph {
         if let Ok(mut authorization) = self.shell_authorization.lock() {
             *authorization = Some((approved, permissions));
         }
+    }
+
+    /// Retain the `shell` call bytes approval resolved for the prompt
+    /// reference at `index`, as `(bytes, property)`.
+    pub(crate) fn record_call_stamps(&self, index: usize, stamps: Vec<(String, String)>) {
+        if let Ok(mut recorded) = self.call_stamps.lock() {
+            recorded.insert(index, stamps);
+        }
+    }
+
+    /// The `shell` call bytes approval resolved for the reference to `path`
+    /// at `position` whose approval-time `with` is `with` (else the first
+    /// reference to `path` there); `None` before approval.
+    pub fn call_stamps_for(&self, path: &Path, position: TaskPosition, with: &Map<String, Value>) -> Option<Vec<(String, String)>> {
+        let at = |candidate: &PromptReference| candidate.path == path && candidate.position == position;
+        let index = self.prompt_references.iter().position(|candidate| at(candidate) && candidate.with == *with)
+            .or_else(|| self.prompt_references.iter().position(at))?;
+        self.call_stamps.lock().ok()?.get(&index).cloned()
     }
 
     pub(crate) fn shell_authorization(&self) -> Option<(darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals, crate::harness::CapturedPermissions)> {
@@ -1679,7 +1707,7 @@ impl<'a> Loader<'a> {
             self.inline_registrations.extend(registrations);
         }
         self.finish_write_back_checks()?;
-        walked
+        walked.map_err(|error| located_call_failure(error, |file| self.graph.captured_text(file)))
     }
 
     /// Only a registered inline prompt can settle a provisional body-step
@@ -1762,9 +1790,7 @@ impl<'a> Loader<'a> {
             // The root's `start` fires after preflight and before task one.
             self.note_container_entry_writes(&lifecycle, &[crate::composition::lifecycle::LifecycleSignal::Start], &source_path);
             self.runtime_agent = providers::initializer_agent(&lifecycle.stacks.initialize, None, &source_path);
-            if let Some(initialize) = authored.get("initialize") {
-                providers::collect_written_keys(initialize, &mut self.target_writes);
-            }
+            providers::collect_written_keys(&lifecycle.stacks.initialize, &mut self.target_writes);
             self.graph.root_lifecycle = Some(lifecycle);
         }
         // A whole document's rows resolve their references from the file that
@@ -2538,15 +2564,13 @@ impl<'a> Loader<'a> {
                 SequenceSite::at(origin, &property_child(property, "sequence")).in_task(label),
             )),
         };
-        providers::collect_written_keys(&Value::Object(events.clone()), &mut self.written_keys);
-        if let Some(initialize) = events.get("initialize") {
-            providers::collect_written_keys(initialize, &mut self.target_writes);
-        }
         let mut event_root = Map::new();
         for key in super::grammar::CONTAINER_EVENT_KEYS {
             if let Some(value) = events.get(*key) { event_root.insert((*key).into(), value.clone()); }
         }
-        let mut lifecycle = parse_lifecycle_config(&Value::Object(event_root), &child_origin)?;
+        let events_owner = if entered { "" } else { property };
+        let mut lifecycle = parse_lifecycle_config(&Value::Object(event_root), &child_origin)
+            .map_err(|error| call_failure_in_container(error, events_owner))?;
         // An inline list's loop sits on its task entry; a whole referenced
         // document's at its root. A selection of steps has no loop.
         let loop_location = if entered {
@@ -2559,6 +2583,9 @@ impl<'a> Loader<'a> {
                 lifecycle.stacks.loop_gate = block.gate;
                 PreflightLoop { config: block.config, location: loop_location }
             });
+        providers::collect_config_written_keys(&lifecycle, &crate::composition::lifecycle::LifecycleSignal::ALL, &mut self.written_keys);
+        providers::collect_rows_written_keys(&events, &child_origin, &mut self.written_keys);
+        providers::collect_written_keys(&lifecycle.stacks.initialize, &mut self.target_writes);
         // An inline list's events sit on its task; a whole document's at its
         // root.
         let events_authored = if entered { AuthoredTask::default() } else { authored.clone() };
@@ -2708,8 +2735,7 @@ impl<'a> Loader<'a> {
             crate::composition::initializer_writes::declare_writes(&session, &writes, path, &resolution, mutation_root);
         }
         let mut written = HashSet::new();
-        let initialize = events.get("initialize").cloned().unwrap_or(Value::Null);
-        providers::collect_written_keys(&serde_json::json!({ "initialize": initialize }), &mut written);
+        providers::collect_written_keys(&lifecycle.stacks.initialize, &mut written);
         for key in written {
             session.defer_written(&key, darkmatter::markdown::compose::passive::DeferralReason::WrittenAtLaunch { name: key.clone() });
         }
@@ -2727,7 +2753,7 @@ impl<'a> Loader<'a> {
                 let command = crate::harness::shell::normalized_command_key(command).unwrap_or_else(|| command.clone());
                 self.graph.push_shell_command(DiscoveredCommand {
                     command, source_file: path.clone(), origin: format!("{label} → sequence source"),
-                    property: Some("sequence".into()),
+                    property: Some("sequence".into()), exact_call: false,
                 });
                 true
             }
@@ -3062,7 +3088,6 @@ impl<'a> Loader<'a> {
         position: TaskPosition,
         inline: bool,
     ) -> Result<PreflightGroup, CompositionError> {
-        providers::collect_written_keys(&Value::Object(map.clone()), &mut self.written_keys);
         let name = match map.get("name") {
             Some(Value::String(s)) => s.clone(),
             _ => "<inline>".to_string(),
@@ -3095,19 +3120,20 @@ impl<'a> Loader<'a> {
         for key in super::grammar::CONTAINER_EVENT_KEYS {
             if let Some(value) = map.get(*key) { event_root.insert((*key).into(), value.clone()); }
         }
-        let mut lifecycle = parse_lifecycle_config(&Value::Object(event_root), origin)?;
+        let mut lifecycle = parse_lifecycle_config(&Value::Object(event_root), origin)
+            .map_err(|error| call_failure_in_container(error, property))?;
         let loop_location = crate::composition::LoopLocation { source_path: origin.to_path_buf(), property: property_child(property, "loop") };
         let loop_config = super::grammar::container_loop(map, crate::composition::LoopOwner::Group, &loop_location)?
             .map(|block| {
                 lifecycle.stacks.loop_gate = block.gate;
                 Box::new(PreflightLoop { config: block.config, location: loop_location })
             });
+        providers::collect_config_written_keys(&lifecycle, &crate::composition::lifecycle::LifecycleSignal::ALL, &mut self.written_keys);
+        providers::collect_rows_written_keys(map, origin, &mut self.written_keys);
         self.runtime_agent = providers::initializer_agent(
             &lifecycle.stacks.initialize, self.runtime_agent.take(), origin,
         );
-        if let Some(initialize) = map.get("initialize") {
-            providers::collect_written_keys(initialize, &mut self.target_writes);
-        }
+        providers::collect_written_keys(&lifecycle.stacks.initialize, &mut self.target_writes);
         let events = self.prepare_container_events(
             &mut lifecycle, Some(containers::ContainerOwner { values: map, authored }), origin, label, state,
             Placement { position, in_group: true },
@@ -3918,6 +3944,7 @@ impl<'a> Loader<'a> {
                 source_file: scope.origin.to_path_buf(),
                 origin: scope.label.to_string(),
                 property: self.checking().then(|| scope.property.clone()),
+                exact_call: false,
             });
             return Ok((resolved.to_string(), None));
         };
@@ -3959,6 +3986,7 @@ impl<'a> Loader<'a> {
                 source_file: scope.origin.to_path_buf(),
                 origin: format!("{} `set.{key}`", scope.label),
                 property: self.checking().then(|| scope.property.clone()),
+                exact_call: false,
             });
         }
         Ok((resolved.to_string(), Some(value)))
@@ -4405,11 +4433,13 @@ impl<'a> Loader<'a> {
     }
 
     /// Every key the walked graph's lifecycle may write before a task
-    /// launches: the root's and every prompt document's events, the
-    /// container events and group objects the walk met, and each task's
-    /// stacks, side effects, and sequence document. A prediction that reads
-    /// one is decided at launch ([`ProviderPrediction::defer_runtime_written`]),
-    /// in a real run's graph and a check's records alike.
+    /// launches: the destinations of the parsed `set` actions, mapping and
+    /// call alike, in the root's and every prompt document's events, the
+    /// container events and rows the walk met, and each task's stacks,
+    /// `side_effect:` action, and nested sequence or group. A data property
+    /// merely named `set` writes nothing. A prediction that reads one is
+    /// decided at launch ([`ProviderPrediction::defer_runtime_written`]), in a
+    /// real run's graph and a check's records alike.
     ///
     /// [`ProviderPrediction::defer_runtime_written`]: providers::ProviderPrediction::defer_runtime_written
     pub(super) fn runtime_written_keys(&self) -> HashSet<String> {
@@ -4428,11 +4458,9 @@ impl<'a> Loader<'a> {
     /// write as inherited state, beneath its own values.
     fn root_entry_keys(&self) -> HashSet<String> {
         let mut keys = HashSet::new();
-        let root = self.source.markdown.frontmatter().as_map();
-        for event in ROOT_ENTRY_EVENTS {
-            if let Some(stack) = root.get(event) {
-                providers::collect_written_keys(stack, &mut keys);
-            }
+        let root = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter());
+        if let Value::Object(root) = &root {
+            providers::collect_events_written_keys(root, &self.source_path, &ROOT_ENTRY_SIGNALS, &mut keys);
         }
         keys
     }
@@ -4485,32 +4513,40 @@ impl<'a> Loader<'a> {
     }
 
     fn runtime_written_keys_with(&self, root_entry: bool) -> HashSet<String> {
+        use crate::composition::lifecycle::LifecycleSignal;
         let mut written = self.written_keys.clone();
-        let mut root = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter());
-        if !root_entry && let Value::Object(root) = &mut root {
-            for event in ROOT_ENTRY_EVENTS {
-                root.remove(event);
-            }
+        let root_signals: Vec<LifecycleSignal> = LifecycleSignal::ALL.into_iter()
+            .filter(|signal| root_entry || !ROOT_ENTRY_SIGNALS.contains(signal))
+            .collect();
+        if let Value::Object(root) = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter()) {
+            providers::collect_events_written_keys(&root, &self.source_path, &root_signals, &mut written);
+            providers::collect_rows_written_keys(&root, &self.source_path, &mut written);
         }
-        providers::collect_written_keys(&root, &mut written);
         for document in &self.graph.prompt_documents {
-            providers::collect_written_keys(&crate::composition::prepare::frontmatter_to_value(document.markdown.frontmatter()), &mut written);
+            if let Value::Object(frontmatter) = crate::composition::prepare::frontmatter_to_value(document.markdown.frontmatter()) {
+                providers::collect_events_written_keys(&frontmatter, &document.path, &LifecycleSignal::ALL, &mut written);
+            }
         }
         fn visit(task: &PreflightTask, written: &mut HashSet<String>) {
-            for stack in [&task.setup, &task.teardown].into_iter().flatten() {
-                providers::collect_written_keys(stack, written);
+            for (stack, signal) in [(&task.setup, LifecycleSignal::Start), (&task.teardown, LifecycleSignal::Finalize)] {
+                if let Some(stack) = stack
+                    && let Ok(nodes) = crate::composition::lifecycle::parse_task_action_stack(signal, stack, &task.origin_path, "setup")
+                {
+                    providers::collect_written_keys(&nodes, written);
+                }
             }
             match &task.action {
-                PreflightAction::SideEffect { action, .. } => providers::collect_written_keys(action, written),
+                PreflightAction::SideEffect { action, .. } => providers::collect_side_effect_written_keys(action, &task.origin_path, written),
                 PreflightAction::Sequence(sequence) => {
-                    if let Some(frontmatter) = &sequence.frontmatter {
-                        providers::collect_written_keys(&Value::Object(frontmatter.clone()), written);
-                    }
+                    providers::collect_config_written_keys(&sequence.lifecycle, &LifecycleSignal::ALL, written);
                     for child in sequence.steps.iter().filter_map(|step| step.task.as_ref()) {
                         visit(child, written);
                     }
                 }
-                PreflightAction::Group(group) => group.tasks.iter().for_each(|leg| visit(leg, written)),
+                PreflightAction::Group(group) => {
+                    providers::collect_config_written_keys(&group.lifecycle, &LifecycleSignal::ALL, written);
+                    group.tasks.iter().for_each(|leg| visit(leg, written));
+                }
                 _ => {}
             }
         }
@@ -4583,10 +4619,19 @@ impl<'a> Loader<'a> {
     }
 
     fn note_target_writes(&mut self, task: &PreflightTask) {
-        if let PreflightAction::SideEffect { action, .. } = &task.action {
-            providers::collect_written_keys(action, &mut self.target_writes);
-            if let Some(agent) = action.get("set").and_then(|set| set.get("agent")) {
-                if !agent.is_null() {
+        if let PreflightAction::SideEffect { action, .. } = &task.action
+            && let Some(action) = providers::side_effect_action(action, &task.origin_path)
+        {
+            // Whether the action sets `agent`, and to a value other than `null`.
+            let sets_agent = match &action.kind {
+                darkmatter::lifecycle::actions::LifecycleActionKind::RuntimeSet(set) => {
+                    set.get("agent").map(|value| !matches!(value, darkmatter::lifecycle::actions::WithValue::Null))
+                }
+                _ => None,
+            };
+            providers::collect_written_keys(&[darkmatter::lifecycle::actions::LifecycleNode::Action(action)], &mut self.target_writes);
+            if let Some(names_agent) = sets_agent {
+                if names_agent {
                     self.runtime_agent = Some(providers::HintSource {
                         layer: providers::HintLayer::Document, source_path: task.origin_path.clone(),
                         property: property_child(&task.diagnostic.action_property, "set.agent"),
@@ -4780,10 +4825,13 @@ impl<'a> Loader<'a> {
         // owner's own events and rows write, any the invoking document's
         // do, and any the walk has met so far.
         let mut written = self.written_keys.clone();
-        view.values().for_each(|value| providers::collect_written_keys(value, &mut written));
-        providers::collect_written_keys(
-            &crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter()), &mut written,
-        );
+        let signals = crate::composition::lifecycle::LifecycleSignal::ALL;
+        providers::collect_events_written_keys(&view, owner, &signals, &mut written);
+        providers::collect_rows_written_keys(&view, owner, &mut written);
+        if let Value::Object(root) = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter()) {
+            providers::collect_events_written_keys(&root, &self.source_path, &signals, &mut written);
+            providers::collect_rows_written_keys(&root, &self.source_path, &mut written);
+        }
         let layered = layer_prepared_values(view, &prepared.values, &written);
         (layered.values, layered.late, layered.replaced)
     }
@@ -4887,6 +4935,33 @@ impl<'a> Loader<'a> {
 
     fn leave(&mut self) {
         self.ancestry.pop();
+    }
+}
+
+/// A call failure the container events held at `owner` raised, named as the
+/// container's file writes it (`sequence[0].group.failure[0]`): their parse
+/// reads the events on their own, so it names each event from its root.
+fn call_failure_in_container(error: CompositionError, owner: &str) -> CompositionError {
+    match error {
+        CompositionError::LifecycleCall(mut failure) if !owner.is_empty() => {
+            failure.property = property_child(owner, &failure.property);
+            CompositionError::LifecycleCall(failure)
+        }
+        other => other,
+    }
+}
+
+/// A lifecycle call failure located in `text(file)`, the text the walk
+/// captured of the file that wrote the call: its action's property there,
+/// with a caret inside the call scalar where that text proves one. Any other
+/// error, an already located one, and a call in a file the walk holds no
+/// text for are returned unchanged.
+fn located_call_failure<'t>(error: CompositionError, text: impl FnOnce(&Path) -> Option<&'t str>) -> CompositionError {
+    let CompositionError::LifecycleCall(failure) = &error else { return error };
+    let file = failure.source_path.clone();
+    match text(&file) {
+        Some(text) => error.enrich_document_text(text, &file, false),
+        None => error,
     }
 }
 
@@ -5365,3 +5440,11 @@ mod declaration_shapes_tests;
 #[cfg(test)]
 #[path = "tests/container_calls.rs"]
 mod container_calls_tests;
+
+#[cfg(test)]
+#[path = "tests/lifecycle_call_form_sites.rs"]
+mod lifecycle_call_form_sites_tests;
+
+#[cfg(test)]
+#[path = "tests/lifecycle_call_form_shell.rs"]
+mod lifecycle_call_form_shell_tests;

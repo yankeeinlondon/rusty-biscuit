@@ -7008,6 +7008,114 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: lifecycle/invalid-value/call-shape
+
+### Terminal
+
+````text
+■ Error: Not One Action Call: start[0] (lifecycle/invalid-value/call-shape)
+  02:34:00 -07:00
+┃ The action at `start[0]` is a valid expression, but it is not one action call.
+┃
+┃ An action written as text is exactly one call, such as `info('done')` or
+┃ `set_frontmatter(spec, 'status', 'open')`. An operator, a property read, parentheses
+┃ around the call, or a callback argument makes it a different expression, which names
+┃ no action to run.
+┃
+┃ Write the action as one call. To run it only when a condition holds, put the call in
+┃ the `then:` list of an item that has `when:`, rather than combining the condition
+┃ into the call.
+┃
+┃ The action is in the `start` event.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Not One Action Call: start[0] (lifecycle/invalid-value/call-shape) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The action at `start[0]` is a valid expression, but it is not one action call.</p><p>An action written as text is exactly one call, such as <code>info('done')</code> or <code>set_frontmatter(spec, 'status', 'open')</code>. An operator, a property read, parentheses around the call, or a callback argument makes it a different expression, which names no action to run.</p><p>Write the action as one call. To run it only when a condition holds, put the call in the <code>then:</code> list of an item that has <code>when:</code>, rather than combining the condition into the call.</p><p>The action is in the <code>start</code> event.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Not One Action Call: start\[0\] (lifecycle/invalid-value/call-shape) 02:34:00 -07:00
+> The action at \`start\[0\]\` is a valid expression, but it is not one action call.
+>
+> An action written as text is exactly one call, such as `info('done')` or `set_frontmatter(spec, 'status', 'open')`. An operator, a property read, parentheses around the call, or a callback argument makes it a different expression, which names no action to run.
+>
+> Write the action as one call. To run it only when a condition holds, put the call in the `then:` list of an item that has `when:`, rather than combining the condition into the call.
+>
+> The action is in the `start` event.
+````
+
+### Plain hover
+
+````text
+■ Error: Not One Action Call: start[0] (lifecycle/invalid-value/call-shape) 02:34:00 -07:00
+┃ The action at `start[0]` is a valid expression, but it is not one action call.
+┃
+┃ An action written as text is exactly one call, such as `info('done')` or `set_frontmatter(spec, 'status', 'open')`. An operator, a property read, parentheses around the call, or a callback argument makes it a different expression, which names no action to run.
+┃
+┃ Write the action as one call. To run it only when a condition holds, put the call in the `then:` list of an item that has `when:`, rather than combining the condition into the call.
+┃
+┃ The action is in the `start` event.
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/invalid-value/call-shape",
+  "type": "lifecycle",
+  "subtype": "invalid-value",
+  "kind": "call-shape",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "call_shape",
+    "property": "start[0]",
+    "event": "start",
+    "certain": true
+  },
+  "title": "Not One Action Call: start[0]",
+  "message": "The action at \\`start\\[0\\]\\` is a valid expression, but it is not one action call.\n\nAn action written as text is exactly one call, such as `info('done')` or `set_frontmatter(spec, 'status', 'open')`. An operator, a property read, parentheses around the call, or a callback argument makes it a different expression, which names no action to run.\n\nWrite the action as one call. To run it only when a condition holds, put the call in the `then:` list of an item that has `when:`, rather than combining the condition into the call.\n\nThe action is in the `start` event."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/invalid-value/call-shape",
+    "type": "lifecycle",
+    "subtype": "invalid-value",
+    "kind": "call-shape",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "call_shape",
+      "property": "start[0]",
+      "event": "start",
+      "certain": true
+    },
+    "title": "Not One Action Call: start[0]",
+    "message": "The action at \\`start\\[0\\]\\` is a valid expression, but it is not one action call.\n\nAn action written as text is exactly one call, such as `info('done')` or `set_frontmatter(spec, 'status', 'open')`. An operator, a property read, parentheses around the call, or a callback argument makes it a different expression, which names no action to run.\n\nWrite the action as one call. To run it only when a condition holds, put the call in the `then:` list of an item that has `when:`, rather than combining the condition into the call.\n\nThe action is in the `start` event."
+  }
+}
+````
+
 ## Catalog: lifecycle/invalid-value/duration
 
 ### Terminal
@@ -7100,6 +7208,108 @@ The `err` view is the classified record shared by public handlers and machine re
     },
     "title": "Invalid Delay: failure[0].resume.delay",
     "message": "`failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.\n\nThe delay belongs to a recovery in the `failure` event, so that recovery did not run."
+  }
+}
+````
+
+## Catalog: lifecycle/invalid-value/set-destination
+
+### Terminal
+
+````text
+■ Error: Computed Set Destination: start[0] (lifecycle/invalid-value/set-destination)
+  02:34:00 -07:00
+┃ The first argument of `set` at `start[0]` is computed. It names the property the call
+┃ writes, so it must be the name itself as a quoted string, such as `set('ready',
+┃ true)`; a variable, parentheses, or a concatenation is refused before anything runs.
+┃
+┃ Write the property name as a string literal. The value, the second argument, may be
+┃ any expression.
+┃
+┃ The action is in the `start` event.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Computed Set Destination: start[0] (lifecycle/invalid-value/set-destination) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The first argument of <code>set</code> at `start[0]` is computed. It names the property the call writes, so it must be the name itself as a quoted string, such as <code>set('ready', true)</code>; a variable, parentheses, or a concatenation is refused before anything runs.</p><p>Write the property name as a string literal. The value, the second argument, may be any expression.</p><p>The action is in the <code>start</code> event.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Computed Set Destination: start\[0\] (lifecycle/invalid-value/set-destination) 02:34:00 -07:00
+> The first argument of `set` at \`start\[0\]\` is computed. It names the property the call writes, so it must be the name itself as a quoted string, such as `set('ready', true)`; a variable, parentheses, or a concatenation is refused before anything runs.
+>
+> Write the property name as a string literal. The value, the second argument, may be any expression.
+>
+> The action is in the `start` event.
+````
+
+### Plain hover
+
+````text
+■ Error: Computed Set Destination: start[0] (lifecycle/invalid-value/set-destination) 02:34:00 -07:00
+┃ The first argument of `set` at `start[0]` is computed. It names the property the call writes, so it must be the name itself as a quoted string, such as `set('ready', true)`; a variable, parentheses, or a concatenation is refused before anything runs.
+┃
+┃ Write the property name as a string literal. The value, the second argument, may be any expression.
+┃
+┃ The action is in the `start` event.
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/invalid-value/set-destination",
+  "type": "lifecycle",
+  "subtype": "invalid-value",
+  "kind": "set-destination",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "set_destination",
+    "property": "start[0]",
+    "event": "start",
+    "action": "set",
+    "certain": true
+  },
+  "title": "Computed Set Destination: start[0]",
+  "message": "The first argument of `set` at \\`start\\[0\\]\\` is computed. It names the property the call writes, so it must be the name itself as a quoted string, such as `set('ready', true)`; a variable, parentheses, or a concatenation is refused before anything runs.\n\nWrite the property name as a string literal. The value, the second argument, may be any expression.\n\nThe action is in the `start` event."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/invalid-value/set-destination",
+    "type": "lifecycle",
+    "subtype": "invalid-value",
+    "kind": "set-destination",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "set_destination",
+      "property": "start[0]",
+      "event": "start",
+      "action": "set",
+      "certain": true
+    },
+    "title": "Computed Set Destination: start[0]",
+    "message": "The first argument of `set` at \\`start\\[0\\]\\` is computed. It names the property the call writes, so it must be the name itself as a quoted string, such as `set('ready', true)`; a variable, parentheses, or a concatenation is refused before anything runs.\n\nWrite the property name as a string literal. The value, the second argument, may be any expression.\n\nThe action is in the `start` event."
   }
 }
 ````
@@ -7514,6 +7724,111 @@ The `err` view is the classified record shared by public handlers and machine re
     },
     "title": "Shell Not Allowed in Initialize: initialize[0].shell",
     "message": "The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.\n\nMove the command to `start` or a later event.\n\nIf a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document."
+  }
+}
+````
+
+## Catalog: lifecycle/not-allowed/shell-call
+
+### Terminal
+
+````text
+■ Error: Shell Call Reads a Late Value: start[0] (lifecycle/not-allowed/shell-call)
+  02:34:00 -07:00
+┃ The `shell` call at `start[0]` builds its command from `seq.index`, which has no
+┃ value until the `start` event runs.
+┃
+┃ A command written as a call is computed once, before anything runs, and the run asks
+┃ approval for exactly that text. A value known only later cannot be part of it.
+┃
+┃ Write the command in the mapping form, `- shell: "…"`, and read `seq.index` there
+┃ through a `{{ … }}` placeholder. Its command is approved by its shape, and the
+┃ placeholder is filled when the action runs.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Call Reads a Late Value: start[0] (lifecycle/not-allowed/shell-call) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> call at `start[0]` builds its command from <code>seq.index</code>, which has no value until the `start` event runs.</p><p>A command written as a call is computed once, before anything runs, and the run asks approval for exactly that text. A value known only later cannot be part of it.</p><p>Write the command in the mapping form, <code>- shell: "…"</code>, and read <code>seq.index</code> there through a <code>{{ … }}</code> placeholder. Its command is approved by its shape, and the placeholder is filled when the action runs.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Call Reads a Late Value: start\[0\] (lifecycle/not-allowed/shell-call) 02:34:00 -07:00
+> The `shell` call at \`start\[0\]\` builds its command from `seq.index`, which has no value until the \`start\` event runs.
+>
+> A command written as a call is computed once, before anything runs, and the run asks approval for exactly that text. A value known only later cannot be part of it.
+>
+> Write the command in the mapping form, `- shell: "…"`, and read `seq.index` there through a `{{ … }}` placeholder. Its command is approved by its shape, and the placeholder is filled when the action runs.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Call Reads a Late Value: start[0] (lifecycle/not-allowed/shell-call) 02:34:00 -07:00
+┃ The `shell` call at `start[0]` builds its command from `seq.index`, which has no value until the `start` event runs.
+┃
+┃ A command written as a call is computed once, before anything runs, and the run asks approval for exactly that text. A value known only later cannot be part of it.
+┃
+┃ Write the command in the mapping form, `- shell: "…"`, and read `seq.index` there through a `{{ … }}` placeholder. Its command is approved by its shape, and the placeholder is filled when the action runs.
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed/shell-call",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "kind": "shell-call",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "late_bound_shell_call",
+    "property": "start[0]",
+    "action": "shell",
+    "event": "start",
+    "name": "seq.index",
+    "certain": true
+  },
+  "title": "Shell Call Reads a Late Value: start[0]",
+  "message": "The `shell` call at \\`start\\[0\\]\\` builds its command from `seq.index`, which has no value until the \\`start\\` event runs.\n\nA command written as a call is computed once, before anything runs, and the run asks approval for exactly that text. A value known only later cannot be part of it.\n\nWrite the command in the mapping form, `- shell: \"…\"`, and read `seq.index` there through a `{{ … }}` placeholder. Its command is approved by its shape, and the placeholder is filled when the action runs."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed/shell-call",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "kind": "shell-call",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "late_bound_shell_call",
+      "property": "start[0]",
+      "action": "shell",
+      "event": "start",
+      "name": "seq.index",
+      "certain": true
+    },
+    "title": "Shell Call Reads a Late Value: start[0]",
+    "message": "The `shell` call at \\`start\\[0\\]\\` builds its command from `seq.index`, which has no value until the \\`start\\` event runs.\n\nA command written as a call is computed once, before anything runs, and the run asks approval for exactly that text. A value known only later cannot be part of it.\n\nWrite the command in the mapping form, `- shell: \"…\"`, and read `seq.index` there through a `{{ … }}` placeholder. Its command is approved by its shape, and the placeholder is filled when the action runs."
   }
 }
 ````

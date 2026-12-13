@@ -1250,15 +1250,17 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
     let resolution = source_context.file_resolution_context();
     let mut initialize_writes = HashSet::new();
-    if let Some(initialize) = source.markdown.frontmatter().as_map().get("initialize") {
+    if source.markdown.frontmatter().as_map().contains_key("initialize")
+        && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
+            &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
+        )
+    {
+        let initialize = lifecycle.stack(crate::composition::LifecycleSignal::Initialize);
         super::providers::collect_written_keys(initialize, &mut initialize_writes);
         if request_needs_initializer_observations
-            && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
-                &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
-            )
             && let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution)
         {
-            let created = darkmatter::lifecycle::created_files(lifecycle.stack(crate::composition::LifecycleSignal::Initialize));
+            let created = darkmatter::lifecycle::created_files(initialize);
             crate::composition::initializer_writes::declare_writes(
                 &session, &created, &source.resolved_path, resolution, mutation_root,
             );

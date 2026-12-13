@@ -711,31 +711,6 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                 .error_header(ErrorHeader::new("CompositionError", "invalid lifecycle call"))
                 .body(body)
         }
-        CompositionError::LifecycleShortFormRemoved {
-            source_path,
-            property,
-            raw,
-            rewrite,
-        } => {
-            let file_link = render_file_link(source_path);
-            let body = format!(
-                "Short-form lifecycle action <cyan>{}</cyan> in <cyan>`{property}`</cyan> \
-                 in {file_link} has been removed.\n\n\
-                 <b>Rewrite to positional form:</b> <cyan>{}</cyan>",
-                code_span(raw),
-                code_span(rewrite)
-            );
-            StatusBlock::new(StatusState::Error)
-                .error_header(ErrorHeader::new(
-                    "CompositionError",
-                    "short-form action removed",
-                ))
-                .body(body)
-                .hint(
-                    "Use short form (`verb: value`) or long form (`verb: { param: value }`). \
-                     `verb(args)` is no longer accepted.",
-                )
-        }
         CompositionError::LifecycleActionPlacement {
             source_path,
             property: _,

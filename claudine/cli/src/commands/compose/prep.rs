@@ -1827,6 +1827,7 @@ fn execute_loop_or_single(
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,
         document_shell_values: None,
+        shell_call_stamps: None,
         retry_overlay: Default::default(),
         env_overrides: env_overrides.clone(),
         perf_enabled: shared.perf,

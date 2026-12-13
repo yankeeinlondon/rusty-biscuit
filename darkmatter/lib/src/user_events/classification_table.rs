@@ -229,12 +229,15 @@ macro_rules! classification_table {
                 }
                 optional {
                     InvalidValue(LifecycleInvalidValueKind) => "invalid-value" {
+                        CallShape => "call-shape",
                         Duration => "duration",
+                        SetDestination => "set-destination",
                     }
                     NotAllowed(LifecycleRefusalKind) => "not-allowed" {
                         Resume => "resume",
                         ResumeSetting => "resume-setting",
                         Shell => "shell",
+                        ShellCall => "shell-call",
                     }
                 }
                 groups {

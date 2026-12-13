@@ -27,6 +27,7 @@ $schema:
         entry_type: string -> the type of the item a callback pattern cannot destructure
         value: string -> the literal token version as written
         actual_type: string -> the type of a `when` value that is not an expression string
+        event: string -> the lifecycle event whose action is the call, when a lifecycle action is written as a call
         certain: boolean -> whether the problem is proven rather than predicted by the editor
         list:
             $constraints: {closed: true}
@@ -115,6 +116,10 @@ The expression{{ err.detail.expression ? " `" + err.detail.expression + "`" : ""
 
 ::block when="err.detail.supplier"
 The value of `{{ err.detail.property }}` came from {{ err.detail.supplier == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.supplier == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.supplier == "directive_set" ? "the including directive's `set` option" : err.detail.supplier == "data" ? "data the caller supplied" : err.detail.supplier == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's `with:` values") : err.detail.supplier == "setter" ? (err.detail.setter_argument ? "the setter `" + err.detail.setter_argument + "`" : "a setter") : err.detail.supplier == "parent" ? "the including document" : err.detail.supplier == "state" ? "the composition state" : err.detail.supplier == "default" ? "a default the caller supplied" : "the caller" }}, not from the document.
+::end-block
+
+::block when="err.detail.event"
+The expression is a lifecycle action in the `{{ err.detail.event }}` event. An action written as text is one call, such as `info('done')`.
 ::end-block
 
 ::block when="err.detail.via == 'condition'"

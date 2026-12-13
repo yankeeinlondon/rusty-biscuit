@@ -2996,6 +2996,7 @@ impl EffectiveSchema {
         if let Some(bound) = &bound {
             bound.report_malformed(&mut problems);
             bound.report_refused_targets(&mut problems);
+            bound.report_refused_scalars(&mut problems);
             bound.report_rejections(&mut problems);
             bound.report_placements(&mut problems);
         }

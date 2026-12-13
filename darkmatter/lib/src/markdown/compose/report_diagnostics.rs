@@ -511,19 +511,34 @@ impl WithAuthoredSource {
 
     /// Captures the property each record's event names when the record is
     /// about this file and has no capture yet; a file-only record takes the
-    /// property's line, the anchor's link line.
+    /// property's line, the anchor's link line. A lifecycle call failure
+    /// takes its call's site instead, whose caret, when the scalar proves
+    /// one, is the record's line and column.
     fn capture_properties(&self, records: &mut [Diagnostic]) {
         let Some(text) = &self.text else { return };
+        let call = match self.error.downcast_ref::<crate::lifecycle::error::LifecycleError>() {
+            Some(crate::lifecycle::error::LifecycleError::Call(failure)) if failure.source_path == self.file => Some(failure),
+            _ => None,
+        };
         for record in records {
             let Some(source) = record.source.as_ref().filter(|source| !source.inserted && source.file.as_deref() == Some(self.file.as_path())) else { continue };
             if record.display.captured.is_some() { continue; }
-            let property = record.event.occurrence().and_then(|event| event.facts().detail().get("property")?.as_str().map(str::to_string));
-            let Some(path) = property.as_deref().and_then(crate::user_events::source::authored_path) else { continue };
-            let Some(site) = crate::user_events::source::CapturedSite::frontmatter_property(Some(self.file.clone()), std::sync::Arc::clone(text), &path) else { continue };
+            let site = match call {
+                Some(failure) => failure.located_site(Some(self.file.clone()), std::sync::Arc::clone(text), true),
+                None => {
+                    let property = record.event.occurrence().and_then(|event| event.facts().detail().get("property")?.as_str().map(str::to_string));
+                    let Some(path) = property.as_deref().and_then(crate::user_events::source::authored_path) else { continue };
+                    crate::user_events::source::CapturedSite::frontmatter_property(Some(self.file.clone()), std::sync::Arc::clone(text), &path)
+                }
+            };
+            let Some(site) = site else { continue };
             let mut source = source.clone();
             if source.line.is_none() {
-                source.line = Some(site.line());
-                source.column = None;
+                let caret = site.caret().and_then(|caret| text.get(..caret)).map(|before| {
+                    (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap_or_default().chars().count() + 1)
+                });
+                source.line = Some(caret.map_or_else(|| site.line(), |(line, _)| line));
+                source.column = caret.map(|(_, column)| column);
                 record.source = Some(source);
             }
             record.display.captured = Some(std::sync::Arc::new(site));

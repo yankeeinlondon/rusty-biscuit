@@ -606,4 +606,5 @@ fn a_sender_agent_verifies_a_deferred_target() {
     assert_eq!(deferred_target_advisory("agent: claude\n"), None);
 }
 
+mod lifecycle_call_form;
 mod literal_hints;

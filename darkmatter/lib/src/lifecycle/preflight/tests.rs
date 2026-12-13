@@ -230,3 +230,142 @@ fn an_unguarded_missing_placeholder_fails_preflight_naming_its_property() {
     assert_eq!(property, "composed[0].shell.command");
     assert!(error.to_string().contains("which is missing"), "{error}");
 }
+
+// ── shell calls ──────────────────────────────────────────────────────────
+
+/// `frontmatter`'s lifecycle stamped under `md`'s own approval scope, where
+/// `err` and `timing` have no value yet.
+fn stamped_in_md(frontmatter: &Value) -> Result<LifecycleConfig, PreflightError> {
+    let mut config = parse(frontmatter);
+    let registry = EventRegistry::md();
+    let context = ComposeContext::capture_minimal();
+    let sites = LifecycleShellSites {
+        effective_frontmatter: frontmatter,
+        context: &context,
+        source_path: Path::new(SOURCE),
+        registry: &registry,
+        owner_schema: None,
+        bindings: &crate::lifecycle::md_host::MdShellAuditBindings,
+        options: None,
+    };
+    sites.stamp(&mut config, resolution)?;
+    Ok(config)
+}
+
+/// The lifecycle call a shell-call refusal carries.
+fn refused_call(error: PreflightError) -> crate::lifecycle::error::LifecycleCallFailure {
+    match error {
+        PreflightError::LifecycleCall(error) => match *error {
+            crate::lifecycle::LifecycleError::Call(failure) => *failure,
+            other => panic!("expected a call failure, got {other:?}"),
+        },
+        other => panic!("expected a refused call, got {other:?}"),
+    }
+}
+
+#[test]
+fn lifecycle_call_form_a_shell_call_resolves_once_in_both_branches_to_exact_bytes() {
+    let config = stamped(&json!({
+        "area": "docs",
+        "flag": false,
+        "composed": [
+            { "when": "flag", "then": ["shell('echo ' + area)"], "else": ["shell('ls ' + upper(area))"] },
+            "shell('echo $(whoami) {{ not a span')",
+        ],
+    }))
+    .expect("every call resolves at approval");
+
+    let audit = collect_lifecycle_shell_audit(&config, &LifecycleSignal::ALL, Path::new(SOURCE));
+
+    assert_eq!(
+        audit.exact_calls,
+        [
+            ("echo docs".to_string(), "composed[0].then[0]".to_string()),
+            ("ls DOCS".to_string(), "composed[0].else[0]".to_string()),
+            ("echo $(whoami) {{ not a span".to_string(), "composed[1]".to_string()),
+        ],
+        "the unselected branch is resolved too, and literal text is data"
+    );
+    assert!(audit.commands.is_empty() && audit.candidates.is_empty(), "a call is never a shape: {audit:?}");
+    for_each_action(config.stack(LifecycleSignal::Start), &mut |action| {
+        let LifecycleActionKind::Shell(shell) = &action.kind else { return };
+        assert!(shell.pre_resolved && shell.template.is_none(), "{}: runs only its bytes", action.path);
+    });
+}
+
+#[test]
+fn lifecycle_call_form_a_shell_call_and_a_mapping_with_the_same_text_are_audited_apart() {
+    let config = stamped(&json!({
+        "area": "docs",
+        "composed": [{ "shell": "echo {{ area }}" }, "shell('echo ' + area)"],
+    }))
+    .unwrap();
+
+    let audit = collect_lifecycle_shell_audit(&config, &LifecycleSignal::ALL, Path::new(SOURCE));
+
+    let [candidate] = audit.candidates.as_slice() else { panic!("the mapping is one site") };
+    assert_eq!(candidate.resolved.as_deref(), Some(&["echo docs".to_string()][..]));
+    assert_eq!(audit.exact_calls, [("echo docs".to_string(), "composed[1]".to_string())]);
+}
+
+#[test]
+fn lifecycle_call_form_a_late_read_refuses_a_shell_call_even_in_an_unselected_branch() {
+    for (stacks, property, read) in [
+        (json!({ "failed": ["shell('echo ' + err.message)"] }), "failed[0]", "err.message"),
+        (json!({ "composed": [{ "when": "false", "then": ["shell('t ' + timing.total_ms)"] }] }), "composed[0].then[0]", "timing.total_ms"),
+    ] {
+        let failure = refused_call(stamped_in_md(&stacks).expect_err("a late read"));
+
+        assert_eq!(failure.code(), "lifecycle/not-allowed/shell-call", "{stacks}");
+        assert_eq!(failure.property, property);
+        assert_eq!(failure.facts()["name"], read, "{stacks}");
+        assert_eq!(failure.facts()["reason"], "late_bound_shell_call");
+        let span = failure.span.clone().expect("located at the operand");
+        assert!(failure.authored[span].contains(read), "{stacks}");
+    }
+}
+
+#[test]
+fn lifecycle_call_form_a_shell_call_that_is_not_a_string_is_refused_at_approval() {
+    for (frontmatter, actual) in [
+        (json!({ "opts": { "a": 1 }, "composed": ["shell(opts)"] }), "object"),
+        (json!({ "n": 5, "composed": ["shell(n)"] }), "number"),
+    ] {
+        let failure = refused_call(stamped(&frontmatter).expect_err("not a string"));
+
+        assert_eq!(failure.code(), "expression/arguments/invalid-type", "{frontmatter}");
+        assert_eq!(failure.facts()["arguments"][0]["actual_type"], actual, "{frontmatter}");
+        assert_eq!(failure.property, "composed[0]");
+    }
+}
+
+#[test]
+fn lifecycle_call_form_an_unhandled_absent_read_refuses_a_shell_call_like_a_missing_placeholder() {
+    for call in ["shell('echo ' + absent)", "shell(absent)"] {
+        let error = stamped(&json!({ "composed": [call] })).expect_err("a missing value");
+
+        let PreflightError::LifecycleShellResolution { property, .. } = &error else { panic!("{error:?}") };
+        assert_eq!(property, "composed[0]");
+        assert!(error.to_string().contains("reads `absent`, which is missing"), "{call}: {error}");
+    }
+
+    let handled = stamped(&json!({ "composed": ["shell('echo ' + (absent || 'none'))"] })).expect("a handled absence");
+    let audit = collect_lifecycle_shell_audit(&handled, &LifecycleSignal::ALL, Path::new(SOURCE));
+    assert_eq!(audit.exact_calls, [("echo none".to_string(), "composed[0]".to_string())]);
+}
+
+#[test]
+fn lifecycle_call_form_a_missing_read_a_guard_proves_present_is_late_for_a_shell_call() {
+    let failure = refused_call(
+        stamped(&json!({
+            "dirty": true,
+            "composed": [{ "when": "dirty && message", "then": ["shell('git commit -m ' + message)"] }],
+        }))
+        .expect_err("frozen bytes cannot wait for the guard"),
+    );
+
+    assert_eq!(failure.code(), "lifecycle/not-allowed/shell-call");
+    assert_eq!(failure.property, "composed[0].then[0]");
+    assert_eq!(failure.facts()["name"], "message");
+    assert_eq!(failure.facts()["reason"], "late_bound_shell_call");
+}

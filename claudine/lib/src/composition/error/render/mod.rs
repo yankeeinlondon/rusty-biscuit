@@ -68,7 +68,6 @@ impl BlockError for CompositionError {
             | CompositionError::LifecycleSetNotMapping { .. }
             | CompositionError::LifecycleSetInvalidKey { .. }
             | CompositionError::LifecycleWrongArity { .. }
-            | CompositionError::LifecycleShortFormRemoved { .. }
             | CompositionError::LifecycleActionPlacement { .. }
             | CompositionError::LifecycleRenamedEvent { .. }
             | CompositionError::LifecycleMultipleLifecycleActions { .. }

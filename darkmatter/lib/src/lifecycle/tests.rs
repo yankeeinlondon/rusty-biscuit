@@ -201,4 +201,5 @@ fn md_parses_its_own_spellings_and_leaves_host_only_keys_as_data() {
 
 mod authored_flags;
 mod lifecycle_call_form;
+mod lifecycle_call_form_checks;
 mod overloads;

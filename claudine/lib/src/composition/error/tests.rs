@@ -1092,6 +1092,7 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,
         document_shell_values: None,
+        shell_call_stamps: None,
         env_overrides: BTreeMap::new(),
         perf_enabled: false,
         source_repo_root: None,
@@ -1184,47 +1185,39 @@ fn shell_expansion_detail_command_is_null_for_command_less_variant() {
 // New lifecycle action form errors (Phase 2)
 // -------------------------------------------------------------------------
 
-#[test]
-fn lifecycle_short_form_removed_display_includes_rewrite() {
-    let err = CompositionError::LifecycleShortFormRemoved {
+/// A lifecycle call failure whose scalar is a valid expression but not one call.
+fn call_shape_failure(authored: &str) -> CompositionError {
+    CompositionError::LifecycleCall(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
         source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    };
-    let rendered = err.to_string();
-    assert!(rendered.contains("short-form lifecycle action"), "got: {rendered}");
-    assert!(rendered.contains("success(\"x\")"), "got: {rendered}");
-    assert!(rendered.contains("success: \"x\""), "got: {rendered}");
+        property: "start[0]".to_string(),
+        event: "start".to_string(),
+        authored: authored.to_string(),
+        kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+        span: None,
+    }))
+}
+
+#[test]
+fn lifecycle_call_display_names_the_scalar_property_and_file() {
+    let rendered = call_shape_failure("info('a') + 1").to_string();
+    assert!(rendered.contains("`info('a') + 1`"), "got: {rendered}");
+    assert!(rendered.contains("`start[0]`"), "got: {rendered}");
+    assert!(rendered.contains("is not a single call"), "got: {rendered}");
     assert!(rendered.contains("prompts/plan.md"), "got: {rendered}");
 }
 
 #[test]
-fn lifecycle_short_form_removed_status_block_is_escape_free_at_none() {
+fn lifecycle_call_status_block_is_escape_free_at_none() {
     use biscuit_terminal::discovery::detection::ColorDepth;
     use biscuit_terminal::terminal::Terminal;
-    let err = CompositionError::LifecycleShortFormRemoved {
-        source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    };
     let term = Terminal {
         color_depth: ColorDepth::None,
         ..Terminal::new_optimistic(80)
     };
-    let rendered = err.report_block_error(&term);
-    assert!(
-        !rendered.contains('\x1b'),
-        "expected no escape codes at ColorDepth::None: {rendered}"
-    );
-    assert!(rendered.contains("short-form action removed"), "got: {rendered}");
-    assert!(
-        rendered.contains("Rewrite to positional form:"),
-        "got: {rendered}"
-    );
-    assert!(rendered.contains("success:"), "got: {rendered}");
-    assert!(rendered.contains("success: \"x\""), "got: {rendered}");
+    let rendered = call_shape_failure("info('a') + 1").report_block_error(&term);
+    assert!(!rendered.contains('\x1b'), "expected no escape codes at ColorDepth::None: {rendered}");
+    assert!(rendered.contains("invalid lifecycle call"), "got: {rendered}");
+    assert!(rendered.contains("`info('a') + 1`"), "got: {rendered}");
     assert!(!rendered.contains('\\'), "no escape backslash may leak: {rendered}");
 }
 
@@ -1236,26 +1229,15 @@ fn phase_1_plain_composition_error_block_snapshots() {
         color_depth: ColorDepth::None,
         ..Terminal::new_optimistic(80)
     };
-    let short_form = CompositionError::LifecycleShortFormRemoved {
-        source_path: PathBuf::from("prompts/plan.md"),
-        property: "success".to_string(),
-        raw: "success(\"x\")".to_string(),
-        rewrite: "success: \"x\"".to_string(),
-    }
-    .report_block_error(&term);
+    let call = call_shape_failure("info('a') + 1").report_block_error(&term);
     let selection = CompositionError::NoRunnableProviders.report_block_error(&term);
 
     assert_eq!(
-        short_form,
-        "⤫ CompositionError: short-form action removed\n\
+        call,
+        "⤫ CompositionError: invalid lifecycle call\n\
 ┃ \n\
-┃ Short-form lifecycle action `success(\"x\")` in `success` in\n\
-┃ prompts/plan.md has been removed.\n\
-┃ \n\
-┃ Rewrite to positional form: `success: \"x\"`\n\
-┃ \n\
-┃ Use short form (`verb: value`) or long form (`verb: { param: value }`).\n\
-┃ `verb(args)` is no longer accepted."
+┃ Lifecycle action `info('a') + 1` in `start[0]` in prompts/plan.md is not\n\
+┃ a single call; an action is one call such as `info('done')`."
     );
     assert_eq!(
         selection,
@@ -3438,13 +3420,15 @@ fn lifecycle_diagnostics_show_code_span_values_literally() {
             vec![v("target"), v("first"), v("second")],
         ),
         (
-            CompositionError::LifecycleShortFormRemoved {
+            CompositionError::LifecycleCall(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
                 source_path: source_path(),
-                property: "start".into(),
-                raw: v("raw"),
-                rewrite: v("rewrite"),
-            },
-            vec![v("raw"), v("rewrite")],
+                property: "start[0]".into(),
+                event: "start".into(),
+                authored: v("authored"),
+                kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+                span: None,
+            })),
+            vec![v("authored")],
         ),
         (
             CompositionError::InvalidFileReference {

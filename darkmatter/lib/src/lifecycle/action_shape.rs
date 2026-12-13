@@ -1097,6 +1097,61 @@ impl CallArity {
     }
 }
 
+/// Runs `inspect` on the registration a call to the lifecycle verb `verb`
+/// binds against passively: a parser-owned verb's positions
+/// ([`parser_verb_registration`]), else its side-effect registration, else
+/// its expression-function registration, the order the action builder
+/// dispatches in. `None` for `set`, whose destination the parser checks,
+/// and for a name with none of them.
+pub(crate) fn inspect_call_registration<R>(verb: &str, inspect: impl FnOnce(&FunctionRegistration) -> R) -> Option<R> {
+    if verb == "set" {
+        return None;
+    }
+    if let Some(registration) = parser_verb_registration(verb) {
+        return Some(inspect(registration));
+    }
+    match crate::effects::effect_registration(verb) {
+        Some(registration) => Some(inspect(registration)),
+        None => crate::markdown::compose::expression::functions::inspect_registration(verb, inspect),
+    }
+}
+
+/// The passive registration of a parser-owned verb, built from its
+/// [`ParserVerbShape`] positions. A position the executor converts to text
+/// takes any value; the others keep the type their evaluation requires, the
+/// same types the parser checks a literal against ([`call_operand_types`]).
+fn parser_verb_registration(verb: &str) -> Option<&'static FunctionRegistration> {
+    static REGISTRATIONS: std::sync::LazyLock<std::collections::HashMap<&'static str, FunctionRegistration>> =
+        std::sync::LazyLock::new(|| {
+            all_lifecycle_verbs()
+                .into_iter()
+                .filter_map(parser_verb_shape)
+                .map(|shape| {
+                    let parameters: Vec<String> = shape
+                        .positional
+                        .iter()
+                        .enumerate()
+                        .map(|(index, parameter)| {
+                            let ty = match call_operand_types(shape.verb, index) {
+                                Some((_, accepted)) => accepted.join(" | "),
+                                None => "unknown | null".to_string(),
+                            };
+                            let optional = if parameter.optional { "?" } else { "" };
+                            format!("{}{optional}: {ty}", parameter.name)
+                        })
+                        .collect();
+                    let parameters = if parameters.is_empty() { "void".to_string() } else { parameters.join(", ") };
+                    let grammar = format!("function(parameters({parameters}); returns(unknown | null))");
+                    let registration = FunctionRegistration::builder(shape.verb, grammar)
+                        .build()
+                        .unwrap_or_else(|error| panic!("`{}`'s positions register: {error}", shape.verb));
+                    (shape.verb, registration)
+                })
+                .collect()
+        });
+    REGISTRATIONS.get(verb)
+}
+
 /// The types a literal operand of a parser-owned verb may have, where the
 /// verb refuses some: `(verb, position) → (expected, accepted literal
 /// types)`. A computed operand is checked when the action runs.
@@ -1201,6 +1256,6 @@ pub(super) fn build_call_action(
 use super::*;
 use super::actions::{LifecycleCall, LongFormMismatch, VerbSignature};
 use super::error::LifecycleCallFailureKind;
-use crate::markdown::compose::expression::{SpannedExpr, SpannedExprKind};
+use crate::markdown::compose::expression::{FunctionRegistration, SpannedExpr, SpannedExprKind};
 use crate::markdown::compose::context::merge::json_type_name;
 use simplified_schema::coercion::{Shape, bind, check_exact};

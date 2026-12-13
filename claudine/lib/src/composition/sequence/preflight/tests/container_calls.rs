@@ -10,6 +10,7 @@ use super::check_tree_tests::check;
 use super::runtime_fixture::load_sequence_fixture;
 use super::*;
 use crate::composition::sequence::resolve_sequence_plan;
+use darkmatter::lifecycle::{AuthoredSegment, LifecycleCallSite};
 
 /// Reads `expression` under guards that prove `exit_code` a number.
 fn guarded(expression: &str) -> String {
@@ -17,10 +18,10 @@ fn guarded(expression: &str) -> String {
     json!([{ "when": guard, "then": [{ "warn": format!("{{{{ {expression} }}}}") }] }]).to_string()
 }
 
-const OK: (&str, &str) = ("ok.md", "ok\n");
+pub(super) const OK: (&str, &str) = ("ok.md", "ok\n");
 const CHILDREN: &str = "[{name: leg, prompt: ./ok.md}]";
 
-fn graph(dir: &std::path::Path, root: &str) -> Result<PreflightGraph, CompositionError> {
+pub(super) fn graph(dir: &std::path::Path, root: &str) -> Result<PreflightGraph, CompositionError> {
     let source = load_sequence_fixture(&dir.join(root).display().to_string()).unwrap();
     let resolution = crate::test_support::context_for(&source.resolved_path);
     let plan = resolve_sequence_plan(&source, &resolution)?.expect("a sequence");
@@ -28,11 +29,11 @@ fn graph(dir: &std::path::Path, root: &str) -> Result<PreflightGraph, Compositio
 }
 
 /// The files to write, the file that wrote the handler, and its property.
-type Placement = (Vec<(&'static str, String)>, &'static str, &'static str);
+pub(super) type Placement = (Vec<(&'static str, String)>, &'static str, &'static str);
 
 /// Every shape a container is written in, with `events` on it: the files
 /// (root first), the file that wrote the events, and their place in it.
-fn placements(events: &str) -> Vec<Placement> {
+pub(super) fn placements(events: &str) -> Vec<Placement> {
     let root = |task: &str| ("seq.yaml", format!("kind: sequence\nsequence:\n  - name: one\n    {task}\n"));
     let inline = events.lines().map(|line| format!("    {line}\n")).collect::<String>();
     let deep = events.lines().map(|line| format!("      {line}\n")).collect::<String>();
@@ -97,6 +98,34 @@ fn a_container_loop_gate_is_checked_too() {
     let events = "loop: {\"max\": 1, \"until\": \"true\", \"gate\": [{\"warn\": \"{{ keys(true) }}\"}]}\n";
     for (files, file, owner) in placements(events) {
         refused(&files, file, &format!("{owner}loop.gate[0].warn.text"));
+    }
+}
+
+/// An action written as a call is one surface at its own scalar: a list
+/// item, a whole event, and a whole loop gate of a container's events, each
+/// named and located as the container's file writes it.
+#[test]
+fn lifecycle_call_form_container_handlers_are_checked_where_they_are_written() {
+    for (events, property) in [
+        ("failure: [\"warn(keys(true))\"]", "failure[0]"),
+        ("failure: warn(keys(true))", "failure"),
+        ("loop: {\"max\": 1, \"until\": \"true\", \"gate\": \"warn(keys(true))\"}", "loop.gate"),
+    ] {
+        let text = format!("kind: sequence\nsequence:\n  - name: one\n    group:\n      tasks: {CHILDREN}\n      {events}\n");
+        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
+        let root: Value = serde_json::to_value(yaml).unwrap();
+        let owner = [AuthoredSegment::Key("sequence".into()), AuthoredSegment::Index(0), AuthoredSegment::Key("group".into())];
+        let path = std::path::Path::new("seq.yaml");
+        let site = LifecycleCallSite { source_path: path, authored: Some(&text), owner: &owner };
+        let error = crate::composition::lifecycle::reject_incompatible_container_calls(&root["sequence"][0]["group"], site, None)
+            .expect_err(events);
+        let CompositionError::LifecycleCallRejected { property: at, diagnostic, .. } = &error else {
+            panic!("{events}: {error:?}");
+        };
+        assert_eq!(at, &format!("sequence[0].group.{property}"), "{events}");
+        let source = diagnostic.source.as_ref().expect("a source");
+        let column = text.lines().nth(5).unwrap().rfind("true").unwrap() + 1;
+        assert_eq!((source.line, source.column), (Some(6), Some(column)), "{events}: the caret is on the operand");
     }
 }
 

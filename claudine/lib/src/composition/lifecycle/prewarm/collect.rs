@@ -31,7 +31,8 @@ pub(crate) struct Phrase<'a> {
 /// Every `say`/`speak` phrase in `config`, in event then authored order.
 ///
 /// `initialize` is never walked: it fires moments after preparation, so a warm
-/// cache gains it nothing. Both bodies of every conditional are walked,
+/// cache gains it nothing. A phrase written as a call (`say('hi')`) is never
+/// collected. Both bodies of every conditional are walked,
 /// whatever their guards would select.
 pub(crate) fn lifecycle_phrases(config: &LifecycleConfig) -> Vec<Phrase<'_>> {
     let mut phrases = Vec::new();
@@ -55,6 +56,9 @@ pub(crate) fn stack_phrases(scope: LifecycleScope, nodes: &[LifecycleNode]) -> V
         if let LifecycleActionKind::Communication(CommunicationAction { channel, text }) =
             &action.kind
             && matches!(channel, CommunicationChannel::Say | CommunicationChannel::Speak)
+            // A call's operand is an expression that may read state, a file,
+            // or a service; it is evaluated only when its event runs.
+            && action.call.is_none()
         {
             phrases.push(Phrase {
                 scope,

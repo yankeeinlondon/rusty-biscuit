@@ -70,6 +70,12 @@ const UNGUARDED: &[Unguarded] = &[
         reason: "each lifecycle event's call check starts from its declarations alone; `walk_stack_scoped` adds its guards",
     },
     Unguarded {
+        path: "markdown/schemas/bound_operands.rs",
+        item: "Walker::refused_scalar",
+        count: 1,
+        reason: "the schema-time check of one stack string declares no properties (`DeclaredTypes::for_schema(None)`), so no guard can narrow a type; guarded checks run at lifecycle preparation (`walk_stack_scoped`)",
+    },
+    Unguarded {
         path: "markdown/schemas/slots/session.rs",
         item: "resolve_contract_slots",
         count: 1,

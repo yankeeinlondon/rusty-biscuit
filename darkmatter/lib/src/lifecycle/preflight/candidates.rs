@@ -14,13 +14,19 @@ use crate::markdown::compose::ShellCommandOrigin;
 
 use crate::lifecycle::actions::{LifecycleActionKind, for_each_action};
 use crate::lifecycle::shell_template::LifecycleShellTemplate;
-use crate::lifecycle::{LifecycleConfig, LifecycleSignal, collect_lifecycle_shell_commands_for};
+use crate::lifecycle::{
+    LifecycleConfig, LifecycleSignal, collect_lifecycle_shell_calls_for, collect_lifecycle_shell_commands_for,
+};
 
 /// The lifecycle shell commands and sites one audit approves.
 #[derive(Debug, Default)]
 pub struct LifecycleShellAudit {
     /// Each command with known bytes and its authored property path.
     pub commands: Vec<(String, String)>,
+    /// Each `shell` call's resolved bytes and its authored property path.
+    /// Only an exact approval of these bytes lets the call run; a shape that
+    /// resolves to the same text does not account for them.
+    pub exact_calls: Vec<(String, String)>,
     /// Each site with a placeholder, as an approval candidate.
     pub candidates: Vec<ShellCandidate>,
 }
@@ -39,6 +45,7 @@ pub fn collect_lifecycle_shell_audit(
 ) -> LifecycleShellAudit {
     LifecycleShellAudit {
         commands: collect_lifecycle_shell_commands_for(lifecycle, signals),
+        exact_calls: collect_lifecycle_shell_calls_for(lifecycle, signals),
         candidates: lifecycle_shell_candidates(lifecycle, signals, source_file),
     }
 }

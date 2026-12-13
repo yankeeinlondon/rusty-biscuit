@@ -228,6 +228,9 @@ impl CompositionError {
             Self::InlinePromptDirectiveFailed { cause: Some(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::ShellExpansionFailed { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
             Self::SequenceList { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error),
+            // A rejected call action's outer verb is classified where it was
+            // checked, with the lifecycle facts its source does not carry.
+            Self::LifecycleCallRejected { diagnostic, .. } if diagnostic.event.occurrence().is_some() => vec![(**diagnostic).clone()],
             Self::LifecycleCallRejected { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             // Darkmatter's projection of its own call failure is the one event
             // builder for it.
@@ -1079,7 +1082,6 @@ fn classification(error: &CompositionError) -> &'static str {
         E::LifecycleWrongArity { .. } | E::LifecycleInvalidArgs { .. } => "expression/arguments/invalid-value",
         E::RemovedGrammar { .. }
         | E::LifecycleSetPositionalRemoved { .. }
-        | E::LifecycleShortFormRemoved { .. }
         | E::LifecycleRenamedEvent { .. } => "lifecycle/removed",
         E::LifecycleActionPlacement { .. }
         | E::LifecycleActionOrder { .. }

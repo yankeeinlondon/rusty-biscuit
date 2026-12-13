@@ -293,7 +293,8 @@ mod tests {
         let execution_codes = ["command/malformed-url", "system/file/not-allowed", "system/network/failed"];
         leaves.extend(execution_codes.map(str::to_owned));
         draft_prefixes.extend(execution_codes.map(str::to_owned));
-        let lifecycle_refusals = ["lifecycle/invalid-value/duration", "lifecycle/not-allowed/resume", "lifecycle/not-allowed/resume-setting", "lifecycle/not-allowed/shell"];
+        let lifecycle_refusals = ["lifecycle/invalid-value/call-shape", "lifecycle/invalid-value/duration", "lifecycle/invalid-value/set-destination",
+            "lifecycle/not-allowed/resume", "lifecycle/not-allowed/resume-setting", "lifecycle/not-allowed/shell", "lifecycle/not-allowed/shell-call"];
         leaves.extend(lifecycle_refusals.map(str::to_owned));
         draft_prefixes.extend(lifecycle_refusals.map(str::to_owned));
         assert_eq!(leaves, Classification::all().iter().map(|code| code.as_str().to_owned()).collect());
@@ -337,7 +338,7 @@ mod tests {
         assert_eq!(schema_values(shipped, "type"), values(|code| Some(code.type_segment())));
         assert_eq!(schema_values(shipped, "subtype"), values(|code| Some(code.subtype())));
         assert_eq!(schema_values(shipped, "kind"), values(Classification::kind));
-        assert_eq!(schema_values(shipped, "prefix").len(), 224);
+        assert_eq!(schema_values(shipped, "prefix").len(), 227);
         let parsed = simplified_schema::parse_standalone_schema_document(shipped, "classification.yaml").unwrap().unwrap();
         assert!(!parsed.exports_schema);
     }

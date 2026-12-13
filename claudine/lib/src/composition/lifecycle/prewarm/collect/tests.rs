@@ -191,3 +191,21 @@ fn task_setup_and_teardown_stacks_are_walked_in_their_own_scope() {
     );
     assert!(teardown_phrases.iter().all(|phrase| phrase.scope == LifecycleScope::TaskTeardown));
 }
+
+/// A phrase written as a call is evaluated only when its event runs, so the
+/// walk leaves it out, whether it is a literal or reads state; the mapping
+/// beside it is still collected.
+#[test]
+fn lifecycle_call_form_a_speech_call_is_never_collected() {
+    let config = parse_lifecycle_config(
+        &json!({
+            "start": ["say('literal call')", { "say": "mapping" }],
+            "success": "say(frontmatter('notes.md', 'status'))",
+            "finalize": [{ "when": "true", "then": ["speak('branch call')"] }],
+        }),
+        Path::new("test.md"),
+    )
+    .expect("the fixture parses");
+
+    assert_eq!(spoken(&lifecycle_phrases(&config)), pairs(&[("start[1].say", "mapping")]));
+}

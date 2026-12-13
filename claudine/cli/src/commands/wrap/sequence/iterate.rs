@@ -482,6 +482,7 @@ fn run_one_step(
         prepared_context: None,
         document_epoch: None,
         deferred_shell_roots: deferred,
+        shell_call_stamps: None,
         run_evidence: Some(&step_run),
         invocation: &step_prep_context.invocation,
         file_resolution_context: step_prep_context.source_context.file_resolution_context(),

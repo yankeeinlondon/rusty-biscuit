@@ -619,6 +619,57 @@ fn a_templated_initializer_outside_the_mutation_root_creates_nothing() {
     run_side("init-files-outside-templated", &files, &SEQUENCE, &refuses(MISSING_INCLUSION));
 }
 
+/// A root `initialize` creating `./{target}` as a call scalar: its string
+/// literal is the destination the mapping writes as plain text.
+fn ensure_call(target: &str) -> String {
+    format!("initialize:\n  - \"ensure_file('./{target}')\"\n")
+}
+
+/// A root `initialize` creating the file its own `target` value names,
+/// as a call whose operand is computed.
+fn ensure_computed_call(target: &str) -> String {
+    format!("target: ./{target}\ninitialize:\n  - \"ensure_file(target)\"\n")
+}
+
+const READS_DOT: &str = "Read:\n\n::file ./gen/notes.md\n";
+
+initialized! {
+    lifecycle_call_form_a_direct_compose_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| vec![("doc.md", format!("---\nagent: goose\n{}---\n\n{READS_DOT}", ensure_call(target)))], COMPOSE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_root_body_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| vec![("seq.md", format!("---\nagent: goose\n{}sequence:\n  - name: body\n---\n\n{READS_DOT}", ensure_call(target)))],
+        MARKDOWN_SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_referenced_prompts_inclusion_of_a_call_initialized_file_is_not_checked:
+        |target: &str| sequence_with_child(&ensure_call(target), READS_DOT), SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+    lifecycle_call_form_a_computed_call_destination_is_resolved_like_a_template:
+        |target: &str| sequence_with_child(&ensure_computed_call(target), READS_DOT), SEQUENCE,
+        generated: reads(Dry::Unchecked(&["transclusion"])), unrelated: refuses(MISSING_INCLUSION);
+}
+
+/// The dry run of a call in `initialize` reports exactly what the dry run of
+/// its mapping reports, and writes no file.
+#[test]
+fn lifecycle_call_form_a_dry_run_reports_a_call_like_its_mapping_and_creates_nothing() {
+    let report = |name: &str, initialize: &str| {
+        let fixture = staged(name, &[("doc.md", format!("---\nagent: goose\n{initialize}---\n\n{READS_DOT}"))]);
+        let (code, envelope) = dry_run(&fixture, &COMPOSE);
+        assert!(!fixture.cwd().join("gen/notes.md").exists(), "a dry run creates no file");
+        let rows: Vec<(Value, Value, Value)> = envelope["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["code"].clone(), row["severity"].clone(), row["message"].clone()))
+            .collect();
+        (code, rows)
+    };
+    let mapping = report("init-files-call-parity-mapping", "initialize:\n  - ensure_file: ./gen/notes.md\n");
+    let call = report("init-files-call-parity-call", &ensure_call(GENERATED));
+    assert_eq!(call, mapping);
+}
+
 /// An initializer target outside the mutation root (the launch folder,
 /// outside any repository) is one the effect refuses: the real
 /// `initialize` fails before any read, so the file is never created, and

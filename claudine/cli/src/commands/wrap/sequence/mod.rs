@@ -1031,6 +1031,7 @@ fn execute_sequence_inner(
         // Each step opens its own run at its turn.
         run_evidence: None,
         deferred_shell_roots: Default::default(),
+        shell_call_stamps: None,
         loop_values: None,
         validation_probe: false,
         document_shell_values: None,

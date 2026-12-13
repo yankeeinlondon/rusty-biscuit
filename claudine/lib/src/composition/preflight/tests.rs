@@ -1577,3 +1577,5 @@ fn a_blacklisted_shell_source_is_refused_as_the_run_refuses_it() {
     assert!(shell_source_blacklist_refusal("echo a", Path::new("seq.md")).is_none());
     assert!(shell_source_blacklist_refusal("dd if=a | cat", Path::new("seq.md")).is_none());
 }
+
+mod lifecycle_call_form;

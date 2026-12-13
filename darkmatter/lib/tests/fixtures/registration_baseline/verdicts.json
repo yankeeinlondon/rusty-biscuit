@@ -276,8 +276,8 @@
           "path": "/cancelled",
           "code": "ConstraintViolation",
           "property": null,
-          "message": "\"text\" is not valid under any of the schemas listed in the 'anyOf' keyword",
-          "description": "actions run when the run is cancelled"
+          "message": "lifecycle action `text` in `cancelled` is not a single call; an action is one call such as `info('done')`",
+          "description": null
         }
       ],
       "defaults": []

@@ -78,6 +78,9 @@ pub(super) struct StepComposeContext<'a> {
     pub(super) document_shell_values: Option<darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues>,
     /// Approval-time position and inputs preserved at each execution.
     pub(super) deferred_shell_roots: darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots,
+    /// The lifecycle `shell` call bytes approval resolved for this
+    /// occurrence, run instead of a re-evaluation; `None` outside one.
+    pub(super) shell_call_stamps: Option<Vec<(String, String)>>,
     /// The `loop` values of the innermost looping container around the
     /// document; `None` outside every loop.
     pub(super) loop_values: Option<claudine::composition::LoopAmbient>,
@@ -408,6 +411,7 @@ pub(super) fn step_prepare_options(
         pre_approved_commands: None,
         deferred_shell_roots: ctx.deferred_shell_roots.clone(),
         document_shell_values: ctx.document_shell_values.clone(),
+        shell_call_stamps: ctx.shell_call_stamps.clone(),
         env_overrides: env_overrides.clone(),
         perf_enabled: ctx.shared.perf,
         source_repo_root: ctx.source_repo_root.map(Path::to_path_buf),

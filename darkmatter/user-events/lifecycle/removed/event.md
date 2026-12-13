@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(removed_grammar, set_positional_removed, short_form_removed, renamed_event; required) -> which removed form was written, as a token a lifecycle handler can match
+        reason: enum(removed_grammar, set_positional_removed, renamed_event; required) -> which removed form was written, as a token a lifecycle handler can match
         property: string -> the authored path of the removed spelling
         name: string -> the removed spelling, or the event name as written
         rule: enum(stack, action_verb, action_guarded, action_list, say_first, route, payload, renamed, loop_fail_fast, referenced_container_event, sequence_key) -> which removed spelling was written
@@ -14,8 +14,6 @@ $schema:
         replacement: string -> the name that replaces it, either the host's name for a renamed event or the value to read in place of a retired one
         owner: enum(root, task, group) -> for a removed sequence key, the object it is written on
         value: string -> the removed key's value, where it selects the advice
-        authored: string -> the removed call as written
-        suggestion: string -> the same action rewritten in the supported form
         certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: lifecycle/removed
@@ -108,14 +106,6 @@ Name the payload `text`, as `{{ err.detail.action }}: { text: … }`.
 
 ::block when="err.detail.reason == 'set_positional_removed'"
 The positional `set: [key, value]` form has been removed. Write `set: {property: value}` instead.
-::end-block
-
-::block when="err.detail.reason == 'short_form_removed'"
-The call form `{{ err.detail.authored }}` for an action has been removed. Write the action as `verb: value`, or in its long form with named parameters.
-::end-block
-
-::block when="err.detail.reason == 'short_form_removed' && err.detail.suggestion"
-For example: `{{ err.detail.suggestion }}`
 ::end-block
 
 ::block when="err.detail.reason == 'renamed_event'"
