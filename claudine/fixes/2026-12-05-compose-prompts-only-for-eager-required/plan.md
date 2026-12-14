@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -119,6 +119,60 @@ packages:
     - darkmatter-lsp
     - claudine
     - claudine-cli
+source_files_during_phase_2:
+    - darkmatter/lib/src/lifecycle/prompt_completion.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/markdown/schemas/prompt_arms.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/tests/l1/prompt_completion.rs
+    - darkmatter/lib/tests/l1/main.rs
+docs_updated_during_phase_2:
+    - darkmatter/docs/topics/host-registration.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/darkmatter/lifecycle.md
+source_files_during_phase_3:
+    - claudine/lib/src/composition/admission.rs
+    - claudine/lib/src/composition/admission/tests.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/inline_prompt.rs
+    - claudine/lib/src/composition/completion/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/render/schema.rs
+    - claudine/lib/src/diagnostics/registry.rs
+    - claudine/lib/src/diagnostics/registry/codes.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/completion.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/provider_dependencies.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/required_property.rs
+    - claudine/lib/tests/l1/list_sequence_routes.rs
+    - claudine/lib/tests/l1/sequence_list_parity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/document_check/keys.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/required_property_runtime.rs
+    - claudine/cli/tests/l1/required_property_sequence.rs
+    - claudine/cli/tests/l1/level1_schema_prompt_pty.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/error_guards.rs
+    - darkmatter/lib/src/lifecycle/prompt_completion.rs
+    - darkmatter/lib/src/markdown/schemas/prompt_arms.rs
+    - darkmatter/lib/src/user_events/migration.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Implement required eager inputs for Claudine prompts
@@ -495,7 +549,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 4
 
-- [ ] **Analyze completion paths**
+- [x] **Analyze completion paths**
   - Implement Rules 6–10 in `darkmatter/lib/src/lifecycle/prompt_completion.rs`. Expose the shared
     passive launch validator there for both report consumers, taking the retained effective schema,
     stored frontmatter, document-authored winner keys, positions and parsed lifecycle and returning
@@ -510,7 +564,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     union agreement, and nested branch visit counts. Assert result grade, problem and certainty, and
     inert analysis.
 
-- [ ] **Select prompt hosts**
+- [x] **Select prompt hosts**
   - Implement Rule 13 in `darkmatter/lib/src/config/registration/selection.rs` for the selected
     registration and expose it through the completion module after integration. Own host selection
     and its tests. Use matched bundle membership with existing owner exclusions.
@@ -524,7 +578,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 5
 
-- [ ] **Route prompt admission**
+- [x] **Route prompt admission**
   - Implement Rules 9–11 and the Claudine side of Rule 15. Add the typed error projection and
     inventory, pass the active attempt's remaining recoveries, and use setup error routing with live
     lifecycle state. Route direct, inline, post-initialize, adopted, repeated loop, retry, and
@@ -538,7 +592,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     registered error and exact detail members are available to downstream tools. Keep generated
     diffs scoped to the implementation and preserve unrelated worktree edits.
 
-- [ ] **Prove sequence readiness**
+- [x] **Prove sequence readiness**
   - Implement Rule 12 in the library checked graph and the CLI's root plan admission, with analysis
     scoped to read order and `CallerInputLayers`. Reuse the same checked occurrences for live
     preflight and dry run. Own `sequence/preflight`, `wrap/sequence/{mod,phase1c,container}.rs` and
@@ -550,7 +604,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 6
 
-- [ ] **Exercise provider sessions**
+- [x] **Exercise provider sessions**
   - Extend the consolidated Claudine CLI L1 suite using `tests/common::CliProcessFixture` and the
     built `claudine-fake-goose` fixture. Use `FAKE_DIR` to capture the rendered fallback and launch
     count, and its inline replacement facility for an accepted edit. Supply one eager value
