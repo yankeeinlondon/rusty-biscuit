@@ -205,7 +205,7 @@ pub fn run_subcommand(command: CliCommand, cli: &Cli, request: &MdRequest) -> Re
             run_code_block(&input, &flags, output, cli, request)?;
         }
         CliCommand::Schema { target } => match target {
-            SchemaTarget::Validate { inputs, schema, output, quiet, disable } => {
+            SchemaTarget::Validate { inputs, schema, output, quiet, composed, disable } => {
                 let policy = policy::resolve_for(
                     PolicyCommand::SchemaValidate,
                     &[],
@@ -218,6 +218,7 @@ pub fn run_subcommand(command: CliCommand, cli: &Cli, request: &MdRequest) -> Re
                     no_baseline_schema: policy.disables("baseline-schema"),
                     no_schema_triggers: policy.disables("schema-triggers"),
                     quiet,
+                    composed,
                     output,
                 };
                 schema::run_validate(&inputs, &options, cli, request)?;

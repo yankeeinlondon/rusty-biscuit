@@ -867,7 +867,21 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   schema key (so `AnalysisIdentity::schema_key`), passes the hosts to
   `schema::assemble` (`with_registered_hosts`), and computes
   `HostView::select` once, cached on `CachedSchema` and carried as
-  `DocumentOverlay::host`. Every provider reads `DocumentContext::host_view()`
+  `DocumentOverlay::host`. `select` keeps
+  `prompt_completion::registered_prompt_mode(&Selected)` as
+  `HostView::prompt_mode` before the matched triggers are dropped; for a
+  `Some` mode the Markdown frontmatter pass replaces the generic verdict
+  with `validate_passive_prompt`'s launch report
+  (`diagnostics/required_property.rs`, `ProblemGrading::Prompt`: a root
+  missing key, always an eager input there, is a warning in either mode) and
+  publishes each completion finding as `output/required-property` through
+  `document_events::project` + `RequiredPropertyFinding::classify`, at the
+  `$schema` key (`required_property::declaration_site`: a referenced file's
+  declaration as related information on the `$schema` reference; a baseline
+  or trigger declaration on the frontmatter mapping; nothing published while
+  the overlay is stale);
+  tests `claudine_schema_discovery::required_property::*`,
+  `registered_error_codes::required_property::*`. Every provider reads `DocumentContext::host_view()`
   (`LifecycleHost::for_document`, `dsl::host_catalogs`,
   `dsl::enter_host_functions`); a document without an overlay view gets
   `DocumentContext::host`, which the router fills from

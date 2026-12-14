@@ -133,6 +133,29 @@ $schema:
 - `non-null` is no longer part of the grammar and is a schema error; use
   `not-empty` to refuse blank text, an empty list, or an empty mapping.
 
+A Claudine prompt (a document the registered `claudine` host runs with
+`claudine compose` or `claudine inline-compose`) is judged by when Claudine
+needs each value, in the editor and in `md schema validate` alike:
+
+```yaml
+---
+agent: claude
+$schema:
+  spec: string(required; eager)   # caller input at launch: missing → parameters/missing warning
+  ticket: string(required)        # due at completion: output/required-property warning
+start:                            # ...unless something writes it first,
+  - set: { ticket: T-1 }          # as this does, so `ticket` gets no warning
+---
+```
+
+A required property that is not `eager` is never reported missing; it gets
+an `output/required-property` warning only when nothing the document shows
+(a `start` `set`, a frontmatter mutation, or, inline, a `prompt` that names
+it) supplies it before the run completes. A written template value counts as
+present unless the whole value is one interpolation. Neither warning
+depends on `schema.strict`. `md schema validate --composed` checks a
+finished prompt instead, requiring every `required` property.
+
 When a frontmatter property should stay local to its declaring
 document, mark it `isolated` at the property. For example:
 

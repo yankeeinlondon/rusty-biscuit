@@ -25,8 +25,12 @@ use darkmatter::markdown::Markdown;
 use biscuit_file::FileResolutionContext;
 use darkmatter::markdown::lists::{ListError, ListReason};
 use darkmatter::markdown::schemas::{
-    CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, LifecycleCallRefusal, Route, SchemaLayers, YamlOutcome,
+    CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, LifecycleCallRefusal, LocatedRequiredProperty, PromptView, Route,
+    SchemaLayers, YamlOutcome,
 };
+use darkmatter::findings::{Diagnostic, DiagnosticExcerpt, DiagnosticSource};
+use darkmatter::lifecycle::prompt_completion::{PromptMode, registered_prompt_mode};
+use darkmatter::config::registration::RegisteredHostProfile;
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::{
@@ -56,6 +60,11 @@ enum FileOutcome {
         /// The lifecycle's record of each call scalar the schema refused,
         /// which stands in for the schema's problems on that scalar.
         call_refusals: Vec<CallRefusal>,
+        /// A recognized agent prompt's warnings in the default view: each
+        /// missing input a caller supplies (`parameters/missing`), then each
+        /// completion finding (`output/required-property`). They never fail
+        /// the document.
+        prompt_warnings: Vec<Diagnostic>,
         schema_label: Option<String>,
         layers: AppliedLayers,
     },
@@ -245,6 +254,9 @@ pub struct ValidateOptions<'a> {
     pub no_schema_triggers: bool,
     /// `--quiet`: hide formatted success rows; a data output keeps every file.
     pub quiet: bool,
+    /// `--composed`: a recognized agent prompt is judged as a finished
+    /// artifact, from its stored values alone.
+    pub composed: bool,
     /// `--output`.
     pub output: OutputTarget,
 }
@@ -280,6 +292,13 @@ struct FileResult {
 /// it is reported once per invocation, on the first file that discovers it,
 /// whatever that file's outcome (stderr in a formatted output, the record's
 /// `warnings` in a data output).
+///
+/// A Markdown document the registered `claudine` host runs as an agent prompt
+/// ([`registered_prompt_mode`], judged from its stored frontmatter) is checked
+/// as a caller launches it, its warnings never failing it; `--composed`
+/// checks its stored values as a finished artifact instead. Assignments with
+/// `--composed` and such a prompt refuse the run before any file is
+/// validated: one `parameters/invalid-value` record per assignment, exit `2`.
 pub fn run_validate(inputs: &[String], options: &ValidateOptions<'_>, cli: &Cli, request: &MdRequest) -> Result<()> {
     let usage = |message: &str| -> color_eyre::Report {
         Cli::command().error(clap::error::ErrorKind::ValueValidation, message).into()
@@ -307,6 +326,36 @@ pub fn run_validate(inputs: &[String], options: &ValidateOptions<'_>, cli: &Cli,
     }
 
     let run = CommandRun::begin(options.output, cli.width, WidthRequest::Auto, cli.verbose, DataShape::Object)?;
+    if options.composed && !assignments.is_empty() {
+        let prompts: Vec<&Path> = files
+            .iter()
+            .zip(&opened)
+            .filter(|(_, (opened, yaml))| {
+                !*yaml
+                    && opened
+                        .as_ref()
+                        .is_ok_and(|opened| recognized_prompt(opened, options.no_schema_triggers, request).is_some())
+            })
+            .map(|(file, _)| file.as_path())
+            .collect();
+        if !prompts.is_empty() {
+            let refusals: Vec<Diagnostic> = prompts.iter().flat_map(|prompt| composed_setter_refusals(prompt, &assignments)).collect();
+            let refused = if run.is_data() {
+                let value = validate_value(Vec::new(), options.quiet, cli.verbose, request.launch_dir().to_path_buf());
+                Ok(Completed::failure(value).with_diagnostics(refusals))
+            } else {
+                let plain = run.target() == OutputTarget::Plain;
+                crate::output::emit_document_entries(&refusals, Some(request.launch_dir()), plain);
+                Err(crate::output::report::ReportedExit(2).into())
+            };
+            // Arguments that cannot work together: a usage error's status,
+            // in the envelope a refused schema run reports.
+            return run.finish(refused).map_err(|error| match error.downcast_ref::<crate::output::report::ReportedExit>() {
+                Some(_) => crate::output::report::ReportedExit(2).into(),
+                None => error,
+            });
+        }
+    }
     let result = validate_all(&files, opened, &assignments, options, cli.verbose, request, run.output());
     run.finish(result)
 }
@@ -360,7 +409,8 @@ fn validate_all(
         let (outcome, timings, findings, document) = match opened {
             Ok(opened) if yaml => (validate_yaml(&api, &opened, request), None, Vec::new(), Some(opened.into_path())),
             Ok(opened) => {
-                let checked = validate_one(&api, &baseline, &opened, assignments, options.no_schema_triggers, request);
+                let checked =
+                    validate_one(&api, &baseline, &opened, assignments, options.no_schema_triggers, options.composed, request);
                 (checked.outcome, checked.timings, checked.findings, Some(opened.into_path()))
             }
             Err(err) => (FileOutcome::Unopened(err), None, Vec::new(), None),
@@ -616,12 +666,18 @@ struct CheckedFile {
 
 /// Validates a single file, keeping parse and schema failures apart so its
 /// record can tell them apart.
+///
+/// A document the registered host runs as an agent prompt, recognized from
+/// its stored frontmatter, is judged in the [`PromptView`] `composed`
+/// selects; assignments are values a caller supplied, never the document's
+/// own.
 fn validate_one(
     api: &DarkmatterSchemas,
     baseline: &Baseline,
     opened: &OpenedArgument,
     assignments: &[Assignment],
     no_schema_triggers: bool,
+    composed: bool,
     request: &MdRequest,
 ) -> CheckedFile {
     let early = |outcome, timings| CheckedFile { outcome, timings, findings: Vec::new() };
@@ -644,9 +700,12 @@ fn validate_one(
     let in_repository = document_context.repository_root().is_some();
     let hosts = (!no_schema_triggers).then(|| request.registered_hosts(&document_context)).flatten();
     let mut api = api.clone().with_file_resolution_context(document_context);
+    let mut prompt = None;
     if let Some(hosts) = hosts {
         api = api.with_registered_hosts(hosts);
-        request.report_host_diagnostics(&api.registered_selection_for(&md).diagnostics);
+        let selected = api.registered_selection_for(&md);
+        request.report_host_diagnostics(&selected.diagnostics);
+        prompt = registered_prompt_mode(&selected).zip(selected.selection.registered().cloned());
     }
     let (api, mut timings) = if in_repository && !no_schema_triggers {
         match ValidationTimings::record(|| api.with_trigger_discovery()) {
@@ -668,7 +727,12 @@ fn validate_one(
         tracing::warn!(%error, "the schema slot reads could not be approved");
     }
 
+    // Recorded before assignments replace any of them.
+    let mut authored: std::collections::BTreeSet<String> = md.frontmatter().as_map().keys().cloned().collect();
     if !assignments.is_empty() {
+        for assignment in assignments {
+            authored.remove(&assignment.path[0]);
+        }
         // Build the pre-assignment effective schema solely to coerce assignment
         // RHS values to declared property types. Validation resolves again
         // below because assignments may change trigger activation.
@@ -695,10 +759,13 @@ fn validate_one(
     // Resolve again after assignments: assignments may change which trigger
     // arms match, so the pre-assignment schema is only valid for coercion.
     // The schema-presence wording comes from this same preparation.
-    let (validated, validation) = ValidationTimings::record(|| api.validate_summarized(&md));
+    let (validated, validation) = ValidationTimings::record(|| match &prompt {
+        Some((mode, host)) => validate_prompt(&api, &md, &discovery_path, &authored, *mode, host, composed),
+        None => api.validate_summarized(&md).map(|(report, summary)| (report, summary, Vec::new())),
+    });
     timings.absorb(validation);
     let outcome = match validated {
-        Ok((report, summary)) => {
+        Ok((report, summary, prompt_warnings)) => {
             // A refused lifecycle call is reported as the lifecycle
             // classifies it, as `md compose` reports it, in place of the
             // schema's problems on its scalar.
@@ -719,6 +786,7 @@ fn validate_one(
                 defaults: report.defaults,
                 list_findings: Vec::new(),
                 call_refusals,
+                prompt_warnings,
                 schema_label,
                 layers: AppliedLayers::for_markdown(summary.layers, &md, baseline),
             }
@@ -726,6 +794,122 @@ fn validate_one(
         Err(err) => FileOutcome::schema_error(err, &discovery_path),
     };
     checked(outcome, timings)
+}
+
+/// The agent prompt `opened` is, judged from its stored frontmatter as
+/// [`validate_one`] judges it; `None` for any other document, one that does
+/// not load, and every document under `--disable schema-triggers`, which
+/// loads no registered host.
+fn recognized_prompt(opened: &OpenedArgument, no_schema_triggers: bool, request: &MdRequest) -> Option<PromptMode> {
+    if no_schema_triggers {
+        return None;
+    }
+    let path = biscuit_file::canonicalize_simplified(opened.path()).unwrap_or_else(|_| opened.path().to_path_buf());
+    let md = Markdown::try_from(path.as_path()).ok()?;
+    let context = request.document_context(Some(opened.reference()), &path).ok()?;
+    let hosts = request.registered_hosts(&context)?;
+    let api = DarkmatterSchemas::new(context).with_registered_hosts(hosts);
+    registered_prompt_mode(&api.registered_selection_for(&md))
+}
+
+/// One `parameters/invalid-value` refusal per assignment: `--composed`
+/// judges the values stored in `prompt` (as the user spelled it), which a
+/// setter cannot supply.
+fn composed_setter_refusals(prompt: &Path, assignments: &[Assignment]) -> Vec<Diagnostic> {
+    const INVALID_VALUE: &str = "parameters/invalid-value";
+    assignments
+        .iter()
+        .map(|assignment| {
+            let mut record = output_diagnostic(INVALID_VALUE, Severity::Error, &assignment.raw);
+            record.source = Some(DiagnosticSource::file_only(Some(prompt.to_path_buf())));
+            let detail = serde_json::json!({
+                "reason": "composed_setter",
+                "property": assignment.path.join("."),
+                "setter_argument": assignment.raw,
+                "file": prompt.display().to_string(),
+            });
+            darkmatter::user_events::document::attach(&mut record, INVALID_VALUE, detail, true);
+            if let Some(event) = record.user_event() {
+                record.message = event.message().to_owned();
+            }
+            record
+        })
+        .collect()
+}
+
+/// [`DarkmatterSchemas::validate_prompt_summarized`] of `md`, the agent prompt
+/// at `path` that `host` runs in `mode`, with its default-view warnings
+/// placed in `path`. Only the default view reads the lifecycle; one the host
+/// cannot parse is analyzed as empty, which the passive view already grades
+/// as uncertain, and the verdict reports what is wrong with it.
+fn validate_prompt(
+    api: &DarkmatterSchemas,
+    md: &Markdown,
+    path: &Path,
+    authored: &std::collections::BTreeSet<String>,
+    mode: PromptMode,
+    host: &RegisteredHostProfile,
+    composed: bool,
+) -> Result<(darkmatter::markdown::schemas::ValidationReport, darkmatter::markdown::schemas::PreparationSummary, Vec<Diagnostic>), SchemaError> {
+    if composed {
+        return api.validate_prompt_summarized(md, PromptView::Composed).map(|(validation, summary)| (validation.report, summary, Vec::new()));
+    }
+    let values = darkmatter::markdown::schemas::frontmatter_as_json(md);
+    let lifecycle = darkmatter::lifecycle::parse_lifecycle_config_with(&values, path, &host.lifecycle().parse_options(Some(md.frontmatter())))
+        .unwrap_or_default();
+    let (validation, summary) = api.validate_prompt_summarized(md, PromptView::Run { authored, lifecycle: &lifecycle, mode })?;
+    let text = md.shared_loaded_text();
+    let mut warnings: Vec<Diagnostic> = validation
+        .caller_inputs
+        .iter()
+        .map(|problem| {
+            let position = problem.line.zip(problem.column).map(|(line, column)| (line as usize, column as usize));
+            let mut record = located_warning(output_diagnostic("parameters/missing", Severity::Warning, &problem.message), path, text.as_ref(), position, None);
+            darkmatter::user_events::document_schema::validation_problem(&mut record, problem, true);
+            if let Some(event) = record.user_event() {
+                record.message = event.message().to_owned();
+            }
+            record
+        })
+        .collect();
+    warnings.extend(validation.findings.iter().map(|located| completion_warning(located, path, text.as_ref())));
+    Ok((validation.report, summary, warnings))
+}
+
+/// A completion finding placed at its declaration in the document's own
+/// `$schema`, or at the document alone when another layer declares it.
+fn completion_warning(located: &LocatedRequiredProperty, path: &Path, text: Option<&std::sync::Arc<str>>) -> Diagnostic {
+    let declaration = located.declaration.clone().zip(text).map(|(span, text)| {
+        let position = darkmatter::config::load::line_column(text, span.start);
+        ((position.line, position.column), span)
+    });
+    let (position, span) = declaration.map_or((None, None), |(position, span)| (Some(position), Some(span)));
+    located_warning(located.finding.diagnostic(None), path, text, position, span)
+}
+
+/// `record` at one-based `position` of `path`, keeping the authored line
+/// from `text` (the document as loaded) beside it, with the construct at
+/// `span` as its anchor when one is known; at `path` alone without a
+/// position.
+fn located_warning(
+    mut record: Diagnostic,
+    path: &Path,
+    text: Option<&std::sync::Arc<str>>,
+    position: Option<(usize, usize)>,
+    span: Option<std::ops::Range<usize>>,
+) -> Diagnostic {
+    let file = Some(path.to_path_buf());
+    let Some((line, column)) = position else {
+        record.source = Some(DiagnosticSource::file_only(file));
+        darkmatter::user_events::document::refresh(&mut record);
+        return record;
+    };
+    record.source = Some(DiagnosticSource::at(file.clone(), line, column));
+    let excerpt = text.and_then(|text| match span {
+        Some(span) => DiagnosticExcerpt::anchored(file, text, span, line, column),
+        None => DiagnosticExcerpt::anchored_line(file, text, line, Some(column), None),
+    });
+    record.with_excerpt(excerpt)
 }
 
 /// Whether `path` names a whole YAML document: its extension is `yaml` or
@@ -801,6 +985,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
                 defaults: Vec::new(),
                 list_findings: Vec::new(),
                 call_refusals: Vec::new(),
+                prompt_warnings: Vec::new(),
                 schema_label: None,
                 layers: AppliedLayers::default(),
             },
@@ -820,6 +1005,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
                 defaults: validation.report.defaults,
                 list_findings,
                 call_refusals: Vec::new(),
+                prompt_warnings: Vec::new(),
                 layers: AppliedLayers {
                     document: Some(DocumentSchema::Definition(validation.definition.clone())),
                     ..AppliedLayers::default()
@@ -989,6 +1175,7 @@ fn render_pretty(
         FileOutcome::Validated {
             report_valid: true,
             advisories,
+            prompt_warnings,
             layers,
             ..
         } => {
@@ -999,6 +1186,9 @@ fn render_pretty(
             let line =
                 format!("- <green>✔</green> _<dim>the document</dim>_ {link} _<dim>{tail}</dim>_");
             push_row(out, &Prose::new(line).with_verbosity(verbose).render(terminal));
+            for record in prompt_warnings {
+                push_prompt_warning_bullet(out, record, terminal);
+            }
             for advisory in advisories {
                 push_advisory_bullet(out, advisory, terminal);
             }
@@ -1009,6 +1199,7 @@ fn render_pretty(
             advisories,
             list_findings,
             call_refusals,
+            prompt_warnings,
             ..
         } => {
             let header = format!(
@@ -1023,6 +1214,9 @@ fn render_pretty(
             }
             for refused in call_refusals {
                 push_call_refusal_bullet(out, &refused.refusal, terminal);
+            }
+            for record in prompt_warnings {
+                push_prompt_warning_bullet(out, record, terminal);
             }
             for advisory in advisories {
                 push_advisory_bullet(out, advisory, terminal);
@@ -1322,6 +1516,22 @@ fn push_call_refusal_bullet(out: &mut String, refusal: &LifecycleCallRefusal, te
     push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
 }
 
+/// A recognized prompt's warning: its registered code, message, and the
+/// authored position it names.
+fn push_prompt_warning_bullet(out: &mut String, record: &Diagnostic, terminal: &Terminal) {
+    let location = match record.source.as_ref().map(|source| (source.line, source.column)) {
+        Some((Some(line), Some(column))) => format!(" <dim>(at line {line}, column {column})</dim>"),
+        Some((Some(line), None)) => format!(" <dim>(at line {line})</dim>"),
+        _ => String::new(),
+    };
+    let bullet = format!(
+        "    - <yellow>warning</yellow> <dim>[{}]</dim> {}{location}",
+        escape_prose(&registered_code(record)),
+        escape_prose(&record.message).replace('\n', "\n      "),
+    );
+    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
+}
+
 /// The registered code a classified record's event carries, else its own code.
 fn registered_code(record: &darkmatter::markdown::compose::expression::Diagnostic) -> String {
     record.event.occurrence().map_or_else(|| record.code.clone(), |event| event.facts().classification.as_str().to_string())
@@ -1381,6 +1591,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             defaults,
             list_findings,
             call_refusals,
+            prompt_warnings,
             schema_label,
             layers,
         } => {
@@ -1413,6 +1624,10 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
                 .collect();
             problems_json.extend(list_findings.iter().map(list_finding_record));
             problems_json.extend(call_refusals.iter().map(call_refusal_record));
+            // Each the registered event a host would send for it.
+            warnings_json.extend(
+                prompt_warnings.iter().map(|record| serde_json::to_value(record).expect("a classified record is JSON")),
+            );
             warnings_json.extend(advisories.iter().map(|advisory| {
                 json!({
                     "source": advisory.source(),
@@ -1794,7 +2009,7 @@ mod tests {
         let handler = Arc::new(BrokenApproval::default());
         let session = SlotSession::new(DataRuntime::new()).with_handler(handler.clone());
         let api = DarkmatterSchemas::new(FileResolutionContext::new(&root)).with_slot_session(Arc::new(session));
-        let checked = validate_one(&api, &Baseline::None, &opened, &[], true, &request);
+        let checked = validate_one(&api, &Baseline::None, &opened, &[], true, false, &request);
         assert_eq!(handler.0.load(Ordering::Relaxed), 1, "a failed batch is not asked again");
         let FileOutcome::Slots { diagnostics, .. } = checked.outcome else { panic!("a failed approval prevents validation") };
         assert_approval_failure(&diagnostics);

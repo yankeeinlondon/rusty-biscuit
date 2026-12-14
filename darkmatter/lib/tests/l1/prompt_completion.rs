@@ -322,6 +322,40 @@ fn prompt_completion_pending_placeholder_and_passive_inputs() {
 }
 
 #[test]
+fn prompt_completion_authored_template_with_text_is_present_at_launch() {
+    // The original failure: a coordinator's `research_dir:
+    // "{{ctx.repo_root}}/…"` read before rendering was reported as possibly
+    // missing, though it always renders a string the launch verdict judges.
+    let interpolated = Prompt::new(&format!("{TICKET}ticket: \"{{{{ctx.repo_root}}}}/T-1\"\n"));
+    let shell = Prompt::new(&format!("{TICKET}ticket: \"$(echo T-1)\"\n"));
+    let whole = Prompt::new(&format!("{TICKET}ticket: \"{{{{ spec }}}}\"\n"));
+    let deleted = Prompt::new(&format!("{TICKET}ticket: \"T-{{{{ spec }}}}\"\nstart:\n  - delete_frontmatter: [doc.md, ticket]\n"));
+    let pending_literal = Prompt::new(&format!("{TICKET}ticket: T-1\n"));
+
+    for (case, prompt) in [("template with text", &interpolated), ("whole-value shell", &shell)] {
+        for knowledge in [InvocationKnowledge::Run, InvocationKnowledge::PassiveDocument] {
+            let inputs = prompt.inputs(PromptMode::Compose, knowledge).with_pending(darkmatter::lifecycle::prompt_completion::pending_keys(&prompt.values));
+            assert_eq!(rows(&analyze_completion(inputs)), vec![], "{case}, {knowledge:?}: the rendered value is present at launch");
+        }
+    }
+    assert_eq!(
+        rows(&analyze_completion(whole.run().with_pending(["ticket".to_string()]))),
+        possibly_missing("ticket"),
+        "a whole-value expression can still render null"
+    );
+    assert_eq!(
+        rows(&analyze_completion(deleted.run().with_pending(["ticket".to_string()]).with_target("doc.md", TargetFact::ActiveDocument))),
+        refused("ticket"),
+        "a later delete still reaches the check"
+    );
+    assert_eq!(
+        rows(&analyze_completion(pending_literal.run().with_pending(["ticket".to_string()]))),
+        possibly_missing("ticket"),
+        "a literal pending for another reason (an earlier writer) stays unknown"
+    );
+}
+
+#[test]
 fn prompt_completion_generated_and_produced_properties_are_exempt() {
     let generated = Prompt::new("$schema:\n  stamp: string(generated; required)\n");
     let stamped = Prompt::new("$schema:\n  hash: string(required)\nprompt: Review the page.\n");

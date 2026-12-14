@@ -40,6 +40,7 @@ $ md schema validate good.md bad.md
 | `--schema <PATH>` | use this baseline schema instead of the built-in one |
 | `--disable <baseline-schema\|schema-triggers>` | stop a layer; see [Policy Flags](./policy.md) |
 | `--quiet` | print only failures |
+| `--composed` | judge a recognized Claudine prompt as a finished artifact; see [Claudine prompts](#claudine-prompts) |
 | `-v`, `-vv` | `-v` adds each document's link; `-vv` also adds validation timings to stderr, in formatted outputs only |
 
 The report is the deliverable, so a formatted output writes it to stdout. It exits 0
@@ -90,6 +91,32 @@ in declaration order, as in ``remove `zzz`, or use one of `name`, `tags` ``.
   "message": "key `fail_fast` has been removed",
   "hint": "set fail_fast on a group object", "arm_index": null, "description": null }
 ```
+
+### Claudine prompts
+
+A Markdown document that the registered `claudine` host runs as a prompt
+(`claudine compose` or `claudine inline-compose`) is checked as a caller
+launches it. A `required` property that is not `eager` is due only when the
+run completes, so its absence never fails the file: at most it is an
+`output/required-property` warning at its `$schema` declaration. A missing
+`required; eager` input is a `parameters/missing` warning. Warnings never
+change the exit status.
+
+```text
+$ md schema validate review.md
+- ✔ the document review.md …
+    - warning [output/required-property] The required property `ticket` may be missing at completion. … (at line 6, column 3)
+```
+
+`--composed` checks a prompt that has finished running instead: every
+`required` property must be present and valid in the stored frontmatter, and
+the file fails (exit 1) otherwise. It cannot be combined with `prop=value`
+assignments when any file is a recognized prompt; that run is refused before
+anything is validated, with exit 2 and one `parameters/invalid-value`
+diagnostic per assignment (`detail.reason` `composed_setter`). For any other
+document `--composed` changes nothing. In a data output the warnings are in
+the file record's `warnings`. See
+[Validating a Claudine prompt](../topics/schemas/schema-validation.md#validating-a-claudine-prompt).
 
 ### Refused lifecycle calls
 

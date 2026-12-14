@@ -40,6 +40,7 @@ use darkmatter::config::registration::{
     HostClaim, HostSelection, LoadedRegistrations, MarkdownSequenceStates, RegisteredHosts, RegistrationDiagnostic, md_owned_names, select,
 };
 use darkmatter::lifecycle::md_host;
+use darkmatter::lifecycle::prompt_completion::{PromptMode, registered_prompt_mode};
 use darkmatter::lifecycle::registry::KeyResolution;
 use darkmatter::markdown::compose::expression::HostFunctions;
 use darkmatter::markdown::schemas::catalog::GlobalCatalog;
@@ -917,6 +918,10 @@ pub struct HostView {
     functions: Vec<HostFunctions>,
     diagnostics: Vec<RegistrationDiagnostic>,
     unknown_events: Vec<UnknownHostEvent>,
+    /// How the selected host runs the document as an agent prompt, judged
+    /// from the triggers that matched at selection, which the view does not
+    /// keep.
+    prompt_mode: Option<PromptMode>,
 }
 
 /// A root key that is a host-only lifecycle event of a registered host that
@@ -960,7 +965,9 @@ impl HostView {
     ) -> Self {
         let hosts = installed.map(|installed| installed.hosts.as_ref());
         let selected = select(hosts, frontmatter, Some(path), context);
+        let prompt_mode = registered_prompt_mode(&selected);
         let mut view = Self::of(selected.selection, selected.diagnostics);
+        view.prompt_mode = prompt_mode;
         if let Some(hosts) = hosts {
             view.unknown_events = unknown_host_events(&view, hosts, frontmatter);
         }
@@ -1013,7 +1020,7 @@ impl HostView {
             ),
             HostSelection::Md | HostSelection::Ambiguous(_) => (LifecycleHost::md(), Vec::new(), Vec::new()),
         };
-        Self { selection, lifecycle, catalogs, presented: None, functions, diagnostics, unknown_events: Vec::new() }
+        Self { selection, lifecycle, catalogs, presented: None, functions, diagnostics, unknown_events: Vec::new(), prompt_mode: None }
     }
 
     /// This view as completion and hover text present it: its catalogs
@@ -1071,6 +1078,14 @@ impl HostView {
     /// did not identify the document.
     pub fn unknown_events(&self) -> &[UnknownHostEvent] {
         &self.unknown_events
+    }
+
+    /// How the selected `claudine` host runs the document as an agent
+    /// prompt; `None` for a container, another host, an ambiguous
+    /// selection, and ordinary Markdown
+    /// ([`registered_prompt_mode`]).
+    pub fn prompt_mode(&self) -> Option<PromptMode> {
+        self.prompt_mode
     }
 }
 

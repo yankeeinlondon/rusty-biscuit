@@ -288,7 +288,8 @@ list alone. See [DMLS Indexing](../../docs/lsp/indexing.md).
 | `expression/malformed` or `expression/not-allowed` or `internal/bug` or `schema/conflict` or `schema/cycle` or `schema/empty` or `schema/invalid-type` or `schema/malformed` or `schema/malformed-path` or `schema/missing-file` or `schema/not-allowed` or `schema/not-approved/non-interactive` or `schema/not-approved/rejected` or `schema/not-readable` or `schema/unknown` | **Warning**, on a schema-trigger file. Discovery skipped the trigger because its envelope or payload failed to load; the other triggers still apply. See below. |
 | `parameters/invalid-type` | A value did not match its declared type. |
 | `parameters/invalid-value` | A non-type constraint failed (range, length, pattern, enum, …). |
-| `parameters/missing` | A required key is absent. **Strict mode only** in frontmatter; always in a whole YAML document — see [Severity](#severity). |
+| `parameters/missing` | A required key is absent. **Strict mode only** in frontmatter; always in a whole YAML document; in a Claudine prompt, only a missing `required; eager` input, as a **warning** with or without strict mode — see [Severity](#severity). |
+| `output/required-property` | **Warning**, in a Claudine prompt only: a `required` property that is not `eager` is, or may be, missing or invalid when the provider's completion check runs, and nothing the document shows supplies it. Ranged on the property's key under `$schema` (or the `$schema` reference, or the frontmatter mapping, with the declaring file as related information). Source `darkmatter.schema`. See [Claudine prompts](darkmatter/docs/topics/schemas/dmls-schema-support.md#claudine-prompts). |
 | `parameters/unknown` | A key the schema does not declare is present. When one declared key is near it, the message ends ``; did you mean `name`?``. |
 | `parameters/removed` | A key the schema declares `removed(<replacement>)` is present, whatever its value. Ranged on the key; the message ends with the replacement (``key `fail_fast` has been removed; set fail_fast on a group object``). |
 | `parameters/unknown` | **Warning**, on an open object that opts in with `$advise-unknown-keys`: an undeclared key is near exactly one declared key (`promt` beside `prompt`). The value is still accepted; ranged on the key. |
@@ -572,6 +573,11 @@ are **errors**. Two codes vary with `schema.strict`:
 
 In a whole YAML document both are **errors** in either mode: nothing is
 injected into it later, and `md schema validate` fails on both.
+
+In a Claudine prompt, a missing `required; eager` input is a `parameters/missing`
+**warning** with or without strict mode, and a missing `required` property that is not
+`eager` is never `parameters/missing`: it is judged for the completion check
+and reported, if at all, as an `output/required-property` warning.
 
 `parameters/missing` is suppressed by default because `required` is a compose-time
 contract (the value is injected via CLI / seed / interactive prompt), so a

@@ -57,7 +57,7 @@ use crate::findings::{Diagnostic, DiagnosticSource, Severity};
 use crate::markdown::compose::expression::{Expr, ExpressionFinder, ObjectEntry};
 use crate::markdown::schemas::prompt_arms::{ArmJudgment, CompletionArms};
 pub use crate::markdown::schemas::prompt_arms::pending_keys;
-use crate::markdown::schemas::{EffectiveSchema, PromptLaunchReport};
+use crate::markdown::schemas::{EffectiveSchema, PromptLaunchReport, pending_reason};
 use simplified_schema::PositionMap;
 
 pub use crate::config::registration::registered_prompt_mode;
@@ -446,7 +446,14 @@ impl Analysis {
         let passive = inputs.knowledge == InvocationKnowledge::PassiveDocument;
         let mut state: State = BTreeMap::new();
         for key in &self.properties {
-            let fact = if inputs.pending.contains(key) {
+            let authored = inputs.values.get(key).filter(|value| !inputs.placeholders.contains(key) && pending_reason(value).is_some());
+            let fact = if let Some(value) = authored {
+                // The document's own template renders before launch, whose
+                // verdict judges the result; only a whole-value `{{ … }}`
+                // can render `null`, a placeholder that leaves it absent.
+                let absent = value.as_str().is_some_and(crate::markdown::compose::expression::is_whole_value_span);
+                self.widened(Outcomes { missing: absent, valid: true, invalid: false })
+            } else if inputs.pending.contains(key) {
                 self.widened(Outcomes { missing: true, valid: true, invalid: true })
             } else {
                 let value = inputs.values.get(key).filter(|_| !inputs.placeholders.contains(key)).cloned();
@@ -858,5 +865,24 @@ fn expr_literal(expr: &Expr) -> Option<Value> {
             .collect::<Option<serde_json::Map<_, _>>>()
             .map(Value::Object),
         _ => None,
+    }
+}
+
+impl RequiredPropertyFinding {
+    /// Classifies `record` as this finding: a diagnostic its host already
+    /// placed and related (an editor projection), which keeps its source and
+    /// related locations and takes this finding's severity, typed detail,
+    /// and the registered template's message. A record already classified
+    /// is left as it is.
+    pub fn classify(&self, record: &mut Diagnostic) {
+        if record.event.occurrence().is_some() {
+            return;
+        }
+        record.severity = self.severity;
+        let detail = serde_json::to_value(&self.detail).expect("required-property detail serializes");
+        crate::user_events::document::attach_facts(record, REQUIRED_PROPERTY_CODE, detail, None, None);
+        if let Some(event) = record.user_event() {
+            record.message = event.message().to_owned();
+        }
     }
 }

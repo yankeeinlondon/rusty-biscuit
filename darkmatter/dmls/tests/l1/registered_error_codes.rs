@@ -1575,3 +1575,57 @@ mod lifecycle_call_form {
         assert!(side_effect.is_empty(), "{side_effect:?}");
     }
 }
+
+/// `output/required-property` in the `failure` and `blocked` handlers: the
+/// code completes and is known, and under its guard the template's three
+/// detail fields complete while any other member is flagged on its name.
+mod required_property {
+    use super::*;
+
+    const CODE: &str = "output/required-property";
+    const FIELDS: [&str; 3] = ["certainty", "problem", "property"];
+
+    /// [`handler`] in `event`'s stack.
+    fn handler_in(event: &str, guard: &str, read: &str) -> String {
+        handler(guard, read).replace("\nfailure:\n", &format!("\n{event}:\n"))
+    }
+
+    #[test]
+    fn required_property_code_completes_and_is_known_in_failure_and_blocked() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for event in ["failure", "blocked"] {
+            let text = handler_in(event, &format!("err.code == '{CODE}'"), "err.detail.property");
+            let labels = session.labels(&format!("required-property-code-{event}.md"), &text, "'output/required-p");
+            if !labels.iter().any(|label| label == CODE) {
+                failures.push(format!("{event}: `{CODE}` not offered: {labels:?}"));
+            }
+            let (_, diagnostics) = session.open(&format!("required-property-clean-{event}.md"), &text);
+            if !ranges(&diagnostics, UNKNOWN_CODE).is_empty() || !ranges(&diagnostics, UNDECLARED).is_empty() {
+                failures.push(format!("{event}: the valid handler is flagged: {diagnostics:#?}"));
+            }
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn required_property_detail_fields_complete_and_an_unknown_member_is_flagged() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let guard = format!("err.code == '{CODE}'");
+        nested_event_fields::check_fields(&mut session, "required-property-fields.md", &guard, "err.detail", &FIELDS);
+
+        let text = handler_in("blocked", &guard, "err.detail.property + err.detail.bogus");
+        let (document, diagnostics) = session.open("required-property-blocked.md", &text);
+        let at = text.find("{{ err.detail.").unwrap() + "{{ err.detail.".len();
+        let completion = request(&mut session.lsp, "textDocument/completion", &document, at);
+        session.lsp.shutdown();
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "bogus")], "{diagnostics:#?}");
+        let items = completion.get("items").unwrap_or(&completion).as_array().cloned().unwrap_or_default();
+        for field in FIELDS {
+            assert!(items.iter().any(|item| item["label"] == format!("err.detail.{field}")), "{field}: {items:#?}");
+        }
+    }
+}

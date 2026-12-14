@@ -979,6 +979,32 @@ failure:
           - warn: "Still missing: {{ as_csv(map(filter(err.detail.problems, p => p.kind == 'missing'), p => p.property)) }}"
 ```
 
+`output/required-property` reports a completion problem found **before** the
+agent runs. A `required` property that is not `eager` is due only at the
+completion check, so Claudine reads the prompt's lifecycle ahead of time to
+see whether anything writes it. The record has no `reason`; its `detail`
+holds three typed facts:
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `property` | a top-level property name | the required property the completion check judges |
+| `problem` | `missing`, `invalid` | the property is absent, or holds a value its declaration refuses |
+| `certainty` | `certain`, `possible` | the available facts prove the problem, or only allow it |
+
+When `claudine compose` can prove a property will be missing, it refuses the
+run before the provider starts, and the document's `blocked` stack receives
+the record. Everywhere else (a merely possible problem, an inline prompt,
+`claudine … --dry-run`, `md schema validate`, and DMLS) it is a warning. A
+provider result that then fails the completion check is still
+`output/invalid-value` in `failure`.
+
+```yaml
+blocked:
+    - when: "err.code == 'output/required-property' && err.detail.certainty == 'certain'"
+      then:
+          - say: "Nothing sets {{ err.detail.property }} before the run ends; pass it at launch."
+```
+
 ## Handle a remote check failure
 
 A received HTTP response differs from a timeout or a refused connection. For

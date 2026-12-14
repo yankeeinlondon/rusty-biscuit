@@ -286,6 +286,21 @@ idempotent, and present values are preserved exactly. Expression typing
 (`scope/shape.rs::Shape::from_definition`) drops `null` for a required
 property or one with a non-null literal default.
 
+Agent prompts: `DarkmatterSchemas::validate_prompt_summarized(&Markdown,
+PromptView)` (`markdown/schemas/prompt_validation.rs`) is the one entry for a
+document `registered_prompt_mode` recognizes. `PromptView::Run` is
+`validate_passive_prompt`'s launch verdict with the root missing-required
+problems of `caller_inputs` moved out of `report` into
+`PromptValidation::caller_inputs`, plus `findings`
+(`LocatedRequiredProperty`, the declaration's byte range in the document's own
+`$schema`, `None` for another layer). `PromptView::Composed` is
+`EffectiveSchema::validate_stored` at `SchemaPhase::Completion`. Both prepare
+the effective schema once. The passive analysis treats a key whose authored
+value has `pending_reason` (template or `$( … )`) as present at launch, except
+a whole-value `{{ … }}` span (`is_whole_value_span`), which can still be
+missing. `md schema validate` and DMLS are the callers (see [cli.md](cli.md),
+[dmls.md](dmls.md)); the analysis itself is in [lifecycle.md](lifecycle.md).
+
 Defaults: `EffectiveSchema::validate_instance` judges the candidate
 `simplified_schema::defaults::prepare_defaults` completes from the schema's
 `DefaultPlan` (`default_plan()`, memoized per layered identity; soft paths:

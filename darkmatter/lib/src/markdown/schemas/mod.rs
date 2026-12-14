@@ -61,6 +61,8 @@ pub mod triggers;
 pub mod yaml_documents;
 mod positions;
 pub(crate) mod prompt_arms;
+mod prompt_validation;
+pub use prompt_validation::{LocatedRequiredProperty, PromptValidation, PromptView};
 mod preparation_memo;
 pub use preparation_memo::observe_preparations;
 pub(crate) mod embedded;
@@ -4312,7 +4314,7 @@ fn scan_pending_values(frontmatter: &Value) -> Vec<PendingValue> {
 /// expression takes precedence over a `{{ ... }}` template it contains (the
 /// shell value is what a later pass resolves first), matching compose's
 /// ordering.
-fn pending_reason(value: &Value) -> Option<PendingValueReason> {
+pub(crate) fn pending_reason(value: &Value) -> Option<PendingValueReason> {
     let shell_candidate = value.as_str().is_some_and(|text| {
         crate::markdown::compose::value_origin::authored_shell_candidate(text)
             && crate::markdown::literal_token::holds_pending_syntax(text)

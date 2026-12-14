@@ -116,6 +116,26 @@ leading `---` alone is a document marker. A root-`$schema` file with no
 `kind` (an informal schema file) is judged as data against its own
 `$schema`, so such a file can fail here, and DMLS reports the same failure.
 
+A Markdown argument the registered `claudine` host runs as an agent prompt
+(`validate_one`: `registered_prompt_mode(&api.registered_selection_for(&md))`,
+so never under `--disable schema-triggers`) is judged by
+`DarkmatterSchemas::validate_prompt_summarized` instead of
+`validate_summarized`. Default `PromptView::Run` (`authored` = stored
+top-level keys minus assigned ones, the host-parsed lifecycle, the mode):
+`caller_inputs` become `parameters/missing` and `findings` become
+`output/required-property` records in `FileOutcome::Validated::prompt_warnings`
+(terminal: yellow bullets after the row, pass or fail; data: appended to the
+record's `warnings` as serialized classified `Diagnostic`s); they never fail
+the file. `--composed` (`ValidateOptions::composed`) selects
+`PromptView::Composed` (stored values at `SchemaPhase::Completion`, no
+lifecycle read). `run_validate` preflights `--composed` + assignments with
+`recognized_prompt` over every opened non-YAML argument and, if any is a
+prompt, refuses before validating: `composed_setter_refusals` (one
+`parameters/invalid-value`, reason `composed_setter`, per assignment), exit 2
+in both families. Other documents ignore `--composed`. Tests:
+`cli/tests/l1/required_property_schema_validate.rs`; user docs:
+`darkmatter/docs/topics/schemas/schema-validation.md#validating-a-claudine-prompt`.
+
 A custom baseline path (`schema validate --schema`, `BASELINE_SCHEMA`, and
 `compose --baseline-schema`) is a launch-context file argument too, resolved
 with `resolve_file_path`; it never falls back when it fails. The compose

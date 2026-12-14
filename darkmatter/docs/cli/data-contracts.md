@@ -1511,6 +1511,38 @@ baseline that cannot be loaded, the typed cause classification) is a run diagnos
   "diagnostics": [] }
 ```
 
+A record can also carry `warnings`, findings that never fail the file; the
+key is absent when there are none. For a
+[Claudine prompt](../topics/schemas/schema-validation.md#validating-a-claudine-prompt)
+checked in the default view, each missing `required; eager` input and each
+completion finding is one classified record, in that order, with the fields
+listed under [Diagnostics](#diagnostics). A completion finding's `detail` is
+`property`, `problem` (`missing` or `invalid`), and `certainty` (`certain` or
+`possible`), and its `location` is the property's declaration under the
+document's `$schema` (the file alone when another schema layer declares it).
+Its `severity` is `warn` and the run still exits 0:
+
+```json
+{ "files": [
+    { "file": "review.md", "valid": true, "problems": [], "…": "…",
+      "warnings": [
+        { "code": "parameters/missing", "severity": "warn", "detail": { "property": "/spec", "…": "…" }, "…": "…" },
+        { "code": "output/required-property", "type": "output", "subtype": "required-property",
+          "severity": "warn", "location": { "file": "review.md", "line": 6, "column": 3 },
+          "message": "The required property `ticket` may be missing at completion. …",
+          "detail": { "property": "ticket", "problem": "missing", "certainty": "possible" }, "…": "…" }
+      ] }
+  ] }
+```
+
+With `--composed`, a prompt is judged as a finished artifact and has no such
+warnings: a missing `required` property is an ordinary `missing` problem. A
+`prop=value` assignment combined with `--composed` on a recognized prompt is a
+problem with the invocation: `files` is `[]`, `diagnostics` has one
+`parameters/invalid-value` record per assignment, whose `detail` carries
+`reason: "composed_setter"`, `property`, `setter_argument`, and `file`, and
+the run exits 2.
+
 A record that could not be validated names why in `error`: `file_reference`,
 `frontmatter_parse`, `yaml_parse`, or `schema`. See
 [JSON Output](../topics/schemas/definition.md#json-output) for the record's fields

@@ -460,7 +460,8 @@ Diagnostics are **push-based** (`textDocument/publishDiagnostics`): DMLS compute
 | the typed cause classification                                            | the schema could not be resolved, merged, or compiled; in a standalone schema file, an explicit `Name@file` target that cannot be found or read |
 | `parameters/invalid-type`                                      | a value did not match its declared type                                                               |
 | `parameters/invalid-value`                                         | a non-type constraint failed (range, length, pattern, enum, …)                                        |
-| `parameters/missing`                                   | a required key is absent — **strict mode only**                                                       |
+| `parameters/missing`                                   | a required key is absent — **strict mode only**; in a Claudine prompt, only a `required; eager` input, as a **warning** with or without strict mode (see [Claudine prompts](#claudine-prompts)) |
+| `output/required-property`                             | **warning**, Claudine prompts only: a required property that is not `eager` is, or may be, missing or invalid when the provider's completion check runs |
 | `parameters/unknown`                                        | a key the schema does not declare is present                                                          |
 | `parameters/removed`                                        | a key declared `removed(<replacement>)` is present; the message carries the replacement                |
 | `parameters/unknown`                                      | **warning**: an undeclared key on an opted-in object is near one declared key, with advice for the authored placement |
@@ -481,6 +482,50 @@ The severity policy follows one guiding principle: *diagnose edit-time problems,
 - a key whose `default(...)` fills it, because it is missing or written as `null`, is never missing, even in strict mode, and expressions read it as present; a default that breaks its own definition is reported at its inline `$schema` declaration (or at the `$schema` value that references its file), and the document is not changed
 - a value holding a deferred `{{ … }}` or `$(...)` construct is not type-checked; its type is unknowable until the value is real
 - `unknown_key` is a warning by default and an error in strict mode
+
+#### Claudine prompts
+
+When the registered `claudine` host identifies a Markdown document as a
+prompt it runs (`claudine compose` or `claudine inline-compose`; not a
+sequence, task, group, or group catalog document), DMLS judges a missing property by when
+Claudine needs it:
+
+- A `required; eager` property is an input the caller supplies at launch.
+  An editor cannot know whether a caller will, so its absence is one
+  `parameters/missing` **warning** on the frontmatter mapping, with or
+  without `schema.strict`.
+- Any other `required` property is due only when the run finishes, because a
+  `start` action, a frontmatter mutation, or (inline) the agent can still
+  write it. Its absence is never a `parameters/missing` diagnostic. Instead,
+  when nothing the document shows supplies it, DMLS publishes one
+  `output/required-property` warning on the property's key under `$schema`.
+  A property declared in a referenced schema file is reported on the
+  `$schema` reference, with the declaration in that file as related
+  information; one declared by the baseline or a trigger is reported on the
+  frontmatter mapping, with that file as related information.
+
+```yaml
+---
+$schema:
+  spec: string(required; eager)   # warning: parameters/missing on the mapping
+  ticket: string(required)        # warning: output/required-property on `ticket`
+agent: claude
+---
+```
+
+A `start: [{ set: { ticket: T-1 } }]` stack, or a written `ticket` value,
+clears the `ticket` warning. A written template counts as a value when text
+surrounds its `{{ … }}` (`"T-{{ n }}"`) or it is a `$( … )` expression; a
+value that is one whole `{{ … }}` can still render to nothing, so it may keep
+the warning. An inline prompt whose authored `prompt` text
+names the property as a whole word (`Set the ticket.`) leaves it to the agent
+and gets no warning. Type and constraint problems of a written value are
+reported as for any document. The event's `detail` (`property`, `problem`,
+`certainty`) is what a `blocked` or `failure` handler guarded by
+`err.code == 'output/required-property'` reads, and DMLS completes and checks
+those fields there. `md schema validate` reports the same warnings for the
+same document; see
+[Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt).
 
 Standalone schema documents **own their problems**: when a `kind: schema` file is open in the editor, its `invalid_suggestion` warnings and `document_malformed` errors are published on that file, never duplicated onto the Markdown documents consuming it.
 

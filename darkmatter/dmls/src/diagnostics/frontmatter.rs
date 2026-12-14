@@ -37,6 +37,7 @@ use crate::diagnostics::codes::{code, source};
 use crate::diagnostics::document_events;
 use crate::diagnostics::named_types;
 use crate::diagnostics::nested_span;
+use crate::diagnostics::required_property;
 use crate::overlay::event_views::LifecycleHost;
 use crate::overlay::{
     FrontmatterAst, SchemaAuthoringState, SchemaBundle, SchemaOutcome, SuggestionState,
@@ -175,34 +176,44 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
             }
             if let Some(ast) = overlay.ast.as_deref() {
                 schema_advisory_diagnostics(ctx, ast, bundle, &mut out);
+                // A runnable Claudine prompt is judged by its passive launch
+                // verdict, which never reports a deferred property's absence.
+                let prompt = overlay.host.as_deref().filter(|_| !bundle.standalone_kind).and_then(|view| {
+                    let mode = view.prompt_mode()?;
+                    let lifecycle = host.unwrap_or(view.lifecycle());
+                    crate::validation_timing::part(|| required_property::passive_report(ctx, bundle, lifecycle, mode))
+                });
                 // One effective-schema validation drives both the generic schema
                 // problems and the expression pass, which reads it to decide
                 // whether a union as a whole rejects a malformed-expression value.
-                let report = crate::validation_timing::part(|| {
-                    let positions = PositionMap::new();
-                    if bundle.standalone_kind {
-                        bundle.effective.validate_data(&bundle.frontmatter_json, &positions)
-                    } else {
-                        bundle.effective.validate_with_options(
-                            &bundle.frontmatter_json, &positions, &ValidationOptions::default(),
-                        )
+                let generic;
+                let (report, grading) = match &prompt {
+                    Some(prompt) => (&prompt.launch.report, ProblemGrading::Prompt),
+                    None => {
+                        generic = crate::validation_timing::part(|| {
+                            let positions = PositionMap::new();
+                            if bundle.standalone_kind {
+                                bundle.effective.validate_data(&bundle.frontmatter_json, &positions)
+                            } else {
+                                bundle.effective.validate_with_options(
+                                    &bundle.frontmatter_json, &positions, &ValidationOptions::default(),
+                                )
+                            }
+                        });
+                        (&generic, ProblemGrading::Frontmatter)
                     }
-                });
+                };
                 // Likewise one expression-value set per publication: it decodes
                 // every Expression-typed value, and both passes read it.
                 let expression_values =
                     crate::providers::frontmatter::expression_values(ctx);
-                schema_problem_diagnostics(
-                    ctx,
-                    ast,
-                    bundle,
-                    &report,
-                    &expression_values,
-                    ProblemGrading::Frontmatter,
-                    &mut out,
-                );
+                schema_problem_diagnostics(ctx, ast, bundle, report, &expression_values, grading, &mut out);
+                // Ranges come from the tree, so a stale one would misplace them.
+                if let Some(prompt) = prompt.as_ref().filter(|_| !overlay.stale) {
+                    required_property::diagnostics(ctx, ast, bundle, &prompt.findings, &mut out);
+                }
                 style_diagnostics(ctx, ast, &mut out);
-                typed_expression_diagnostics(ctx, ast, &report, &expression_values, host, &mut out);
+                typed_expression_diagnostics(ctx, ast, report, &expression_values, host, &mut out);
             }
         }
         SchemaOutcome::Ready(None) => {}
@@ -743,6 +754,11 @@ pub(crate) enum ProblemGrading<'a> {
     /// Markdown frontmatter: a missing required key is reported only in
     /// strict mode, since composition can still supply it.
     Frontmatter,
+    /// A runnable Claudine prompt judged by its passive launch verdict: as
+    /// [`Self::Frontmatter`], except that a missing top-level key (always a
+    /// `required; eager` input there) is a warning in either mode, since a
+    /// caller can still supply it.
+    Prompt,
     /// A whole YAML document, `validation` its library judgment: nothing
     /// supplies or strips a value later, so a missing required key and an
     /// undeclared key are errors (as `md schema validate` fails on them), and
@@ -804,7 +820,15 @@ pub(crate) fn schema_problem_diagnostics(
         if specialized_paths.contains(&problem.path) && problem.code != ValidationProblemCode::NearMissKey {
             continue;
         }
-        let Some((code_value, severity)) = classify(problem.code, ctx.config.schema.strict, grading) else {
+        let caller_input = matches!(grading, ProblemGrading::Prompt)
+            && problem.code == ValidationProblemCode::MissingRequired
+            && problem.instance_path.is_empty();
+        let classified = if caller_input {
+            Some((code::SCHEMA_MISSING_REQUIRED, DiagnosticSeverity::WARNING))
+        } else {
+            classify(problem.code, ctx.config.schema.strict, grading)
+        };
+        let Some((code_value, severity)) = classified else {
             continue;
         };
         // Without a context no file value was resolved for this document; its
@@ -2291,7 +2315,7 @@ fn classify(
 ) -> Option<(&'static str, DiagnosticSeverity)> {
     Some(match code {
         ValidationProblemCode::MissingRequired => {
-            if !strict && matches!(grading, ProblemGrading::Frontmatter) {
+            if !strict && matches!(grading, ProblemGrading::Frontmatter | ProblemGrading::Prompt) {
                 return None;
             }
             (code::SCHEMA_MISSING_REQUIRED, DiagnosticSeverity::ERROR)

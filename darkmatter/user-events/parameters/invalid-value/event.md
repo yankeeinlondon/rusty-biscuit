@@ -39,7 +39,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(constraint_violation, kind_check, parameter_binding, setter_number, index_out_of_range, path_missing, removal_conflict, malformed_stored_hash, effect_invalid_key, shell_value_embedded_nul, shell_value_guard_refinement, empty_agent_list, unsupported_interactive_schema, autocomplete_over_cap, invalid_timeout, invalid_model, argument_rejected, selection_key_as_data; required) -> what was wrong, as a token a lifecycle handler can match
+        reason: enum(constraint_violation, kind_check, parameter_binding, setter_number, index_out_of_range, path_missing, removal_conflict, malformed_stored_hash, effect_invalid_key, shell_value_embedded_nul, shell_value_guard_refinement, empty_agent_list, unsupported_interactive_schema, autocomplete_over_cap, invalid_timeout, invalid_model, argument_rejected, selection_key_as_data, composed_setter; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the property whose value is refused
         via: enum(with, setter, directive_set, lifecycle_set, lifecycle_action, parent, state, default, data, caller, schema-default, frontmatter, body, condition, composition, environment, config) -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
@@ -443,6 +443,10 @@ The configuration file `{{ err.detail.file }}` chose it.
 ::block when="err.detail.forwarded"
 It was among the arguments passed through to the provider.
 ::end-block
+::end-block
+
+::block when="err.detail.reason == 'composed_setter'"
+`--composed` checks the values stored in {{ err.detail.file ? "the prompt `" + err.detail.file + "`" : "the prompt" }}, so a setter cannot supply `{{ err.detail.property ? err.detail.property : "/" }}`. Remove the setter, or validate without `--composed` to check the prompt as a caller launches it.
 ::end-block
 
 ::block when="err.detail.reason == 'selection_key_as_data'"

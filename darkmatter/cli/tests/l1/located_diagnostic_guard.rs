@@ -32,6 +32,12 @@ const ENTRIES: &[Entry] = &[
         "the record names the YAML parser's position in the baseline schema file and keeps no line of it",
     ),
     captures("commands/compose/combined.rs", "empty_body_finding", 1, "attaches the excluded block's authored line from the cause"),
+    captures(
+        "commands/schema/validate.rs",
+        "located_warning",
+        1,
+        "a prompt warning keeps the loaded document's line at its declaration or missing input as its excerpt",
+    ),
     no_site(
         "commands/trigger_findings.rs",
         "finding_diagnostic",

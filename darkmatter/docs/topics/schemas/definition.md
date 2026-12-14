@@ -1289,7 +1289,7 @@ if let Some(contract) = contract {
 ## CLI: `md schema validate`
 
 ```
-md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline-schema] [--disable schema-triggers] [--output <target>] [--quiet]
+md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline-schema] [--disable schema-triggers] [--composed] [--output <target>] [--quiet]
 ```
 
 | Flag                       | Effect                                                                                                 |
@@ -1301,6 +1301,7 @@ md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline
 | `--output terminal`        | Default. Human-readable, Prose-styled output. One block per file; each problem names its [source location](#problem-locations). `plain`, `markdown`, `markdown-plus`, and `html` print the same report in that form. See [Output and width](../../cli/output-and-width.md). |
 | `--output json`            | One JSON document with one record per file; `json5`, `yaml`, and `toml` carry the same data. See [JSON Output](#json-output). |
 | `--quiet`                  | Suppress success lines; only failures print.                                                           |
+| `--composed`               | Validate a recognized Claudine prompt as a finished artifact: every `required` property must be present and valid in the stored frontmatter. Without it, such a prompt is checked as a caller launches it, and a property due only at completion is at most a warning. Changes nothing for any other document. See [Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt). |
 
 ### YAML Documents on the Command Line
 
@@ -1429,9 +1430,9 @@ user:
 
 | Code | Meaning                                                                                |
 |------|----------------------------------------------------------------------------------------|
-| 0    | All files validated successfully.                                                       |
+| 0    | All files validated successfully. A recognized Claudine prompt's warnings never change this. |
 | 1    | The command ran and failed: a file failed validation, could not be opened, had frontmatter that could not be parsed, or is not valid YAML; or a schema or baseline could not be loaded (CLI baseline **or** a per-document `$schema`). |
-| 2    | Usage error (bad flags, malformed `<prop>=<value>` YAML, no files supplied, or an assignment or `--schema` with a YAML file). Nothing ran. |
+| 2    | Usage error (bad flags, malformed `<prop>=<value>` YAML, no files supplied, an assignment or `--schema` with a YAML file, or an assignment with `--composed` when a file is a recognized Claudine prompt). Nothing ran. |
 
 To tell the failures apart in a script, read each record's `error` field in a [data output](#json-output).
 
@@ -1477,6 +1478,11 @@ For root-union failures, problems are prefixed with `arm[N]`:
     - arm[0]: title is a required property (at line 2, column 1)
 ```
 
+A recognized Claudine prompt's warnings follow its row as yellow
+`warning [<code>] <message> (at line L, column C)` bullets, whether the row
+passed or failed; see
+[Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt).
+
 ### JSON Output
 
 `--output json` prints one document with one record per file, in argument order. The example is condensed; the real output is indented with sorted keys. A failed run also has `outcome` and `diagnostics` beside `files`, and `json5`, `yaml`, and `toml` carry the same data. The contract is `darkmatter/cli/schemas/output/schema-validate.yaml`; see [Data contracts](../../cli/data-contracts.md).
@@ -1507,6 +1513,8 @@ description (or the description was suppressed because it was whitespace-only or
 byte-for-byte equal to the problem message).
 
 The `schema` field names the document's own `$schema`. It is `null` for a document without one, even when a trigger or a baseline validated it.
+
+A record's `warnings` array, absent when empty, holds findings that never fail the file. For a recognized Claudine prompt in the default view it holds a classified record for each missing `required; eager` input (`parameters/missing`) and each completion finding (`output/required-property`, `detail` `{ property, problem, certainty }`), with `severity` `warn` and a `location` at the declaration; see [Data contracts](../../cli/data-contracts.md#other-commands) for the record shape.
 
 The `layers` object says which schema layers judged the document, so a consumer never has to infer it from `schema`:
 

@@ -65,6 +65,34 @@ md schema about --output json \
   | jq '.sections[] | select(.id == "context_variables") | .entries[] | select(.name == "ctx.branch")'
 ```
 
+### Validating a Claudine prompt
+
+When the registered `claudine` host selects a Markdown file as a prompt
+(`claudine compose` or `claudine inline-compose`, not a sequence, task, or
+group), `md schema validate` checks it as a caller launches it:
+
+- a missing `required; eager` input is a `parameters/missing` **warning**;
+- a missing `required` property that is not `eager` is due only at
+  completion, so it is never "missing"; when nothing in the document
+  (a `start` `set`, a frontmatter mutation, or, inline, the agent asked by
+  the `prompt` text) supplies it, it is an `output/required-property`
+  **warning** at its `$schema` declaration, with `detail` `property`,
+  `problem` (`missing`/`invalid`), and `certainty` (`certain`/`possible`).
+
+Warnings never change exit 0; in JSON they are in the file record's
+`warnings`. `--composed` instead validates a finished prompt: every
+`required` property must be present and valid in the stored frontmatter
+(exit 1 otherwise). `--composed` with `key=value` assignments on a prompt is
+refused with exit 2 (`parameters/invalid-value`, `detail.reason`
+`composed_setter`). Ordinary Markdown, YAML files, and other hosts'
+documents validate as before, with or without `--composed`.
+
+```sh
+md schema validate prompt.md                 # launch view: warnings, exit 0
+md schema validate prompt.md spec=./spec.md  # supply an input as a caller would
+md schema validate --composed prompt.md      # finished artifact: every required present
+```
+
 ## Output, streams, and exit status
 
 `--output` takes a **formatted** target (`terminal`, `plain`, `markdown`,

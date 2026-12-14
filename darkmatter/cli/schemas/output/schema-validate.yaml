@@ -18,7 +18,7 @@ types:
         line: number -> with error yaml_parse or code dm.schema.callable_catalog, the 1-based line of the failure
         column: number -> as line, the 1-based column in characters
         span: span -> with code dm.schema.callable_catalog, the byte range of the failing declaration in the file
-        warnings: warning[] -> discovery findings, then schema advisories
+        warnings: file-warning[] -> discovery findings, then schema advisories; for a recognized agent prompt, its launch-input and completion findings as user-event records
         diagnostics: diagnostic[] -> with error slots, each slot's own record at the slot
         grants_needed: grant-needed[] -> with error slots, the grants any one of which would allow an unapproved read, each once
     problem:
@@ -48,6 +48,9 @@ types:
     layer:
         form: string(required)
         reference: string
+    file-warning:
+        - warning@this
+        - user_event@darkmatter:user-event
     warning:
         source: string(required)
         code: string(required)

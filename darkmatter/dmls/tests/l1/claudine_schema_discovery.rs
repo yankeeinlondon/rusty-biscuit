@@ -1395,3 +1395,190 @@ unavailable_selected_state_controls! {
     markdown_states_template_computed_file_is_unavailable, "./{{ rows }}.yaml -> list::template(name)";
     markdown_states_template_computed_offset_is_unavailable, "./rows.yaml -> {{ selection }}::template(name)";
 }
+
+/// A document the registered `claudine` host runs as a prompt reports a
+/// required, non-`eager` property's absence only as an
+/// `output/required-property` warning at its `$schema` declaration, never as
+/// a generic missing property; ordinary Markdown and a sequence container
+/// keep the generic report.
+mod required_property {
+    use super::*;
+    use crate::union_item_editor::position;
+
+    const FINDING: &str = "output/required-property";
+    const MISSING: &str = "parameters/missing";
+
+    /// Opens each `(path, text)` in one session, with strict schema
+    /// diagnostics when `strict`, and returns every diagnostic each published.
+    fn published(workspace: &LspWorkspace, fixture: &Fixture, strict: bool, documents: &[(&Path, &str)]) -> Vec<Vec<Value>> {
+        if strict {
+            write(&fixture.repo().join(".dmls.toml"), "[schema]\nstrict = true\n");
+        }
+        let mut session = LspFixture::start_unpresented(workspace, fixture.snapshot());
+        session.initialize(initialize_params(&fixture.repo()));
+        let found = documents
+            .iter()
+            .map(|(path, text)| {
+                let uri = uri_of(path);
+                open(&session, &uri, text);
+                session.wait_for_diagnostics(&uri)
+            })
+            .collect();
+        session.shutdown();
+        found
+    }
+
+    /// The diagnostics whose classified event is `code`.
+    fn coded<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
+        diagnostics.iter().filter(|diagnostic| diagnostic["data"]["user_event"]["code"] == code).collect()
+    }
+
+    /// The LSP range of the first `needle` in `text`.
+    fn range_of(text: &str, needle: &str) -> Value {
+        let at = text.find(needle).unwrap_or_else(|| panic!("`{needle}` in {text:?}"));
+        json!({ "start": position(text, at), "end": position(text, at + needle.len()) })
+    }
+
+    /// Writes each `(name, text)` as a prompt document and returns the paths.
+    fn documents(fixture: &Fixture, texts: &[(&str, &str)]) -> Vec<PathBuf> {
+        texts.iter().map(|(name, text)| fixture.document(name, text)).collect()
+    }
+
+    fn pairs<'t>(paths: &'t [PathBuf], texts: &[(&str, &'t str)]) -> Vec<(&'t Path, &'t str)> {
+        paths.iter().map(PathBuf::as_path).zip(texts.iter().map(|(_, text)| *text)).collect()
+    }
+
+    const DEFERRED: &str = "---\n$schema:\n  ticket: string(required)\nagent: claude\n---\n\nBody\n";
+
+    /// The one finding is a warning at the declared key, with the
+    /// registered message and typed detail, and strict mode adds no generic
+    /// missing-property report beside it.
+    #[test]
+    fn required_property_compose_prompt_warns_once_at_the_declaration() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let texts = [("deferred.md", DEFERRED)];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, true, &pairs(&paths, &texts));
+
+        let findings = coded(&found[0], FINDING);
+        assert_eq!(findings.len(), 1, "{:#?}", found[0]);
+        let finding = findings[0];
+        assert_eq!(finding["severity"], 2, "a warning: {finding:#?}");
+        assert_eq!(finding["code"], FINDING, "{finding:#?}");
+        assert_eq!(finding["range"], range_of(DEFERRED, "ticket"), "{finding:#?}");
+        let event = &finding["data"]["user_event"];
+        assert_eq!(event["detail"]["property"], "ticket", "{event:#?}");
+        assert_eq!(event["detail"]["problem"], "missing", "{event:#?}");
+        assert_eq!(event["detail"]["certainty"], "possible", "{event:#?}");
+        assert!(finding["message"].as_str().is_some_and(|message| message.contains("`ticket`")), "{finding:#?}");
+        assert!(coded(&found[0], MISSING).is_empty(), "no generic missing report: {:#?}", found[0]);
+    }
+
+    /// A `start` writer or an authored value satisfies the property, and no
+    /// generic report replaces the finding.
+    #[test]
+    fn required_property_is_quiet_when_satisfied() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let texts = [
+            ("writer.md", "---\n$schema:\n  ticket: string(required)\nagent: claude\nstart:\n  - set: { ticket: T-1 }\n---\n\nBody\n"),
+            ("value.md", "---\n$schema:\n  ticket: string(required)\nagent: claude\nticket: T-1\n---\n\nBody\n"),
+        ];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, true, &pairs(&paths, &texts));
+
+        for ((name, _), diagnostics) in texts.iter().zip(&found) {
+            assert!(coded(diagnostics, FINDING).is_empty(), "{name}: {diagnostics:#?}");
+            assert!(coded(diagnostics, MISSING).is_empty(), "{name}: {diagnostics:#?}");
+        }
+    }
+
+    /// An absent `eager` input is the caller's to supply: one generic
+    /// missing-property warning, never an error, and no completion finding.
+    #[test]
+    fn required_property_absent_eager_input_is_advisory() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let text = "---\n$schema:\n  spec: string(required; eager)\nagent: claude\n---\n\nBody\n";
+        let texts = [("eager.md", text)];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, true, &pairs(&paths, &texts));
+
+        let missing = coded(&found[0], MISSING);
+        assert_eq!(missing.len(), 1, "{:#?}", found[0]);
+        assert_eq!(missing[0]["severity"], 2, "advisory: {:#?}", missing[0]);
+        assert!(missing[0]["message"].as_str().is_some_and(|message| message.contains("spec")), "{:#?}", missing[0]);
+        assert!(coded(&found[0], FINDING).is_empty(), "{:#?}", found[0]);
+    }
+
+    /// An inline prompt whose authored `prompt` names the property exactly
+    /// leaves it to the agent; one that does not is warned.
+    #[test]
+    fn required_property_inline_prompt_follows_its_exact_mention() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let mentioned = "---\n$schema:\n  ticket: string(required)\nprompt: Set the ticket from the page.\n---\n\nBody\n";
+        let unmentioned = "---\n$schema:\n  ticket: string(required)\nprompt: Review the page; tickets are elsewhere.\n---\n\nBody\n";
+        let texts = [("mentioned.md", mentioned), ("unmentioned.md", unmentioned)];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, false, &pairs(&paths, &texts));
+
+        assert!(coded(&found[0], FINDING).is_empty(), "{:#?}", found[0]);
+        let findings = coded(&found[1], FINDING);
+        assert_eq!(findings.len(), 1, "{:#?}", found[1]);
+        assert_eq!(findings[0]["severity"], 2, "{:#?}", findings[0]);
+        assert_eq!(findings[0]["range"], range_of(unmentioned, "ticket"), "{:#?}", findings[0]);
+    }
+
+    /// A property declared in a referenced schema file is reported at the
+    /// `$schema` reference and related to its key in that file.
+    #[test]
+    fn required_property_in_a_linked_schema_relates_its_declaration() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let schema = "$schema:\n  ticket: string(required)\n";
+        let schema_path = fixture.document("ticket.schema.yaml", schema);
+        let text = "---\n$schema: ./ticket.schema.yaml\nagent: claude\n---\n\nBody\n";
+        let texts = [("linked.md", text)];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, true, &pairs(&paths, &texts));
+
+        let findings = coded(&found[0], FINDING);
+        assert_eq!(findings.len(), 1, "{:#?}", found[0]);
+        assert_eq!(findings[0]["range"], range_of(text, "./ticket.schema.yaml"), "{:#?}", findings[0]);
+        let related = findings[0]["relatedInformation"].as_array().expect("a related declaration");
+        assert_eq!(related.len(), 1, "{related:#?}");
+        let canonical = canonicalize_simplified(&schema_path).unwrap();
+        assert_eq!(related[0]["location"]["uri"], uri_of(&canonical), "{related:#?}");
+        assert_eq!(related[0]["location"]["range"], range_of(schema, "ticket"), "{related:#?}");
+        assert!(coded(&found[0], MISSING).is_empty(), "{:#?}", found[0]);
+    }
+
+    /// Ordinary Markdown and a sequence container are no prompt: strict mode
+    /// keeps their generic missing-property error and adds no finding.
+    #[test]
+    fn required_property_controls_keep_the_generic_report() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let texts = [
+            ("notes.md", "---\n$schema:\n  ticket: string(required)\ntitle: Notes\n---\n\nBody\n"),
+            ("container.md", "---\n$schema:\n  ticket: string(required)\nsequence: []\n---\n\nBody\n"),
+        ];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, true, &pairs(&paths, &texts));
+
+        for ((name, _), diagnostics) in texts.iter().zip(&found) {
+            assert!(coded(diagnostics, FINDING).is_empty(), "{name}: {diagnostics:#?}");
+            let missing = coded(diagnostics, MISSING);
+            assert_eq!(missing.len(), 1, "{name}: {diagnostics:#?}");
+            assert_eq!(missing[0]["severity"], 1, "{name}: an error: {:#?}", missing[0]);
+        }
+    }
+}

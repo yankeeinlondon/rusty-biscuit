@@ -56,7 +56,11 @@ globs match the file, matching trigger files, and the document's own
 - **Diagnostics** report YAML parse errors, wrong types, broken constraints,
   unknown keys (a warning; an error in strict mode), missing required keys
   (strict mode only), malformed references, and bad `style.*` keys. Each is
-  ranged on the exact key or value, even deep in nested YAML.
+  ranged on the exact key or value, even deep in nested YAML. In a Claudine
+  prompt, a missing `required; eager` input is a warning, strict mode or not, and
+  a required property that is not `eager` is never "missing": when nothing
+  supplies it before the run finishes, an `output/required-property` warning
+  sits on its `$schema` declaration.
 - **Navigation:** go to definition on `$schema` and `file(...)` values.
 - **Lifecycle stacks** (`initialize`, `composed`, `failed`, `cancelled`,
   `finalize`) are typed. Their actions complete and validate, and
