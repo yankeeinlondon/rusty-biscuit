@@ -3,9 +3,36 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
-yolo: "true"
+yolo: 'true'
+source_files_during_phase_1:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/src/file_reference/resolve.rs
+    - biscuit-file/lib/src/path_text.rs
+    - biscuit-file/lib/src/lib.rs
+    - biscuit-file/lib/tests/l1/main.rs
+    - biscuit-file/lib/tests/l1/selected_target.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/file_values/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/compose/context/shared_frontmatter.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/capture/changes.rs
+docs_updated_during_phase_1:
+    - biscuit-file/docs/topics/file-references.md
+    - biscuit-file/docs/dependencies.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/biscuit-file/SKILL.md
+    - .claude/skills/biscuit-file/references/api.md
+    - .claude/skills/biscuit-file/references/architecture.md
+packages:
+    - biscuit-file
+    - darkmatter
 ---
 
 # Repository-relative spelling for resolved file values
@@ -62,17 +89,17 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
 
 ### Wave 1
 
-- [ ] **Selected Path API**
+- [x] **Selected Path API**
   - Implement the resolver selection, boundary recheck, and faithful text API from Rules 2 and 4 in `biscuit-file`. Add focused tests for the lexical winning path, wrong entry kind, missing planned path with a later shadow, recursive selection, boundary recheck following a link, Unix literal backslash, and Windows disk and verbatim forms. Use the existing selected-path and boundary fixtures in `file_reference/resolve.rs` and `path_text.rs`.
   - Verify the older convenience and candidate ordering tests along with the added cases. Keep producer paths distinct from canonical paths used for boundary checks.
 
-- [ ] **Occurrence State**
+- [x] **Occurrence State**
   - Add the Darkmatter types and occurrence operations from Rules 1 and 7. Update `context/shared_frontmatter.rs` with a binding-aware insert, removal, and whole-value snapshot. Make ordinary insert and mutable access drop metadata for that subtree. Keep copy-on-write semantics for branches. Replace raw mutable collection edits that must retain bindings with explicit tracked edits in the corresponding consumer phases.
   - Unit-test nested path escaping, equal string replacement, append/prepend indexing, object merge winners, filtering, and independent branch clones. Work against the agreed `SelectedLocalTarget` shape from the first task. Run dependent compilation after both Wave 1 changes are present.
 
 ### Checkout integration
 
-- [ ] **Checkout Spelling**
+- [x] **Checkout Spelling**
   - After Wave 1, implement the launch projection and Git-list rendering in Rules 3 and 4. Use the captured context and request memo. Test linked worktree roots, a known nested checkout, a sibling checkout, a path outside Git, no checkout, launch-root aliases, and selected symlink entry names. Keep Git list ordering and dirty source filtering covered with representative paths.
   - Checkpoint through `just test-slice` in `biscuit-file/` and `darkmatter/` for the edited resolver, path, and context modules. Each case checks the selected path separately from its display.
 
