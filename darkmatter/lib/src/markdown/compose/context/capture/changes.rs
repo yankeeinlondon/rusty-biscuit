@@ -15,44 +15,32 @@ pub(super) const KEYS: &[&str] = &[
 ];
 
 pub(super) fn populate_file_changes(cap: &ContextCapture, values: &mut Map<String, Value>) {
-    // Dirty files
-    let mut dirty: Vec<String> = cap
-        .dirty_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-    dirty.sort();
+    let source_code: Vec<&std::path::PathBuf> =
+        cap.dirty_paths.iter().filter(|path| blast_radius::is_source_code_path(path)).collect();
 
-    // Dirty source code files
-    let dirty_source: Vec<String> = dirty
-        .iter()
-        .filter(|p| blast_radius::is_source_code_path(Path::new(p.as_str())))
-        .cloned()
-        .collect();
+    values.insert("dirty_files".into(), git_list(&cap.dirty_paths));
+    values.insert("dirty_source_code_files".into(), git_list(source_code));
+    values.insert("staged_files".into(), git_list(&cap.staged_paths));
+    values.insert("untracked_files".into(), git_list(&cap.untracked_paths));
+}
 
-    // Staged files
-    let mut staged: Vec<String> = cap
-        .staged_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
+/// Checkout-relative paths as a sorted list, spelled as a selected file in
+/// the launch checkout is ([`faithful_path_text`](biscuit_file::faithful_path_text):
+/// `/` separators, each name as Git reported it), so a file value compares
+/// equal to its entry. A name that is not valid Unicode keeps the lossy
+/// rendering it always had.
+fn git_list<'p>(paths: impl IntoIterator<Item = &'p std::path::PathBuf>) -> Value {
+    let mut texts: Vec<String> = paths
+        .into_iter()
+        .map(|path| {
+            biscuit_file::faithful_path_text(path).unwrap_or_else(|| {
+                let lossy = path.to_string_lossy();
+                if cfg!(windows) { lossy.replace('\\', "/") } else { lossy.into_owned() }
+            })
+        })
         .collect();
-    staged.sort();
-
-    // Untracked files
-    let mut untracked: Vec<String> = cap
-        .untracked_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-    untracked.sort();
-
-    values.insert("dirty_files".into(), string_array(dirty));
-    values.insert(
-        "dirty_source_code_files".into(),
-        string_array(dirty_source),
-    );
-    values.insert("staged_files".into(), string_array(staged));
-    values.insert("untracked_files".into(), string_array(untracked));
+    texts.sort();
+    string_array(texts)
 }
 
 // ── Package/area dirty/staged context ─────────────────────────────
@@ -170,6 +158,61 @@ mod tests {
     use serde_json::{Map, json};
 
     use super::*;
+
+    fn file_changes(cap: &ContextCapture) -> Map<String, Value> {
+        let mut values = Map::new();
+        populate_file_changes(cap, &mut values);
+        values
+    }
+
+    #[test]
+    fn git_lists_are_sorted_and_source_code_is_chosen_by_path() {
+        let mut cap = ContextCapture::for_test_monorepo_with_packages(&[("app", "app")]);
+        cap.dirty_paths = ["docs/z.md", "app/src/lib.rs", "Cargo.toml", "app/README.md"].map(PathBuf::from).to_vec();
+        cap.staged_paths = ["b.md", "a.md"].map(PathBuf::from).to_vec();
+        cap.untracked_paths = vec![PathBuf::from("new/file.rs")];
+
+        let values = file_changes(&cap);
+
+        assert_eq!(values["dirty_files"], json!(["Cargo.toml", "app/README.md", "app/src/lib.rs", "docs/z.md"]));
+        assert_eq!(values["dirty_source_code_files"], json!(["app/src/lib.rs"]));
+        assert_eq!(values["staged_files"], json!(["a.md", "b.md"]));
+        assert_eq!(values["untracked_files"], json!(["new/file.rs"]));
+    }
+
+    /// `\` is an ordinary filename character on Unix: the list keeps it, as
+    /// a selected file's spelling does, rather than inventing a directory.
+    #[test]
+    #[cfg(unix)]
+    fn a_unix_backslash_name_is_listed_as_git_reports_it() {
+        let mut cap = ContextCapture::for_test_monorepo_with_packages(&[]);
+        cap.dirty_paths = vec![PathBuf::from(r"docs/my\report.md")];
+
+        assert_eq!(file_changes(&cap)["dirty_files"], json!([r"docs/my\report.md"]));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_non_unicode_name_keeps_its_lossy_rendering() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut cap = ContextCapture::for_test_monorepo_with_packages(&[]);
+        cap.untracked_paths = vec![PathBuf::from(std::ffi::OsStr::from_bytes(b"bad\xFF.md"))];
+
+        assert_eq!(file_changes(&cap)["untracked_files"], json!(["bad\u{FFFD}.md"]));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_native_separators_are_listed_with_forward_slashes() {
+        let mut cap = ContextCapture::for_test_monorepo_with_packages(&[]);
+        cap.dirty_paths = vec![PathBuf::from(r"docs\sub\x.md"), PathBuf::from(r"src\lib.rs")];
+
+        let values = file_changes(&cap);
+
+        assert_eq!(values["dirty_files"], json!(["docs/sub/x.md", "src/lib.rs"]));
+        assert_eq!(values["dirty_source_code_files"], json!(["src/lib.rs"]));
+    }
 
     #[test]
     fn a_change_is_not_attributed_to_a_package_whose_path_is_only_a_name_prefix() {

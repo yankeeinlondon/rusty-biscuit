@@ -12,6 +12,7 @@ pub mod current;
 pub(crate) mod diagnostics;
 pub(crate) mod effective_state;
 pub(crate) mod format;
+pub(crate) mod launch_spelling;
 pub mod merge;
 pub(crate) mod options;
 pub(crate) mod report;

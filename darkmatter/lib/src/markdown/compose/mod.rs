@@ -139,6 +139,7 @@ pub mod directive_failure;
 pub mod directives_api;
 pub mod directive_targets;
 pub mod expression;
+mod file_values;
 pub mod file_links;
 pub(crate) mod inline;
 pub mod interpolation;
@@ -188,11 +189,13 @@ pub use shell_expansion::ShellExpansionError;
 pub use shell_expansion::ShellTimeoutBehavior;
 pub use context::effective_state::{EffectiveState, EffectiveStateBuilder, inherit_beneath};
 pub use context::shared_frontmatter::SharedFrontmatter;
+pub use file_values::{EvaluatedValue, FileValue, FileValueBindings, FileValueMode};
 pub(crate) use context::effective_state::ResolvingLookup;
 pub use context::options::{
     CallerInputRecord, CallerInputRecords, ComposeOptions, ComposeSource, caller_input_records_for_overrides,
     file_resolution_context_identity,
 };
+pub use context::launch_spelling::{LaunchRootAliases, SelectedSpelling, UnrepresentableSelectedPath};
 pub use context::request::{
     ComposeRequest, ContextBuildError, RequestSnapshot, build_resolution_context,
     build_resolution_context_with_catalog, capture_resolution_context, derive_in_own_repository,

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::launch_spelling::{LaunchRootAliases, SelectedSpelling, UnrepresentableSelectedPath};
 use biscuit_file::{
     FileReference, FileReferenceError, FileResolutionContext, MagicPathTier, PathPosition,
     RepositoryScopeCatalog, ResolutionFailure,
@@ -491,18 +492,78 @@ struct KnownRepositories {
     nearest: std::collections::HashMap<PathBuf, Option<PathBuf>>,
     /// Checkout root to its observation (`None`: discovery failed).
     observed: std::collections::HashMap<PathBuf, Option<Arc<RepositoryObservation>>>,
+    /// Other spellings of a known checkout root, as `(alias, root)`: a
+    /// spelling admission found to name the same directory (macOS `/var`
+    /// for `/private/var`), and a root's canonical form once computed.
+    aliases: Vec<(PathBuf, PathBuf)>,
+    /// Checkout roots whose canonical form was asked for (`None`: it could
+    /// not be computed).
+    canonical: std::collections::HashMap<PathBuf, Option<PathBuf>>,
 }
 
 impl SourceRepositories {
     /// The memo for a request over `context`: the request directory's
-    /// checkout (the one `context` names, or none) is known, so it is not
-    /// looked up again.
+    /// checkout (the one `context` names, or none) and the frozen launch
+    /// scope's are known, so neither is looked up again.
     pub(crate) fn for_request(context: &FileResolutionContext) -> Self {
         let mut known = KnownRepositories::default();
         known
             .nearest
             .insert(context.request_cwd().to_path_buf(), context.repository_root().map(Path::to_path_buf));
+        let launch = context.launch_scope();
+        known
+            .nearest
+            .entry(launch.request_dir().to_path_buf())
+            .or_insert_with(|| launch.repository_root().map(Path::to_path_buf));
         Self { known: std::sync::Mutex::new(known) }
+    }
+
+    /// Every checkout root this request knows: those it found sources in and
+    /// those it observed. No checkout is looked up.
+    pub(crate) fn known_roots(&self) -> Vec<PathBuf> {
+        let known = self.lock();
+        let mut roots: Vec<PathBuf> = known.nearest.values().flatten().chain(known.observed.keys()).cloned().collect();
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+
+    /// The spellings of `root` this request has seen: `root` itself, the
+    /// aliases admission found for it, and its canonical form once
+    /// [`Self::canonical_root`] computed it.
+    pub(crate) fn root_spellings(&self, root: &Path) -> Vec<PathBuf> {
+        let known = self.lock();
+        let mut spellings = vec![root.to_path_buf()];
+        for (alias, of) in &known.aliases {
+            if of == root && !spellings.contains(alias) {
+                spellings.push(alias.clone());
+            }
+        }
+        spellings
+    }
+
+    /// The canonical form of `root`, computed once per request and then
+    /// recorded as one of its spellings.
+    pub(crate) fn canonical_root(&self, root: &Path) -> Option<PathBuf> {
+        let mut known = self.lock();
+        if let Some(canonical) = known.canonical.get(root) {
+            return canonical.clone();
+        }
+        let canonical = biscuit_file::canonicalize_simplified(root).ok();
+        known.canonical.insert(root.to_path_buf(), canonical.clone());
+        if let Some(canonical) = &canonical {
+            KnownRepositories::record_alias(&mut known, canonical, root);
+        }
+        canonical
+    }
+
+    /// Records `alias` as another spelling of the checkout root `root`.
+    pub(crate) fn record_alias(&self, alias: &Path, root: &Path) {
+        KnownRepositories::record_alias(&mut self.lock(), alias, root);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, KnownRepositories> {
+        self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// [`SourceDerivation::OwnRepository`] for the source at `path` when its
@@ -552,9 +613,14 @@ impl SourceRepositories {
     /// `own`, discovering it on the first source there. A discovery failure
     /// counts as no repository: the source keeps the request's derivation.
     fn other_repository(&self, dir: &Path, own: Option<&Path>) -> Option<Arc<RepositoryObservation>> {
-        let mut known = self.known.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut known = self.lock();
         let nearest = known.nearest.entry(dir.to_path_buf()).or_insert_with(|| nearest_repository_root(dir)).clone()?;
         if !names_another_repository(&nearest, own) {
+            // A different spelling of the same checkout is an alias a later
+            // projection can match without touching the filesystem.
+            if let Some(own) = own.filter(|own| *own != nearest) {
+                KnownRepositories::record_alias(&mut known, &nearest, own);
+            }
             return None;
         }
         known
@@ -568,6 +634,14 @@ impl SourceRepositories {
                     .filter(|observation| observation.root.is_some())
             })
             .clone()
+    }
+}
+
+impl KnownRepositories {
+    fn record_alias(&mut self, alias: &Path, root: &Path) {
+        if alias != root && !self.aliases.iter().any(|(known, of)| known == alias && of == root) {
+            self.aliases.push((alias.to_path_buf(), root.to_path_buf()));
+        }
     }
 }
 
@@ -1013,6 +1087,33 @@ impl ComposeRequest {
     /// The compose-cache fingerprint of the options and the context.
     pub(crate) fn compose_cache_fingerprint(&self) -> u64 {
         self.options.compose_cache_fingerprint(&self.context)
+    }
+
+    /// The text a file selected at `selected` shows in this request: its
+    /// path below the launch checkout's root with `/` separators
+    /// (`sub/mod.md`), or faithful absolute text for an entry outside that
+    /// checkout, in another checkout the request knows (including a nested
+    /// one), or when the launch has no checkout.
+    ///
+    /// `origin_checkout` is the repository root of the context that selected
+    /// the entry; it counts only when it contains the entry. No checkout is looked up. With
+    /// [`LaunchRootAliases::Known`] only root spellings the request has
+    /// already seen are matched, so a passive or lazy projection touches no
+    /// file; [`LaunchRootAliases::Discover`] may also canonicalize the launch
+    /// root and the entry's ancestors once, for an eager value whose path
+    /// spells the root another way.
+    ///
+    /// ## Errors
+    ///
+    /// [`UnrepresentableSelectedPath`] when the text would have to be
+    /// invented because the path is not valid Unicode.
+    pub fn spell_selected_path(
+        &self,
+        origin_checkout: Option<&Path>,
+        selected: &Path,
+        aliases: LaunchRootAliases,
+    ) -> Result<SelectedSpelling, UnrepresentableSelectedPath> {
+        super::launch_spelling::spell(&self.repositories, self.context.launch_scope(), origin_checkout, selected, aliases)
     }
 }
 
