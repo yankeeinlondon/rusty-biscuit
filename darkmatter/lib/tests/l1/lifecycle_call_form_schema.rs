@@ -200,3 +200,213 @@ fn lifecycle_call_form_stack_validators_walk_the_input_matrix() {
     assert_eq!(md_parses("cancelled: []"), Ok(()));
     assert!(md_parses("cancelled: null").is_err());
 }
+
+/// A classified record's `(classification, line, column)`.
+type Classified = (String, Option<usize>, Option<usize>);
+
+/// Composes `frontmatter` under the shipped baseline, as a library caller
+/// does, and returns the document text and each classified failure record.
+fn composed_failure(frontmatter: &str) -> (String, Vec<Classified>) {
+    use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
+    use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = biscuit_file::canonicalize_simplified(dir.path()).expect("canonical temp dir");
+    std::fs::write(root.join("x.md"), "---\nvalue: 1\n---\n").expect("write target");
+    let text = format!("---\n{frontmatter}\n---\nBody\n");
+    let path = root.join("doc.md");
+    std::fs::write(&path, &text).expect("write document");
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(&root, ""))
+        .with_source_file(path.clone())
+        .with_darkmatter_baseline_schema();
+    let failure = Markdown::try_from(path.as_path())
+        .expect("the document loads")
+        .compose_with_warnings(&crate::request_support::request_at(&root, options))
+        .expect_err("the document is refused");
+    let records = error_diagnostics(&failure.error)
+        .iter()
+        .filter_map(|record| {
+            let occurrence = record.event.occurrence()?;
+            let source = record.source.as_ref();
+            Some((
+                occurrence.facts().classification.as_str().to_string(),
+                source.and_then(|source| source.line),
+                source.and_then(|source| source.column),
+            ))
+        })
+        .collect();
+    (text, records)
+}
+
+/// The one-based line and column of the last `operand` in `text`.
+fn position_of(text: &str, operand: &str) -> (usize, usize) {
+    let before = &text[..text.rfind(operand).expect("operand is authored")];
+    (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap_or_default().chars().count() + 1)
+}
+
+/// A call operand of the wrong type in a composed document's own events is
+/// reported under the registered expression code at the operand, as `md
+/// compose` reports it for its root, not as the schema's `parameters/*`
+/// problem: composition's schema stage is the only judge of a library
+/// caller's document and of a transcluded child.
+#[test]
+fn lifecycle_call_form_a_composed_documents_mistyped_operand_keeps_its_expression_code() {
+    for (call, operand) in [
+        ("merge_frontmatter('./x.md', 5)", "5)"),
+        ("warn(keys(true))", "true)"),
+        ("keys(true)", "true)"),
+    ] {
+        let (text, records) = composed_failure(&format!("composed:\n  - {call}"));
+        let (line, column) = position_of(&text, operand);
+        assert_eq!(
+            records,
+            [("expression/arguments/invalid-type".to_string(), Some(line), Some(column))],
+            "{call}"
+        );
+    }
+}
+
+/// The control: a mapping-form action of the wrong type has no call for the
+/// check to reject, so the schema's verdict stands.
+#[test]
+fn lifecycle_call_form_a_mapping_forms_wrong_type_keeps_its_schema_code() {
+    let (_, records) = composed_failure("composed:\n  - info: [1, 2]");
+    assert!(
+        !records.is_empty() && records.iter().all(|(code, ..)| code.starts_with("parameters/")),
+        "{records:?}"
+    );
+}
+
+/// `frontmatter`'s validation report and the lifecycle's classification of
+/// each call scalar it refused, with the document text.
+fn validated_refusals(
+    fixture: &Fixture,
+    frontmatter: &str,
+) -> (String, ValidationReport, Vec<darkmatter::markdown::schemas::LifecycleCallRefusal>) {
+    let report = fixture.validate(frontmatter);
+    let path = fixture.root.join("doc.md");
+    let text = std::fs::read_to_string(&path).expect("read document");
+    let markdown = Markdown::try_from(path.as_path()).expect("the document loads").with_source(ComposeSource::File(path));
+    let refusals = fixture.baseline.lifecycle_call_refusals(&markdown, &report);
+    (text, report, refusals)
+}
+
+/// A validation surface (`md schema validate`) gets the lifecycle's own
+/// record for a call scalar the schema refused: the registered expression
+/// code at the offending operand, as `md compose` reports it, for an outer
+/// operand, a nested call's operand, a pure call's, and an operand count.
+/// The record replaces exactly the schema's problem on that scalar.
+#[test]
+fn lifecycle_call_form_validation_classifies_a_refused_call_at_its_operand() {
+    let fixture = Fixture::new();
+    for (call, code, operand) in [
+        ("merge_frontmatter('./x.md', 5)", "expression/arguments/invalid-type", Some("5)")),
+        ("warn(keys(true))", "expression/arguments/invalid-type", Some("true)")),
+        ("keys(true)", "expression/arguments/invalid-type", Some("true)")),
+        ("merge_frontmatter('./x.md')", "expression/arguments/missing", None),
+    ] {
+        let (text, report, refusals) = validated_refusals(&fixture, &format!("composed:\n  - {call}"));
+        let [refusal] = refusals.as_slice() else { panic!("`{call}` is classified once: {:?}", problems(&report)) };
+        let record = refusal.diagnostic();
+        let classified = record.event.occurrence().map(|event| event.facts().classification.as_str().to_string());
+        assert_eq!(classified.as_deref(), Some(code), "{call}");
+        assert_eq!(refusal.pointer().as_pointer_string(), "/composed/0", "{call}");
+        assert_eq!(report.problems.iter().filter(|problem| refusal.replaces(problem)).count(), 1, "{call}");
+        let source = record.source.as_ref().expect("the record is located");
+        let at = (source.line, source.column);
+        match operand {
+            Some(operand) => {
+                let (line, column) = position_of(&text, operand);
+                assert_eq!(at, (Some(line), Some(column)), "{call}");
+            }
+            None => assert_eq!(at.0, Some(3), "{call}: the call's line"),
+        }
+    }
+}
+
+/// The control: a mapping-form action of the wrong type has no call scalar,
+/// so its schema problem stands unclassified.
+#[test]
+fn lifecycle_call_form_validation_leaves_a_mapping_forms_problem_alone() {
+    let fixture = Fixture::new();
+    let (_, report, refusals) = validated_refusals(&fixture, "composed:\n  - info: [1, 2]");
+    assert!(!report.valid);
+    assert!(refusals.is_empty(), "{refusals:?}");
+}
+
+/// A refusal's `(pointer, classification, line, column)`.
+fn refusal_rows(refusals: &[darkmatter::markdown::schemas::LifecycleCallRefusal]) -> Vec<(String, String, Option<usize>, Option<usize>)> {
+    refusals
+        .iter()
+        .map(|refusal| {
+            let record = refusal.diagnostic();
+            let source = record.source.as_ref();
+            (
+                refusal.pointer().as_pointer_string(),
+                record.event.occurrence().map(|event| event.facts().classification.as_str().to_string()).unwrap_or_default(),
+                source.and_then(|source| source.line),
+                source.and_then(|source| source.column),
+            )
+        })
+        .collect()
+}
+
+/// The one-based line and column of `operand` on the line holding `call`.
+fn operand_in(text: &str, call: &str, operand: &str) -> (Option<usize>, Option<usize>) {
+    let (index, line) = text.lines().enumerate().find(|(_, line)| line.contains(call)).expect("call is authored");
+    let column = line[..line.rfind(operand).expect("operand is authored")].chars().count() + 1;
+    (Some(index + 1), Some(column))
+}
+
+/// Every refused call scalar is classified, each under its own registered
+/// code at its own operand, across events and within one: no second refused
+/// call keeps a `parameters/*` problem at its scalar's start.
+#[test]
+fn lifecycle_call_form_validation_classifies_every_refused_call() {
+    let fixture = Fixture::new();
+    let (text, report, refusals) = validated_refusals(
+        &fixture,
+        "composed:\n  - merge_frontmatter('./x.md', 5)\n  - warn(keys(true))\nfailed:\n  - keys(true)",
+    );
+    let at = |call, operand| operand_in(&text, call, operand);
+    let invalid = "expression/arguments/invalid-type".to_string();
+    let expected = [
+        ("/composed/0".to_string(), invalid.clone(), at("merge_frontmatter", "5)")),
+        ("/composed/1".to_string(), invalid.clone(), at("warn(keys", "true)")),
+        ("/failed/0".to_string(), invalid.clone(), at("- keys(true)", "true)")),
+    ]
+    .map(|(pointer, code, (line, column))| (pointer, code, line, column));
+    assert_eq!(refusal_rows(&refusals), expected, "{:?}", problems(&report));
+    let left: Vec<_> = report.problems.iter().filter(|problem| !refusals.iter().any(|refusal| refusal.replaces(problem))).collect();
+    assert!(left.is_empty(), "every problem is about a refused call: {left:?}");
+}
+
+/// The parser stops at the first call it refuses in a stack, so an event
+/// whose call has a wrong operand count contributes that call, and another
+/// event's mistyped operand is still classified by the call check.
+#[test]
+fn lifecycle_call_form_validation_classifies_a_parser_refusal_beside_a_checker_refusal() {
+    let fixture = Fixture::new();
+    let (text, report, refusals) =
+        validated_refusals(&fixture, "composed:\n  - merge_frontmatter('./x.md')\nfailed:\n  - keys(true)");
+    let rows = refusal_rows(&refusals);
+    let (line, column) = operand_in(&text, "- keys(true)", "true)");
+    assert_eq!(
+        rows.iter().map(|(pointer, code, ..)| (pointer.as_str(), code.as_str())).collect::<Vec<_>>(),
+        [("/composed/0", "expression/arguments/missing"), ("/failed/0", "expression/arguments/invalid-type")],
+        "{:?}",
+        problems(&report)
+    );
+    assert_eq!(rows[0].2, Some(3), "the missing operand is on the call's line");
+    assert_eq!((rows[1].2, rows[1].3), (line, column));
+}
+
+/// A library caller's document whose call has too few operands is refused
+/// under the parser's registered code at the insertion point, not as the
+/// schema's `parameters/*` problem.
+#[test]
+fn lifecycle_call_form_a_composed_documents_missing_operand_keeps_its_expression_code() {
+    let (text, records) = composed_failure("composed:\n  - merge_frontmatter('./x.md')");
+    let (line, column) = position_of(&text, ")\n");
+    assert_eq!(records, [("expression/arguments/missing".to_string(), Some(line), Some(column))]);
+}

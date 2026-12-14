@@ -49,5 +49,8 @@ pub mod document_schema;
 /// Typed execution verdicts shared by reports and lifecycle state.
 pub mod execution;
 
+/// The registered finding for a required prompt property at completion.
+pub mod prompt_completion;
+
 /// Exact selector replacements retained until all public readers switch.
 pub mod migration;

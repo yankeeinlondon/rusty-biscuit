@@ -24,7 +24,9 @@ use color_eyre::eyre::{Report, Result};
 use darkmatter::markdown::Markdown;
 use biscuit_file::FileResolutionContext;
 use darkmatter::markdown::lists::{ListError, ListReason};
-use darkmatter::markdown::schemas::{CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, Route, SchemaLayers, YamlOutcome};
+use darkmatter::markdown::schemas::{
+    CALLABLE_CATALOG_CODE, DarkmatterSchemas, EffectiveSchema, LifecycleCallRefusal, Route, SchemaLayers, YamlOutcome,
+};
 use simplified_schema::triggers::{InvalidTriggerFinding, TriggerSource};
 use simplified_schema::yaml_documents::LoadedYamlDocument;
 use simplified_schema::{
@@ -51,6 +53,9 @@ enum FileOutcome {
         defaults: Vec<AppliedDefault>,
         /// A list document's structural findings, located in its text.
         list_findings: Vec<ListFinding>,
+        /// The lifecycle's record of each call scalar the schema refused,
+        /// which stands in for the schema's problems on that scalar.
+        call_refusals: Vec<CallRefusal>,
         schema_label: Option<String>,
         layers: AppliedLayers,
     },
@@ -79,6 +84,13 @@ enum FileOutcome {
 struct ListFinding {
     error: ListError,
     position: Option<(u32, u32)>,
+}
+
+/// A refused lifecycle call scalar's classified record, with the coarse
+/// kind of the schema problem it replaced.
+struct CallRefusal {
+    refusal: LifecycleCallRefusal,
+    kind: &'static str,
 }
 
 /// One location of a [`FileOutcome::CallableCatalog`] failure, converted
@@ -686,15 +698,31 @@ fn validate_one(
     let (validated, validation) = ValidationTimings::record(|| api.validate_summarized(&md));
     timings.absorb(validation);
     let outcome = match validated {
-        Ok((report, summary)) => FileOutcome::Validated {
-            report_valid: report.valid,
-            problems: report.problems,
-            advisories: report.advisories,
-            defaults: report.defaults,
-            list_findings: Vec::new(),
-            schema_label,
-            layers: AppliedLayers::for_markdown(summary.layers, &md, baseline),
-        },
+        Ok((report, summary)) => {
+            // A refused lifecycle call is reported as the lifecycle
+            // classifies it, as `md compose` reports it, in place of the
+            // schema's problems on its scalar.
+            let refusals = api.lifecycle_call_refusals(&md, &report);
+            let mut problems = report.problems;
+            let call_refusals = refusals
+                .into_iter()
+                .map(|refusal| {
+                    let kind = problems.iter().find(|problem| refusal.replaces(problem)).map_or("invalid", kind_str);
+                    problems.retain(|problem| !refusal.replaces(problem));
+                    CallRefusal { refusal, kind }
+                })
+                .collect();
+            FileOutcome::Validated {
+                report_valid: report.valid,
+                problems,
+                advisories: report.advisories,
+                defaults: report.defaults,
+                list_findings: Vec::new(),
+                call_refusals,
+                schema_label,
+                layers: AppliedLayers::for_markdown(summary.layers, &md, baseline),
+            }
+        }
         Err(err) => FileOutcome::schema_error(err, &discovery_path),
     };
     checked(outcome, timings)
@@ -772,6 +800,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
                 advisories: Vec::new(),
                 defaults: Vec::new(),
                 list_findings: Vec::new(),
+                call_refusals: Vec::new(),
                 schema_label: None,
                 layers: AppliedLayers::default(),
             },
@@ -790,6 +819,7 @@ fn validate_yaml(api: &DarkmatterSchemas, opened: &OpenedArgument, request: &MdR
                 advisories: validation.report.advisories,
                 defaults: validation.report.defaults,
                 list_findings,
+                call_refusals: Vec::new(),
                 layers: AppliedLayers {
                     document: Some(DocumentSchema::Definition(validation.definition.clone())),
                     ..AppliedLayers::default()
@@ -978,6 +1008,7 @@ fn render_pretty(
             problems,
             advisories,
             list_findings,
+            call_refusals,
             ..
         } => {
             let header = format!(
@@ -989,6 +1020,9 @@ fn render_pretty(
             }
             for finding in list_findings {
                 push_list_finding_bullet(out, finding, terminal);
+            }
+            for refused in call_refusals {
+                push_call_refusal_bullet(out, &refused.refusal, terminal);
             }
             for advisory in advisories {
                 push_advisory_bullet(out, advisory, terminal);
@@ -1270,6 +1304,29 @@ fn push_list_finding_bullet(out: &mut String, finding: &ListFinding, terminal: &
     push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
 }
 
+/// A refused lifecycle call: its pointer, registered code, message, and the
+/// offending operand's position.
+fn push_call_refusal_bullet(out: &mut String, refusal: &LifecycleCallRefusal, terminal: &Terminal) {
+    let record = refusal.diagnostic();
+    let location = match record.source.as_ref().map(|source| (source.line, source.column)) {
+        Some((Some(line), Some(column))) => format!(" <dim>(at line {line}, column {column})</dim>"),
+        Some((Some(line), None)) => format!(" <dim>(at line {line})</dim>"),
+        _ => String::new(),
+    };
+    let bullet = format!(
+        "    - <inverse>{}</inverse> <dim>[{}]</dim> {}{location}",
+        escape_prose(strip_pointer_prefix(&refusal.pointer().as_pointer_string())),
+        escape_prose(&registered_code(record)),
+        escape_prose(&record.message).replace('\n', "\n      "),
+    );
+    push_row(out, &Prose::new(bullet).with_line_breaks(LineBreaks::Hard).render(terminal));
+}
+
+/// The registered code a classified record's event carries, else its own code.
+fn registered_code(record: &darkmatter::markdown::compose::expression::Diagnostic) -> String {
+    record.event.occurrence().map_or_else(|| record.code.clone(), |event| event.facts().classification.as_str().to_string())
+}
+
 /// When `jsonschema` reports a `Required` failure, the message already starts
 /// with the quoted property name (e.g. `"name" is a required property`). Since
 /// we now surface that name as the bullet prefix, strip the duplicate from the
@@ -1323,6 +1380,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
             advisories,
             defaults,
             list_findings,
+            call_refusals,
             schema_label,
             layers,
         } => {
@@ -1354,6 +1412,7 @@ fn file_record(file: &Path, outcome: &FileOutcome, findings: &[InvalidTriggerFin
                 })
                 .collect();
             problems_json.extend(list_findings.iter().map(list_finding_record));
+            problems_json.extend(call_refusals.iter().map(call_refusal_record));
             warnings_json.extend(advisories.iter().map(|advisory| {
                 json!({
                     "source": advisory.source(),
@@ -1502,6 +1561,24 @@ fn list_finding_record(finding: &ListFinding) -> serde_json::Value {
         "column": finding.position.map(|(_, column)| column),
         "code": error.code().as_str(),
         "detail": error.detail(),
+    })
+}
+
+/// A refused lifecycle call's problem record: its scalar's pointer and the
+/// replaced schema problem's kind, with the lifecycle record's message,
+/// registered `code`, typed `detail`, and the offending operand's position.
+fn call_refusal_record(refused: &CallRefusal) -> serde_json::Value {
+    let record = refused.refusal.diagnostic();
+    let source = record.source.as_ref();
+    serde_json::json!({
+        "path": refused.refusal.pointer().as_pointer_string(),
+        "property": serde_json::Value::Null,
+        "message": record.message,
+        "kind": refused.kind,
+        "line": source.and_then(|source| source.line),
+        "column": source.and_then(|source| source.column),
+        "code": registered_code(record),
+        "detail": record.event.occurrence().map(|event| event.facts().detail().clone()),
     })
 }
 

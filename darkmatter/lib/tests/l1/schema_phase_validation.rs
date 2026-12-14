@@ -262,7 +262,7 @@ fn phase_projection_preserves_merged_baseline_properties() {
     use simplified_schema::parse_yaml_schema;
 
     let baseline_yaml = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(
-        "baseline: string(required)\noutput: string(required)\n",
+        "baseline: string(required; eager)\noutput: string(required)\n",
     )
     .expect("baseline YAML");
     let baseline = parse_yaml_schema(&baseline_yaml).expect("baseline schema");
@@ -278,7 +278,7 @@ fn phase_projection_preserves_merged_baseline_properties() {
     let launch = schema
         .validate_for_phase(&json!({}), SchemaPhase::Launch)
         .expect("phase schema builds");
-    assert!(!launch.valid, "baseline required remains a launch gate");
+    assert!(!launch.valid, "baseline eager requirement remains a launch gate");
     assert!(launch.problems.iter().any(|problem| {
         problem.property.as_deref() == Some("baseline")
             && problem.code == ValidationProblemCode::MissingRequired

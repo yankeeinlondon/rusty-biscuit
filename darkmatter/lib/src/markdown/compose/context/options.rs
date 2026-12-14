@@ -735,6 +735,11 @@ pub struct ComposeOptions {
     /// document. `None` keeps the unphased authoring verdict. Default: `None`.
     pub(crate) schema_phase: Option<simplified_schema::SchemaPhase>,
 
+    /// Whether the root document's launch verdict is an agent prompt's
+    /// ([`with_prompt_launch_validation`](Self::with_prompt_launch_validation)).
+    /// Never inherited by a child request. Default: `false`.
+    pub(crate) prompt_launch_validation: bool,
+
     // ── Deferred frontmatter keys (DM1) ────────────────────────────
     /// Top-level frontmatter keys deferred from every compose-time value
     /// resolution pass (`{{ }}` interpolation, whole-value expansion,
@@ -1284,6 +1289,7 @@ impl ComposeOptions {
             alias_resolutions: Default::default(),
             current: Default::default(),
             schema_phase: None,
+            prompt_launch_validation: false,
             preflight_graph: None,
             remote_fetch: None,
             data_runtime: None,
@@ -2893,6 +2899,46 @@ impl ComposeOptions {
         self.schema_phase
     }
 
+    /// Judges the root document's [`SchemaPhase::Launch`](simplified_schema::SchemaPhase::Launch)
+    /// verdict as an agent prompt's launch, for a host about to start a
+    /// provider with this document. Has no effect unless
+    /// [`with_schema_phase`](Self::with_schema_phase) selects the launch phase.
+    ///
+    /// With it, a top-level `null` the document itself wrote for a required
+    /// SimplifiedSchema property whose type rejects `null` is a launch
+    /// placeholder
+    /// ([`EffectiveSchema::prompt_launch_instance`](crate::markdown::schemas::EffectiveSchema::prompt_launch_instance)):
+    /// the verdict and its type conversion treat it as absent, so a deferred
+    /// property passes and an eager one is reported missing. A `null` a
+    /// caller, inherited state, or a default supplied keeps its type check,
+    /// and an eager `file` value must still name an existing file. The
+    /// composed frontmatter keeps the `null` as written.
+    ///
+    /// A transcluded or nested child is composed without it: a fragment is
+    /// not the prompt being launched. `md compose` never sets it.
+    ///
+    /// ## Examples
+    ///
+    /// ```
+    /// use darkmatter::markdown::compose::ComposeOptions;
+    /// use simplified_schema::SchemaPhase;
+    ///
+    /// let options = ComposeOptions::new()
+    ///     .with_schema_phase(Some(SchemaPhase::Launch))
+    ///     .with_prompt_launch_validation(true);
+    /// assert!(options.prompt_launch_validation());
+    /// ```
+    #[must_use]
+    pub fn with_prompt_launch_validation(mut self, enabled: bool) -> Self {
+        self.prompt_launch_validation = enabled;
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn prompt_launch_validation(&self) -> bool {
+        self.prompt_launch_validation
+    }
+
     /// Sets the explicit fallback directory for caller-supplied file references
     /// (typically the captured launch area).
     ///
@@ -4024,6 +4070,7 @@ impl ComposeOptions {
             alias_resolutions: _,
             current,
             schema_phase,
+            prompt_launch_validation,
             exclude_keys,
             host_globals,
             deferred_shell_roots,
@@ -4519,6 +4566,12 @@ impl ComposeOptions {
         }
         enc.field("schema_phase");
         enc.tag(schema_phase_tag(*schema_phase));
+        // Encoded only when set, so an option set without it keeps its
+        // historical fingerprint.
+        if *prompt_launch_validation {
+            enc.field("prompt_launch_validation");
+            enc.bool(true);
+        }
 
         // Unordered set: sort for canonical order.
         enc.field("exclude_keys");
@@ -4752,6 +4805,10 @@ impl ComposeOptions {
         cenc.bool(*caller_owns_post_shell_verdict);
         cenc.field("schema_phase");
         cenc.tag(schema_phase_tag(*schema_phase));
+        if *prompt_launch_validation {
+            cenc.field("prompt_launch_validation");
+            cenc.bool(true);
+        }
         if let Some(globals) = host_globals {
             cenc.field("host_globals");
             cenc.str(&globals.identity());
@@ -5353,6 +5410,15 @@ mod tests {
         assert_ne!(id(&a), id(&fixed_opts()));
         assert_eq!(id(&a), id(&a.clone()));
         assert_eq!(fp(&a), fp(&a.clone()));
+    }
+
+    #[test]
+    fn prompt_launch_validation_participates_in_graph_and_cache_identity() {
+        let launch = || fixed_opts().with_schema_phase(Some(simplified_schema::SchemaPhase::Launch));
+        let prompt = launch().with_prompt_launch_validation(true);
+        assert_ne!(id(&launch()), id(&prompt));
+        assert_ne!(fp(&launch()), fp(&prompt));
+        assert_eq!(id(&launch()), id(&launch().with_prompt_launch_validation(false)), "off keeps the fingerprint");
     }
 
     #[test]

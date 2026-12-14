@@ -116,7 +116,18 @@ and DMLS both read it.
   `LifecycleError::LifecycleCallRejected` (`rejected_call()`; its located
   shared record is `call_diagnostic()`, which `error_diagnostics` reports),
   Claudine twin `CompositionError::LifecycleCallRejected`
-  (`lifecycle_call_diagnostic()`).
+  (`lifecycle_call_diagnostic()`). Where the schema refuses a call scalar
+  first, `compose/schema_validation.rs::lifecycle_call_refusals` (parser
+  `LifecycleError::Call`, else this check's `every_rejected_call`, one per
+  refused surface; the parser stops at its first refused call, so on one
+  each event is parsed alone) is the one judge, and
+  `classified_call_record` its record: the compose schema stage raises the
+  first as `MarkdownError::LifecycleCall { error, diagnostic }` (either
+  kind; `MarkdownError::lifecycle_call_refusal()` finds it through a
+  child's wrapper), and `DarkmatterSchemas::lifecycle_call_refusals(&md,
+  &report)` gives `md schema validate` one `LifecycleCallRefusal` per
+  refused scalar (classified record + scalar pointer; `replaces(problem)`
+  drops the schema's problems on it).
 - An all-literal call is classified by the real `bind_call`, which runs no
   handler.
 - An `as_sent` source (`numberlike`, `boolish`) is two representations, the

@@ -17,10 +17,16 @@ pub fn attach(record: &mut Diagnostic, code: &str, detail: Value, certain: bool)
 }
 
 /// Preserve an explicitly established actor independently of the construct namespace.
-pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value, certain: bool, origin: Option<EventOrigin>) {
+pub fn attach_with_origin(record: &mut Diagnostic, code: &str, detail: Value, certain: bool, origin: Option<EventOrigin>) {
+    attach_facts(record, code, detail, Some(certain), origin);
+}
+
+/// [`attach_with_origin`] for a producer whose closed detail already states
+/// its own certainty: `None` leaves `detail` without the generic `certain`.
+pub(crate) fn attach_facts(record: &mut Diagnostic, code: &str, mut detail: Value, certain: Option<bool>, origin: Option<EventOrigin>) {
     if record.event.occurrence().is_some() { return; }
     let object = detail.as_object_mut().expect("typed document detail is an object");
-    object.insert("certain".into(), certain.into());
+    if let Some(certain) = certain { object.insert("certain".into(), certain.into()); }
     // Supporting evidence reaches only a template that declares it.
     let declares = |field: &str| declares_detail(code, field);
     for (name, value) in [

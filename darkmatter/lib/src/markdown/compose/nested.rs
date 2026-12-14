@@ -306,6 +306,8 @@ impl NestedCompose {
         }
         // The preflight graph's edges belong to the caller, not this content.
         options.preflight_graph = None;
+        // Nested content is not the prompt being launched.
+        options.prompt_launch_validation = false;
         let context = runtime.context_epoch.context_for_source(
             options.context(),
             &ContextRequirements::for_document_with(&child, options.prose_enabled()),

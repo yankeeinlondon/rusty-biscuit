@@ -338,7 +338,28 @@ be omitted at launch and must be written by completion
 (`lib/tests/l1/schemas_effective_presence.rs`). Completion observes the final working instance without coercion, while
 the existing unphased `validate*` authoring behavior remains unchanged. Raw JSON
 Schema retains its authored `required` behavior at both phases, and trigger
-match conditions reject `eager` because matching has no runtime phase.
+match conditions reject `eager` because matching has no runtime phase. The
+projection covers every SimplifiedSchema layer (baseline, trigger payloads,
+registered root unions, document), so a lower layer's non-eager requirement
+is deferred at launch too; `generated` stays exempt at launch even with
+`eager` (`lib/tests/l1/prompt_launch_layers.rs`).
+
+Every phase candidate (`phase_projection`) is passive; the agent prompt launch
+verdict (`EffectiveSchema::validate_prompt_launch{,_completed}`,
+`DarkmatterSchemas::validate_prompt_launch_with_authored`) projects with
+`FileChecks::Canonical`, keeping eager file probes. Its identity is the
+projected layers' merge digest, which the passive step derives again whenever
+it changes the schema, so the two never share a validator for different JSON.
+`prompt_launch_instance` removes launch placeholders (document-authored
+top-level `null`s, after defaults, for a winning SimplifiedSchema declaration
+that every literal-discriminant-applicable arm requires and rejects `null`
+for), judged per arm on the unphased validators. Compose applies it only under
+`ComposeOptions::prompt_launch_validation` with `schema_phase == Launch`
+(`schema_validation.rs::{prompt_launch, document_keys}`: no `value_supplier`,
+written in the raw frontmatter, held by no `inherited_frontmatter` /
+`external_state`), for the verdict and the coercion candidate; children reset
+the flag in `directive_child_request` and `nested.rs::prepare_child`
+(`lib/tests/l1/prompt_launch_placeholders.rs`).
 
 Caller records retain an immutable raw value and file-resolution origin per
 property. Before frontmatter interpolation pass 1, an exactly selected eager or
@@ -1183,7 +1204,16 @@ References; Choosing an Arm: Reporting versus Changing Data).
   schema is keyed by a `LayeredIdentity` over ordered `(LayerRole, digest)`
   layers (`site_schema_with_override`, `merged_trigger_schema`, whose memo
   stores the identity), and a phase result that changed the schema derives
-  one (`phase_json_schema`, `LayeredIdentity::derived_from(..).phase_projection(..)`);
+  one: `phase_json_schema` projects each SimplifiedSchema layer
+  (`project_layer`: `phase::lower` overlaid on the layer's JSON with
+  `phase::merge_with_effective`, keyed `LayeredIdentity::derived_from(layer)
+  .phase_projection(phase, projected)`, memoized in `LAYER_PROJECTIONS`;
+  raw layers pass through; the overlay never holds a layer to the
+  simple-object root contract, since the document's root may carry pattern
+  keys or a schema-valued `additionalProperties`, tests
+  `prompt_launch_layers.rs::prompt_launch_*pattern_key*`), re-merges them through `assemble_layers`
+  (`merged_trigger_schema`, union pairing included), then makes the result
+  passive (`passive_derivation`, `DERIVATIONS`);
   `CompiledValidators::build_with_digest` compiles under it. The shipped
   baseline and prepared trigger payloads carry generated canonical digests
   (`BaselineRecord::digest`, `PayloadRecord::digest`,

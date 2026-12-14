@@ -305,6 +305,8 @@ mod render_tree_hr_snapshots;
 mod render_tree_roundtrip;
 mod request_context_epoch;
 mod schema_phase_validation;
+mod prompt_launch_layers;
+mod prompt_launch_placeholders;
 mod schema_quoting_safety;
 mod schema_embedded_trigger_bundles;
 mod shipped_artifacts;
@@ -480,6 +482,7 @@ mod user_event_orchestration_producers;
 mod user_event_sequence_producers;
 mod user_event_result_producers;
 mod user_event_runtime_producers;
+mod user_event_required_property;
 
 mod user_event_migration;
 

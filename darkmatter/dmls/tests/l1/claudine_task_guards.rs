@@ -295,23 +295,37 @@ fn incompatible_lines(diagnostics: &[Value]) -> Vec<u64> {
 }
 
 /// R3-F1.5: an incompatible PID argument is flagged in a root step's guard
-/// and a leg's guard as in a lifecycle guard; R3-F1.8: a misplaced
-/// `group.when` stays an unknown key of the closed group.
+/// and a leg's guard as in a lifecycle guard.
 #[test]
-fn task_guards_check_pid_arguments_and_group_when_stays_unknown() {
+fn task_guards_check_pid_arguments() {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
     let text = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"keys(current.claudine_pid) == []\"\n  - group:\n      tasks:\n        - name: leg\n          prompt: ./task.md\n          when: \"first(current.agent_pid || 1) == 1\"\nstart:\n  - when: \"keys(current.claudine_pid) == []\"\n    then: [{ info: one }]\n  - when: \"first(current.agent_pid || 1) == 1\"\n    then: [{ info: two }]\n";
     let (_, diagnostics) = session.open("calls.yaml", text);
+    session.lsp.shutdown();
     let lines = incompatible_lines(&diagnostics);
     for (line, site) in [(4, "root step guard"), (9, "leg guard"), (11, "lifecycle keys"), (13, "lifecycle first")] {
         assert!(lines.contains(&line), "{site} (line {line}) is flagged: {diagnostics:#?}");
     }
+}
 
+/// R3-F1.5: the same incompatible PID arguments in a Markdown document's
+/// lifecycle guards are flagged as they are in a sequence.
+#[test]
+fn markdown_lifecycle_guards_check_pid_arguments() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
     let markdown = "---\nprompt: run\nstart:\n  - when: \"keys(current.claudine_pid) == []\"\n    then: [{ info: one }]\n  - when: \"first(current.agent_pid || 1) == 1\"\n    then: [{ info: two }]\n---\n";
     let (_, diagnostics) = session.open("lifecycle-calls.md", markdown);
+    session.lsp.shutdown();
     assert_eq!(incompatible_lines(&diagnostics), [3, 5], "Markdown lifecycle guards remain typed: {diagnostics:#?}");
+}
 
+/// R3-F1.8: a misplaced `group.when` stays an unknown key of the closed group.
+#[test]
+fn a_misplaced_group_when_stays_unknown() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
     let misplaced = "kind: sequence\nsequence:\n  - group:\n      when: \"current.claudine_pid > 0\"\n      tasks:\n        - { name: leg, prompt: ./task.md }\n";
     let (_, diagnostics) = session.open("group-when.yaml", misplaced);
     session.lsp.shutdown();

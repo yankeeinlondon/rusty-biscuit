@@ -739,7 +739,11 @@ fn markdown_error_diagnostics(error: &MarkdownError) -> Vec<Diagnostic> {
         return warning_diagnostics(earlier.iter().chain(blocking));
     }
     let mut diagnostics = match error.call_diagnostic() {
-        Some(diagnostic) => vec![diagnostic],
+        // A lifecycle call rejection shows the call warnings found before it.
+        Some(diagnostic) => match error.lifecycle_call_refusal() {
+            Some((lifecycle, _)) => lifecycle.earlier_warnings().iter().map(warning_diagnostic).chain([diagnostic]).collect(),
+            None => vec![diagnostic],
+        },
         None => failure_diagnostics(innermost(error)),
     };
     with_iteration_context(error, &mut diagnostics);

@@ -272,14 +272,16 @@ pub fn resolve_shell_call(
         unreachable!("the parser binds `shell(…)` to exactly one operand");
     };
     let text = &call.authored[operand.span.clone()];
-    let refuse = |kind: LifecycleCallFailureKind| {
+    // `span` is the offending read's, in `call.authored`, when the refusal
+    // knows it; otherwise the whole operand.
+    let refuse = |kind: LifecycleCallFailureKind, span: Option<crate::markdown::span::SourceSpan>| {
         PreflightError::LifecycleCall(Box::new(LifecycleError::Call(Box::new(LifecycleCallFailure {
             source_path: scope.source_path.to_path_buf(),
             property: property.to_string(),
             event: scope.event.to_string(),
             authored: call.authored.clone(),
             kind,
-            span: Some(operand.span.clone()),
+            span: Some(span.unwrap_or_else(|| operand.span.clone())),
         }))))
     };
     let resolution = |message: String, cause: Option<ExpressionError>| PreflightError::LifecycleShellResolution {
@@ -296,7 +298,13 @@ pub fn resolve_shell_call(
         if let ExpressionError::Binding(binding) = &finding
             && let BindingError::Unavailable(read) = binding.as_ref()
         {
-            return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: read.clone() }));
+            // The finding's own span is in the `{{ … }}` wrapper's text; the
+            // operand's parse locates the same read in the authored scalar.
+            let span = crate::markdown::compose::expression::static_variable_reads(operand)
+                .into_iter()
+                .find(|found| found.path == read.path)
+                .map(|found| found.span);
+            return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: read.clone() }, span));
         }
         return Err(resolution(finding.to_string(), Some(finding)));
     }
@@ -305,14 +313,15 @@ pub fn resolve_shell_call(
         && let Some(late) = roots.late_roots_of_expr(&expr, &derived_deferred_keys(scope.state.data().iter(), roots, &Default::default()))
     {
         let root = late.into_iter().next().unwrap_or_default();
+        let first = first_read_of(operand, &root);
         let read = UnavailableBinding {
-            path: first_read_of(operand, &root).unwrap_or_else(|| root.clone()),
+            path: first.as_ref().map_or_else(|| root.clone(), |(path, _)| path.clone()),
             root,
             scope: view.scope().clone(),
             reason: UnavailabilityReason::new(TASK_DEFERRED_UNAVAILABLE),
             span: None,
         };
-        return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(read) }));
+        return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(read) }, first.map(|(_, span)| span)));
     }
     let view_scope = view.scope().clone();
     let session = match layered_session(scope.state, globals, Some(view), Some(scope.resolution_ctx.clone())) {
@@ -341,7 +350,7 @@ pub fn resolve_shell_call(
                     reason: UnavailabilityReason::new(GUARDED_UNAVAILABLE),
                     span: None,
                 };
-                return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(late) }));
+                return Err(refuse(LifecycleCallFailureKind::LateBoundShell { read: Box::new(late) }, Some(read.span.clone())));
             }
             return Err(missing_value(call.authored.trim(), read.path, property, scope.source_path));
         }
@@ -355,7 +364,7 @@ pub fn resolve_shell_call(
             parameter: "command".to_string(),
             expected: "string".to_string(),
             actual: json_type_name(&other).to_string(),
-        })),
+        }, None)),
         Err(error) => Err(resolution(error.to_string(), Some(error))),
     }
 }
@@ -367,12 +376,16 @@ const TASK_DEFERRED_UNAVAILABLE: &str = "lifecycle.read-when-task-runs";
 /// commands are approved.
 const GUARDED_UNAVAILABLE: &str = "lifecycle.read-when-guard-holds";
 
-/// The full path of the first read of `root` in `expr`, as authored.
-fn first_read_of(expr: &crate::markdown::compose::expression::SpannedExpr, root: &str) -> Option<String> {
+/// The full path and span of the first read of `root` in `expr`, as
+/// authored.
+fn first_read_of(
+    expr: &crate::markdown::compose::expression::SpannedExpr,
+    root: &str,
+) -> Option<(String, crate::markdown::span::SourceSpan)> {
     crate::markdown::compose::expression::static_variable_reads(expr)
         .into_iter()
         .find(|read| read.root() == root)
-        .map(|read| read.path.to_string())
+        .map(|read| (read.path.to_string(), read.span))
 }
 
 /// The bytes sequence approval stamped for the call at `property`.

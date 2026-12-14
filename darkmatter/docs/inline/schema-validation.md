@@ -150,6 +150,7 @@ let done   = effective.validate_for_phase(&frontmatter, SchemaPhase::Completion)
 | `required; eager` | must be present and valid | must be present and valid |
 | `required` | may be absent; a present value is still type-checked | must be present and valid |
 | `generated; required` | may be absent while the host can still supply it | must be present and valid |
+| `generated; eager; required` | may be absent while the host can still supply it; a present value is validated | must be present and valid |
 | none | may be absent; a present value is still type-checked | may be absent; a present value is still type-checked |
 
 - **`Launch` is the stabilized pre-provider seam**, not the instant the process
@@ -179,8 +180,16 @@ let done   = effective.validate_for_phase(&frontmatter, SchemaPhase::Completion)
   reference. With `choice: ["string(required; eager)", number]`, both
   `p: choice` and `p: choice[]` must be supplied at launch. An arm's `eager`
   never adds an existence check to a lazy `file` arm.
+- The table applies to every SimplifiedSchema layer of the effective schema,
+  not only the document's `$schema`: a property only the baseline or a
+  matched trigger declares as `required` may be missing at launch unless it
+  is also `eager`, and must be present at completion. A layer that
+  redeclares the property decides it, as it does for the unphased schema:
+  with a baseline `owner: string(required)` and a document
+  `owner: string(required; eager)`, `owner` must be present at launch.
 - Raw JSON Schema has no phase vocabulary and keeps its authored `required`
-  behavior at both phases. Trigger match conditions reject `eager` outright,
+  behavior at both phases, whether it is the document's `$schema`, the
+  baseline, or a trigger payload. Trigger match conditions reject `eager` outright,
   because matching is passive and has no launch.
 - The unphased `validate` / `validate_with_positions` methods are unchanged,
   including their `generated` exemption — phases are an addition, not a
@@ -189,6 +198,64 @@ let done   = effective.validate_for_phase(&frontmatter, SchemaPhase::Completion)
 `claudine compose` and `claudine inline-compose` are the first consumers: they
 validate at `Launch` before starting a provider and at `Completion` before
 choosing between the `success` and `failure` lifecycle events.
+
+### Agent prompt launch placeholders
+
+A host about to start an agent with a prompt document can let the document
+write `null` for a value that a later actor fills in. Such a `null` is a
+**launch placeholder**: the launch verdict treats it as absent, and the
+completion verdict still requires a real value.
+
+```yaml
+---
+$schema:
+  owner: string(required)
+owner: "{{ spec ? frontmatter(spec, 'owner') : null }}"
+---
+```
+
+When `spec` is not supplied, `owner` resolves to `null`. Judged as a prompt
+launch, `owner` is deferred like any absent non-eager property; at completion,
+`null` is not a string and fails.
+
+A top-level `null` is a placeholder only when all of these hold:
+
+- the document's own frontmatter wrote the winning value, as a literal `null`
+  or as an expression that resolved to `null`. A `null` from `--set`, a
+  `key=value` setter, a data override (a sequence's `with:`), `--state`, or
+  inherited live state is a value the caller passed and keeps its type check;
+- no `default(...)` fills it (defaults are applied first);
+- the winning declaration comes from a SimplifiedSchema layer (raw JSON
+  Schema has no placeholders);
+- every root-union arm that can still apply requires the property and rejects
+  `null`. With arms `owner: string(required)` and `owner: unknown(required)`
+  and no known discriminator, `null` stays a valid value. A literal
+  discriminator the document set to a known value (`kind: a`) rules out the
+  other arms; a pending value or another placeholder rules out none.
+
+A placeholder for a `required; eager` property is reported as a missing
+property, which a host can collect from the caller, never as a type error. A
+`null` below a top-level value is never a placeholder. Unlike the phase
+verdicts above, the prompt launch verdict still checks that an eager `file`
+value names an existing file.
+
+```rust
+use std::collections::BTreeSet;
+use darkmatter::markdown::schemas::PositionMap;
+
+// `document_keys`: the top-level keys whose value the document itself wrote.
+let launch = effective.validate_prompt_launch(&stored, &document_keys, &PositionMap::new())?;
+assert!(launch.report.valid);
+assert!(launch.placeholders.contains("owner"));
+```
+
+`validate_prompt_launch_completed` judges a value a composition already
+completed, and `prompt_launch_instance` returns the candidate and placeholders
+without judging. Composition applies the same rule to its launch verdict when
+the caller sets `ComposeOptions::with_schema_phase(Some(SchemaPhase::Launch))`
+and `with_prompt_launch_validation(true)`; the composed frontmatter keeps the
+`null` as written, and a transcluded child is judged without the rule. `md
+compose` never sets it.
 
 ## Baseline Schemas
 

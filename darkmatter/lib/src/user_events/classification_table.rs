@@ -290,6 +290,7 @@ macro_rules! classification_table {
                     Empty => "empty",
                     InvalidValue => "invalid-value",
                     Missing => "missing",
+                    RequiredProperty => "required-property",
                     Unchanged => "unchanged",
                 }
                 optional {

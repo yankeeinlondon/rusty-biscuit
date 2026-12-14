@@ -953,16 +953,70 @@ fn lifecycle_call_form_the_motivating_initializer_writes_the_array_its_mapping_w
     assert!(written[0].starts_with("---\ntitle: Review\nopen-rulings: []\n---\nSpec body"), "{}", written[0]);
 }
 
+/// A transcluded child's events are judged only by its composition's schema
+/// stage, which reports a mistyped call operand under the same registered
+/// expression code, at the same operand, as the root's call check does.
+#[test]
+fn lifecycle_call_form_a_transcluded_childs_mistyped_operand_keeps_its_expression_code() {
+    let fixture = CliProcessFixture::named("lifecycle-call-form-child");
+    fixture.write_file("cwd/x.md", "---\nvalue: before\n---\n");
+    fixture.write_file("cwd/child.md", "---\ncomposed:\n  - merge_frontmatter('./x.md', 5)\n---\nchild body\n");
+    let root = fixture.write_file("cwd/root.md", "# Root\n\n::file ./child.md\n");
+    let ran = compose(&fixture, &root, &[]);
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.stderr.contains("(expression/arguments/invalid-type)"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("parameters/invalid-type"), "{}", ran.stderr);
+    // `  - merge_frontmatter('./x.md', ` is 32 characters: the operand is column 33.
+    assert!(ran.stderr.contains("child.md:3:33"), "{}", ran.stderr);
+    assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
+}
+
+/// A transcluded child whose call has the wrong operand count is refused by
+/// its composition's schema stage under the parser's registered code, at the
+/// call's own site in the child, not as the schema's `parameters/*` problem.
+macro_rules! child_operand_count_refusals {
+    ($($name:ident: $call:literal => $code:literal at $column:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            let fixture = CliProcessFixture::named("lifecycle-call-form-child-count");
+            fixture.write_file("cwd/x.md", "---\nvalue: before\n---\n");
+            fixture.write_file("cwd/child.md", concat!("---\ncomposed:\n  - ", $call, "\n---\nchild body\n"));
+            let root = fixture.write_file("cwd/root.md", "# Root\n\n::file ./child.md\n");
+            let ran = compose(&fixture, &root, &[]);
+            assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+            assert!(ran.stderr.contains(concat!("(", $code, ")")), "{}", ran.stderr);
+            assert!(!ran.stderr.contains("parameters/"), "{}", ran.stderr);
+            assert!(ran.stderr.contains(concat!("child.md:3:", $column)), "{}", ran.stderr);
+            assert_eq!(std::fs::read_to_string(fixture.cwd().join("x.md")).unwrap(), "---\nvalue: before\n---\n");
+        }
+    )*};
+}
+
+child_operand_count_refusals! {
+    // `  - merge_frontmatter('./x.md'` is 30 characters: the missing operand
+    // belongs at column 31.
+    lifecycle_call_form_a_transcluded_childs_missing_operand_keeps_its_expression_code:
+        "merge_frontmatter('./x.md')" => "expression/arguments/missing" at 31;
+    // `  - edit('a.md', ` is 17 characters: the surplus operand is column 18.
+    lifecycle_call_form_a_transcluded_childs_surplus_operand_keeps_its_expression_code:
+        "edit('a.md', true)" => "expression/arguments/too-many" at 18;
+}
+
 /// A call `md` refuses before any action runs is reported with its code and
 /// property, runs no handler, and leaves an existing file unchanged.
 #[test]
 fn lifecycle_call_form_a_refused_call_runs_no_handler_and_changes_nothing() {
-    for (call, code) in [
-        ("info('a'", "expression/malformed"),
-        ("info('a') + 1", "lifecycle/invalid-value/call-shape"),
-        ("set(key, true)", "lifecycle/invalid-value/set-destination"),
-        ("info('a', 'b')", "expression/arguments/too-many"),
-        ("append_line('trace.log')", "expression/arguments/missing"),
+    for (call, code, named_property) in [
+        ("info('a'", "expression/malformed", true),
+        ("info('a') + 1", "lifecycle/invalid-value/call-shape", true),
+        ("set(key, true)", "lifecycle/invalid-value/set-destination", true),
+        ("info('a', 'b')", "expression/arguments/too-many", true),
+        ("append_line('trace.log')", "expression/arguments/missing", true),
+        ("merge_frontmatter('./note.md', 5)", "expression/arguments/invalid-type", true),
+        ("keys(true)", "expression/arguments/invalid-type", true),
+        // A nested call keeps its ordinary expression record, which names no
+        // lifecycle property.
+        ("warn(keys(true))", "expression/arguments/invalid-type", false),
     ] {
         let fixture = CliProcessFixture::named("lifecycle-call-form-refused");
         fixture.write_file("cwd/note.md", "---\nvalue: before\n---\n");
@@ -976,7 +1030,7 @@ fn lifecycle_call_form_a_refused_call_runs_no_handler_and_changes_nothing() {
         let ran = compose(&fixture, &doc, &[]);
         assert_eq!(ran.status, Some(1), "{call}: {}", ran.stderr);
         assert!(ran.stderr.contains(&format!("({code})")), "{call}: {}", ran.stderr);
-        assert!(ran.stderr.contains("composed[0]"), "{call}: {}", ran.stderr);
+        assert!(!named_property || ran.stderr.contains("composed[0]"), "{call}: {}", ran.stderr);
         assert!(events(&ran.stderr).is_empty(), "{call}: no handler runs: {}", ran.stderr);
         assert!(!ran.stdout.contains("body"), "{call}");
         assert_eq!(std::fs::read_to_string(fixture.cwd().join("note.md")).unwrap(), "---\nvalue: before\n---\n", "{call}");

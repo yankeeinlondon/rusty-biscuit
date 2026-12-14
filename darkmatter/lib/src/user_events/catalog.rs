@@ -115,6 +115,7 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
     "output/empty",
     "output/invalid-value",
     "output/missing",
+    "output/required-property",
     "output/unchanged",
     "parameters/ambiguous",
     "parameters/invalid-type",

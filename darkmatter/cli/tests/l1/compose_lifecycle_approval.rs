@@ -355,6 +355,23 @@ fn lifecycle_call_form_a_late_read_in_a_shell_call_is_refused_before_anything_ru
     assert!(!ran.events().contains(&"composed"), "{}", ran.stderr);
 }
 
+/// The refusal of a late read in a `shell` call is reported at the read,
+/// mapped back through a plain and a block scalar.
+#[test]
+fn lifecycle_call_form_a_late_shell_call_read_is_reported_at_the_read() {
+    for (name, text, location) in [
+        ("plain", "---\nfailed:\n  - shell('echo ' + err.message)\n---\nBody\n", "doc.md:3:21"),
+        ("block", "---\nfailed:\n  - |-\n    shell('echo ' + err.message)\n---\nBody\n", "doc.md:4:21"),
+    ] {
+        let document = Document::new(&format!("lifecycle-approval-call-late-at-read-{name}"), text, "");
+
+        let ran = document.compose();
+
+        assert_eq!(ran.status, Some(1), "{name}: {}", ran.stderr);
+        assert!(ran.names(location), "{name}: located at the read: {}", ran.stderr);
+    }
+}
+
 /// A `shell` call whose command reads a value that has none when commands
 /// are approved is refused there, so `failed` runs and matches its code,
 /// reading the property and the value read, and then `finalize` runs.

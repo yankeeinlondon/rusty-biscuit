@@ -461,6 +461,42 @@ fn a_lifecycle_call_form_failure_is_located_inside_its_scalar() {
     }
 }
 
+/// The documents a late `shell` call read is refused in, one per scalar
+/// form, each with the read's authored line and column.
+const LATE_SHELL_READ_FORMS: [(&str, &str, (usize, usize)); 4] = [
+    ("plain.md", "---\nfailed:\n  - shell('echo ' + err.message)\n---\nBody\n", (3, 21)),
+    ("double.md", "---\nfailed:\n  - \"shell('echo ' + err.message)\"\n---\nBody\n", (3, 22)),
+    ("block.md", "---\nfailed:\n  - |-\n    shell('echo ' + err.message)\n---\nBody\n", (4, 21)),
+    ("multiline.md", "---\nfailed:\n  - |-\n    shell(\n      'echo ' + err.message)\n---\nBody\n", (5, 17)),
+];
+
+/// A `shell` call refused for a read that has no value at approval is
+/// located at the read, not at its operand, through every scalar form.
+#[test]
+fn a_late_shell_call_read_is_located_at_the_read_inside_its_scalar() {
+    use darkmatter::lifecycle::md_host;
+    use darkmatter::lifecycle::preflight::PreflightError;
+    use darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource;
+
+    let dir = TempDir::new().unwrap();
+    for (name, text, expected) in LATE_SHELL_READ_FORMS {
+        let path = write(dir.path(), name, text);
+        let md = Markdown::try_from(path.as_path()).unwrap();
+        let frontmatter = serde_json::to_value(md.frontmatter().as_map()).unwrap();
+        let mut config = md_host::parse_lifecycle(&frontmatter, &path, Some(md.frontmatter())).expect("the call parses");
+        let request = crate::request_support::request_at(dir.path(), options_in(dir.path(), &path));
+        let error = md_host::stamp_lifecycle_shells(&mut config, &frontmatter, &md, &request, &path).expect_err("a late read");
+        let PreflightError::LifecycleCall(error) = error else { panic!("{name}: {error:?}") };
+        let records = error_diagnostics(&WithAuthoredSource::new(*error, &path, &md));
+        let record = records.iter().find(|record| record.event.occurrence().is_some()).unwrap_or_else(|| panic!("{records:#?}"));
+        assert_eq!(record.event.occurrence().unwrap().facts().classification.as_str(), "lifecycle/not-allowed/shell-call", "{name}");
+        let source = record.source.as_ref().unwrap();
+        assert_eq!((source.line, source.column), (Some(expected.0), Some(expected.1)), "{name}");
+        let caret = captured_of(record).caret().expect("a proven column");
+        assert!(text[caret..].starts_with("err.message"), "{name}: caret at {caret}");
+    }
+}
+
 #[test]
 fn moving_a_finding_drops_a_capture_that_no_longer_proves_its_site() {
     let dir = TempDir::new().unwrap();

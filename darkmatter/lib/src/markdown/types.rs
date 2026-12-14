@@ -506,6 +506,25 @@ pub enum MarkdownError {
         document: Option<String>,
     },
 
+    /// A call in the document's `md` lifecycle events that the lifecycle
+    /// refuses, found where the schema stage refused the frontmatter. It
+    /// replaces that schema verdict, so a transcluded child or a library
+    /// caller's document reports the registered code at the offending
+    /// operand (or where a missing one belongs), as `md compose` reports it
+    /// for its root.
+    #[error("{error}")]
+    LifecycleCall {
+        /// The refusal: the parser's
+        /// [`LifecycleError::Call`](crate::lifecycle::error::LifecycleError::Call)
+        /// (call shape or operand count) or the call check's
+        /// [`LifecycleError::LifecycleCallRejected`](crate::lifecycle::error::LifecycleError::LifecycleCallRejected)
+        /// (an operand's type).
+        #[source]
+        error: Box<crate::lifecycle::error::LifecycleError>,
+        /// Its classified record, located in the authored event.
+        diagnostic: Box<crate::markdown::compose::expression::Diagnostic>,
+    },
+
     /// A caller-supplied schema-typed file value could not be materialized.
     #[error("Parameter binding failed for `{property}` value `{provided}`: {reason}")]
     ParameterBinding {
@@ -734,6 +753,24 @@ impl MarkdownError {
         None
     }
 
+    /// The lifecycle call refusal ([`Self::LifecycleCall`]) this error is,
+    /// or wraps (a transcluded child's), with its classified record.
+    pub fn lifecycle_call_refusal(
+        &self,
+    ) -> Option<(&crate::lifecycle::error::LifecycleError, &crate::markdown::compose::expression::Diagnostic)> {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = current {
+            let markdown = error
+                .downcast_ref::<MarkdownError>()
+                .or_else(|| error.downcast_ref::<Box<MarkdownError>>().map(AsRef::as_ref));
+            if let Some(MarkdownError::LifecycleCall { error, diagnostic }) = markdown {
+                return Some((error, diagnostic));
+            }
+            current = error.source();
+        }
+        None
+    }
+
     /// The warnings a blocking policy made fatal, when this error, or one it
     /// wraps (a transcluded child's), is [`Self::BlockedDiagnostics`].
     pub fn blocked_diagnostics(&self) -> Option<&[crate::markdown::compose::ComposeWarning]> {
@@ -761,6 +798,10 @@ impl MarkdownError {
         use crate::markdown::compose::page_blocks::PageBlockError;
         use crate::markdown::compose::TransclusionError;
 
+        // A lifecycle call: already located in its authored event.
+        if let Some((_, diagnostic)) = self.lifecycle_call_refusal() {
+            return Some(diagnostic.clone());
+        }
         let finding = self.rejected_call()?.rejection_diagnostic()?;
         // A condition: located by its text on its line.
         let condition = match self.without_iteration() {
@@ -1027,6 +1068,13 @@ impl MarkdownError {
             MarkdownError::ParameterBinding { .. } => blocks::PARAMETER_BINDING_REMEDY.to_string(),
             MarkdownError::Setter { .. } => blocks::SETTER_REMEDY.to_string(),
             MarkdownError::BlockedDiagnostics { .. } => blocks::BLOCKED_DIAGNOSTICS_REMEDY.to_string(),
+            MarkdownError::LifecycleCall { error, .. } => match error.as_ref() {
+                crate::lifecycle::error::LifecycleError::LifecycleCallRejected { source, .. } => {
+                    blocks::interpolation_remedy(source)
+                }
+                crate::lifecycle::error::LifecycleError::Call(_) => blocks::LIFECYCLE_CALL_REMEDY.to_string(),
+                _ => return Remedy::None(NoRemedy::Internal),
+            },
         };
         Remedy::Fix(text)
     }
@@ -1115,6 +1163,9 @@ impl BlockError for MarkdownError {
             } => blocks::parameter_binding_block(property, provided, reason),
             MarkdownError::Setter { argument, path, reason, .. } => blocks::setter_block(argument, path, reason),
             MarkdownError::BlockedDiagnostics { blocking, .. } => blocks::blocked_diagnostics_block(blocking),
+            MarkdownError::LifecycleCall { error, .. } => {
+                self.remedy().apply(blocks::lifecycle_call_block(&error.to_string()))
+            }
         }
     }
 

@@ -290,6 +290,8 @@ mod tests {
         draft_prefixes.extend(list_codes.map(|subtype| format!("list/{subtype}")));
         leaves.insert("link/not-portable".to_owned());
         draft_prefixes.insert("link/not-portable".to_owned());
+        leaves.insert("output/required-property".to_owned());
+        draft_prefixes.insert("output/required-property".to_owned());
         let execution_codes = ["command/malformed-url", "system/file/not-allowed", "system/network/failed"];
         leaves.extend(execution_codes.map(str::to_owned));
         draft_prefixes.extend(execution_codes.map(str::to_owned));
@@ -338,7 +340,7 @@ mod tests {
         assert_eq!(schema_values(shipped, "type"), values(|code| Some(code.type_segment())));
         assert_eq!(schema_values(shipped, "subtype"), values(|code| Some(code.subtype())));
         assert_eq!(schema_values(shipped, "kind"), values(Classification::kind));
-        assert_eq!(schema_values(shipped, "prefix").len(), 227);
+        assert_eq!(schema_values(shipped, "prefix").len(), 228);
         let parsed = simplified_schema::parse_standalone_schema_document(shipped, "classification.yaml").unwrap().unwrap();
         assert!(!parsed.exports_schema);
     }

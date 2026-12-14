@@ -143,6 +143,7 @@ pub use validate::{
     lifecycle_call_checks, lifecycle_call_checks_with_event_types, reject_incompatible_calls, reject_incompatible_calls_at, LifecycleCallSite, validate_no_nested_spans_in_literals,
     validate_no_nested_spans_in_literals_in,
 };
+pub(crate) use validate::every_rejected_call;
 
 /// Complete lifecycle configuration for a document.
 ///

@@ -101,6 +101,7 @@ pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     ("output/empty", include_str!("../../../user-events/output/empty/event.md")),
     ("output/invalid-value", include_str!("../../../user-events/output/invalid-value/event.md")),
     ("output/missing", include_str!("../../../user-events/output/missing/event.md")),
+    ("output/required-property", include_str!("../../../user-events/output/required-property/event.md")),
     ("output/unchanged", include_str!("../../../user-events/output/unchanged/event.md")),
     ("parameters/ambiguous", include_str!("../../../user-events/parameters/ambiguous/event.md")),
     ("parameters/invalid-type", include_str!("../../../user-events/parameters/invalid-type/event.md")),

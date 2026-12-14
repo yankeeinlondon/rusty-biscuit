@@ -10219,6 +10219,100 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: output/required-property
+
+### Terminal
+
+````text
+■ Error: Required Prompt Property (output/required-property)             02:34:00 -07:00
+┃ The required property `revision` is missing at completion. Supply it at launch, set
+┃ it in a lifecycle action that runs before completion, or mark it eager so the caller
+┃ is asked for it.
+┃
+┃ prompt.md
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Required Prompt Property (output/required-property) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The required property <code>revision</code> is missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it.</p><p>prompt.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Required Prompt Property (output/required-property) 02:34:00 -07:00
+> The required property `revision` is missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it.
+>
+> prompt.md
+````
+
+### Plain hover
+
+````text
+■ Error: Required Prompt Property (output/required-property) 02:34:00 -07:00
+┃ The required property `revision` is missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it.
+┃
+┃ prompt.md
+````
+
+### JSON
+
+````json
+{
+  "code": "output/required-property",
+  "type": "output",
+  "subtype": "required-property",
+  "severity": "error",
+  "app": "claudine",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "prompt.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "property": "revision",
+    "problem": "missing",
+    "certainty": "certain"
+  },
+  "title": "Required Prompt Property",
+  "message": "The required property `revision` is missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "output/required-property",
+    "type": "output",
+    "subtype": "required-property",
+    "severity": "error",
+    "app": "claudine",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "prompt.md"
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "property": "revision",
+      "problem": "missing",
+      "certainty": "certain"
+    },
+    "title": "Required Prompt Property",
+    "message": "The required property `revision` is missing at completion. Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it."
+  }
+}
+````
+
 ## Catalog: output/unchanged
 
 ### Terminal

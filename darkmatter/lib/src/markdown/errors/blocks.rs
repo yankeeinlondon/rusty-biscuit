@@ -32,6 +32,8 @@ use crate::markdown::types::{AuthoredSpan, SourceRef};
 /// gives its leaf failures, which their blocks show as their hint.
 pub(crate) const FILE_LOAD_REMEDY: &str = "confirm the path exists and your process has permission to read it";
 pub(crate) const URL_FETCH_REMEDY: &str = "verify the URL is reachable and that any required auth headers are set";
+pub(crate) const LIFECYCLE_CALL_REMEDY: &str =
+    "write the action as one call of its lifecycle verb, with the arguments that verb takes";
 pub(crate) const FENCE_MISMATCH_REMEDY: &str = "use exactly three dashes (`---`) for Markdown frontmatter fences";
 pub(crate) const FRONTMATTER_PARSE_REMEDY: &str = "check the YAML between the leading `---` markers for syntax errors";
 pub(crate) const FRONTMATTER_MERGE_REMEDY: &str = "review the frontmatter merge strategy for conflicting keys";
@@ -278,6 +280,13 @@ pub(crate) fn serialization_block(source: &serde_json::Error) -> StatusBlock {
 pub(crate) fn transform_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "transform failed"))
+        .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
+}
+
+/// Build the block for [`MarkdownError::LifecycleCall`](crate::markdown::MarkdownError::LifecycleCall).
+pub(crate) fn lifecycle_call_block(message: &str) -> StatusBlock {
+    StatusBlock::new(StatusState::Error)
+        .error_header(ErrorHeader::new("MarkdownError", "lifecycle call refused"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
 }
 

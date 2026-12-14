@@ -355,9 +355,47 @@ pub fn reject_incompatible_calls_at(
     registry: &super::registry::EventRegistry,
     schema: Option<&crate::markdown::schemas::EffectiveSchema>,
 ) -> Result<Vec<ComposeWarning>, LifecycleError> {
+    let mut warnings = Vec::new();
+    match rejections(frontmatter, lifecycle, site, registry, schema, Some(&mut warnings)).into_iter().next() {
+        Some(rejected) => Err(rejected),
+        None => Ok(warnings),
+    }
+}
+
+/// Every lifecycle call the design-time check proves wrong, one per surface
+/// (its first rejection, by authored position), in [`LifecycleSignal::ALL`]
+/// order and then authored order, each the
+/// [`LifecycleError::LifecycleCallRejected`] [`reject_incompatible_calls`]
+/// would raise for it, without earlier warnings. A validation surface
+/// reports each refused call scalar with this, where composition stops at
+/// the first.
+pub(crate) fn every_rejected_call(
+    frontmatter: &serde_json::Value,
+    lifecycle: &LifecycleConfig,
+    source_path: &Path,
+    authored: Option<&str>,
+    registry: &super::registry::EventRegistry,
+    schema: Option<&crate::markdown::schemas::EffectiveSchema>,
+) -> Vec<LifecycleError> {
+    let site = LifecycleCallSite { source_path, authored, owner: &[] };
+    rejections(frontmatter, lifecycle, site, registry, schema, None)
+}
+
+/// The rejections of [`every_rejected_call`]. With `warnings`, stops at the
+/// first rejection and collects the warnings found before it there (or every
+/// warning, when nothing is rejected), as [`reject_incompatible_calls_at`]
+/// reports them.
+fn rejections(
+    frontmatter: &serde_json::Value,
+    lifecycle: &LifecycleConfig,
+    site: LifecycleCallSite<'_>,
+    registry: &super::registry::EventRegistry,
+    schema: Option<&crate::markdown::schemas::EffectiveSchema>,
+    mut warnings: Option<&mut Vec<ComposeWarning>>,
+) -> Vec<LifecycleError> {
     let LifecycleCallSite { source_path, authored, .. } = site;
     let surfaces = lifecycle_call_checks(frontmatter, lifecycle, registry, schema);
-    let mut warnings = Vec::new();
+    let mut rejected_calls = Vec::new();
     // `authored` is borrowed, so the text a site retains is copied once for
     // the whole check, and only when a finding is located in it.
     let retained = std::cell::OnceCell::new();
@@ -374,10 +412,18 @@ pub fn reject_incompatible_calls_at(
             .filter_map(|found| found.check.rejection_diagnostic().map(|finding| (found, finding)))
             .min_by_key(|(_, finding)| finding.span.start);
         let Some((found, finding)) = rejected else {
-            warnings.extend(surface_warnings(surface, site, usize::MAX, &excerpt));
+            if let Some(warnings) = warnings.as_deref_mut() {
+                warnings.extend(surface_warnings(surface, site, usize::MAX, &excerpt));
+            }
             continue;
         };
-        warnings.extend(surface_warnings(surface, site, finding.span.start, &excerpt));
+        let earlier = match warnings.as_deref_mut() {
+            Some(warnings) => {
+                warnings.extend(surface_warnings(surface, site, finding.span.start, &excerpt));
+                std::mem::take(warnings)
+            }
+            None => Vec::new(),
+        };
         let position = surface.position(&finding, site);
         let mut diagnostic = finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position));
         let property = site.property(&surface.property);
@@ -385,16 +431,19 @@ pub fn reject_incompatible_calls_at(
             let event = super::parse::event_name(registry, surface.signal);
             classify_outer_verb_rejection(&mut diagnostic, &found.check, finding.argument, &property, event);
         }
-        return Err(LifecycleError::LifecycleCallRejected {
+        rejected_calls.push(LifecycleError::LifecycleCallRejected {
             source_path: source_path.to_path_buf(),
             property,
             expression: found.expression.clone(),
             diagnostic: Box::new(diagnostic),
-            earlier: warnings,
+            earlier,
             source: Box::new(ExpressionError::CallCheck(Box::new(found.check.clone()))),
         });
+        if warnings.is_some() {
+            break;
+        }
     }
-    Ok(warnings)
+    rejected_calls
 }
 
 /// Classifies `diagnostic`, the rejection of a call action's outer verb, as

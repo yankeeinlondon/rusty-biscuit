@@ -61,7 +61,8 @@ type from); the key is absent when there are none. The file itself is never chan
 A problem's `message` is the validator's own sentence, in English, and it is
 the only place a problem is explained: a record in `problems` has no error
 code and no typed detail (a [list document's](#list-documents) finding and a
-[namespace category](#namespace-categories) failure are the exceptions). A value that must itself be a schema declaration
+[namespace category](#namespace-categories) failure are the exceptions, as is
+a [refused lifecycle call](#refused-lifecycle-calls)). A value that must itself be a schema declaration
 (a `type-definition` or `schema` property) therefore shows the schema
 grammar's sentence there:
 
@@ -89,6 +90,52 @@ in declaration order, as in ``remove `zzz`, or use one of `name`, `tags` ``.
   "message": "key `fail_fast` has been removed",
   "hint": "set fail_fast on a group object", "arm_index": null, "description": null }
 ```
+
+### Refused lifecycle calls
+
+A lifecycle action written as a call, such as `merge_frontmatter('./x.md', 5)`
+under `composed:`, is refused the way `md compose` refuses it: one problem on
+the action's property, with the registered code the lifecycle classifies it
+under and the line and column of the offending argument (or of the point where
+a missing one belongs). The formatted output shows the code in brackets:
+
+```text
+$ md schema validate doc.md
+- ✗ the document doc.md failed schema validation:
+    - composed/0 [expression/arguments/invalid-type] merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind) (at line 3, column 33)
+```
+
+The data record adds `code` and the call's facts in `detail`:
+
+```json
+{ "kind": "type", "path": "/composed/0", "line": 3, "column": 33, "property": null,
+  "code": "expression/arguments/invalid-type",
+  "message": "merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind)",
+  "detail": { "name": "merge_frontmatter", "reason": "type", "property": "composed[0]", "event": "composed", … } }
+```
+
+A wrong type inside a nested call (`warn(keys(true))`) is reported at that
+call's argument under the code of that call; a wrong argument count is
+`expression/arguments/missing` or `expression/arguments/too-many`.
+
+Every action that holds a refused call gets its own row, in event order and
+then in the order the actions are written, each with its own code and
+position:
+
+```yaml
+composed:
+  - merge_frontmatter('./x.md', 5)   # /composed/0, expression/arguments/invalid-type at the 5
+  - warn(keys(true))                 # /composed/1, expression/arguments/invalid-type at true
+failed:
+  - keys(true)                       # /failed/0, expression/arguments/invalid-type at true
+```
+
+One limit applies to a call of the wrong shape or argument count, such as
+`merge_frontmatter('./x.md')`: reading an event's actions stops at the first
+such call, so within one event only that call is classified, and a later
+refused call in the same event keeps its schema problem. Other events are
+still read, so their refused calls are classified. A mapping-form action
+(`- info: [1, 2]`) has no call to classify, so its schema problem stands.
 
 A default is still checked with the rest of the value. When it fails a check that
 needs the file system, such as `doc: file(required; eager; default(./note.md))` with

@@ -718,6 +718,12 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "provider", "model", "session_id", "exit_code", "provider_message"],
     },
     ProducerContract {
+        id: "darkmatter.required_property",
+        owner: "darkmatter/lib/src/user_events/prompt_completion.rs::RequiredPropertyDetail::finding",
+        codes: &["output/required-property"],
+        supplies: &["property", "problem", "certainty"],
+    },
+    ProducerContract {
         id: "claudine_cli.cli_arguments",
         owner: "claudine/cli/src/{output/error_walker.rs::{selected_occurrence,ownership_detail},commands/compose/{mod.rs::DurationFlagError,setters.rs::CallerSetterError}}",
         codes: &["command/invalid-value", "command/invalid-type", "command/malformed"],

@@ -320,9 +320,55 @@ fn lifecycle_call_form_a_late_read_refuses_a_shell_call_even_in_an_unselected_br
         assert_eq!(failure.property, property);
         assert_eq!(failure.facts()["name"], read, "{stacks}");
         assert_eq!(failure.facts()["reason"], "late_bound_shell_call");
-        let span = failure.span.clone().expect("located at the operand");
-        assert!(failure.authored[span].contains(read), "{stacks}");
+        assert_eq!(read_span(&failure, read), failure.span.clone().expect("located"), "{stacks}: the caret is on the read");
     }
+}
+
+/// The span of `read` in the refused call's authored scalar.
+fn read_span(failure: &crate::lifecycle::error::LifecycleCallFailure, read: &str) -> std::ops::Range<usize> {
+    let start = failure.authored.find(read).expect("the read is authored");
+    start..start + read.len()
+}
+
+#[test]
+fn lifecycle_call_form_a_task_deferred_read_refuses_a_shell_call_at_the_read() {
+    let mut config = parse(&json!({ "composed": ["shell('echo ' + seq.index)"] }));
+    let registry = EventRegistry::md();
+    let context = ComposeContext::capture_minimal();
+    let roots = crate::markdown::compose::shell_expansion::template::DeferredShellRoots::new(["seq"]);
+    let options = ShellWalkOptions {
+        deferred_shell_roots: &roots,
+        lifecycle_group: None,
+        sequence_binding: None,
+        pre_approved_commands: None,
+        validate_deferred_shell_values: false,
+        document_shell_values: None,
+        call_stamps: None,
+    };
+    let frontmatter = json!({});
+    let sites = LifecycleShellSites {
+        effective_frontmatter: &frontmatter,
+        context: &context,
+        source_path: Path::new(SOURCE),
+        registry: &registry,
+        owner_schema: None,
+        bindings: &crate::lifecycle::md_host::MdShellAuditBindings,
+        options: Some(options),
+    };
+
+    let error = sites.stamp(&mut config, resolution).expect_err("a task-deferred read");
+    let failure = refused_call(error);
+
+    assert_eq!(failure.code(), "lifecycle/not-allowed/shell-call");
+    assert_eq!(failure.facts()["name"], "seq.index");
+    assert_eq!(failure.span.clone(), Some(read_span(&failure, "seq.index")), "the caret is on the read");
+}
+
+#[test]
+fn lifecycle_call_form_a_shell_call_that_is_not_a_string_is_located_at_its_whole_operand() {
+    let failure = refused_call(stamped(&json!({ "n": 5, "composed": ["shell( n )"] })).expect_err("not a string"));
+
+    assert_eq!(failure.span.clone().map(|span| &failure.authored[span]), Some("n"));
 }
 
 #[test]
@@ -368,4 +414,6 @@ fn lifecycle_call_form_a_missing_read_a_guard_proves_present_is_late_for_a_shell
     assert_eq!(failure.property, "composed[0].then[0]");
     assert_eq!(failure.facts()["name"], "message");
     assert_eq!(failure.facts()["reason"], "late_bound_shell_call");
+    let start = failure.authored.rfind("message").unwrap();
+    assert_eq!(failure.span.clone(), Some(start..start + "message".len()), "the caret is on the read");
 }

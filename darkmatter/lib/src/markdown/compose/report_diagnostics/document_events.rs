@@ -319,6 +319,8 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
         | MarkdownError::Serialization(_) | MarkdownError::Transform(_) | MarkdownError::RenderTree(_)
         | MarkdownError::DeferredKeyRead { .. } | MarkdownError::NonPortableLink { .. }
         | MarkdownError::FileLinksTree { .. } => return None,
+        // The call check's record is classified where it is made.
+        MarkdownError::LifecycleCall { .. } => return None,
     };
     Some(placement)
 }

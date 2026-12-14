@@ -1838,6 +1838,7 @@ From `simplified_schema`:
 From `darkmatter::markdown::schemas`:
 
 - `EffectiveSchema::validate_for_phase(frontmatter, SchemaPhase)` — validate an already-resolved working instance at `Launch` or `Completion` without mutating it or resolving another schema.
+- `EffectiveSchema::validate_prompt_launch(stored, document_keys, positions)` — an agent prompt's launch verdict: document-authored `null` placeholders are treated as absent and eager files are still checked; returns the report and the placeholder keys. See [Agent prompt launch placeholders](darkmatter/docs/inline/schema-validation.md#agent-prompt-launch-placeholders).
 - `detect_schema(&[&Markdown], DetectOptions, &FileResolutionContext)` — multi-file detection entry point; `file` inference resolves through the context derived to each document.
 - `detect_schema_with_contexts(&[&Markdown], DetectOptions, &[FileResolutionContext])` — the same with one context per document, for documents that do not share the request's tree.
 - `detect_from_document(&Markdown, &FileResolutionContext)` — single-document detection (returns a `SchemaShape`).
@@ -1890,7 +1891,7 @@ flowchart LR
     D["document $schema<br/>(hashed once per schema)"] --> L
     L --> P{judged at a phase?}
     P -- no --> K[validator cache key]
-    P -- "yes, and the projection changes the schema" --> Q["identity derived from it,<br/>the phase, and the projected document"] --> K
+    P -- "yes, and the projection changes the schema" --> Q["layered identity of the<br/>projected layers, each derived<br/>from its layer and the phase"] --> K
 ```
 
 For example, a document with `$schema: { count: number }` validated against the built-in baseline is identified as "baseline `9ad0…`, then document `<digest of {count: number}>`". The same two schemas with their roles swapped, the same two triggers in the other order, or the same effective schema judged at `launch` instead of unphased are all different identities, because each can produce a different verdict. Two documents with the same layers but different frontmatter values share one validator: frontmatter data is never part of an identity (a template's resolved schema is, since the template resolves to it).

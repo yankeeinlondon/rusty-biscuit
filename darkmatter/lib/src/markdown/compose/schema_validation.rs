@@ -476,6 +476,157 @@ fn slot_below<'v>(value: &'v mut serde_json::Value, steps: &[ValuePathSegment]) 
     })
 }
 
+/// The lifecycle's refusal of a call `markdown`'s `md` events write, which
+/// the schema stage reports in place of its own verdict.
+///
+/// The schema's string arm refuses such a call as a `parameters/*` problem,
+/// but the lifecycle classifies it under its registered code at the operand
+/// (or the point where a missing one belongs): the parser for a call's shape
+/// or operand count, the call check, which `md compose` runs on its root
+/// before composing, for an operand's type. This stage is the only judge of
+/// a transcluded child's events, and of every document a library caller
+/// composes, so preferring the lifecycle here gives root, child, and
+/// library caller the same diagnostic. `None` when the document writes no
+/// event, its stacks fail for another reason (the schema verdict stands),
+/// or nothing is refused.
+fn rejected_lifecycle_call(
+    markdown: &Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+    path: &Path,
+    schema: Option<&EffectiveSchema>,
+) -> Option<MarkdownError> {
+    let host = options.selected_host().map(|profile| profile.lifecycle().registry().as_ref());
+    let refused = lifecycle_call_refusal(markdown, path, host, schema)?;
+    let diagnostic = classified_call_record(&refused, path, markdown)?;
+    Some(MarkdownError::LifecycleCall { error: Box::new(refused), diagnostic: Box::new(diagnostic) })
+}
+
+/// The classified record of `refused`, a refusal [`lifecycle_call_refusals`]
+/// returned for `markdown` loaded from `path`: the call check's own located
+/// record, or the parser's refusal located at its call's site in the loaded
+/// text. `None` for any other error.
+pub(crate) fn classified_call_record(
+    refused: &crate::lifecycle::error::LifecycleError,
+    path: &Path,
+    markdown: &Markdown,
+) -> Option<crate::markdown::compose::expression::Diagnostic> {
+    use crate::lifecycle::error::LifecycleError;
+    use crate::markdown::compose::report_diagnostics::{WithAuthoredSource, error_diagnostics};
+    let records = match refused {
+        // A nested call's record is classified as any rejected call is.
+        LifecycleError::LifecycleCallRejected { .. } => error_diagnostics(refused),
+        LifecycleError::Call(failure) => {
+            error_diagnostics(&WithAuthoredSource::new(LifecycleError::Call(failure.clone()), path, markdown))
+        }
+        _ => return None,
+    };
+    // A rejection's earlier call warnings precede it.
+    records.into_iter().rev().find(|record| record.event.occurrence().is_some())
+}
+
+/// The lifecycle refusal of a call scalar in `markdown`'s `md` events, as
+/// the lifecycle itself classifies it: the parser's
+/// [`LifecycleError::Call`](crate::lifecycle::error::LifecycleError::Call)
+/// (a call of the wrong shape or operand count), or the passive call check's
+/// [`LifecycleError::LifecycleCallRejected`](crate::lifecycle::error::LifecycleError::LifecycleCallRejected)
+/// (an operand of the wrong type, at any depth). The first of
+/// [`lifecycle_call_refusals`], which is the one judge both the compose
+/// schema stage and [`DarkmatterSchemas::lifecycle_call_refusals`] read, so
+/// they cannot disagree.
+///
+/// `host` is the registry of the registered host the document is analyzed
+/// as, whose shared events are the ones `md` reads; `None` for `md`'s own
+/// document. `None` when the document writes no event, its stacks fail for
+/// another reason, or no call is refused.
+pub(crate) fn lifecycle_call_refusal(
+    markdown: &Markdown,
+    path: &Path,
+    host: Option<&crate::lifecycle::registry::EventRegistry>,
+    schema: Option<&EffectiveSchema>,
+) -> Option<crate::lifecycle::error::LifecycleError> {
+    let (frontmatter, parsed) = parsed_events(markdown, path, host)?;
+    match parsed {
+        Err(refused) => Some(refused),
+        Ok(config) => crate::lifecycle::reject_incompatible_calls(
+            &frontmatter,
+            &config,
+            path,
+            markdown.loaded_text(),
+            crate::lifecycle::md_host::registry(),
+            schema,
+        )
+        .err()
+        .filter(|rejected| matches!(rejected, crate::lifecycle::error::LifecycleError::LifecycleCallRejected { .. })),
+    }
+}
+
+/// Every lifecycle call scalar `markdown`'s `md` events refuse, each as the
+/// lifecycle classifies it (see [`lifecycle_call_refusal`], which is the
+/// first of these): one checker rejection per refused scalar, in event
+/// order and then authored order.
+///
+/// The parser stops at the first call it refuses in a stack. When the
+/// document's events do not parse because of a refused call, each event is
+/// parsed on its own: an event whose stack holds a parser-refused call
+/// contributes that first call only, and every other event its checker
+/// rejections. Events are then taken in the `md` host's authored-key order.
+pub(crate) fn lifecycle_call_refusals(
+    markdown: &Markdown,
+    path: &Path,
+    host: Option<&crate::lifecycle::registry::EventRegistry>,
+    schema: Option<&EffectiveSchema>,
+) -> Vec<crate::lifecycle::error::LifecycleError> {
+    use crate::lifecycle::{error::LifecycleError, md_host};
+    let Some((frontmatter, parsed)) = parsed_events(markdown, path, host) else { return Vec::new() };
+    let checked = |frontmatter: &serde_json::Value, config: &crate::lifecycle::LifecycleConfig| {
+        crate::lifecycle::every_rejected_call(frontmatter, config, path, markdown.loaded_text(), md_host::registry(), schema)
+    };
+    match parsed {
+        Ok(config) => checked(&frontmatter, &config),
+        Err(_) => {
+            let Some(events) = frontmatter.as_object() else { return Vec::new() };
+            md_host::registry()
+                .authored_event_keys()
+                .iter()
+                .filter_map(|key| Some(serde_json::json!({ *key: events.get(*key)? })))
+                .flat_map(|event| match md_host::parse_lifecycle(&event, path, Some(markdown.frontmatter())) {
+                    Ok(config) => checked(&event, &config),
+                    Err(refused @ LifecycleError::Call(_)) => vec![refused],
+                    Err(_) => Vec::new(),
+                })
+                .collect()
+        }
+    }
+}
+
+/// `markdown`'s `md` events (projected to the ones a registered `host`
+/// shares) and their parse: `Err` only for a refused call scalar. `None`
+/// when the document writes no event or its stacks fail for another reason.
+fn parsed_events(
+    markdown: &Markdown,
+    path: &Path,
+    host: Option<&crate::lifecycle::registry::EventRegistry>,
+) -> Option<(serde_json::Value, Result<crate::lifecycle::LifecycleConfig, crate::lifecycle::error::LifecycleError>)> {
+    use crate::lifecycle::{error::LifecycleError, md_host};
+    let frontmatter = serde_json::Value::Object(
+        markdown.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+    );
+    // A registered host's document runs only the events it shares with `md`,
+    // as `md compose` reads them at the root.
+    let frontmatter = match host {
+        Some(registry) => md_host::execution_projection(&frontmatter, registry),
+        None => frontmatter,
+    };
+    if !md_host::authors_lifecycle(&frontmatter) {
+        return None;
+    }
+    match md_host::parse_lifecycle(&frontmatter, path, Some(markdown.frontmatter())) {
+        Ok(config) => Some((frontmatter, Ok(config))),
+        Err(refused @ LifecycleError::Call(_)) => Some((frontmatter, Err(refused))),
+        Err(_) => None,
+    }
+}
+
 /// The schema roots (trigger discovery and bare-name lookup) are searched only
 /// for a source whose own context is inside a repository. An enclosing
 /// request's repository never extends to a child or link target opened
@@ -700,7 +851,11 @@ pub(crate) fn run_with_registry(
         {
             instance = build_validation_instance(markdown, options, data).0;
         }
-        let outcome = effective.coerce_frontmatter_with_pending(&instance, &composition_pending);
+        let outcome = if prompt_launch(options) {
+            effective.coerce_prompt_launch(&instance, &document_keys(markdown, options), &composition_pending)
+        } else {
+            effective.coerce_frontmatter_with_pending(&instance, &composition_pending)
+        };
         if outcome.changed
             && let serde_json::Value::Object(coerced) = outcome.value
         {
@@ -727,10 +882,18 @@ pub(crate) fn run_with_registry(
 
     // A launch-preparing caller judges the instance at its runtime phase so a
     // required-but-not-eager property may still be absent; every other caller
-    // keeps the unphased authoring verdict.
+    // keeps the unphased authoring verdict. An agent prompt's launch also
+    // treats the document's own placeholders as absent.
     let judge = |schemas: &DarkmatterSchemas, markdown: &Markdown, filled: &[FilledDefault]| {
-        schemas
-            .validate_with_authored(markdown, options.schema_phase, &authored_view(markdown, options, filled))
+        let authored = authored_view(markdown, options, filled);
+        let judged = if prompt_launch(options) {
+            schemas
+                .validate_prompt_launch_with_authored(markdown, &authored, &document_keys(markdown, options))
+                .map(|(report, _)| report)
+        } else {
+            schemas.validate_with_authored(markdown, options.schema_phase, &authored)
+        };
+        judged
             .map_err(|err| MarkdownError::SchemaValidationFailed {
                 path: path.clone(),
                 problems: Vec::new(),
@@ -862,6 +1025,9 @@ pub(crate) fn run_with_registry(
         .collect();
 
     if !report.valid && !composition_independent.is_empty() {
+        if let Some(rejected) = rejected_lifecycle_call(markdown, options, &path, effective.as_ref()) {
+            return Err(rejected);
+        }
         let expression_origins = problem_origins(markdown, expression_metadata(markdown, origins, &composition_independent), options, &composition_independent);
         return Err(MarkdownError::SchemaValidationFailed {
             path,
@@ -945,6 +1111,37 @@ pub(crate) fn run_with_registry(
     }
 
     Ok(inserted)
+}
+
+/// Whether `options` judges its launch as an agent prompt's
+/// ([`ComposeOptions::with_prompt_launch_validation`](crate::markdown::compose::ComposeOptions::with_prompt_launch_validation)).
+fn prompt_launch(options: &crate::markdown::compose::ComposeRequest) -> bool {
+    options.prompt_launch_validation && options.schema_phase == Some(simplified_schema::SchemaPhase::Launch)
+}
+
+/// The top-level keys of `markdown` whose current value is the document's
+/// own: written in its frontmatter, won by no supplier (`--set`, a setter, a
+/// data override, a directive's `set`, a caller default), and held by no
+/// state it inherits. An inherited `null` never displaces the document's
+/// value, but it is still a value the caller passed for that key.
+fn document_keys(
+    markdown: &Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+) -> std::collections::BTreeSet<String> {
+    let written = markdown.frontmatter().authored_values();
+    let inherited = |key: &str| {
+        options.inherited_frontmatter.as_ref().is_some_and(|state| state.values.contains_key(key))
+            || options.external_state.as_ref().is_some_and(|state| state.get(key).is_some())
+    };
+    markdown
+        .frontmatter()
+        .as_map()
+        .keys()
+        .filter(|key| markdown.value_supplier(key).is_none())
+        .filter(|key| written.as_ref().is_none_or(|written| written.get(key.as_str()).is_some()))
+        .filter(|key| !inherited(key))
+        .cloned()
+        .collect()
 }
 
 /// The top-level keys whose values a later stage resolves, as the

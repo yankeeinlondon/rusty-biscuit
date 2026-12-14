@@ -2461,7 +2461,9 @@ pub(crate) fn remote_child_options(
 /// `parent` with one inclusion's own inputs applied: its `replace=` option
 /// (a one-off map, or parent-wins precedence; neither is inherited from the
 /// inclusion of `parent`) and its folded prose setting. The parent's data
-/// defaults are dropped: the child inherits the values its parent took.
+/// defaults are dropped: the child inherits the values its parent took. So
+/// is the prompt launch policy
+/// ([`ComposeOptions::with_prompt_launch_validation`](crate::markdown::compose::ComposeOptions::with_prompt_launch_validation)).
 ///
 /// Every child request is derived through this, so the request a cache key or
 /// discovery identity is taken from is the one the child composes with.
@@ -2482,6 +2484,8 @@ fn directive_child_request(
         // the parent's isolated keys, from the parent's composed state.
         options.inherited_frontmatter = None;
         options.inherited_leaves = Default::default();
+        // A fragment is not the prompt being launched.
+        options.prompt_launch_validation = false;
         options
             .with_replace_parent_wins(matches!(
                 directive_options.replace,

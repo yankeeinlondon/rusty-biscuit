@@ -569,7 +569,13 @@ unknown verbs, such as Claudine, reports `lifecycle/unknown`.
 Each error is located at the action's property, such as `composed[0]`, with a
 caret on the offending argument or insertion point when the authored text
 proves its position, through quoted and block scalars too. `md compose`,
-`md schema validate`, and DMLS report the same codes. Which of them a
+`md schema validate`, and DMLS report the same codes; `md schema validate`
+shows each as
+[Refused lifecycle calls](darkmatter/docs/cli/schema.md#refused-lifecycle-calls)
+describes. A transcluded child's events never run, but composing the child still checks them, so a call in
+`child.md` that fails one of these checks stops `md compose root.md` with
+the same code, located in `child.md`; a document a library caller composes
+under the baseline schema is checked the same way. Which of them a
 `failed` or `finalize` handler can match, and an example for each, are in
 [Errors in actions written as calls](./error-handling.md#errors-in-actions-written-as-calls).
 
