@@ -277,7 +277,8 @@ decisions-for-review:
     `parameters/invalid-value`, because the registered schema refuses the
     text before the lifecycle parser classifies it. The spec asks for the
     registered call codes in every host, and `md` and the editor already
-    used them. Claudine now reports the parser's code instead
+    used them. Claudine now reports the parser's code for parser-admission
+    failures instead
     (`expression/malformed`, `lifecycle/invalid-value/call-shape`,
     `expression/arguments/*`, `lifecycle/invalid-value/set-destination`,
     and `lifecycle/unknown` for a call naming an unknown verb), reusing the
@@ -291,6 +292,13 @@ decisions-for-review:
     call codes). Reversing it is a revert of `prefer_removed_grammar` in
     `claudine/lib/src/composition/schema/mod.rs` and of the expected codes
     in `claudine/cli/tests/l1/lifecycle_call_form_invocation.rs`.
+    Review 1 verified on 2026-12-13 that this preference did not yet cover
+    every `expression/arguments/*` failure: direct `compose` and
+    `inline-compose` reported catalog and nested operand type failures as
+    `parameters/invalid-type`. The repair added the shared passive call
+    check to this preference. Review 2 verified that these paths now report
+    `expression/arguments/invalid-type`; the dated notes below distinguish
+    the earlier reproductions from the repaired behavior.
 source_files_during_phase_1:
 - darkmatter/lib/src/lifecycle/actions.rs
 - darkmatter/lib/src/lifecycle/actions/tests.rs
@@ -1208,7 +1216,7 @@ and several process paths (`compose_lifecycle_approval.rs` shell calls,
 `lifecycle_shell_templates.rs`). This phase added the process paths still
 missing.
 
-**Defect found and fixed (Claudine).** Running the `claudine` binary showed
+**Defect found and partially fixed (Claudine).** Running the `claudine` binary showed
 that every call refused at preparation reached the CLI, and a `prep`
 caller's `err.code`, as the generic `parameters/invalid-value` (or
 `parameters/invalid-type`): the registered schema's string arm refuses the
@@ -1364,9 +1372,11 @@ ran the tree before that split; the split changes only the test file.
 
 ### Departures and limits for review
 
-- Claudine now reports a refused call under the parser's registered code;
-  a bare unknown verb and a mapping keep `parameters/*` (see the last
-  `decisions-for-review` item).
+- Claudine reports parser-admission refusals and passive call-check refusals
+  under their registered codes; a bare unknown verb and a mapping keep
+  `parameters/*` (see the last `decisions-for-review` item). Review 2 verified
+  the repaired direct, inline, and referenced-prompt paths, including catalog
+  and nested operand type errors, as recorded below.
 - `expression/arguments/ambiguous` is unreachable at a lifecycle call's
   outer verb with the shipped catalogs, so no invocation test asserts it.
 - `lifecycle/unknown`'s message for an unknown verb does not name the
@@ -1377,3 +1387,49 @@ ran the tree before that split; the split changes only the test file.
   `parameters/*` row), with no line in its JSON location; Claudine checks a
   nested call's type error after `initialize` (as for a mapping's template);
   `set_frontmatter` drops the body's trailing newline.
+
+## Review correction — 2026-12-13
+
+The Phase 5 account overstated how completely Claudine preserved call-error
+classifications before the first review's repair. It handled parser-admission
+failures, including the tested `retry('x')`, but did not preserve catalog or
+nested operand type failures in direct composition. The reproductions below
+describe that earlier tree; the second review's note records the repair.
+
+Verified with this worktree's `target/debug/claudine`, temporary documents,
+an isolated home/configuration, and a local recording-provider stub:
+
+- `claudine compose --claude --no-interactive doc.md` with
+  `start: ["merge_frontmatter('./x.md', 5)"]` reported
+  `parameters/invalid-type`, not `expression/arguments/invalid-type`.
+- `start: ["warn(keys(true))"]` had the same classification loss.
+- `inline-compose` with a valid `prompt: Body` property also reported
+  `parameters/invalid-type` for both calls. A sequence's referenced prompt
+  followed the same behavior.
+- A `prep('./target.md')` caller's `failure` handler did receive
+  `expression/arguments/invalid-type` for these target errors. The target's
+  `initialize` ran first, consistent with the earlier note about nested
+  checks after initialization. Neither reproduction launched the provider.
+
+This corrects the implementation record only. The implementation defect was
+listed in the first review and subsequently repaired; the specification remains
+unchanged.
+
+## Review 2 record correction — 2026-12-13
+
+The preceding account still described the pre-repair classification loss as
+current behavior. That is now false: direct `compose`, `inline-compose`, and
+a sequence's referenced prompt preserve `expression/arguments/invalid-type`
+for `merge_frontmatter('./x.md', 5)`, `warn(keys(true))`, and `keys(true)`.
+The earlier reproduction is retained above as history, and the current-behavior
+statements have been corrected in place.
+
+Verification: the second review ran the canonical Claudine
+`just test-slice 'test(/lifecycle_call_form/)'` on Linux (125 passed), including
+the direct/inline/pre-validation object-operand matrix and the three
+`lifecycle_call_form_routes_refuse_a_*_operand_type` invocation tests, whose
+routes include a referenced prompt. Independent temporary-document runs of
+`claudine compose --claude --no-interactive doc.md` and `inline-compose` checked
+all three calls: each exited 1 with the expression code, no
+`parameters/invalid-type`, and no launch of the local provider stub. This is a
+record correction, not a new finding or an author decision.
