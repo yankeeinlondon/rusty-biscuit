@@ -439,12 +439,16 @@ impl<'a> Lowering<'a> {
 
     /// Whether the parent object lists a property in `required`: the
     /// ordinary lowering's answer (`lowered`), or the phase's policy. Launch
-    /// demands only an `eager` required property; completion demands every
-    /// required one, `generated` included, since every actor has run.
+    /// demands only an `eager` required property that is not `generated`,
+    /// since the host supplies a generated value after launch; completion
+    /// demands every required one, `generated` included, since every actor
+    /// has run.
     fn lists_required(&self, def: &PropertyDef, lowered: bool) -> bool {
         match self.phase {
             None => lowered,
-            Some(SchemaPhase::Launch) => def.is_required() && crate::phase::property_eager(def),
+            Some(SchemaPhase::Launch) => {
+                def.is_required() && crate::phase::property_eager(def) && !def.is_generated()
+            }
             Some(SchemaPhase::Completion) => def.is_required(),
         }
     }
@@ -4742,5 +4746,29 @@ mod repeated_constraints {
             keyword(0)
         );
         assert!(keyword(1).contains(r#""x-darkmatter-match":["*.txt"]"#), "{}", keyword(1));
+    }
+}
+
+/// Phase presence for `generated` properties
+/// (`2026-12-05-compose-prompts-only-for-eager-required`).
+#[cfg(test)]
+mod prompt_launch_presence {
+    use crate::phase::{SchemaPhase, lower};
+    use crate::simplified::{DefinitionTable, parse_yaml_schema};
+    use serde_json::json;
+
+    #[test]
+    fn prompt_launch_generated_eager_required_is_exempt_at_launch_and_required_at_completion() {
+        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            "stamp: string(generated; eager; required)\nid: string(eager; required)\nnote: string(required)\n",
+        )
+        .expect("schema YAML");
+        let schema = parse_yaml_schema(&yaml).expect("schema grammar");
+        let definitions = DefinitionTable::default();
+
+        let launch = lower(&schema, &definitions, SchemaPhase::Launch).expect("launch lowers");
+        assert_eq!(launch["required"], json!(["id"]));
+        let completion = lower(&schema, &definitions, SchemaPhase::Completion).expect("completion lowers");
+        assert_eq!(completion["required"], json!(["stamp", "id", "note"]));
     }
 }

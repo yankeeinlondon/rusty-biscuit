@@ -456,6 +456,7 @@ SimplifiedSchema without mutating the instance or authored schema:
 | `required` | Key not demanded yet; a written value is still judged by the declared type | Key required |
 | `required; eager` | Key required, and the value is validated eagerly | Key required |
 | `generated; required` | Key not demanded while the host can supply it | Key required |
+| `generated; eager; required` | Key not demanded while the host can supply it; a written value is validated eagerly | Key required |
 
 A phase changes only whether a key is demanded, never the value type. A
 written `null` meets presence at every phase and is judged by the type, so

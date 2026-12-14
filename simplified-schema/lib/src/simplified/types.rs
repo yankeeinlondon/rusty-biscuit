@@ -404,6 +404,16 @@ impl PropertyDef {
         }
     }
 
+    /// Whether the property is host-`generated`: some atom carries the
+    /// marker, as lowering hoists it from a union's arms. Expects a
+    /// **resolved** definition.
+    pub(crate) fn is_generated(&self) -> bool {
+        match self {
+            Self::Single(atom) => atom.is_generated(),
+            Self::Union(atoms) => atoms.iter().any(PropertyAtom::is_generated),
+        }
+    }
+
     /// Whether the property's whole value admits null: a scalar `null` or
     /// `unknown`, or a property-level union with such an arm.
     ///
