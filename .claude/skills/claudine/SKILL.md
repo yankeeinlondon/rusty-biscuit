@@ -517,8 +517,11 @@ gate `no_error` reads `false` from the parser. Tests:
 `Prompt` (`compose`, `inline-compose`, sequence prompt and body steps, the
 dry-run `prompt_inputs`) judges at `SchemaPhase::Launch` through Darkmatter's
 `validate_prompt_launch`, so a non-eager `required` property may be absent, and
-a `null` the document wrote for it (`schema::document_authored_keys`: not
-supplied by a caller, not inherited) is a placeholder, both `Deferred`; a
+a `null` the document wrote for it (`schema::document_owned_keys`: no caller
+layer replaces it, and not a literal `null` inherited state also holds; once
+composed, only a key `value_winners` credits to the document, since
+Darkmatter's `merge_underlay` records an inherited `null` over the document's
+`null` as the caller's) is a placeholder, both `Deferred`; a
 supplied value, a caller's `null` included, is judged by its type
 (`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
 `Container` (a sequence or group owner's own inputs,
@@ -535,8 +538,53 @@ miss is `CompositionError::RequiredProperty` → `blocked`,
 `output/required-property`), the sequence barrier
 `SequenceCheck::completion_refusal` over `check_sequence_tree` with
 `CompletionCheck::Findings` (`sequence/preflight/completion.rs`, CLI
-`wrap/sequence/mod.rs::completion_barrier` → root `blocked`), and the dry
-run's `document_check/inputs.rs::completion_rows`. Regressions:
+`wrap/sequence/mod.rs::completion_barrier` → root `blocked`; an earlier
+writer it cannot list, `Reach::unknown`, makes every later occurrence
+non-decisive: a `shell:` task, a hook holding Darkmatter's
+`lifecycle::writes_unknown_files`, a root `initialize` rewrite with
+unknown keys, a body step whose text may run a command; occurrences are
+explicit prompts, root body steps, and nested body steps, judged against
+the call `Loader::record_body_call` keeps per step in check mode and the
+document `Walk::body_source` finds; a root `sequence:` whole reference
+adds its document's events as container facts, `ReferencedRoot`; a
+literal, unguarded, non-`no_error` `prep`/`proxy` at the top of the root's
+`start`, a nested sequence's `initialize`/`start`, or a prompt's own
+`initialize`/`start` that its route reaches (`entry_handoffs`' walk: an
+earlier `stop` ends its event, an earlier non-returning control its route,
+a `when: "true"` branch counts as written, any other guard makes it
+`RouteReach::Maybe`, never decisive) is judged as the Markdown prompt it calls,
+`CheckedTask::handoffs`/`SequenceCheck::root_handoffs`, read through
+`resolve_proxy_target` and `NestedSources`, with `with:` keys and the
+caller's possible keys pending, and each target's own entry-stack calls
+followed by the same rules (`completion.rs::Walk::handoff`: cycle guard on
+the chain, `MAX_HANDOFF_CHAIN`, a `start` link certain only when the target's
+own check is clean); an occurrence's still-pending own `initialize` (and the
+root's, only while `SequenceCheckRequest::root_initialize_ran` is false: the
+dry run; the live barrier and failed-run report pass true) is read by the
+same walk, `initialize_route`; keys that `initialize` rewrites into the
+occurrence's own file (`Walk::own_initialize_rewrites`, through
+`initializer_writes::writes_to_document`; unknown keys make it
+non-decisive) are pending, since a prompt task whose document authors
+`initialize` defers its verdict to the stabilized reread
+(`task_run.rs::runs_own_initialize` → `jit.rs::compose_step_selecting`
+with `SchemaStage::DeferToStabilizedReread`; the dry run's
+`tasks.rs::written_before_called` adds `initialized::own_rewrites`), which the shared
+`InvocationKnowledge::Run` analysis takes as settled: `Never` leaves no
+finding, `Maybe` only possible ones (also the dry run's direct
+`previewed_completion`); handoff targets are judged against their own prepared
+schema in both `CompletionCheck` modes, and the dry run reports them in
+`document_check/inputs.rs::handoff_rows`; the CLI walks a graph
+whose only candidate is such a call through
+`PreflightGraph::has_entry_handoff`; the
+barrier runs again on a retried root attempt), and the dry
+run's `document_check/inputs.rs::completion_rows`. Every surface places a
+finding at `RequiredPropertyFinding::declaration` (Darkmatter's
+`DeclarationSite`: root-union arm, referenced file and its arm): a live
+refusal is enriched with the attempt's text before `capture_user_event`
+(`frontmatter_block_spec` highlights `DeclarationSite::dotted`), a warning
+goes through `CompositionError::required_property_record`, and
+`RequiredProperty` is an `is_document_failure`, so `compose` prints its
+captured, located records. Regressions:
 `cli/tests/l1/required_property_{runtime,sequence,dry_run}.rs`. User-facing
 contract: `claudine/docs/topics/composition.md` ("When a required property is due").
 Defaults fill missing or `null` values whether or not the property is required

@@ -10,16 +10,15 @@
 //! property's authored `$schema` declaration.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use darkmatter::lifecycle::LifecycleConfig;
 use darkmatter::lifecycle::prompt_completion::{
-    PassivePromptReport, PromptMode, REQUIRED_PROPERTY_CODE, RequiredPropertyCertainty, RequiredPropertyFinding,
-    validate_passive_prompt,
+    PassivePromptReport, PromptMode, REQUIRED_PROPERTY_CODE, ReferencedDeclaration, RequiredPropertyCertainty,
+    RequiredPropertyFinding, validate_passive_prompt,
 };
 use lsp_types::{Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location, Range};
-use simplified_schema::{PositionMap, SchemaOriginKind, SchemaSourcePath, SchemaSpanKind};
+use simplified_schema::PositionMap;
 
 use super::codes::source;
 use super::document_events;
@@ -84,9 +83,10 @@ pub(super) fn diagnostics(
 }
 
 /// Where `finding`'s property is declared: its key under the document's
-/// inline `$schema`; the `$schema` reference, related to the declaration in
-/// the referenced file; else the frontmatter mapping, related to the
-/// declaring file when one is known.
+/// inline `$schema` (the supporting alternative's, in a root union); the
+/// `$schema` reference (the alternative's own entry, in a sequence), related
+/// to the declaration in the referenced file; else the frontmatter mapping,
+/// related to the declaring file when one is known.
 fn declaration_site(
     ctx: &DocumentContext,
     ast: &FrontmatterAst,
@@ -95,24 +95,22 @@ fn declaration_site(
 ) -> Option<(Range, Option<Vec<DiagnosticRelatedInformation>>)> {
     let property = finding.property();
     let origin = finding.origin.as_ref().or_else(|| bundle.effective.origins.get(property));
-    let kind = origin.map_or(SchemaOriginKind::Document, |origin| origin.kind);
     let schema = ast.schema_entry();
-    let (span, related) = match kind {
-        SchemaOriginKind::Document => {
-            let pointer = format!("/$schema/{}", property.replace('~', "~0").replace('/', "~1"));
+    let schema_span = || schema.map_or_else(|| ast.root_span(), |entry| entry.value_span.clone());
+    let (span, related) = match &finding.declaration {
+        Some(site) => {
             let span = ast
-                .entry_by_pointer(&pointer)
-                .map(|entry| entry.key_span.clone().unwrap_or_else(|| entry.value_span.clone()))
-                .or_else(|| schema.map(|entry| entry.value_span.clone()))
-                .unwrap_or_else(|| ast.root_span());
-            (span, None)
-        }
-        SchemaOriginKind::ReferencedFile => {
-            let span = schema.map_or_else(|| ast.root_span(), |entry| entry.value_span.clone());
-            let related = origin.and_then(|origin| origin.file()).and_then(|file| referenced_declaration(ctx, file, property));
+                .entry_by_pointer(&site.pointer())
+                .map(|entry| match site.referenced {
+                    // The reference string itself.
+                    Some(_) => entry.value_span.clone(),
+                    None => entry.key_span.clone().unwrap_or_else(|| entry.value_span.clone()),
+                })
+                .unwrap_or_else(schema_span);
+            let related = site.referenced.as_ref().and_then(|referenced| referenced_declaration(ctx, referenced));
             (span, related.map(|related| vec![related]))
         }
-        SchemaOriginKind::Baseline | SchemaOriginKind::Trigger => {
+        None => {
             let related = origin.and_then(|origin| origin.file()).and_then(|file| {
                 Some(DiagnosticRelatedInformation {
                     location: Location::new(file_path_to_uri(file)?, zero_range()),
@@ -125,23 +123,19 @@ fn declaration_site(
     Some((ctx.source_map.byte_range_to_lsp(span)?, related))
 }
 
-/// The declaration of `property` in the referenced schema file `path`: its
-/// key there, else the file's top when the file no longer declares it.
-/// Reads the file the effective schema was assembled from; a change to it
-/// renews the schema and so this pass.
-fn referenced_declaration(ctx: &DocumentContext, path: &Path, property: &str) -> Option<DiagnosticRelatedInformation> {
-    let uri = file_path_to_uri(path)?;
-    let located = crate::work_counters::read_to_string(path).ok().and_then(|text| {
-        let document = simplified_schema::resolve::parse_referenced_schema_document(&text, path).ok()??;
-        let at = SchemaSourcePath::root().property(property);
-        let span = [SchemaSpanKind::MappingKey, SchemaSpanKind::Definition]
-            .into_iter()
-            .find_map(|kind| document.source_map.spans(&at, kind).first().cloned())?;
+/// The declaration `referenced` names in its schema file: the property's
+/// key there (in the declaring root-union arm), else the file's top when the
+/// file no longer declares it. Reads the file the effective schema was
+/// assembled from; a change to it renews the schema and so this pass.
+fn referenced_declaration(ctx: &DocumentContext, referenced: &ReferencedDeclaration) -> Option<DiagnosticRelatedInformation> {
+    let uri = file_path_to_uri(&referenced.file)?;
+    let located = crate::work_counters::read_to_string(&referenced.file).ok().and_then(|text| {
+        let span = referenced.locate(&text)?;
         SourceMap::new(uri.clone(), 0, ctx.source_map.encoding(), Arc::from(text)).byte_range_to_lsp(span)
     });
     Some(DiagnosticRelatedInformation {
         location: Location::new(uri, located.unwrap_or_else(zero_range)),
-        message: declared_here(property),
+        message: declared_here(&referenced.property),
     })
 }
 

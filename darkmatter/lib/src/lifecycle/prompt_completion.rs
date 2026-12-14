@@ -28,6 +28,10 @@
 //! the walk keeps which of *missing*, *valid*, and *invalid* can reach the
 //! check, and a concrete value only while every path agrees on it.
 //!
+//! A root union's arms are narrowed by a literal discriminant only when no
+//! action the walk follows, on any branch, may write that key: a write can
+//! select another arm by the time the check runs.
+//!
 //! A path that leaves before the check (`skip`, `proxy`, `break`, `error`,
 //! `retry`, `resume`, `defer`) and a recovery directive the run can still
 //! take in `failure` or `finalize` both make any finding
@@ -48,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use simplified_schema::{SchemaError, SchemaOrigin};
+use simplified_schema::{SchemaError, SchemaOrigin, SchemaOriginKind};
 
 use super::LifecycleConfig;
 use super::actions::{LifecycleAction, LifecycleActionKind, LifecycleControlAction, LifecycleNode, WithValue};
@@ -180,7 +184,8 @@ impl<'a> CompletionInputs<'a> {
 
     /// The launch placeholders: document-authored `null`s standing for a
     /// value a later actor supplies
-    /// ([`EffectiveSchema::prompt_launch_instance`]). Each counts as absent.
+    /// ([`EffectiveSchema::prompt_launch_instance`]). Each counts as absent,
+    /// except in a still-viable arm that accepts its `null`.
     #[must_use]
     pub fn with_placeholders(mut self, keys: impl IntoIterator<Item = String>) -> Self {
         self.placeholders.extend(keys);
@@ -231,14 +236,123 @@ pub struct RequiredPropertyFinding {
     /// The schema layer declaring the property, as the effective schema
     /// attributes it; `None` when it records none.
     pub origin: Option<SchemaOrigin>,
+    /// The root alternative of the document's own schema that supports the
+    /// finding (the first viable one that declares the property), numbered
+    /// as the document wrote them: its `$schema` sequence, or the root union
+    /// of the one file `$schema` references. `None` when that schema is one
+    /// object.
+    pub alternative: Option<usize>,
+    /// Where the document's `$schema` authors the property; `None` when
+    /// another layer (the baseline, a trigger) declares it.
+    pub declaration: Option<DeclarationSite>,
+}
+
+/// Where a document's `$schema` authors a [`RequiredPropertyFinding`]'s
+/// property: a key of an inline mapping, or a reference whose file declares
+/// it.
+///
+/// For `$schema: [{mode: literal(a), ticket: string(required)}, ./b.yaml]`,
+/// `ticket` is the key under `["$schema", "0"]`; a property `b.yaml`
+/// declares is at the reference `["$schema", "1"]`, with
+/// [`Self::referenced`] naming `b.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeclarationSite {
+    /// The property, as declared.
+    pub property: String,
+    /// The entry of the document's `$schema` sequence that writes it; `None`
+    /// when `$schema` is one mapping or one reference.
+    pub arm: Option<usize>,
+    /// The schema file the `$schema` entry references and the declaration
+    /// in it; `None` for an inline mapping.
+    pub referenced: Option<ReferencedDeclaration>,
+}
+
+/// A property's declaration in a referenced schema file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferencedDeclaration {
+    /// The file as the schema was resolved from it.
+    pub file: std::path::PathBuf,
+    /// The root-union arm of the file that declares the property; `None`
+    /// when the file's root is one object.
+    pub arm: Option<usize>,
+    #[allow(missing_docs)]
+    pub property: String,
+}
+
+impl DeclarationSite {
+    /// The frontmatter path of the mapping holding the property's key, with
+    /// that key, for an inline declaration (`["$schema", "0"]`, `ticket`);
+    /// the path of the reference string, with no key, for a referenced one.
+    /// The shape [`PositionMap::exact_range`] reads.
+    #[must_use]
+    pub fn position(&self) -> (Vec<String>, Option<&str>) {
+        let mut path = vec!["$schema".to_string()];
+        path.extend(self.arm.map(|arm| arm.to_string()));
+        let key = self.referenced.is_none().then_some(self.property.as_str());
+        (path, key)
+    }
+
+    /// [`Self::position`] as one frontmatter JSON Pointer
+    /// (`/$schema/0/ticket`, `/$schema/1`).
+    #[must_use]
+    pub fn pointer(&self) -> String {
+        let (path, key) = self.position();
+        path.iter()
+            .map(String::as_str)
+            .chain(key)
+            .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1")))
+            .collect()
+    }
+
+    /// [`Self::position`] as a dotted frontmatter path (`$schema[0].ticket`,
+    /// `$schema[1]`, `$schema.ticket`).
+    #[must_use]
+    pub fn dotted(&self) -> String {
+        let mut dotted = "$schema".to_string();
+        if let Some(arm) = self.arm {
+            dotted.push_str(&format!("[{arm}]"));
+        }
+        if self.referenced.is_none() {
+            dotted.push('.');
+            dotted.push_str(&self.property);
+        }
+        dotted
+    }
+}
+
+impl ReferencedDeclaration {
+    /// The declaration's path in the file's schema source map.
+    #[must_use]
+    pub fn source_path(&self) -> simplified_schema::SchemaSourcePath {
+        let root = simplified_schema::SchemaSourcePath::root();
+        match self.arm {
+            Some(arm) => root.union_arm(arm),
+            None => root,
+        }
+        .property(self.property.clone())
+    }
+
+    /// The byte range in `text`, the file's content, of the property's key
+    /// (else its definition); `None` when the text no longer declares it.
+    #[must_use]
+    pub fn locate(&self, text: &str) -> Option<std::ops::Range<usize>> {
+        let document = simplified_schema::resolve::parse_referenced_schema_document(text, &self.file).ok()??;
+        let at = self.source_path();
+        [simplified_schema::SchemaSpanKind::MappingKey, simplified_schema::SchemaSpanKind::Definition]
+            .into_iter()
+            .find_map(|kind| document.source_map.spans(&at, kind).first().cloned())
+    }
 }
 
 impl RequiredPropertyFinding {
     /// A finding built from its parts, for a caller that holds an already
-    /// graded detail (a report corpus, a replayed result).
+    /// graded detail (a report corpus, a replayed result). It names no
+    /// declaration.
     #[must_use]
     pub fn new(detail: RequiredPropertyDetail, severity: Severity, origin: Option<SchemaOrigin>) -> Self {
-        Self { detail, severity, origin }
+        Self { detail, severity, origin, alternative: None, declaration: None }
     }
 
     /// The property as declared.
@@ -415,7 +529,20 @@ impl Analysis {
             base.remove(key);
         }
         let base = Value::Object(base);
-        let unsettled: BTreeSet<String> = inputs.pending.union(&inputs.placeholders).cloned().collect();
+        let mut unsettled: BTreeSet<String> = inputs.pending.union(&inputs.placeholders).cloned().collect();
+        // A key the walk may write can select another arm by completion, so
+        // it never prunes one; a write whose key is unknown may write any.
+        let mut written = WrittenKeys::default();
+        if inputs.knowledge == InvocationKnowledge::PassiveDocument {
+            written.collect(&inputs.lifecycle.stacks.initialize, inputs);
+        }
+        if inputs.runs_start {
+            written.collect(&inputs.lifecycle.stacks.start, inputs);
+        }
+        if written.any {
+            unsettled.extend(base.as_object().into_iter().flat_map(|map| map.keys().cloned()));
+        }
+        unsettled.extend(written.keys);
         let arms = inputs.schema.completion_arms(&base, &unsettled).ok()?;
         if arms.viable().is_empty() {
             return None;
@@ -457,12 +584,13 @@ impl Analysis {
                 self.widened(Outcomes { missing: true, valid: true, invalid: true })
             } else {
                 let value = inputs.values.get(key).filter(|_| !inputs.placeholders.contains(key)).cloned();
-                match value {
+                let fact = match value {
                     // A caller may still supply it; a supplied invalid value
                     // fails at launch, not here.
                     None if passive => self.widened(Outcomes { missing: true, valid: true, invalid: false }),
                     value => Fact::Exact(value),
-                }
+                };
+                if inputs.placeholders.contains(key) { self.placeholder(key, fact) } else { fact }
             };
             state.insert(key.clone(), fact);
         }
@@ -483,6 +611,26 @@ impl Analysis {
             .iter()
             .filter_map(|key| self.finding(key, &state[key], repair, inputs))
             .collect()
+    }
+
+    /// A launch placeholder's fact: `absent`, except in a viable arm that
+    /// accepts the `null` still in the live frontmatter. Launch found
+    /// every arm it could select refusing that `null`, but a lifecycle write
+    /// to a discriminant keeps other arms viable here.
+    fn placeholder(&self, key: &str, absent: Fact) -> Fact {
+        let accepts: Vec<bool> =
+            self.arms.viable().iter().map(|arm| self.arms.judge(*arm, key, Some(&Value::Null)) == ArmJudgment::Valid).collect();
+        if !accepts.contains(&true) {
+            return absent;
+        }
+        let outcomes = self.outcomes(key, &absent);
+        Fact::Widened(
+            accepts
+                .into_iter()
+                .zip(outcomes)
+                .map(|(accepts, outcome)| if accepts { Outcomes::of(ArmJudgment::Valid) } else { outcome })
+                .collect(),
+        )
     }
 
     fn widened(&self, outcomes: Outcomes) -> Fact {
@@ -647,11 +795,61 @@ impl Analysis {
             && inputs.knowledge == InvocationKnowledge::Run
             && problem == RequiredPropertyProblem::Missing
             && certain;
+        let alternative = self.supporting_alternative(key, inputs.schema);
+        let origin = inputs.schema.origins.get(key).cloned();
+        let declaration = origin.as_ref().and_then(|origin| declaration_site(key, origin, alternative, inputs.schema));
         Some(RequiredPropertyFinding {
             detail: RequiredPropertyDetail { property: key.to_string(), problem, certainty },
             severity: if refuses { Severity::Error } else { Severity::Warning },
-            origin: inputs.schema.origins.get(key).cloned(),
+            origin,
+            alternative,
+            declaration,
         })
+    }
+
+    /// The document alternative of the first viable arm whose document
+    /// layer declares `key` (else of the first viable arm); `None` when the
+    /// document's schema is one object.
+    fn supporting_alternative(&self, key: &str, schema: &EffectiveSchema) -> Option<usize> {
+        let alternatives = schema.document_alternatives().filter(|alternatives| !alternatives.is_empty())?;
+        let pointer = format!("/properties/{}", key.replace('~', "~0").replace('/', "~1"));
+        let declares = |alternative: usize| alternatives[alternative].pointer(&pointer).is_some();
+        let mapped = self.arms.viable().iter().map(|arm| arm % alternatives.len());
+        mapped.clone().find(|alternative| declares(*alternative)).or_else(|| mapped.clone().next())
+    }
+}
+
+/// Where the document's `$schema` authors `key`, which `origin` attributes:
+/// an inline key, or a reference whose file declares it. See
+/// [`DeclarationSite`].
+fn declaration_site(
+    key: &str,
+    origin: &SchemaOrigin,
+    alternative: Option<usize>,
+    schema: &EffectiveSchema,
+) -> Option<DeclarationSite> {
+    let property = key.to_string();
+    let referenced = |file: &std::path::Path, arm: Option<usize>| ReferencedDeclaration {
+        file: file.to_path_buf(),
+        arm,
+        property: property.clone(),
+    };
+    match origin.kind {
+        // One referenced file: its root union holds the alternatives.
+        SchemaOriginKind::ReferencedFile => Some(DeclarationSite {
+            referenced: Some(referenced(origin.file()?, alternative)),
+            property: property.clone(),
+            arm: None,
+        }),
+        SchemaOriginKind::Document => match alternative {
+            None => Some(DeclarationSite { property, arm: None, referenced: None }),
+            Some(arm) => Some(DeclarationSite {
+                referenced: schema.document_arm_file(arm).map(|file| referenced(file, None)),
+                property: property.clone(),
+                arm: Some(arm),
+            }),
+        },
+        SchemaOriginKind::Baseline | SchemaOriginKind::Trigger => None,
     }
 }
 
@@ -664,6 +862,39 @@ fn writes(action: &LifecycleAction, inputs: &CompletionInputs<'_>) -> Vec<Write>
             mutation_writes(&function.function, &function.args, action.call.is_some(), inputs)
         }
         _ => Vec::new(),
+    }
+}
+
+/// The top-level keys some action of a stack may write, on any branch,
+/// before arms are selected.
+#[derive(Default)]
+struct WrittenKeys {
+    keys: BTreeSet<String>,
+    /// A write whose key is not known (a dynamic destination or key, a
+    /// spread or computed merge).
+    any: bool,
+}
+
+impl WrittenKeys {
+    fn collect(&mut self, nodes: &[LifecycleNode], inputs: &CompletionInputs<'_>) {
+        for node in nodes {
+            match node {
+                LifecycleNode::Action(action) => {
+                    for write in writes(action, inputs) {
+                        match write.key {
+                            Some(key) => {
+                                self.keys.insert(key);
+                            }
+                            None => self.any = true,
+                        }
+                    }
+                }
+                LifecycleNode::Conditional(branch) => {
+                    self.collect(&branch.then, inputs);
+                    self.collect(&branch.otherwise, inputs);
+                }
+            }
+        }
     }
 }
 
@@ -809,8 +1040,9 @@ fn mutation_writes(verb: &str, args: &[Expr], call: bool, inputs: &CompletionInp
     vec![write]
 }
 
-/// A guard whose value is known without evaluating anything.
-fn static_guard(expr: &Expr) -> Option<bool> {
+/// A guard whose value is known without evaluating anything (`true`,
+/// `false`, and their parenthesized or negated forms); `None` for any other.
+pub fn static_guard(expr: &Expr) -> Option<bool> {
     match expr {
         Expr::BoolLiteral(value) => Some(*value),
         Expr::Paren(inner) => static_guard(inner),

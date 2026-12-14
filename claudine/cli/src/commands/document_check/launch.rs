@@ -251,7 +251,9 @@ impl Check {
     /// obscuring a valid default for an unrelated property.
     fn check_authored_controls(&mut self, task: &PromptTask<'_>, launch: &mut LaunchValues) {
         let path = &task.prompt.resolved_path;
-        if self.rewrites_unknown_keys(task) {
+        // The prompt's own `initialize` runs after the launch controls are
+        // loaded, so only a rewrite declared before the task's turn counts.
+        if self.turn_session(task).rewrites_unknown_keys(path) {
             // The fallback values already carry the same rewrite evidence
             // as the preview and must wait for the reread.
             return;

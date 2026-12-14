@@ -852,7 +852,7 @@ pub(crate) fn run_with_registry(
             instance = build_validation_instance(markdown, options, data).0;
         }
         let outcome = if prompt_launch(options) {
-            effective.coerce_prompt_launch(&instance, &document_keys(markdown, options), &composition_pending)
+            effective.coerce_prompt_launch(&instance, &document_keys(markdown), &composition_pending)
         } else {
             effective.coerce_frontmatter_with_pending(&instance, &composition_pending)
         };
@@ -888,7 +888,7 @@ pub(crate) fn run_with_registry(
         let authored = authored_view(markdown, options, filled);
         let judged = if prompt_launch(options) {
             schemas
-                .validate_prompt_launch_with_authored(markdown, &authored, &document_keys(markdown, options))
+                .validate_prompt_launch_with_authored(markdown, &authored, &document_keys(markdown))
                 .map(|(report, _)| report)
         } else {
             schemas.validate_with_authored(markdown, options.schema_phase, &authored)
@@ -1120,26 +1120,20 @@ fn prompt_launch(options: &crate::markdown::compose::ComposeRequest) -> bool {
 }
 
 /// The top-level keys of `markdown` whose current value is the document's
-/// own: written in its frontmatter, won by no supplier (`--set`, a setter, a
-/// data override, a directive's `set`, a caller default), and held by no
-/// state it inherits. An inherited `null` never displaces the document's
-/// value, but it is still a value the caller passed for that key.
-fn document_keys(
-    markdown: &Markdown,
-    options: &crate::markdown::compose::ComposeRequest,
-) -> std::collections::BTreeSet<String> {
+/// own: written in its frontmatter and won by no supplier (`--set`, a setter,
+/// a data override, a directive's `set`, a caller default, or inherited
+/// state). The winner is the recorded one, so a document expression that
+/// beat an inherited value stays the document's even when it resolves to
+/// `null`, while an inherited `null` that met the document's `null` is the
+/// caller's (`util::merge_underlay` records it).
+fn document_keys(markdown: &Markdown) -> std::collections::BTreeSet<String> {
     let written = markdown.frontmatter().authored_values();
-    let inherited = |key: &str| {
-        options.inherited_frontmatter.as_ref().is_some_and(|state| state.values.contains_key(key))
-            || options.external_state.as_ref().is_some_and(|state| state.get(key).is_some())
-    };
     markdown
         .frontmatter()
         .as_map()
         .keys()
         .filter(|key| markdown.value_supplier(key).is_none())
         .filter(|key| written.as_ref().is_none_or(|written| written.get(key.as_str()).is_some()))
-        .filter(|key| !inherited(key))
         .cloned()
         .collect()
 }

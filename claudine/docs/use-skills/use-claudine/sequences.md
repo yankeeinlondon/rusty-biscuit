@@ -272,9 +272,12 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   folder; an inherited value keeps its supplier's. To avoid pinning a row's
   path to the list file, write an implicit relative path or a `^`/`&` one.
 - A whole `kind: sequence` file (or an unkinded file with a root
-  `sequence:`) is not a list: `sequence: ./steps.yaml` still runs it as a
-  sequence document with its own values, `$schema`, events, and executable
-  rows.
+  `sequence:`) is not a list: `sequence: ./steps.yaml` reads it as a
+  sequence document with its own values, `$schema`, and executable rows.
+  Its events and `loop:` run only when a task calls it
+  (`- { name: steps, sequence: ./steps.yaml }`); named by the invoked
+  document's own top-level `sequence:`, it supplies only rows, which run
+  under the invoked document's events and `loop:`.
 - An offset or operator (`./roster.yaml -> list`, `::map(…)`) reads the file
   as plain data. This also applies to a selection from a `sequence:` wrapper.
 - A YAML root can select executable rows, including nested sequences and
@@ -344,7 +347,15 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   prompt is certain to miss one and nothing earlier (a task, a `when:`, an
   enclosing event or recovery) could change that, the run is refused before
   any task through the **root's** `blocked` with
-  `err.code == 'output/required-property'`. Otherwise the task's own check
+  `err.code == 'output/required-property'`. A Markdown prompt that a
+  literal, unguarded `prep` or `proxy` calls from the root's `start`, a
+  nested sequence's `initialize`/`start`, or a prompt's own
+  `initialize`/`start` counts the same way, with the call's `with:` keys
+  and the caller's values counted as supplied; so does a target such a
+  target calls the same way (a cycle stops the chain), and `--dry-run`
+  reports each as an `output/required-property` row at the target's
+  declaration (only a possible warning when an earlier guarded `stop` or
+  other control may leave before the call). Otherwise the task's own check
   refuses it at its turn: its document's `blocked`, then the container's
   `failure` with the same code. A parallel leg's write never counts for a
   sibling leg.

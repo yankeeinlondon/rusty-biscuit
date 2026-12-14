@@ -640,7 +640,7 @@ fn prepare_attempt_phase(
     install_recovery_preparation(&mut prompt, &mut lifecycle, &document.materialized)?;
     publish_pass_preparation(prompt.prompt_state, lifecycle.guard, &document.materialized);
 
-    if let Some(step) = admit_prompt_phase(&mut prompt, &mut lifecycle, &mut control, &document.materialized)? {
+    if let Some(step) = admit_prompt_phase(&mut prompt, &mut lifecycle, &mut control, &document.materialized, document.authored.as_ref())? {
         return Ok(PhaseResult::Transition(Box::new(step)));
     }
 
@@ -675,6 +675,7 @@ fn admit_prompt_phase(
     lifecycle: &mut AttemptLifecycleExecution<'_, '_>,
     control: &mut AttemptRetryProxyControl<'_>,
     materialized: &MaterializedHarnessPrompt,
+    authored: Option<&(String, std::collections::BTreeSet<String>)>,
 ) -> Result<Option<LoopStep>> {
     let mode = match prompt.prompt_state.mode {
         HarnessPromptMode::Passthrough => return Ok(None),
@@ -703,13 +704,34 @@ fn admit_prompt_phase(
     .with_inline_plan(materialized.inline_closure_plan.as_ref())
     .with_recovery(recovery)
     .check();
+    let reported = (!prompt.silent && !verdict.warnings.is_empty()) || verdict.refusal.is_some();
+    // The text the attempt composed locates each declaration: a fresh read's,
+    // or for the command's seed the file the invocation just read.
+    let read = (reported && authored.is_none())
+        .then(|| std::fs::read_to_string(&prompt.prompt_state.source_path).ok())
+        .flatten();
+    let (text, supplied) = match authored {
+        Some((text, supplied)) => (Some(text.as_str()), supplied.clone()),
+        None => (read.as_deref(), super::prompt::supplied_keys(prompt.prompt_state)),
+    };
     if !prompt.silent && !verdict.warnings.is_empty() {
-        let source = darkmatter::findings::DiagnosticSource::file_only(Some(prompt.prompt_state.source_path.clone()));
-        let records: Vec<_> = verdict.warnings.iter().map(|finding| finding.diagnostic(Some(source.clone()))).collect();
+        let source_path = &prompt.prompt_state.source_path;
+        let records: Vec<_> = verdict
+            .warnings
+            .iter()
+            .map(|finding| CompositionError::required_property_record(source_path, finding, text, &supplied))
+            .collect();
         crate::output::error_walker::emit_document_entries(&records);
     }
     let Some(error) = verdict.refusal else { return Ok(None) };
-    let error = error.capture_user_event();
+    let error = match text {
+        Some(text) => {
+            let stderr_is_tty = std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
+            error.enrich_supplied_frontmatter(text, &supplied, stderr_is_tty)
+        }
+        None => error,
+    }
+    .capture_user_event();
     let err_info = LifecycleErrorInfo::from_composition_error(&error);
     let lifecycle_guard = &mut *lifecycle.guard;
     let prompt_state = &mut *prompt.prompt_state;

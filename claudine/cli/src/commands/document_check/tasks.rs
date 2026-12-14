@@ -540,6 +540,7 @@ impl Check {
             caller_layers: layers.as_ref(),
             launch_dir: self.launch_dir.as_deref(),
             session: Some(&self.observations), completion: composition::CompletionCheck::Facts,
+            root_initialize_ran: self.purpose != Purpose::DryRun,
         });
         // Every task composing a prompt is checked against the walk's read.
         self.loaded.extend(std::mem::take(&mut check.prompts));
@@ -711,6 +712,7 @@ impl Check {
                 for (task, keys) in check.tasks.iter().zip(&task_keys) {
                     self.check_owned_task(task, keys, &check, &child_grammar, &mut rows);
                 }
+                self.handoff_rows(&check);
                 self.probe_root(&check);
             }
         }
@@ -1348,6 +1350,9 @@ impl Check {
                     label: site.name.clone(),
                     task_path: site.file.clone(),
                     written: self.written_before_called(task, &document),
+                    own_rewritten: self.invocation.as_ref()
+                        .map(|invocation| initialized::own_rewrites(&document, invocation).keys.into_iter().collect())
+                        .unwrap_or_default(),
                     in_loop: self.looping.contains(task.site.identity.as_str()),
                     in_group: task.in_group(),
                     seq: task.seq.clone(),
@@ -1512,6 +1517,7 @@ impl Check {
             label: site.name.clone(),
             task_path: document.resolved_path.clone(),
             written: self.written_before(task),
+            own_rewritten: Vec::new(),
             in_loop: self.looping.contains(task.site.identity.as_str()),
             in_group: task.in_group(),
             seq: task.seq.clone(),
@@ -1527,8 +1533,9 @@ impl Check {
             allow_empty_body: false,
             launch: if root_step { LaunchStage::RootStep } else { LaunchStage::Task },
             operation: TaskOperation::None,
-            // The walk judges a root step; a nested body step, whose
-            // container's hooks run around it, is judged from its preview.
+            // The walk judges a root step and a nested body step whose
+            // call it recorded; any other nested body step is judged from
+            // its preview, with its events masked.
             completion: match (&task.completion, root_step) {
                 (Some(completion), _) => CompletionRead::Checked(completion),
                 (None, true) => CompletionRead::None,
@@ -1578,6 +1585,7 @@ impl Check {
             seq: None,
             absent: self.root_absent.clone(),
             written: Vec::new(),
+            own_rewritten: Vec::new(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,
@@ -1628,6 +1636,7 @@ impl Check {
         let probe_at = |check: &Self, step: &CheckedTask| PromptTask {
             seq: step.seq.clone(),
             written: written.clone(),
+            own_rewritten: Vec::new(),
             in_loop: check.looping.contains(step.site.identity.as_str()),
             launch: LaunchStage::Probe(identity_at(check, step)),
             ..check.root_probe_task(&root, subject)
@@ -1728,6 +1737,7 @@ impl Check {
             seq: None,
             absent: Vec::new(),
             written: self.root_initialize.probe_written(),
+            own_rewritten: Vec::new(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,

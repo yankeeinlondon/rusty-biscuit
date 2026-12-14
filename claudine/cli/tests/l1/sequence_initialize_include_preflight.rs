@@ -7,7 +7,8 @@
 //! runs, so an include that the document's own `initialize` would create is a
 //! preflight failure. These rows pin that failure — typed, side-effect free,
 //! and carrying a note that tells the author to create the file first — and
-//! pin that a sequence whose include already exists runs unchanged.
+//! pin that a sequence whose include already exists runs, its step composed
+//! from the reread after that step's own `initialize`.
 //!
 //! Sequence preflight aborts before resolving a target. The direct compose
 //! control needs an installed provider to reach its document check. The
@@ -239,10 +240,10 @@ mod existing_include {
         let prompt = fs::read_to_string(prompt).unwrap();
         assert!(prompt.contains("TARGET-BODY"), "{prompt}");
         assert!(prompt.contains("PRE-EXISTING"), "{prompt}");
-        // Option A keeps the sequence contract: the step's prompt is composed
-        // before its `initialize` runs, so what `initialize` appends is not in
-        // this prompt. Supporting that belongs to a separate feature (OQ1).
-        assert!(!prompt.contains(GENERATED_MARKER), "{prompt}");
+        // The static preflight still requires the include to exist, but the
+        // step composes from the reread after its own `initialize`, as
+        // `compose` does, so what that event appends is in this prompt.
+        assert!(prompt.contains(GENERATED_MARKER), "{prompt}");
     }
 
     #[test]

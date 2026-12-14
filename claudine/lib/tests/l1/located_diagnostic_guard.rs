@@ -33,6 +33,12 @@ const ENTRIES: &[Entry] = &[
         1,
         "a refused command whose opener was not proved carries its file and a line number and no authored span to cut",
     ),
+    captures(
+        ATTACH,
+        "CompositionError::required_property_record",
+        1,
+        "a required-property warning takes its line from the declaration site its enriched excerpt captured, and that site is the record's capture",
+    ),
     no_site(
         ATTACH,
         "CompositionError::attach_classified",

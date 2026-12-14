@@ -124,6 +124,64 @@ fn required_property_certainly_missing_is_refused_through_blocked_before_launch(
     );
 }
 
+/// A union prompt whose `mode: a` arm demands `revision`, with `extra`
+/// frontmatter and the recorders.
+fn union_doc(extra: &str) -> String {
+    format!(
+        concat!(
+            "---\nagent: goose\n$schema:\n",
+            "    - mode: literal(a)\n      revision: string(required)\n",
+            "    - mode: literal(b)\n      note: string\n",
+            "mode: a\n{extra}{recorders}---\nMode: {{{{ mode }}}}\n",
+        ),
+        extra = extra,
+        recorders = recorders("doc")
+    )
+}
+
+#[test]
+fn required_property_of_an_arm_start_moves_away_from_launches_and_passes_completion() {
+    let stage = Stage::new("required-property-union-start-writer", &[("doc.md", &union_doc("start:\n    - set: {mode: b}\n"))]);
+
+    let run = stage.run(&["compose", "doc.md"]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.events(), ["doc success", "doc finalize"], "{}", run.stderr);
+    assert!(!run.stderr.contains("Required Prompt Property"), "arm b stays viable: {}", run.stderr);
+}
+
+/// The control: without the write, arm a alone applies and refuses.
+#[test]
+fn required_property_of_an_arm_nothing_moves_away_from_is_refused_before_launch() {
+    let control = Stage::new("required-property-union-no-writer", &[("doc.md", &union_doc(""))]);
+    let run = control.run(&["compose", "doc.md"]);
+    assert!(!run.success, "{}", run.stderr);
+    assert_eq!(control.launches(), 0, "without the write arm a alone applies: {}", run.stderr);
+    assert!(run.stderr.contains("Error: Required Prompt Property"), "{}", run.stderr);
+}
+
+#[test]
+fn required_property_placeholder_an_arm_start_moves_to_accepts_launches_and_passes_completion() {
+    let doc = format!(
+        concat!(
+            "---\nagent: goose\n$schema:\n",
+            "    - mode: literal(a)\n      revision: string(required)\n",
+            "    - mode: literal(b)\n      revision: unknown(required)\n",
+            "mode: a\nrevision: null\nstart:\n    - set: {{mode: b}}\n{recorders}---\nMode: {{{{ mode }}}}\n",
+        ),
+        recorders = recorders("doc")
+    );
+    let stage = Stage::new("required-property-union-placeholder", &[("doc.md", &doc)]);
+
+    let run = stage.run(&["compose", "doc.md"]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.events(), ["doc success", "doc finalize"], "{}", run.stderr);
+    assert!(!run.stderr.contains("Required Prompt Property"), "arm b accepts the null: {}", run.stderr);
+}
+
 /// A writer behind a guard that is false at run time leaves the property
 /// possibly missing: the run warns, launches, and the completion check fails.
 #[test]
@@ -440,4 +498,68 @@ fn required_property_eager_is_due_at_launch_in_inline_compose() {
     assert!(!absent.success, "{}", absent.stderr);
     assert!(absent.stderr.contains("parameters/missing"), "{}", absent.stderr);
     assert_eq!(stage.marked_launches(), 1, "no second launch: {}", absent.stderr);
+}
+
+/// A refusal of `document` is placed at its property's authored declaration
+/// (`doc.md:{line}`), shown with the `marked` line.
+fn assert_refusal_placed_at(case: &str, document: &str, line: usize, marked: &str) {
+    let stage = Stage::new(
+        "required-property-located-refusal",
+        &[
+            ("doc.md", document),
+            ("a.yaml", "$schema:\n  mode: literal(a)\n"),
+            ("schema.yaml", "$schema:\n  mode: literal(b)\n  revision: string(required)\n"),
+        ],
+    );
+
+    let run = stage.run(&["compose", "doc.md"]);
+
+    assert!(!run.success, "{case}: {}", run.stderr);
+    assert_eq!(stage.launches(), 0, "{case}: {}", run.stderr);
+    assert!(run.stderr.contains("Error: Required Prompt Property"), "{case}: {}", run.stderr);
+    assert!(run.stderr.contains(&format!("doc.md:{line}")), "{case}: at the declaration: {}", run.stderr);
+    assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with(marked.trim())), "{case}: the declaration is shown: {}", run.stderr);
+}
+
+#[test]
+fn required_property_refusal_is_placed_at_its_object_declaration() {
+    assert_refusal_placed_at("object", &revision_doc(""), 4, "    revision: string(required)");
+}
+
+#[test]
+fn required_property_refusal_is_placed_at_its_root_union_declaration() {
+    assert_refusal_placed_at("root union", &union_doc(""), 5, "      revision: string(required)");
+}
+
+#[test]
+fn required_property_refusal_is_placed_at_its_referenced_schema() {
+    let referenced = format!(
+        "---\nagent: goose\n$schema: ./schema.yaml\n{}---\nRevision: {{{{ revision || '(pending)' }}}}\n",
+        recorders("doc")
+    );
+    assert_refusal_placed_at("referenced schema", &referenced, 3, "$schema: ./schema.yaml");
+}
+
+#[test]
+fn required_property_refusal_is_placed_at_its_reference_in_a_sequence_of_references() {
+    let references = format!(
+        "---\nagent: goose\nmode: b\n$schema:\n    - ./a.yaml\n    - ./schema.yaml\n{}---\nRevision: {{{{ revision || '(pending)' }}}}\n",
+        recorders("doc")
+    );
+    assert_refusal_placed_at("sequence of references", &references, 6, "    - ./schema.yaml");
+}
+
+/// A warning is placed at the declaration a refusal of it would be.
+#[test]
+fn required_property_warning_is_placed_at_its_declaration() {
+    let stage = Stage::new(
+        "required-property-located-warning",
+        &[("doc.md", &revision_doc("start:\n    - when: \"write_it\"\n      then:\n          - set: {revision: \"ready\"}\n"))],
+    );
+
+    let run = stage.run(&["compose", "doc.md"]);
+
+    assert!(warns_about(&run.stderr, "revision"), "{}", run.stderr);
+    assert!(run.stderr.contains("doc.md:4"), "at the declaration: {}", run.stderr);
+    assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with("revision: string(required)")), "{}", run.stderr);
 }

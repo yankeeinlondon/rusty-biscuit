@@ -165,6 +165,29 @@ pub fn created_files(nodes: &[LifecycleNode]) -> Vec<CreatedFile> {
     found
 }
 
+/// Whether `nodes` hold an action whose writes [`created_files`] cannot
+/// list: a shell command (a `shell` action, or a `set` holding a
+/// whole-value `$( … )`, [`runs_a_shell`](super::runs_a_shell)), an `edit`
+/// (the user changes any file), or a `prep` or `proxy` (the target runs
+/// its own events). A host that summarizes what a stack writes before a
+/// later read must treat such a stack as writing anything. Structural, like
+/// [`created_files`]: an action under a `when:` counts.
+#[must_use]
+pub fn writes_unknown_files(nodes: &[LifecycleNode]) -> bool {
+    let mut found = false;
+    super::actions::for_each_action(nodes, &mut |action| {
+        found |= super::runs_a_shell(action)
+            || matches!(
+                &action.kind,
+                LifecycleActionKind::Edit(_)
+                    | LifecycleActionKind::LifecycleControl(
+                        super::actions::LifecycleControlAction::Prep { .. } | super::actions::LifecycleControlAction::Proxy { .. }
+                    )
+            );
+    });
+    found
+}
+
 /// The keys a frontmatter verb whose key (or, for `merge_frontmatter`,
 /// object) operand is `operand` writes, when the operand names them without
 /// running ([`CreatedFile::properties`]). A `call` operand's string literal

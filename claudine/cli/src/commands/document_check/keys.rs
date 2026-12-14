@@ -512,6 +512,7 @@ mod key_owner_tests {
                 .collect(),
             turn_writes: None,
             completion: None,
+            handoffs: Vec::new(),
         }
     }
 

@@ -321,6 +321,13 @@ fn merge_underlay(
         if !value.is_null() && current.is_none_or(Value::is_null) {
             markdown.record_value_supplier(key, source_of(&path).supplier().clone());
             taken.push(path);
+        } else if current.is_none_or(Value::is_null) && markdown.value_supplier(key).is_none() {
+            // A `null` met by the document's own `null` (or absence) is the
+            // caller's value for the key as much as the document's, so it is
+            // recorded as the caller's: a prompt's launch placeholder is only
+            // a `null` that no caller passed. The nearer underlay keeps it.
+            markdown.record_value_supplier(key, source_of(&path).supplier().clone());
+            taken.push(path);
         } else if let Some(current) = current {
             let mut filled = Vec::new();
             filled_leaves(value, current, &mut path.clone(), &mut filled);

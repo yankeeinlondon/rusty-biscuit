@@ -1496,6 +1496,27 @@ mod required_property {
         }
     }
 
+    /// A `start` write to a union's discriminant keeps the arm it can select,
+    /// so the other arm's requirement is not reported; without the write it
+    /// is.
+    #[test]
+    fn required_property_keeps_an_arm_a_start_write_can_select() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let union = "---\n$schema:\n  - mode: literal(a)\n    revision: string(required)\n  - mode: literal(b)\n    note: string\nagent: claude\nmode: a\n";
+        let written = format!("{union}start:\n  - set: {{ mode: b }}\n---\n\nBody\n");
+        let unwritten = format!("{union}---\n\nBody\n");
+        let texts = [("written.md", written.as_str()), ("unwritten.md", unwritten.as_str())];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, false, &pairs(&paths, &texts));
+
+        assert!(coded(&found[0], FINDING).is_empty(), "arm b stays viable: {:#?}", found[0]);
+        let control = coded(&found[1], FINDING);
+        assert_eq!(control.len(), 1, "arm a alone demands `revision`: {:#?}", found[1]);
+        assert_eq!(control[0]["data"]["user_event"]["detail"]["property"], "revision", "{:#?}", control[0]);
+    }
+
     /// An absent `eager` input is the caller's to supply: one generic
     /// missing-property warning, never an error, and no completion finding.
     #[test]
@@ -1558,6 +1579,59 @@ mod required_property {
         assert_eq!(related[0]["location"]["uri"], uri_of(&canonical), "{related:#?}");
         assert_eq!(related[0]["location"]["range"], range_of(schema, "ticket"), "{related:#?}");
         assert!(coded(&found[0], MISSING).is_empty(), "{:#?}", found[0]);
+    }
+
+    /// The nth (0-based) occurrence of `needle` in `text` as an LSP range.
+    fn nth_range_of(text: &str, needle: &str, nth: usize) -> Value {
+        let at = text.match_indices(needle).nth(nth).unwrap_or_else(|| panic!("`{needle}` #{nth} in {text:?}")).0;
+        json!({ "start": position(text, at), "end": position(text, at + needle.len()) })
+    }
+
+    /// Each `$schema` shape places the finding at the supporting
+    /// declaration: the alternative's key in a root union (never the whole
+    /// collection), the alternative's own reference in a sequence of
+    /// references, and the reference to a file whose root is a union, each
+    /// reference related to its key in that file.
+    #[test]
+    fn required_property_union_and_reference_shapes_locate_the_declaration() {
+        let workspace = LspWorkspace::new();
+        let fixture = Fixture::new(workspace.path());
+        let a = "$schema:\n  mode: literal(a)\n  note: string\n";
+        let b = "$schema:\n  mode: literal(b)\n  ticket: string(required)\n";
+        let union = "$schema:\n  - mode: literal(a)\n    note: string\n  - mode: literal(b)\n    ticket: string(required)\n";
+        let b_path = fixture.document("b.yaml", b);
+        fixture.document("a.yaml", a);
+        let union_path = fixture.document("union.yaml", union);
+        let root_union =
+            "---\nagent: claude\n$schema:\n  - mode: literal(a)\n    ticket: string(required)\n  - mode: literal(b)\n    note: string\nmode: a\n---\n\nBody\n";
+        let references = "---\nagent: claude\n$schema: [./a.yaml, ./b.yaml]\nmode: b\n---\n\nBody\n";
+        let referenced_union = "---\nagent: claude\n$schema: ./union.yaml\nmode: b\n---\n\nBody\n";
+        let texts = [("root-union.md", root_union), ("references.md", references), ("referenced-union.md", referenced_union)];
+        let paths = documents(&fixture, &texts);
+
+        let found = published(&workspace, &fixture, false, &pairs(&paths, &texts));
+
+        // (case, range, related (file, file text))
+        let expected = [
+            ("root union", nth_range_of(root_union, "ticket", 0), None),
+            ("references", range_of(references, "./b.yaml"), Some((&b_path, b))),
+            ("referenced union", range_of(referenced_union, "./union.yaml"), Some((&union_path, union))),
+        ];
+        for ((case, range, related), diagnostics) in expected.into_iter().zip(&found) {
+            let findings = coded(diagnostics, FINDING);
+            assert_eq!(findings.len(), 1, "{case}: {diagnostics:#?}");
+            assert_eq!(findings[0]["range"], range, "{case}: {:#?}", findings[0]);
+            match related {
+                None => assert!(findings[0]["relatedInformation"].is_null(), "{case}: {:#?}", findings[0]),
+                Some((file, file_text)) => {
+                    let related = findings[0]["relatedInformation"].as_array().expect("a related declaration");
+                    assert_eq!(related.len(), 1, "{case}: {related:#?}");
+                    let canonical = canonicalize_simplified(file).unwrap();
+                    assert_eq!(related[0]["location"]["uri"], uri_of(&canonical), "{case}: {related:#?}");
+                    assert_eq!(related[0]["location"]["range"], range_of(file_text, "ticket"), "{case}: {related:#?}");
+                }
+            }
+        }
     }
 
     /// Ordinary Markdown and a sequence container are no prompt: strict mode

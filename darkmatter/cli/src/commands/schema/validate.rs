@@ -877,14 +877,30 @@ fn validate_prompt(
 }
 
 /// A completion finding placed at its declaration in the document's own
-/// `$schema`, or at the document alone when another layer declares it.
+/// `$schema` (the supporting alternative's, in a root union), or at the
+/// `$schema` reference with the referenced file's declaration related to it;
+/// at the document alone when another layer declares it.
 fn completion_warning(located: &LocatedRequiredProperty, path: &Path, text: Option<&std::sync::Arc<str>>) -> Diagnostic {
     let declaration = located.declaration.clone().zip(text).map(|(span, text)| {
         let position = darkmatter::config::load::line_column(text, span.start);
         ((position.line, position.column), span)
     });
     let (position, span) = declaration.map_or((None, None), |(position, span)| (Some(position), Some(span)));
-    located_warning(located.finding.diagnostic(None), path, text, position, span)
+    let mut record = located_warning(located.finding.diagnostic(None), path, text, position, span);
+    if let Some(referenced) = &located.referenced {
+        let mut source = DiagnosticSource::file_only(Some(referenced.file.clone()));
+        if let Some((text, range)) = referenced.text.as_deref().zip(referenced.range.clone()) {
+            let position = darkmatter::config::load::line_column(text, range.start);
+            source.line = Some(position.line);
+            source.column = Some(position.column);
+        }
+        record = record.with_related(darkmatter::findings::DiagnosticRelated {
+            message: format!("`{}` is declared here", located.finding.property()),
+            source,
+        });
+        darkmatter::user_events::document::refresh(&mut record);
+    }
+    record
 }
 
 /// `record` at one-based `position` of `path`, keeping the authored line

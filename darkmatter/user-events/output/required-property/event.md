@@ -21,3 +21,5 @@ example:
 ---
 
 The required property `{{ err.detail.property }}` {{ err.detail.certainty == "certain" ? "is" : "may be" }} {{ err.detail.problem == "missing" ? "missing" : "invalid" }} at completion. {{ err.detail.problem == "missing" ? "Supply it at launch, set it in a lifecycle action that runs before completion, or mark it eager so the caller is asked for it." : "Make sure every value written to it before completion has its declared type, or correct its declaration." }}
+
+::code {{ err.location }}

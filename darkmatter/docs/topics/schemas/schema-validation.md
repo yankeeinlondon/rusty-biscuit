@@ -133,6 +133,27 @@ interpolation, and no shell command.
   `$schema`. An inline prompt whose `prompt` text names the property as a
   whole word leaves it to the agent, and gets no warning.
 
+The warning points at the line that declares the property, wherever the
+document's `$schema` puts it:
+
+| The property is declared | The warning points at | Related location |
+|---|---|---|
+| Directly under `$schema` (`ticket: string(required)`) | the `ticket` key | none |
+| In one alternative of a root union (`$schema:` followed by a list of mappings) | the `ticket` key in the alternative the document can still match | none |
+| In a referenced file (`$schema: ./ticket.yaml`) | the `$schema` line | the `ticket` key in `ticket.yaml`, inside the matching alternative when that file's root is a union |
+| In one file of a list of references (`$schema: [./a.yaml, ./ticket.yaml]`) | the list entry `./ticket.yaml` | the `ticket` key in `ticket.yaml` |
+| In the baseline or a trigger | the document, with no line | none |
+
+```yaml
+---
+agent: claude
+kind: review
+$schema:
+  - ./draft.yaml
+  - ./review.yaml    # warning: output/required-property, related to review.yaml
+---
+```
+
 Warnings never fail a file: a run whose only findings are warnings exits
 `0`.
 

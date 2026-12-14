@@ -193,7 +193,7 @@ pub(super) fn compose_step(
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     allow_empty_body: bool,
 ) -> Result<StepComposition, CompositionError> {
-    compose_step_selecting(source, ctx, set_overrides, env_overrides, approved, allow_empty_body, None)
+    compose_step_selecting(source, ctx, set_overrides, env_overrides, approved, allow_empty_body, None, false)
 }
 
 /// Chooses the launch identity's environment (`AGENT`/`MODEL`) from a
@@ -220,6 +220,13 @@ pub(super) type IdentitySelector<'s> = dyn Fn(
 ///
 /// A validation probe never selects.
 ///
+/// `runs_initialize` is set for a document whose own `initialize` the launch
+/// fires (a prompt task's document, not a body step's masked one). That event
+/// may rewrite the document on disk, so this read withholds its schema
+/// verdict and the harness owes the stabilized reread after `initialize`,
+/// which judges, delivers, and admits what the file then holds, as
+/// `compose` of the same document does.
+///
 /// ## Errors
 ///
 /// As [`compose_step`], plus `select`'s.
@@ -232,6 +239,7 @@ pub(super) fn compose_step_selecting(
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     allow_empty_body: bool,
     select: Option<&IdentitySelector<'_>>,
+    runs_initialize: bool,
 ) -> Result<StepComposition, CompositionError> {
     // Schema pre-validation before the shell pass. A step whose effective
     // frontmatter is missing required values must report that rather than let
@@ -240,24 +248,32 @@ pub(super) fn compose_step_selecting(
     // `$schema` template resolves through the session the step's composition
     // then takes.
     let slot_session = super::super::launch_slot_session(ctx.invocation, ctx.file_resolution_context)?;
-    let pre = composition::pre_validate_layered_for_mode(
-        source,
-        set_overrides,
-        ctx.inherited.as_ref(),
-        ctx.launch_area,
-        ctx.file_resolution_context,
-        composition::SchemaUse::Prompt,
-        ctx.invocation.trigger_findings(),
-        Some(&slot_session),
-    )?;
-    emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(source));
-    crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
-    let step_source = pre.source;
-    // Pre-validation may drop invalid optional keys; the rest keep their origin.
-    let step_overrides =
-        LayeredOverrides::from_parts(pre.set_overrides.as_ref(), set_overrides.data_keys())
-            .with_suppliers(set_overrides.suppliers())
-            .with_sequence_value(set_overrides.sequence_value().cloned());
+    // A document whose own `initialize` still runs is judged on the reread
+    // after it, which may hold what this read lacks.
+    let defer_verdict = runs_initialize && !ctx.validation_probe;
+    let (step_source, step_overrides) = if defer_verdict {
+        crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
+        (source.clone(), set_overrides.clone())
+    } else {
+        let pre = composition::pre_validate_layered_for_mode(
+            source,
+            set_overrides,
+            ctx.inherited.as_ref(),
+            ctx.launch_area,
+            ctx.file_resolution_context,
+            composition::SchemaUse::Prompt,
+            ctx.invocation.trigger_findings(),
+            Some(&slot_session),
+        )?;
+        emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(source));
+        crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
+        // Pre-validation may drop invalid optional keys; the rest keep their origin.
+        let step_overrides =
+            LayeredOverrides::from_parts(pre.set_overrides.as_ref(), set_overrides.data_keys())
+                .with_suppliers(set_overrides.suppliers())
+                .with_sequence_value(set_overrides.sequence_value().cloned());
+        (pre.source, step_overrides)
+    };
 
     let mut approval_options = super::super::build_harness_shell_options_with_cache(
         claudine::harness::CapturedPermissions::for_source(ctx.invocation, ctx.file_resolution_context),
@@ -311,7 +327,18 @@ pub(super) fn compose_step_selecting(
     // Inline steps prepare via `prepare_inline_with_schema` so the composed
     // `prompt` frontmatter becomes the agent prompt and the prepared closure is
     // `Inline`, which drives body write-back after the provider run.
-    let prepared = if ctx.validation_probe {
+    let prepared = if defer_verdict {
+        // The schema-free composer, as `compose` boots such a document: the
+        // stabilized reread after `initialize` owns the verdict.
+        composition::prepare_document_selecting(composition::DocumentPreparation {
+            entry: composition::DocumentEntryReason::Direct,
+            mode,
+            source: &step_source,
+            prompt_source: composition::PromptSource::ComposedBody,
+            schema: composition::SchemaStage::DeferToStabilizedReread,
+            options: prepare_options,
+        }, select)?
+    } else if ctx.validation_probe {
         composition::prepare_sequence_probe(&step_source, prepare_options, if ctx.inline_mode {
             composition::CompositionMode::InlineFrontmatterPrompt
         } else {

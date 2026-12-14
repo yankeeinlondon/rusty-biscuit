@@ -313,29 +313,71 @@ fn prompt_launch_compose_eager_placeholder_is_missing() {
 #[test]
 fn prompt_launch_compose_caller_null_keeps_its_type_check() {
     let document = format!("---\n{DEFERRED}owner: null\n---\nBody.\n");
-    let cases: [(&str, Configure, bool); 5] = [
-        ("--set", |options| options.with_set_overrides(json!({ "owner": null })), true),
-        ("key=value setter", |options| options.with_setters(setter_plan("owner=null")), true),
-        ("with (data override)", |options| options.with_data_overrides(json!({ "owner": null })), true),
-        ("--state", |options| options.with_external_state(json!({ "owner": null })), false),
+    let cases: [(&str, Configure); 5] = [
+        ("--set", |options| options.with_set_overrides(json!({ "owner": null }))),
+        ("key=value setter", |options| options.with_setters(setter_plan("owner=null"))),
+        ("with (data override)", |options| options.with_data_overrides(json!({ "owner": null }))),
+        ("--state", |options| options.with_external_state(json!({ "owner": null }))),
         (
             "inherited live state",
             |options| {
                 let values = serde_json::Map::from_iter([("owner".to_string(), Value::Null)]);
                 options.with_inherited_frontmatter(std::sync::Arc::new(values), std::sync::Arc::default())
             },
-            false,
         ),
     ];
-    for (supplier, supply, named) in cases {
+    for (supplier, supply) in cases {
         let dir = TempDir::new().unwrap();
         let problems = schema_problems(compose(&dir, &document, |options| supply(prompt_launch(options))));
         let owner = at(&problems, "owner");
         assert!(!owner.is_empty(), "{supplier}: {problems:?}");
         assert!(missing(&problems).is_empty(), "{supplier}: {problems:?}");
-        if named {
-            assert!(owner.iter().all(|problem| problem.supplier.is_some()), "{supplier}: the supplier survives: {owner:?}");
+        // An inherited `null` that met the document's `null` is recorded as
+        // the caller's, so every supplier is named.
+        assert!(owner.iter().all(|problem| problem.supplier.is_some()), "{supplier}: the supplier survives: {owner:?}");
+    }
+}
+
+/// A caller layer beneath the document holding `owner`.
+type Beneath = fn(ComposeOptions, Value) -> ComposeOptions;
+
+fn inherited(options: ComposeOptions, owner: Value) -> ComposeOptions {
+    let values = serde_json::Map::from_iter([("owner".to_string(), owner)]);
+    prompt_launch(options).with_inherited_frontmatter(std::sync::Arc::new(values), std::sync::Arc::default())
+}
+
+fn external(options: ComposeOptions, owner: Value) -> ComposeOptions {
+    prompt_launch(options).with_external_state(json!({ "owner": owner }))
+}
+
+const BENEATH: [(&str, Beneath); 2] = [("inherited", inherited), ("--state", external)];
+
+/// The document's expression wins over a value a caller passes beneath it,
+/// so the `null` it renders is the document's placeholder, whichever
+/// caller layer also holds the key.
+#[test]
+fn prompt_launch_compose_document_expression_over_caller_state_is_a_placeholder() {
+    let document = format!("---\n{DEFERRED}owner: \"{{{{ null }}}}\"\n---\nBody.\n");
+    for (supplier, beneath) in BENEATH {
+        for held in [json!("parent"), Value::Null] {
+            let dir = TempDir::new().unwrap();
+            let composed = compose(&dir, &document, |options| beneath(options, held.clone()))
+                .unwrap_or_else(|error| panic!("{supplier} {held}: {error:?}"));
+            assert_eq!(composed.frontmatter().as_map().get("owner"), Some(&Value::Null), "{supplier} {held}");
         }
+    }
+}
+
+/// A caller value beneath the document's literal `null` wins it, as the
+/// shared state rule says, and is judged as the caller's value.
+#[test]
+fn prompt_launch_compose_caller_state_beneath_a_literal_null_takes_its_place() {
+    let document = format!("---\n{DEFERRED}owner: null\n---\nBody.\n");
+    for (supplier, beneath) in BENEATH {
+        let dir = TempDir::new().unwrap();
+        let composed = compose(&dir, &document, |options| beneath(options, json!("parent")))
+            .unwrap_or_else(|error| panic!("{supplier}: {error:?}"));
+        assert_eq!(composed.frontmatter().as_map().get("owner"), Some(&json!("parent")), "{supplier}");
     }
 }
 

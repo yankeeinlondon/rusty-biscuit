@@ -147,7 +147,7 @@ const ALLOWLIST: &[Allowance] = &[
         2,
         "`CLAUDINE_OPENCODE_STALL_TIMEOUT`",
     ),
-    ambient("commands/wrap/harness_orch/loop_control.rs", "std::env::var_os", 1, FORCE_COLOR),
+    ambient("commands/wrap/harness_orch/loop_control.rs", "std::env::var_os", 2, FORCE_COLOR),
     ambient(
         "commands/wrap/harness_orch/loop_control/requeue.rs",
         "biscuit_file::home_dir",
@@ -174,6 +174,7 @@ const ALLOWLIST: &[Allowance] = &[
         "`CLAUDINE_TEST_SPAWN_FAULTS` injects provider spawn faults (`test-fixtures` only)",
     ),
     ambient("commands/wrap/runaway_guard.rs", "std::env::var_os", 1, "the automatic-steering switch"),
+    ambient("commands/wrap/sequence/mod.rs", "std::env::var_os", 1, FORCE_COLOR),
     ambient("commands/wrap/session_report.rs", "std::env::var", 1, "the session-report switch"),
     ambient("log.rs", "std::env::var", 3, "`TERM_WIDTH` and terminal sizing (rendering)"),
     ambient("log.rs", "std::env::var_os", 2, "`NO_COLOR` and color forcing (rendering)"),

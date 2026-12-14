@@ -873,6 +873,19 @@ as literal text (`set_frontmatter: [gen/facts.md, ready, true]` → `[ready]`),
 the fields of a literal `merge_frontmatter` object
 (`"{{ {ready: true} }}"` → `[ready]`), or nothing for an effect that writes no
 frontmatter. It is `None` when the keys are known only when the event runs.
+
+`created_files` lists only the writes an effect declares. A stack can also
+change files in ways no listing names: a `shell` command (or a `set` with a
+whole-value `$( … )`), an `edit` the user saves, or a `prep` or `proxy`
+whose target runs its own events. `lifecycle::writes_unknown_files(stack)`
+answers whether a stack holds any of these, so a host that summarizes what
+runs before a later read treats such a stack as possibly writing anything:
+
+```yaml
+start:
+  - shell: "publish ./doc.md"   # writes_unknown_files → true
+  - set_frontmatter: [doc.md, ready, true]   # listed by created_files
+```
 Two writes to the same destination keep both effects
 (`InitializerChange::combine`): `ensure_file` and then `append_line` on one
 file, literal or templated, behaves as the append alone. An ensure paired

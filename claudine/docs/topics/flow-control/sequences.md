@@ -1077,7 +1077,7 @@ offset reads the selected data without the file's list declarations.
 | The reference | Read as | What runs |
 | --- | --- | --- |
 | `sequence: ./roster.yaml`, the file declares `kind: list` | a list document | Darkmatter renders the rows under the referencing document's values; each row is a step of the referencing sequence |
-| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | the file runs as a sequence of its own: its values, `$schema`, events, and rows that carry executables (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)) |
+| `sequence: ./steps.yaml`, the file declares `kind: sequence`, or has no `kind` and a root `sequence:` | a sequence document | rows that carry executables, read under the file's own prepared values and judged by its `$schema` (see [What a referenced sequence reads](#what-a-referenced-sequence-reads)). Whether the file's events and `loop:` run depends on where the reference sits; see [Events of a referenced sequence document](#events-of-a-referenced-sequence-document) |
 | either file with an offset or operator (`./roster.yaml -> list`, `::map(…)`) | data | the rows as written, with the [lenient](#strictness-depends-on-provenance) rules and no template |
 
 Both whole-file routes render their rows with the same renderer, so moving
@@ -1086,6 +1086,51 @@ shorthand, ordered `template:` defaults, generated fields, then `$state`
 (see [How a list is normalized](#how-a-list-is-normalized)). They differ in
 whose values the templates read: a list document reads the document that
 references it, and a sequence document reads its own.
+
+##### Events of a referenced sequence document
+
+A referenced sequence document always supplies its rows, its values, and
+its `$schema`. Its lifecycle events (`initialize`, `start`, `success`,
+`failure`, `cancelled`, `finalize`) and its `loop:` run only when a task
+calls it. When the invoked document's own `sequence:` names the file, the
+file only supplies the rows, and the invoked document's events and `loop:`
+are the ones that run.
+
+| Where the reference sits | The file's events and `loop:` |
+| --- | --- |
+| a task: `sequence: [{ name: steps, sequence: ./steps.yaml }]` | run, as for an inline nested sequence: `initialize` once, then `start`, the rows, and `success` or `failure`, then `finalize`, on each loop pass |
+| the invoked document: `sequence: ./steps.yaml` at the top level | do not run; the rows run once under the invoked document's events and `loop:` |
+
+Given this `steps.yaml`:
+
+```yaml
+kind: sequence
+start: [{ stdout: STEPS-START }]
+finalize: [{ stdout: STEPS-FINAL }]
+sequence:
+    - { name: work, shell: echo work }
+```
+
+a root that names it at the top level prints neither line:
+
+```yaml
+kind: sequence
+start: [{ stdout: ROOT-START }]
+sequence: ./steps.yaml
+```
+
+To run the file's events too, call it from a task:
+
+```yaml
+kind: sequence
+start: [{ stdout: ROOT-START }]
+sequence:
+    - { name: steps, sequence: ./steps.yaml }
+```
+
+Pre-flight still checks the events and `loop:` of a file named at the top
+level, so a malformed one is refused before any task runs even though it
+never runs.
 
 `load_data` reads the same files without running anything:
 
@@ -1789,9 +1834,11 @@ create it **before starting the sequence**. An earlier task in the same sequence
 cannot create it in time because no task starts before static preflight passes.
 Live standalone `compose` and `inline-compose` support initialization-created
 includes through [staged preparation](../composition.md#documents-that-declare-initialize).
-A sequence task composes its prompt before its own initialization, so a change
-to an existing include during that initialization does not alter the prompt
-already composed for that task.
+A `prompt:` task whose document declares `initialize` is reread after that
+event, at the task's turn, and the reread is what its launch judges and
+delivers: a change that initialization makes to the document itself (for
+example, `set_frontmatter` on its own file) or to an existing include reaches
+the prompt (see [Documents That Declare `initialize`](../composition.md#documents-that-declare-initialize)).
 
 
 ### Phase 2 — Just-in-time composition
@@ -2428,6 +2475,8 @@ prompt certain to miss a required property is an `output/required-property`
 error (exit `2`), any other finding a warning (exit `1`). A property that an
 earlier task or an enclosing event writes is not graded: the task gets an
 ``ℹ not checked: completion of `…` `` row and the exit status is unchanged.
+After an earlier step whose writes cannot be listed (a `shell:` task, for
+example), a missing property is a `possible` warning, never an error.
 
 ```yaml
 kind: sequence
@@ -2971,6 +3020,103 @@ blocked:
       then:
           - warn: "A task needs {{ err.detail.property }}; pass it with `with:` or a setter."
 ```
+
+Every prompt the run sends counts, wherever its row is written: an explicit
+`prompt:` task, a step that sends the root's body, and a body step of a
+nested sequence, which composes that sequence's own document under the
+values its container hands it, with the document's events masked. Rows
+written inline, in a referenced sequence file, or selected out of a file
+(`sequence: './child.md -> rows'`) are checked alike. The events of a whole
+document a root `sequence:` names never run, but this check still counts
+them as an enclosing container's events, so they can only leave a prompt to
+its turn. A root that retries is checked again before its retried attempt's
+first task, with the values the earlier attempt wrote.
+
+A prompt that an entry event calls counts too. That is a `prep` or `proxy`
+written with a literal file name at the top level of the root's `start`, of
+a nested sequence's `initialize` or `start`, or of an explicit prompt's own
+`initialize` or `start`: it runs whenever that event does. The check judges
+the target as the call runs it, under its own events and recovery. Every
+key the call's `with:` names, and every key the caller may hand down, counts
+as possibly supplied, so only a target that can receive the value from
+nowhere is refused:
+
+```yaml
+kind: sequence
+sequence:
+    - name: draft
+      prompt: ./draft.md
+    - name: review
+      sequence:
+          - name: check
+            prompt: ./check.md
+      start:
+          - prep: ./setup.md   # declares revision: string(required); nothing passes it
+```
+
+Here `draft.md` never launches: the run is refused through the root's
+`blocked`, naming `setup.md`. A call is left to its turn instead when it
+sits under a `when:`, has `no_error: true`, builds its target with
+`{{ … }}`, or calls a sequence. It is also left when it belongs to a group's
+events, when the caller's events could recover from its failure (a `retry`,
+`proxy`, `skip`, or `break`), or when the caller's `initialize` and `start`
+also hold another command, `edit`, or call, or write a file.
+
+A call the run cannot reach is not judged at all. A `stop` earlier in the
+same event ends that event, so a call after it never runs, and a `skip`,
+`proxy`, `break`, `error`, or `retry` earlier in the caller's `initialize`
+or `start` leaves the caller before it. A `stop` written under
+`when: "true"` counts as written alone. Under any other `when:` the
+earlier action may or may not run, so the call is left to its turn, and
+`--dry-run` reports its target's finding only as a possible warning
+(exit 1), never as a certain error:
+
+```yaml
+start:
+    - when: "true"
+      then: [stop]
+    - prep: ./setup.md   # never runs: `stop` ended `start`
+```
+
+A prompt's own `initialize` runs at its turn, before its check, so the
+same holds for the prompt itself. A prompt (an explicit `prompt:` task, a
+group leg, or a call's target) whose `initialize` always `skip`s or
+`proxy`s never reaches its own check and is never refused for it; one whose
+`initialize` may do so (under a `when:`) gets only a warning. The root's own
+`initialize` works the same way for every prompt of the run: a root that
+always skips refuses nothing.
+
+A target that calls on is followed the same way. When `setup.md` itself
+starts with `- prep: ./seed.md`, `seed.md` is judged too, as a prompt that
+receives whatever reached `setup.md`. A call in the target's own
+`initialize` runs before the target's check, and one in its `start` after
+it, so a `start` call is certain only when the target's own check passes.
+When Claudine cannot prepare the target's own schema, its launch may be
+refused before `start`, so a finding of a target its `start` calls is only
+possible.
+The target's own `failure` recovery can keep a later call's refusal from
+standing. A chain that returns to a document already on it
+(`setup.md` → `seed.md` → `setup.md`) stops there, and a chain is followed
+through at most eight documents.
+
+`claudine sequence … --dry-run` reports the same targets: each finding is an
+`output/required-property` row under the task whose events make the call
+(the root's, for its `start`), placed at the property's declaration in the
+target. A certain refusal is an error (exit 2), a finding for a call the
+run may not reach is a warning (exit 1), and a call the check does not
+follow gets no row.
+
+An earlier step whose writes Claudine cannot list counts as one that could
+supply the value: a `shell:` task, a `shell`, `edit`, `prep`, or `proxy` in
+an enclosing container's `initialize` or `start` or in the events of an
+earlier task (including an earlier prompt's own events), a rewrite of
+the root by its `initialize` whose keys are known only when it runs, and a body step
+whose document may run a command (`$( … )`, `::shell`) or read another
+file into itself. A prompt after one is never refused before the first task;
+it is checked at its turn, against the file as that command left it. The
+legs of a group with `max_parallel: 1` run one after another, so an earlier
+leg's command counts for a later leg; in a group running legs together it
+does not.
 
 Otherwise each prompt is checked again at its turn, with the values it
 actually has. A refusal there is the task's: the prompt document's own

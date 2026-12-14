@@ -62,7 +62,7 @@ pub mod yaml_documents;
 mod positions;
 pub(crate) mod prompt_arms;
 mod prompt_validation;
-pub use prompt_validation::{LocatedRequiredProperty, PromptValidation, PromptView};
+pub use prompt_validation::{LocatedRequiredProperty, PromptValidation, PromptView, ReferencedSite};
 mod preparation_memo;
 pub use preparation_memo::observe_preparations;
 pub(crate) mod embedded;
@@ -551,6 +551,10 @@ struct PhaseLayers {
     baseline: Option<PhaseLayer>,
     triggers: Vec<PhaseLayer>,
     document: Option<Arc<Value>>,
+    /// The file each alternative of the document's own `$schema` sequence
+    /// references, by index (`None` for an inline mapping); empty when
+    /// `$schema` is not a sequence. Locates a declaration a report names.
+    document_arm_files: Arc<[Option<PathBuf>]>,
 }
 
 /// A resolved trigger payload layer, ready to merge into the effective schema.
@@ -1385,6 +1389,7 @@ impl DarkmatterSchemas {
             .and_then(|_| authored_document_schema(source));
 
         // Resolve the document $schema with schema-root context.
+        let mut document_arm_files: Arc<[Option<PathBuf>]> = Arc::from([]);
         let resolved = match schema_value {
             Some(value) => {
                 // The document must not directly reference a schema-trigger
@@ -1406,10 +1411,26 @@ impl DarkmatterSchemas {
                         None => error,
                     })?;
                     library_triggers::assemble::check_document_schema_not_trigger(&r.referenced_files)?;
-                    Ok::<_, SchemaError>(r)
+                    // The selections were just made, so these probe nothing.
+                    let arm_files: Vec<Option<PathBuf>> = match value {
+                        Value::Array(arms) => arms
+                            .iter()
+                            .map(|arm| {
+                                let reference = arm.as_str()?;
+                                simplified_schema::resolve::select_schema_file(reference, &base_dir, schema_roots, &self.file_resolution_context)
+                                    .into_result()
+                                    .ok()
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    Ok::<_, SchemaError>((r, arm_files))
                 });
                 match resolution {
-                    Ok(resolved) => Some(resolved),
+                    Ok((resolved, arm_files)) => {
+                        document_arm_files = arm_files.into();
+                        Some(resolved)
+                    }
                     Err(SchemaError::UnresolvedSlots(unresolved)) => {
                         let template = unresolved.pending.as_ref().and_then(|pending| pending.template()).map(
                             |(root, definitions)| DocumentTemplate {
@@ -1474,6 +1495,7 @@ impl DarkmatterSchemas {
                 })
                 .collect(),
             document: doc_json.as_ref().map(|json| Arc::new(json.clone())),
+            document_arm_files,
         };
         let Some((merged_json, digest)) = assemble_layers(
             phase_layers.baseline.as_ref().map(|base| (&base.json, base.digest)),

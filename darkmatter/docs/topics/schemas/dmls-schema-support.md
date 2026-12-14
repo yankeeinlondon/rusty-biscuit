@@ -498,11 +498,13 @@ Claudine needs it:
   `start` action, a frontmatter mutation, or (inline) the agent can still
   write it. Its absence is never a `parameters/missing` diagnostic. Instead,
   when nothing the document shows supplies it, DMLS publishes one
-  `output/required-property` warning on the property's key under `$schema`.
-  A property declared in a referenced schema file is reported on the
-  `$schema` reference, with the declaration in that file as related
-  information; one declared by the baseline or a trigger is reported on the
-  frontmatter mapping, with that file as related information.
+  `output/required-property` warning on the property's key under `$schema`
+  (in a root union, the key in the alternative the document can still
+  match). A property declared in a referenced schema file is reported on the
+  `$schema` reference (in a list of references, the entry naming that file),
+  with the declaration in that file as related information; one declared by
+  the baseline or a trigger is reported on the frontmatter mapping, with
+  that file as related information.
 
 ```yaml
 ---

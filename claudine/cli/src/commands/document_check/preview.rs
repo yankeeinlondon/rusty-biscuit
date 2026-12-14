@@ -52,9 +52,12 @@ impl WalkedReferences {
 
 impl Check {
     /// An unknown-key rewrite can change inputs and composition at the
-    /// task's reread, including by supplying an absent property.
+    /// task's reread, including by supplying an absent property: one
+    /// declared before the task's turn, or one of the prompt's own
+    /// `initialize`, which runs before the reread the task is judged on.
     pub(super) fn rewrites_unknown_keys(&self, task: &PromptTask<'_>) -> bool {
         self.turn_session(task).rewrites_unknown_keys(&task.prompt.resolved_path)
+            || self.invocation.as_ref().is_some_and(|invocation| super::initialized::own_rewrites(task.prompt, invocation).unknown_keys)
     }
 
     /// Prepares the task's prompt passively and keeps its preview, or records
@@ -942,10 +945,11 @@ pub(super) fn dropped_row(check: &Check, document: &Path, drop: &composition::Dr
 
 /// `session` declaring `task`'s absent values and `missing`, and each value
 /// the run writes before the task composes as known only at launch
-/// ([`PromptTask::written`], and `loop` inside a loop).
+/// ([`PromptTask::written`], [`PromptTask::own_rewritten`], and `loop`
+/// inside a loop).
 fn preview_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> PassiveSession {
     let session = preflight_session(session, task, missing);
-    for name in &task.written {
+    for name in task.written.iter().chain(&task.own_rewritten) {
         session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
     }
     // Each pass of a loop, the enclosing container's or the document's own,

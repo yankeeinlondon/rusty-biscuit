@@ -69,7 +69,7 @@ pub use inputs::{
 pub use check::{
     CheckFailure, CheckedSource, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
 };
-pub use completion::{CheckedCompletion, CompletionCheck};
+pub use completion::{CheckedCompletion, CompletionCheck, RouteReach, initialize_route};
 pub use reapproval::PreflightApproval;
 pub use task_source::AuthoredTask;
 pub use shape::{
@@ -2870,6 +2870,9 @@ impl<'a> Loader<'a> {
                     return loader.load_step_task(executable, child_origin, &child_label, &child_property,
                         &child_authored.sequence_row(&plan.source, ordinal, &step.raw_state), state, None,
                         Placement { position: placement.position.child(ordinal), in_group: placement.in_group }).map(Some);
+                }
+                if loader.checking() && let Some(layers) = loader.caller_layers.clone() {
+                    loader.record_body_call(&layers);
                 }
                 if called_body && let Some(layers) = loader.caller_layers.clone() {
                     let mut prediction = loader.predict_provider(child_origin, &Map::new(), &PreparedWith::default(),

@@ -369,8 +369,8 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
 
 /// A selected body step is a prompt: its non-eager `topic` is not a launch
 /// finding. Its hooks are masked and nothing else supplies `topic`, so the
-/// step's admission check refuses it before the provider starts, and the dry
-/// run reports that refusal at the declaration.
+/// sequence-wide check refuses it before any task starts, and the dry run
+/// reports that refusal at the declaration.
 #[test]
 fn selected_nested_body_defers_ordinary_inputs() {
     let fixture = input_fixture("required-selected", SELECTED, ROWS, "string(required)");

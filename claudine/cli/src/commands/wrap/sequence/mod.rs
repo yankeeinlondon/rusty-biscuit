@@ -405,7 +405,7 @@ pub(crate) fn execute_sequence(
         let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
             source: &root_sequence.authored, compose_context: context.clone(),
             invocation: &invocation, source_context: &source_context, caller_layers: Some(&layers),
-            launch_dir: Some(invocation.launch_cwd()), session: None, completion: composition::CompletionCheck::Off,
+            launch_dir: Some(invocation.launch_cwd()), session: None, completion: composition::CompletionCheck::Off, root_initialize_ran: true,
         });
         for task in &mut checked.tasks {
             if let Some(index) = task.admission_failure
@@ -751,6 +751,10 @@ fn execute_sequence_inner(
                 overrides.as_ref(),
                 Some(&slot_session),
             )?;
+            // A retried attempt starts over from its first task with the
+            // writes the earlier attempt made: the barrier judges it again.
+            let layers = root_plan_request.layers(overrides.as_ref());
+            completion_barrier(source, root_sequence, &graph, &layers, &graph_context, &prep_context)?;
             (plan.clone(), graph, overrides.clone(), None)
         }
         _ => {
@@ -1214,11 +1218,13 @@ fn execute_sequence_inner(
 
 /// The sequence-wide required-property barrier, after the root's
 /// `initialize` settled and its caller inputs were collected (`layers` holds
-/// both): refuse before any task when a prompt the run is certain to reach
-/// certainly fails its completion check
+/// both, and on a retried attempt every write the run made so far): refuse
+/// before any task when a prompt the run is certain to reach certainly fails
+/// its completion check
 /// ([`SequenceCheck::completion_refusal`](composition::SequenceCheck::completion_refusal)).
 /// The refusal is a setup failure, so the root's `blocked` owns it. A graph
-/// with no schema-bearing prompt has nothing to check and is not walked.
+/// with no schema-bearing prompt, no nested body step, and no entry-stack
+/// `prep` or `proxy` has nothing to check and is not walked.
 fn completion_barrier(
     source: &ResolvedCompositionSource,
     root_sequence: &RootSequence<'_>,
@@ -1229,7 +1235,8 @@ fn completion_barrier(
 ) -> Result<()> {
     let root_body = graph.steps.iter().any(|step| step.task.is_none())
         && source.markdown.frontmatter().as_map().contains_key("$schema");
-    if !root_body && !graph.prompt_documents.iter().any(|document| document.has_schema) {
+    let nested_body = graph.steps.iter().filter_map(|step| step.task.as_ref()).any(composes_a_nested_body);
+    if !root_body && !nested_body && !graph.prompt_documents.iter().any(|document| document.has_schema) && !graph.has_entry_handoff() {
         return Ok(());
     }
     let checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
@@ -1240,10 +1247,38 @@ fn completion_barrier(
         caller_layers: Some(layers),
         launch_dir: Some(prep_context.invocation.launch_cwd()),
         session: None, completion: composition::CompletionCheck::Findings,
+        // The barrier runs once the root's `initialize` fell through.
+        root_initialize_ran: true,
     });
-    match checked.completion_refusal() {
-        Some(refusal) => Err(refusal.into()),
-        None => Ok(()),
+    let Some(refusal) = checked.completion_refusal() else { return Ok(()) };
+    // Placed at the declaration in the text the walk held for the prompt
+    // (a body step's prompt is the root itself; a handoff target's, the read
+    // the walk judged).
+    let held = match &refusal {
+        composition::CompositionError::RequiredProperty { source_path, .. } => checked
+            .prompts
+            .get(source_path)
+            .or_else(|| (source.resolved_path == *source_path).then_some(source)),
+        _ => None,
+    };
+    let refusal = match held {
+        Some(held) => {
+            let stderr_is_tty = std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
+            refusal.enrich_supplied_frontmatter_from_source(held, &layers.supplied_keys(), stderr_is_tty)
+        }
+        None => refusal,
+    };
+    Err(refusal.into())
+}
+
+/// Whether `task` is, or holds, a nested sequence with a body step: a
+/// prompt occurrence of that sequence's own document.
+fn composes_a_nested_body(task: &composition::PreflightTask) -> bool {
+    match &task.action {
+        composition::PreflightAction::Sequence(sequence) => sequence.steps.iter()
+            .any(|step| step.task.as_ref().is_none_or(composes_a_nested_body)),
+        composition::PreflightAction::Group(group) => group.tasks.iter().any(composes_a_nested_body),
+        _ => false,
     }
 }
 

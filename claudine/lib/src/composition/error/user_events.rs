@@ -60,6 +60,34 @@ impl CompositionError {
             .as_ref().map(crate::diagnostics::user_events::attributed)
     }
 
+    /// `finding`, a required-property finding of the prompt at
+    /// `source_path`, as one report record placed where a refusal of it is
+    /// ([`Self::RequiredProperty`] enriched with `text`): at its
+    /// declaration in `text`, the document as the attempt read it, with that
+    /// site captured; at the file alone when `text` is unknown or does not
+    /// author the declaration. `supplied` names the top-level keys the run
+    /// layered over the text.
+    #[must_use]
+    pub fn required_property_record(
+        source_path: &std::path::Path,
+        finding: &darkmatter::lifecycle::prompt_completion::RequiredPropertyFinding,
+        text: Option<&str>,
+        supplied: &std::collections::BTreeSet<String>,
+    ) -> Record {
+        let error = Self::RequiredProperty { source_path: source_path.to_path_buf(), finding: Box::new(finding.clone()) };
+        let site = text
+            .map(|text| error.enrich_supplied_frontmatter(text, supplied, false))
+            .and_then(|error| error.frontmatter_excerpt().and_then(|excerpt| excerpt.captured().cloned()));
+        let mut source = DiagnosticSource::file_only(Some(source_path.to_path_buf()));
+        source.line = site.as_ref().map(|site| site.line());
+        let mut record = finding.diagnostic(Some(source));
+        if let Some(site) = site {
+            record.display.captured = Some(std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(site).in_file(source_path.to_path_buf())));
+            darkmatter::user_events::document::refresh(&mut record);
+        }
+        record
+    }
+
     /// Attach a typed verdict after the report boundary proves its authored site.
     /// Claudine delivers the result, so the occurrence is attributed to it.
     pub fn attach_user_event(&self, record: &mut Record) {

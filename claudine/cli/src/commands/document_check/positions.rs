@@ -321,14 +321,16 @@ impl Check {
         }
     }
 
-    /// The authored position of the key at `path` in `file`, only when this
-    /// check already holds the file's text (the root, a loaded prompt, or a
-    /// source a pass observed). It never reads the file to answer.
+    /// The authored position of the key at `path` in `file` (of the item, for
+    /// a path ending in a sequence index), only when this check already holds
+    /// the file's text (the root, a loaded prompt, or a source a pass
+    /// observed). It never reads the file to answer.
     pub(super) fn locate_held_path(&self, file: &Path, path: &[YamlPathSegment]) -> Option<DiagnosticSource> {
         if !self.holds(file) {
             return None;
         }
-        Some(self.locate_path(file, path, false)).filter(|source| source.line.is_some())
+        let item = matches!(path.last(), Some(YamlPathSegment::Index(_)));
+        Some(self.locate_path(file, path, item)).filter(|source| source.line.is_some())
     }
 
     /// in mapping keys as separators. An index is numeric only in a sequence.

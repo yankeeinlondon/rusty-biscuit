@@ -228,6 +228,12 @@ struct PromptTask<'a> {
     /// whatever they hold now, a read of one is known only at launch, and a
     /// schema problem with one is not judged.
     written: Vec<String>,
+    /// Keys the prompt's own `initialize` rewrites in its file
+    /// ([`initialized::own_rewrites`]). Its schema inputs, composition, and
+    /// completion read the reread after that event, so each is known only at
+    /// launch there; its launch controls keep what the task loaded, so they
+    /// do not read these.
+    own_rewritten: Vec<String>,
     /// Whether the task runs inside a looping container, whose `loop`
     /// values only its pass knows.
     in_loop: bool,
@@ -1617,6 +1623,7 @@ impl Check {
             // rewriting the document changes the values the composition
             // rereads, and a looping document composes its `set` values too.
             written: self.root_initialize.rewrites().keys.iter().cloned().collect(),
+            own_rewritten: Vec::new(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,

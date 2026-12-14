@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use darkmatter::lifecycle::{LifecycleSignal, created_files, md_host, parse_lifecycle_config_with};
+use darkmatter::lifecycle::{LifecycleSignal, created_files, md_host, parse_lifecycle_config_with, writes_unknown_files};
 use darkmatter::markdown::compose::passive::{DeferralReason, DeferredConstruct, InitializerChange, PassiveSession};
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
 use darkmatter::markdown::{Markdown, MarkdownError};
@@ -26,6 +26,39 @@ fn initialize(stack: serde_json::Value) -> Vec<darkmatter::lifecycle::CreatedFil
 
 fn created(path: &str) -> DeferralReason {
     DeferralReason::CreatedAtLaunch { path: path.to_string() }
+}
+
+/// Whether a `composed` stack holds a writer `created_files` cannot list,
+/// parsed strictly so `prep` and `proxy` are not kept opaque.
+fn composed_writes_unknown(stack: serde_json::Value) -> bool {
+    let options = darkmatter::lifecycle::LifecycleParseOptions {
+        unknown_verbs: darkmatter::lifecycle::UnknownVerbPolicy::Reject,
+        ..md_host::parse_options(None)
+    };
+    let config = parse_lifecycle_config_with(&json!({ "composed": stack }), Path::new("doc.md"), &options).unwrap();
+    writes_unknown_files(config.stack(LifecycleSignal::Start))
+}
+
+#[test]
+fn a_command_editor_or_called_target_is_an_unknown_writer_and_a_listed_write_is_not() {
+    let unknown = [
+        json!([{ "shell": "publish ./doc.md" }]),
+        json!([{ "set": { "summary": "$(publish ./doc.md)" } }]),
+        json!([{ "edit": "./doc.md" }]),
+        json!([{ "prep": "./writer.md" }]),
+        json!([{ "proxy": "./writer.md" }]),
+        json!([{ "when": "flag", "then": [{ "shell": "publish ./doc.md" }] }]),
+    ];
+    for stack in unknown {
+        assert!(composed_writes_unknown(stack.clone()), "{stack}");
+    }
+
+    let known = json!([
+        { "set_frontmatter": ["doc.md", "summary", "ready"] },
+        { "ensure_file": "notes.md" },
+        { "set": { "summary": "ready" } },
+    ]);
+    assert!(!composed_writes_unknown(known.clone()), "every write is listed: {known}");
 }
 
 #[test]

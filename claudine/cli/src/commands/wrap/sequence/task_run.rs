@@ -997,6 +997,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         let mut options = super::jit::step_prepare_options(
             &source, &context, overrides, &env, false,
         );
+        // The task's own `initialize` runs before its launch reads the
+        // document, and may write what the schema requires into it: the
+        // verdict is the stabilized reread's, after that event.
+        options.defer_schema_verdict = runs_own_initialize(request, &source);
         let mode = if request.inline_compose {
             CompositionMode::InlineFrontmatterPrompt
         } else {
@@ -1177,6 +1181,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             // nothing is the error the empty-body guard exists to name.
             false,
             Some(&select_identity),
+            runs_own_initialize(request, &source),
         )?;
 
         // The composed hints decide the launch; they are the ones the
@@ -1334,6 +1339,15 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         })
         })().map_err(|error| self.document_failure(error))
     }
+}
+
+/// Whether the task's launch fires its document's own `initialize`: a
+/// document that authors one, unless the task runs only its body (whose
+/// events are masked). That event may rewrite the document on disk before
+/// the launch reads it, so every schema verdict on an earlier read waits for
+/// the stabilized reread after it.
+fn runs_own_initialize(request: &PromptTaskRequest, source: &composition::ResolvedCompositionSource) -> bool {
+    !request.body_only && crate::commands::wrap::composition::staged_boot::authors_initialize(source)
 }
 
 #[cfg(test)]

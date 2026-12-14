@@ -55,7 +55,7 @@ impl Check {
             return;
         }
         let session = self.turn_session(task);
-        for name in &task.written {
+        for name in task.written.iter().chain(&task.own_rewritten) {
             session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
         }
         // A schema the run's initializer writes first decides the inputs
@@ -297,13 +297,43 @@ impl Check {
         };
         for finding in findings.into_iter().filter(|finding| !reported(finding.property())) {
             let property = finding.property();
-            if finding.detail.certainty == RequiredPropertyCertainty::Possible && task.written.iter().any(|key| key == property) {
+            if finding.detail.certainty == RequiredPropertyCertainty::Possible && task.written.iter().chain(&task.own_rewritten).any(|key| key == property) {
                 let check = format!("completion of `{property}`");
                 self.not_checked(task.subject, &check, "the run writes it before this task, so it is known only at launch", None);
                 continue;
             }
-            let row = self.completion_row(task, &finding);
+            let row = self.completion_row(&task.prompt.resolved_path, task.trail.clone(), &finding);
             self.push_row(task.subject, row);
+        }
+    }
+
+    /// One `output/required-property` row per completion finding of each
+    /// Markdown prompt a `prep` or `proxy` at the top of an entry stack calls
+    /// with a literal target, chains included
+    /// ([`CheckedTask::handoffs`](claudine::composition::CheckedTask::handoffs),
+    /// [`SequenceCheck::root_handoffs`]): under the subject of the task whose
+    /// stacks (or whose targets') make the call, or the root's for its own
+    /// `start`, placed at the target's declaration. The walk judged each
+    /// against the target's own launch schema, which no preview here
+    /// prepares; the run's barrier refuses the same certain findings.
+    pub(super) fn handoff_rows(&mut self, check: &SequenceCheck) {
+        if self.purpose != Purpose::DryRun {
+            return;
+        }
+        let root = self.root_subject();
+        let callers = std::iter::once((root, Trail::default(), &check.root_handoffs)).chain(check.tasks.iter().filter_map(|task| {
+            let subject = *self.task_subjects.get(task.site.identity.as_str())?;
+            Some((subject, self.subject_trails.get(&subject).cloned().unwrap_or_default(), &task.handoffs))
+        }));
+        let rows: Vec<_> = callers
+            .flat_map(|(subject, trail, handoffs)| handoffs.iter().flat_map(move |completion| {
+                let trail = trail.clone();
+                completion.findings.iter().map(move |finding| (subject, trail.clone(), &completion.document, finding))
+            }))
+            .map(|(subject, trail, document, finding)| (subject, self.completion_row(document, trail, finding)))
+            .collect();
+        for (subject, row) in rows {
+            self.push_row(subject, row);
         }
     }
 
@@ -314,7 +344,10 @@ impl Check {
     /// the document, or every key it assigns when the document loops), a
     /// late `with:`, and a value a later rendering resolves are pending. A
     /// `set` of a document with no loop never reaches the values the
-    /// admission check reads, so it is not.
+    /// admission check reads, so it is not. The direct run's own
+    /// `initialize` runs before that check: a control of it that leaves the
+    /// route ([`composition::initialize_route`]) leaves no finding, or only
+    /// a possible one when its guard is unknown.
     fn previewed_completion(
         &self,
         task: &PromptTask<'_>,
@@ -323,13 +356,17 @@ impl Check {
     ) -> Vec<RequiredPropertyFinding> {
         let values = &prepared.effective_frontmatter;
         let mut pending: BTreeSet<String> = pending_keys(values);
-        pending.extend(task.written.iter().cloned());
+        pending.extend(task.written.iter().chain(&task.own_rewritten).cloned());
         pending.extend(task.with_late.iter().cloned());
         let masked = composition::LifecycleConfig::default();
         let (lifecycle, runs_start, recovery) = match task.completion {
             CompletionRead::MaskedBody => (&masked, false, RecoveryAvailability::NONE),
             _ => (&prepared.lifecycle, true, RecoveryAvailability::ALL),
         };
+        let route = composition::initialize_route(lifecycle);
+        if route == composition::RouteReach::Never {
+            return Vec::new();
+        }
         let (mode, producers, prompt_text) = match task.mode {
             composition::CompositionMode::ChainedDocument => (PromptMode::Compose, Vec::new(), None),
             // A successful inline closure stamps its owned properties; it
@@ -341,7 +378,7 @@ impl Check {
                 task.prompt.markdown.frontmatter().as_map().get("prompt").and_then(Value::as_str),
             ),
         };
-        analyze_completion(
+        let mut findings = analyze_completion(
             CompletionInputs::new(&launch.effective, values, lifecycle, mode, InvocationKnowledge::Run)
                 .with_prompt_text(prompt_text)
                 .with_pending(pending)
@@ -349,35 +386,56 @@ impl Check {
                 .with_producers(producers)
                 .with_start(runs_start)
                 .with_recovery(recovery),
-        )
+        );
+        if route == composition::RouteReach::Maybe {
+            for finding in &mut findings {
+                finding.severity = Severity::Warning;
+                finding.detail.certainty = RequiredPropertyCertainty::Possible;
+            }
+        }
+        findings
     }
 
-    /// `finding` as a row of `task`'s occurrence, at the property's
-    /// declaration: the document's inline `$schema` entry, or, for a
-    /// property a schema file declares, the document's `$schema` with the
-    /// file's declaration as a related location.
-    fn completion_row(&self, task: &PromptTask<'_>, finding: &RequiredPropertyFinding) -> Diagnostic {
-        let document = &task.prompt.resolved_path;
+    /// `finding` as a row of an occurrence of `document`, at the property's
+    /// declaration ([`RequiredPropertyFinding::declaration`]): its key in the
+    /// document's inline `$schema` (the supporting alternative's, in a root
+    /// union), or the `$schema` entry referencing the schema file that
+    /// declares it, with the file's declaration as a related location. A
+    /// property another layer declares is placed at the document's
+    /// `$schema`, related to that layer's file when it has one.
+    fn completion_row(&self, document: &Path, trail: Trail, finding: &RequiredPropertyFinding) -> Diagnostic {
         let property = finding.property();
-        let schema_key = |check: &Self, file: &Path, nested: bool| {
-            let mut path = vec![YamlPathSegment::Key("$schema".to_string())];
-            if nested {
-                path.push(YamlPathSegment::Key(property.to_string()));
+        let schema = || YamlPathSegment::Key("$schema".to_string());
+        let (source, related) = match &finding.declaration {
+            Some(site) => {
+                let mut path = vec![schema()];
+                path.extend(site.arm.map(YamlPathSegment::Index));
+                if site.referenced.is_none() {
+                    path.push(YamlPathSegment::Key(property.to_string()));
+                }
+                let related = site.referenced.as_ref().map(|referenced| {
+                    let mut within: Vec<_> = referenced.arm.map(YamlPathSegment::Index).into_iter().collect();
+                    within.push(YamlPathSegment::Key(property.to_string()));
+                    (referenced.file.clone(), within)
+                });
+                (self.locate_held_path(document, &path), related)
             }
-            check.locate_held_path(file, &path)
+            None => {
+                let declared_in = finding.origin.as_ref().and_then(simplified_schema::SchemaOrigin::file).filter(|file| *file != document);
+                let located = match declared_in {
+                    None => self.locate_held_path(document, &[schema(), YamlPathSegment::Key(property.to_string())]),
+                    Some(_) => self.locate_held_path(document, &[schema()]),
+                };
+                (located, declared_in.map(|file| (file.to_path_buf(), vec![YamlPathSegment::Key(property.to_string())])))
+            }
         };
-        let declared_in = finding.origin.as_ref().and_then(simplified_schema::SchemaOrigin::file).filter(|file| *file != document.as_path());
-        let source = match declared_in {
-            None => schema_key(self, document, true),
-            Some(_) => schema_key(self, document, false),
-        }
-        .unwrap_or_else(|| DiagnosticSource::file_only(Some(document.clone())));
-        let mut row = finding.diagnostic(Some(source)).with_trail(task.trail.clone());
-        if let Some(file) = declared_in {
+        let source = source.unwrap_or_else(|| DiagnosticSource::file_only(Some(document.to_path_buf())));
+        let mut row = finding.diagnostic(Some(source)).with_trail(trail);
+        if let Some((file, within)) = related {
             // A schema file may wrap its declarations in `$schema:` or not.
-            let key = YamlPathSegment::Key(property.to_string());
-            let wrapped = self.locate_path(file, &[YamlPathSegment::Key("$schema".to_string()), key.clone()], false);
-            let declaration = if wrapped.line.is_some() { wrapped } else { self.locate_path(file, &[key], false) };
+            let wrapped: Vec<_> = std::iter::once(schema()).chain(within.iter().cloned()).collect();
+            let located = self.locate_path(&file, &wrapped, false);
+            let declaration = if located.line.is_some() { located } else { self.locate_path(&file, &within, false) };
             row = row.with_related(DiagnosticRelated { message: format!("`{property}` is declared here"), source: declaration });
         }
         row

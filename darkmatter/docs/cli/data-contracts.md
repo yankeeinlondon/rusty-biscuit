@@ -1519,7 +1519,11 @@ completion finding is one classified record, in that order, with the fields
 listed under [Diagnostics](#diagnostics). A completion finding's `detail` is
 `property`, `problem` (`missing` or `invalid`), and `certainty` (`certain` or
 `possible`), and its `location` is the property's declaration under the
-document's `$schema` (the file alone when another schema layer declares it).
+document's `$schema`. For a property a referenced schema file declares,
+`location` is the `$schema` entry that names the file and `related` holds the
+declaration in that file; when the baseline or a trigger declares it,
+`location` is the file alone (see
+[Validating a Claudine prompt](../topics/schemas/schema-validation.md#validating-a-claudine-prompt)).
 Its `severity` is `warn` and the run still exits 0:
 
 ```json

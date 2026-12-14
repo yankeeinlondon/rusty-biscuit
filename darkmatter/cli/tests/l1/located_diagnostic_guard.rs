@@ -39,6 +39,12 @@ const ENTRIES: &[Entry] = &[
         "a prompt warning keeps the loaded document's line at its declaration or missing input as its excerpt",
     ),
     no_site(
+        "commands/schema/validate.rs",
+        "completion_warning",
+        1,
+        "the related declaration in a referenced schema file is a link; the record's own site, the document's `$schema` reference, carries the excerpt",
+    ),
+    no_site(
         "commands/trigger_findings.rs",
         "finding_diagnostic",
         1,

@@ -233,3 +233,75 @@ fn required_property_schema_validate_help_describes_composed() {
     let help = composed.get_help().expect("help text").to_string();
     assert!(help.contains("finished artifact") && help.contains("recognized Claudine prompt"), "{help}");
 }
+
+/// A union prompt whose `mode: a` arm demands `revision`; `extra` follows.
+fn union_prompt(process: &CliProcessFixture, name: &str, extra: &str) -> PathBuf {
+    let text = format!(
+        "---\nagent: claude\n$schema:\n  - agent: string\n    mode: literal(a)\n    revision: string(required)\n  - agent: string\n    mode: literal(b)\n    note: string\nmode: a\n{extra}---\nReview it.\n"
+    );
+    document(process, name, &text)
+}
+
+#[test]
+fn required_property_schema_validate_keeps_an_arm_a_lifecycle_write_can_select() {
+    let process = fixture("claudine");
+    let written = union_prompt(&process, "written.md", "initialize:\n  - set: { mode: b }\n");
+    let unwritten = union_prompt(&process, "unwritten.md", "");
+
+    let (code, record) = run_json(&process, &[written.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{record}");
+    assert!(warnings(&record, "output/required-property").is_empty(), "arm b stays viable: {record}");
+
+    let (code, record) = run_json(&process, &[unwritten.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{record}");
+    let completion = warnings(&record, "output/required-property");
+    assert_eq!(completion.len(), 1, "control: arm a alone demands `revision`: {record}");
+    assert_eq!(completion[0]["detail"]["property"], "revision", "{record}");
+}
+
+/// A completion warning is placed at the property's authored declaration
+/// whatever shape `$schema` takes: the supporting alternative's key in a root
+/// union, or the `$schema` reference with the referenced file's declaration
+/// related to it.
+#[test]
+fn required_property_schema_validate_locates_referenced_and_union_declarations() {
+    let process = fixture("claudine");
+    write(&process.cwd().join("schema.yaml"), "$schema:\n  ticket: string(required)\n");
+    write(
+        &process.cwd().join("union.yaml"),
+        "$schema:\n  - mode: literal(a)\n    note: string\n  - mode: literal(b)\n    ticket: string(required)\n",
+    );
+    // (case, frontmatter after `agent`, line, related (file, line))
+    let cases = [
+        ("referenced schema", "$schema: ./schema.yaml\n", 3, Some(("schema.yaml", 2))),
+        (
+            "root union",
+            "$schema:\n  - mode: literal(a)\n    ticket: string(required)\n  - mode: literal(b)\n    note: string\nmode: a\n",
+            5,
+            None,
+        ),
+        ("referenced root union", "$schema: ./union.yaml\nmode: b\n", 3, Some(("union.yaml", 5))),
+    ];
+    for (case, frontmatter, line, related) in cases {
+        let path = document(&process, "doc.md", &format!("---\nagent: claude\n{frontmatter}---\nReview it.\n"));
+
+        let (code, record) = run_json(&process, &[path.to_str().unwrap()]);
+
+        assert_eq!(code, Some(0), "{case}: {record}");
+        let completion = warnings(&record, "output/required-property");
+        assert_eq!(completion.len(), 1, "{case}: {record}");
+        assert_eq!(completion[0]["location"]["line"].as_u64(), Some(line), "{case}: at the declaration: {record}");
+        let found: Vec<(String, Option<u64>)> = completion[0]["related"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|related| {
+                let file = related["file"].as_str().unwrap_or_default();
+                (file.rsplit(['/', '\\']).next().unwrap_or_default().to_string(), related["line"].as_u64())
+            })
+            .collect();
+        let expected: Vec<(String, Option<u64>)> =
+            related.into_iter().map(|(file, line)| (file.to_string(), Some(line))).collect();
+        assert_eq!(found, expected, "{case}: the referenced declaration: {record}");
+    }
+}

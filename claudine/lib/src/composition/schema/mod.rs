@@ -401,24 +401,35 @@ fn prepare_with_schema_verdict(
     post_shell_validate(source, prepared, dropped, &authored, document_keys)
 }
 
-/// The top-level keys whose value is the document's own: written in its
-/// frontmatter, replaced by no caller layer in `supplied` (setters, `with`,
-/// data overrides, a retry overlay), and held by no `inherited` state, which
-/// takes the place of a document-authored `null`. Only these can hold a
-/// prompt launch placeholder ([`SchemaUse::Prompt`]).
+/// The top-level keys of `source` whose value is the document's own
+/// ([`document_owned_keys`]). Only these can hold a prompt launch placeholder
+/// ([`SchemaUse::Prompt`]).
 fn document_authored_keys(
     source: &ResolvedCompositionSource,
     supplied: &std::collections::BTreeSet<String>,
     inherited: Option<&crate::composition::InheritedInputs>,
 ) -> std::collections::BTreeSet<String> {
-    source
-        .markdown
-        .frontmatter()
-        .as_map()
-        .keys()
-        .filter(|key| !supplied.contains(*key))
-        .filter(|key| inherited.is_none_or(|inherited| !inherited.values.contains_key(*key)))
-        .cloned()
+    let authored = source.markdown.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+    document_owned_keys(&authored, supplied, inherited)
+}
+
+/// The keys of `authored` whose winning value is the document's own, decided
+/// before composition records a winner: a key no caller layer in `supplied`
+/// (setters, `with`, data overrides, a retry overlay) replaces, and not a
+/// literal `null` that `inherited` state also holds, since the caller's value
+/// wins beneath a document `null` (and a caller's `null` is its own). A
+/// document expression wins over inherited state whatever it resolves to, so
+/// it stays the document's.
+pub(crate) fn document_owned_keys(
+    authored: &serde_json::Map<String, serde_json::Value>,
+    supplied: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
+) -> std::collections::BTreeSet<String> {
+    authored
+        .iter()
+        .filter(|(key, _)| !supplied.contains(*key))
+        .filter(|(key, value)| !value.is_null() || inherited.is_none_or(|inherited| !inherited.values.contains_key(*key)))
+        .map(|(key, _)| key.clone())
         .collect()
 }
 
@@ -791,9 +802,12 @@ fn authored_launch_verdict(
         .filter(|key| value_keys.contains(&key.as_str()))
         .cloned()
         .collect::<Vec<_>>();
+    let inherited_instance = options.inherited.as_ref()
+        .map(|inherited| instance_over_inherited(source, options.set_overrides.as_ref(), inherited));
     let mut problems_by_key = std::collections::BTreeMap::<_, Vec<_>>::new();
     for problem in report.problems.into_iter().filter(|problem| {
-        is_composition_independent(problem, &instance, &options.data_override_keys, &report.deferred)
+        !takes_inherited(problem, &instance, inherited_instance.as_ref())
+            && is_composition_independent(problem, &instance, &options.data_override_keys, &report.deferred)
     }) {
         if let Some(name) = top_level_pointer_segment(&problem.path).filter(|name| is_control(name) && judged(name)) {
             problems_by_key.entry(name).or_default().push(problem);
@@ -1211,8 +1225,9 @@ pub fn pre_validate_schema_for_mode(
 /// value holding `{{` or `$(` is judged rather than deferred to composition.
 ///
 /// `inherited` is the calling scope's live state the document composes over.
-/// A required property it supplies is not missing here; its value is judged
-/// by composition, which names the parent as its supplier.
+/// A value it supplies where the document wrote none (or `null`) is not
+/// judged here, missing or typed; composition judges it, naming the parent
+/// as its supplier.
 ///
 /// `slot_session` as for [`pre_validate_schema_for_mode`].
 ///
@@ -1415,16 +1430,12 @@ fn pre_validate_verdict(
     // unresolved partial must remain visible so the CLI can offer completion.
     // Missing verdicts are composition-independent (no template or provenance
     // can conjure a key absent from both raw frontmatter and overrides),
-    // except for a key the inherited state supplies beneath the document.
+    // except for a value the inherited state supplies beneath the document.
     let inherited_instance = inherited.map(|inherited| instance_over_inherited(&source, set_overrides.as_ref(), inherited));
-    let inherits = |p: &ValidationProblem| {
-        matches!(p.kind, ValidationProblemKind::Missing)
-            && inherited_instance.as_ref().and_then(|instance| instance.pointer(&p.path)).is_some_and(|value| !value.is_null())
-    };
     let composition_independent: Vec<_> = report
         .problems
         .iter()
-        .filter(|p| !inherits(p))
+        .filter(|p| !takes_inherited(p, &raw_instance, inherited_instance.as_ref()))
         .filter(|p| {
             let caller_resolved = !matches!(p.kind, ValidationProblemKind::Missing)
                 && top_level_pointer_segment(&p.path)
@@ -1517,6 +1528,27 @@ pub(super) fn build_effective_instance(
         }
     }
     serde_json::Value::Object(map)
+}
+
+/// Whether the value `problem` judges is one composition takes from inherited
+/// state: absent or `null` in `raw` (the document under its overrides) and
+/// non-null in `inherited_instance` ([`instance_over_inherited`]). Composition
+/// judges it, naming the parent as its supplier.
+fn takes_inherited(
+    problem: &ValidationProblem,
+    raw: &serde_json::Value,
+    inherited_instance: Option<&serde_json::Value>,
+) -> bool {
+    // A missing property's `path` is its parent object; the judged value is
+    // the property below it.
+    let pointer = match (&problem.kind, &problem.property) {
+        (ValidationProblemKind::Missing, Some(property)) => {
+            format!("{}/{}", problem.path, property.replace('~', "~0").replace('/', "~1"))
+        }
+        _ => problem.path.clone(),
+    };
+    inherited_instance.and_then(|instance| instance.pointer(&pointer)).is_some_and(|value| !value.is_null())
+        && raw.pointer(&pointer).is_none_or(serde_json::Value::is_null)
 }
 
 /// [`build_effective_instance`] with the calling scope's live state beneath

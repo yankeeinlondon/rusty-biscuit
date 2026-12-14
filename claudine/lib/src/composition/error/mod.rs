@@ -5499,6 +5499,12 @@ impl CompositionError {
             CompositionError::UnsupportedInteractiveSchema { property, .. } => {
                 Some(FrontmatterHighlight::SchemaProperties(vec![property.clone()]))
             }
+            // The property is absent at completion, so its declaration (the
+            // supporting alternative's, or the `$schema` reference to the
+            // file declaring it) is the site; another layer's has none here.
+            CompositionError::RequiredProperty { finding, .. } => {
+                finding.declaration.as_ref().map(|site| FrontmatterHighlight::Property(site.dotted()))
+            }
             // A missing property is absent from the frontmatter by definition,
             // so its `$schema` declaration is what can be shown.
             CompositionError::MissingProperties {

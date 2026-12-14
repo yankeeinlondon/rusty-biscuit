@@ -42,6 +42,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("markdown/compose/schema_validation.rs", ".value_supplier(", 1, "a prompt launch placeholder must be a value the document itself wrote"),
     ("markdown/compose/schema_validation.rs", ".value_supplier_at(", 3,"schema problems drop displaced positions and retain the winning supplier for event facts"),
     ("markdown/compose/pipeline/mod.rs", ".value_supplier(", 1, "an interpolation failure names its supplier"),
+    ("markdown/compose/util.rs", ".value_supplier(", 1, "a caller's null over the document's keeps the nearer underlay's supplier"),
     ("markdown/compose/pipeline/mod.rs", ".value_supplier_at(", 1, "an interpolation failure below a written mapping"),
 ];
 

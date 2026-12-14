@@ -17,7 +17,17 @@ fn write(dir: &Path, name: &str, text: &str) {
     fs::write(dir.join(name), text).unwrap();
 }
 
+/// The walk a live run's barrier makes: the root's `initialize` already ran.
 pub(super) fn check(dir: &Path, root: &str) -> SequenceCheck {
+    check_at(dir, root, true)
+}
+
+/// The walk a dry run makes, with the root's `initialize` still pending.
+pub(super) fn check_before_root_initialize(dir: &Path, root: &str) -> SequenceCheck {
+    check_at(dir, root, false)
+}
+
+fn check_at(dir: &Path, root: &str, root_initialize_ran: bool) -> SequenceCheck {
     let path = dir.join(root);
     let source = load_sequence_fixture(&path.display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir).unwrap();
@@ -31,6 +41,7 @@ pub(super) fn check(dir: &Path, root: &str) -> SequenceCheck {
         caller_layers: None,
         launch_dir: Some(dir),
         session: None, completion: crate::composition::CompletionCheck::Findings,
+        root_initialize_ran,
     })
 }
 
@@ -968,7 +979,7 @@ fn walk_counting_opens(dir: &Path, root: &str, watched: &[&str]) -> (SequenceChe
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir),
-        session: None, completion: crate::composition::CompletionCheck::Off,
+        session: None, completion: crate::composition::CompletionCheck::Off, root_initialize_ran: true,
     });
 
     let reads = crate::work_counters::snapshot().since(&work).get(crate::work_counters::Work::CompositionSourceRead);
@@ -1180,7 +1191,7 @@ fn check_after_facts_write_with(writer: FactsWriter, tasks: &str, files: &[(&str
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir.path()),
-        session: Some(&session), completion: crate::composition::CompletionCheck::Off,
+        session: Some(&session), completion: crate::composition::CompletionCheck::Off, root_initialize_ran: true,
     });
     assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
     check

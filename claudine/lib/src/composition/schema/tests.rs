@@ -3181,3 +3181,98 @@ fn a_drop_points_at_the_key_a_key_problem_names() {
     );
     assert_eq!(pointers(CLOSED_SETTINGS, "settings:\n  keep: x\n"), []);
 }
+
+/// Launch placeholders follow the winning value's origin, not the presence of
+/// the key in a caller's state (R1-F3).
+mod placeholder_origin {
+    use super::*;
+    use crate::composition::{InheritedInputs, LayeredOverrides, TriggerFindings};
+
+    fn inherited(owner: serde_json::Value) -> InheritedInputs {
+        InheritedInputs {
+            values: std::sync::Arc::new(serde_json::Map::from_iter([("owner".to_string(), owner)])),
+            sources: std::sync::Arc::default(),
+        }
+    }
+
+    fn pre_validate(owner: &str, held: Option<serde_json::Value>) -> Result<PreValidatedSchema, CompositionError> {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &format!("---\n$schema:\n  owner: string(required)\nowner: {owner}\n---\nbody\n"));
+        let held = held.map(inherited);
+        pre_validate_layered_for_mode(
+            &source,
+            &LayeredOverrides::default(),
+            held.as_ref(),
+            None,
+            &crate::test_support::context(),
+            SchemaUse::Prompt,
+            &TriggerFindings::default(),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_document_expression_over_inherited_state_is_left_to_composition() {
+        for held in [serde_json::json!("parent"), serde_json::Value::Null] {
+            pre_validate("\"{{ null }}\"", Some(held.clone())).unwrap_or_else(|error| panic!("{held}: {error:?}"));
+        }
+    }
+
+    #[test]
+    fn inherited_state_beneath_a_literal_null_takes_its_place() {
+        pre_validate("null", Some(serde_json::json!("parent"))).expect("composition takes the parent's string");
+    }
+
+    #[test]
+    fn an_inherited_null_over_a_literal_null_keeps_its_type_check() {
+        let error = pre_validate("null", Some(serde_json::Value::Null)).expect_err("the caller's null is judged");
+        assert!(
+            matches!(&error, CompositionError::SchemaValidation { problems, .. } if problems == &["/owner"]),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_literal_null_with_no_caller_is_a_placeholder() {
+        pre_validate("null", None).expect("the document's own placeholder");
+    }
+
+    /// The dry run's authored launch verdict reads the same classifier.
+    #[test]
+    fn the_authored_launch_verdict_follows_the_winning_layer() {
+        let refusal = |owner: &str, held: Option<serde_json::Value>| {
+            let dir = TempDir::new().unwrap();
+            let source = make_source(&dir, &format!("---\n$schema:\n  owner: string(required)\nowner: {owner}\n---\nbody\n"));
+            let mut options = PrepareOptions::new(crate::test_support::context());
+            options.inherited = held.map(inherited);
+            authored_launch_hint_refusal(&source, &options, SchemaUse::Prompt, "owner").expect("the schema prepares")
+        };
+
+        assert!(refusal("null", None).is_none(), "the document's placeholder");
+        assert!(refusal("\"{{ null }}\"", Some(serde_json::json!("parent"))).is_none(), "the document's expression wins");
+        assert!(refusal("null", Some(serde_json::json!("parent"))).is_none(), "composition takes the parent's string");
+        assert!(refusal("null", Some(serde_json::Value::Null)).is_some(), "the caller's null is judged");
+    }
+
+    #[test]
+    fn the_owned_keys_follow_the_winning_layer() {
+        let authored = serde_json::Map::from_iter([
+            ("expression".to_string(), serde_json::json!("{{ null }}")),
+            ("literal".to_string(), serde_json::Value::Null),
+            ("alone".to_string(), serde_json::Value::Null),
+            ("set".to_string(), serde_json::Value::Null),
+        ]);
+        let held = InheritedInputs {
+            values: std::sync::Arc::new(serde_json::Map::from_iter([
+                ("expression".to_string(), serde_json::json!("parent")),
+                ("literal".to_string(), serde_json::Value::Null),
+            ])),
+            sources: std::sync::Arc::default(),
+        };
+        let supplied = std::collections::BTreeSet::from(["set".to_string()]);
+
+        let owned = document_owned_keys(&authored, &supplied, Some(&held));
+
+        assert_eq!(owned, std::collections::BTreeSet::from(["alone".to_string(), "expression".to_string()]));
+    }
+}

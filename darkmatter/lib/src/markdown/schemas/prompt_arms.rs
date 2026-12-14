@@ -107,6 +107,27 @@ impl EffectiveSchema {
     }
 }
 
+impl EffectiveSchema {
+    /// The root alternatives of this schema's document layer, in the order
+    /// the document wrote them: an inline `$schema` sequence, or the root
+    /// union of the one file `$schema` references. `None` when that layer
+    /// is one object, or there is none.
+    ///
+    /// Every lower layer merges under each alternative and a host's root
+    /// union makes the cross product with its arms major, so effective arm
+    /// `k` is alternative `k % len`.
+    pub(crate) fn document_alternatives(&self) -> Option<&[Value]> {
+        self.phase_layers.document.as_deref()?.get("anyOf")?.as_array().map(Vec::as_slice)
+    }
+
+    /// The file the document's `$schema` sequence entry `alternative`
+    /// references; `None` for an inline mapping, or when `$schema` is not a
+    /// sequence.
+    pub(crate) fn document_arm_file(&self, alternative: usize) -> Option<&std::path::Path> {
+        self.phase_layers.document_arm_files.get(alternative)?.as_deref()
+    }
+}
+
 /// The top-level keys of `stored` a later rendering resolves: a whole-value
 /// `$( … )`, or a value holding a `{{ … }}` template.
 pub fn pending_keys(stored: &Value) -> BTreeSet<String> {

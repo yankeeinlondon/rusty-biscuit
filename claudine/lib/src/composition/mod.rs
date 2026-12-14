@@ -193,7 +193,7 @@ pub use sequence::preflight::{
     FailedOwner, InputOwner, InputOwnerRole, InputPrompt, OwnerFailure, PendingReference, SequenceInputInventory,
     reject_non_sequence_kind, resolve_task_late_values, sequence_deferred_roots, validate_lifecycle_literals,
     providers::collect_written_keys,
-    CheckFailure, CheckedCompletion, CheckedTask, CompletionCheck, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
+    CheckFailure, CheckedCompletion, CheckedTask, CompletionCheck, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, RouteReach, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree, initialize_route,
 };
 pub use sequence::task::{
     DEFAULT_COMMAND_TIMEOUT, PromptRunOutcome, PromptTaskRequest, PromptTaskRunner, RunawayTrip,

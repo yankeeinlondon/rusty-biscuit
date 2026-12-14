@@ -58,7 +58,15 @@ struct Prompt {
 
 impl Prompt {
     fn new(frontmatter: &str) -> Self {
+        Self::with_files(frontmatter, &[])
+    }
+
+    /// The prompt beside the schema `files`, each `(name, text)`.
+    fn with_files(frontmatter: &str, files: &[(&str, &str)]) -> Self {
         let dir = TempDir::new().expect("temp dir");
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).expect("write a schema file");
+        }
         let path = dir.path().join("doc.md");
         std::fs::write(&path, format!("---\n{frontmatter}---\nBody.\n")).expect("write the prompt");
         let markdown = Markdown::try_from(path.as_path()).expect("the prompt loads");
@@ -445,6 +453,76 @@ fn prompt_completion_union_findings_need_every_viable_arm() {
     assert_eq!(rows(&analyze_completion(disagree.run().with_pending(["kind".to_string()]))), vec![], "arm a accepts the write");
 }
 
+#[test]
+fn prompt_completion_a_reachable_discriminant_write_keeps_every_arm() {
+    // (case, values and lifecycle after the union schema)
+    let writers: Vec<(&str, &str)> = vec![
+        ("set", "kind: a\nstart:\n  - set: { kind: b }\n"),
+        ("set_frontmatter on the active document", "kind: a\nstart:\n  - set_frontmatter: [doc.md, kind, b]\n"),
+        ("merge_frontmatter of a literal", "kind: a\nstart:\n  - merge_frontmatter: [doc.md, \"{{ { kind: 'b' } }}\"]\n"),
+        ("a write to an unknown key", "kind: a\nstart:\n  - set_frontmatter: [doc.md, \"{{ name }}\", b]\n"),
+        ("a guarded writer", "kind: a\nstart:\n  - when: urgent\n    then: [{ set: { kind: b } }]\n"),
+    ];
+    for (case, rest) in writers {
+        let prompt = Prompt::new(&format!("{UNION}{rest}"));
+        let findings = analyze_completion(prompt.run().with_target("doc.md", TargetFact::ActiveDocument));
+        assert!(
+            findings.iter().all(|finding| finding.detail.certainty == Certainty::Possible),
+            "{case}: arm b stays viable, so nothing is certain: {:?}",
+            rows(&findings)
+        );
+        assert_eq!(rows(&findings), vec![], "{case}: arm b does not demand `ticket`");
+    }
+
+    let unrelated = Prompt::new(&format!("{UNION}kind: a\nstart:\n  - set: {{ note: hi }}\n"));
+    assert_eq!(rows(&analyze_completion(unrelated.run())), refused("ticket"), "a write to another key keeps arm a alone");
+    let other_file = Prompt::new(&format!("{UNION}kind: a\nstart:\n  - set_frontmatter: [other.md, kind, b]\n"));
+    assert_eq!(
+        rows(&analyze_completion(other_file.run().with_target("other.md", TargetFact::OtherFile))),
+        refused("ticket"),
+        "a write to a file proved distinct selects nothing here"
+    );
+    let masked = Prompt::new(&format!("{UNION}kind: a\nstart:\n  - set: {{ kind: b }}\n"));
+    assert_eq!(rows(&analyze_completion(masked.run().with_start(false))), refused("ticket"), "a masked `start` writes nothing");
+    let passive = Prompt::new(&format!("{UNION}kind: a\ninitialize:\n  - set: {{ kind: b }}\n"));
+    assert_eq!(
+        rows(&analyze_completion(passive.inputs(PromptMode::Compose, InvocationKnowledge::PassiveDocument))),
+        vec![],
+        "a passive reader follows `initialize` too"
+    );
+}
+
+const NULLABLE_UNION: &str = "$schema:\n  - kind: literal(a)\n    owner: string(required)\n  - kind: literal(b)\n    owner: unknown(required)\n";
+
+/// `rows` of a direct `compose` attempt whose placeholders are the ones the
+/// launch view finds in the document's own frontmatter.
+fn placeholder_rows(frontmatter: &str) -> Vec<Row> {
+    let prompt = Prompt::new(frontmatter);
+    let authored: BTreeSet<String> = prompt.values.as_object().expect("frontmatter").keys().cloned().collect();
+    let placeholders = prompt.schema.prompt_launch_instance(&prompt.values, &authored).placeholders;
+    assert!(placeholders.contains("owner"), "launch treats `owner: null` as a placeholder");
+    rows(&analyze_completion(prompt.run().with_placeholders(placeholders)))
+}
+
+#[test]
+fn prompt_completion_a_placeholder_is_valid_in_a_viable_arm_that_accepts_its_null() {
+    assert_eq!(
+        placeholder_rows(&format!("{NULLABLE_UNION}kind: a\nowner: null\nstart:\n  - set: {{ kind: b }}\n")),
+        vec![],
+        "the write keeps arm b, which accepts the null still in the frontmatter"
+    );
+    assert_eq!(
+        placeholder_rows(&format!("{NULLABLE_UNION}kind: a\nowner: null\n")),
+        refused("owner"),
+        "without the write arm a alone demands a value"
+    );
+    assert_eq!(
+        placeholder_rows("$schema:\n  owner: string(required)\nowner: null\n"),
+        refused("owner"),
+        "an object schema's placeholder stays absent"
+    );
+}
+
 // ── bounded analysis and inertness ──────────────────────────────────────────
 
 #[test]
@@ -508,6 +586,67 @@ fn prompt_completion_finding_converts_to_the_registered_diagnostic() {
         Some(simplified_schema::SchemaOriginKind::Document),
         "the declaration is attributed to its layer"
     );
+}
+
+/// Each authored shape a finding's declaration takes: the supporting
+/// alternative, its frontmatter site, and the referenced file's declaration.
+#[test]
+fn prompt_completion_a_finding_carries_its_supporting_alternative_and_site() {
+    const ARM_A: &str = "mode: literal(a)\nnote: string\n";
+    const ARM_B: &str = "mode: literal(b)\nticket: string(required)\n";
+    let union_file = "$schema:\n  - mode: literal(a)\n    note: string\n  - mode: literal(b)\n    ticket: string(required)\n";
+    // (case, frontmatter, files, alternative, pointer, referenced (file, arm))
+    type Case = (&'static str, String, Vec<(&'static str, String)>, Option<usize>, &'static str, Option<(&'static str, Option<usize>)>);
+    let cases: [Case; 4] = [
+        ("object", TICKET.to_string(), vec![], None, "/$schema/ticket", None),
+        (
+            "root union",
+            "$schema:\n  - mode: literal(a)\n    note: string\n  - mode: literal(b)\n    ticket: string(required)\nmode: b\n".to_string(),
+            vec![],
+            Some(1),
+            "/$schema/1/ticket",
+            None,
+        ),
+        (
+            "a union of references",
+            "$schema: [./a.yaml, ./b.yaml]\nmode: b\n".to_string(),
+            vec![("a.yaml", format!("$schema:\n{}", indent(ARM_A))), ("b.yaml", format!("$schema:\n{}", indent(ARM_B)))],
+            Some(1),
+            "/$schema/1",
+            Some(("b.yaml", None)),
+        ),
+        (
+            "a referenced root union",
+            "$schema: ./union.yaml\nmode: b\n".to_string(),
+            vec![("union.yaml", union_file.to_string())],
+            Some(1),
+            "/$schema",
+            Some(("union.yaml", Some(1))),
+        ),
+    ];
+    for (case, frontmatter, files, alternative, pointer, referenced) in cases {
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let prompt = Prompt::with_files(&frontmatter, &files);
+        let findings = analyze_completion(prompt.run());
+        assert_eq!(rows(&findings), refused("ticket"), "{case}");
+        let finding = &findings[0];
+        assert_eq!(finding.alternative, alternative, "{case}: the supporting alternative");
+        let site = finding.declaration.as_ref().unwrap_or_else(|| panic!("{case}: a declaration site"));
+        assert_eq!(site.pointer(), pointer, "{case}: the frontmatter site");
+        let found = site.referenced.as_ref().map(|declared| {
+            (declared.file.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string(), declared.arm)
+        });
+        assert_eq!(found, referenced.map(|(file, arm)| (file.to_string(), arm)), "{case}: the referenced declaration");
+        if let Some(declared) = &site.referenced {
+            let text = std::fs::read_to_string(&declared.file).expect("the schema file reads");
+            let span = declared.locate(&text).unwrap_or_else(|| panic!("{case}: the file declares it"));
+            assert_eq!(&text[span], "ticket", "{case}: the declaration's key");
+        }
+    }
+}
+
+fn indent(text: &str) -> String {
+    text.lines().map(|line| format!("  {line}\n")).collect()
 }
 
 #[test]

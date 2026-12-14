@@ -292,8 +292,13 @@ document `registered_prompt_mode` recognizes. `PromptView::Run` is
 `validate_passive_prompt`'s launch verdict with the root missing-required
 problems of `caller_inputs` moved out of `report` into
 `PromptValidation::caller_inputs`, plus `findings`
-(`LocatedRequiredProperty`, the declaration's byte range in the document's own
-`$schema`, `None` for another layer). `PromptView::Composed` is
+(`LocatedRequiredProperty`: the byte range of the finding's
+`DeclarationSite` in the document's own `$schema` (the key, the root-union
+arm's key, or the reference naming the file), `None` for the baseline or a
+trigger, and `referenced`, the referenced file's text and declaration range).
+A finding's `alternative` and `declaration` come from `Analysis::finding`
+over `PhaseLayers::document` and `document_arm_files` (the file each
+`$schema` list entry selected). `PromptView::Composed` is
 `EffectiveSchema::validate_stored` at `SchemaPhase::Completion`. Both prepare
 the effective schema once. The passive analysis treats a key whose authored
 value has `pending_reason` (template or `$( … )`) as present at launch, except

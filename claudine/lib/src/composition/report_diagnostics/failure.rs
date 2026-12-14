@@ -131,6 +131,13 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             }
         }
     }
+    // A required property is reported in the prompt; its excerpt (below)
+    // places it at the declaration.
+    if let Some(CompositionError::RequiredProperty { source_path, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+        for record in &mut records {
+            if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(source_path.clone()))); }
+        }
+    }
     if let Some(CompositionError::LifecycleNestedSpanInLiteral { source_path, suggestion, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
         for record in &mut records {
             if let Some(suggestion) = suggestion {
@@ -148,7 +155,8 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             | CompositionError::SchemaLoad { source_path, .. }
             | CompositionError::SchemaSlotFailed { source_path, .. }
             | CompositionError::MissingProperties { source_path, .. }
-            | CompositionError::SchemaValidation { source_path, .. } => Some(source_path.as_path()),
+            | CompositionError::SchemaValidation { source_path, .. }
+            | CompositionError::RequiredProperty { source_path, .. } => Some(source_path.as_path()),
             CompositionError::InvalidFileReference { context, .. } => Some(context.source_path.as_path()),
             _ => context.document,
         };
@@ -223,6 +231,16 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
                 }
                 record.display.captured = Some(site);
             }
+        }
+    }
+    // The projection attached the refusal's occurrence before the excerpt
+    // placed it, so it is rebuilt at the declaration. A captured record's
+    // occurrence was placed at capture and keeps its delivery claim.
+    if let Some(CompositionError::RequiredProperty { finding, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented)
+        && error.downcast_ref::<CompositionError>().and_then(CompositionError::captured_records).is_none()
+    {
+        for record in &mut records {
+            record.event = finding.diagnostic(record.source.clone()).event;
         }
     }
     attach_events(error, &mut records);
@@ -445,6 +463,7 @@ pub fn is_document_failure(error: &CompositionError) -> bool {
         | E::SchemaParse { .. }
         | E::SchemaValidation { .. }
         | E::MissingProperties { .. }
+        | E::RequiredProperty { .. }
         | E::UnresolvedFileReference { .. }
         | E::ComposedBodyEmpty { .. }
         | E::TaskWhenInvalid { .. }

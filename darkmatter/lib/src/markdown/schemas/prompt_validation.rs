@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use simplified_schema::{SchemaError, SchemaOriginKind, SchemaPhase, ValidationProblem, ValidationProblemCode};
+use simplified_schema::{SchemaError, SchemaPhase, ValidationProblem, ValidationProblemCode};
 
 use super::ValidationReport;
 
@@ -64,10 +64,29 @@ pub struct PromptValidation {
 pub struct LocatedRequiredProperty {
     #[allow(missing_docs)]
     pub finding: RequiredPropertyFinding,
-    /// The byte range of the property's key in the document's own `$schema`
-    /// mapping, as offsets into [`Markdown::loaded_text`]. `None` when another
-    /// layer declares it or the document's text could not be projected.
+    /// The byte range, as offsets into [`Markdown::loaded_text`], of the
+    /// property's [`DeclarationSite`](crate::lifecycle::prompt_completion::DeclarationSite)
+    /// in the document: its key in an inline `$schema` mapping (in a root
+    /// union, the supporting alternative's), or the `$schema` reference to the
+    /// file that declares it. `None` when another layer declares it or the
+    /// document's text could not be projected.
     pub declaration: Option<Range<usize>>,
+    /// The declaration in the referenced schema file, when the document's
+    /// `$schema` reference is the site.
+    pub referenced: Option<ReferencedSite>,
+}
+
+/// A declaration in a referenced schema file.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ReferencedSite {
+    /// The schema file.
+    pub file: std::path::PathBuf,
+    /// The file's text as read for locating; `None` when it cannot be read.
+    pub text: Option<std::sync::Arc<str>>,
+    /// The byte range in [`Self::text`] of the property's key; `None` when
+    /// the text no longer declares it.
+    pub range: Option<Range<usize>>,
 }
 
 impl DarkmatterSchemas {
@@ -115,18 +134,26 @@ impl DarkmatterSchemas {
                         });
                         report.problems = problems;
                         report.valid = report.problems.is_empty();
-                        let schema_key = ["$schema".to_string()];
                         let findings = passive
                             .findings
                             .into_iter()
                             .map(|finding| {
-                                let declared_here =
-                                    finding.origin.as_ref().is_some_and(|origin| origin.kind == SchemaOriginKind::Document);
-                                let declaration = declared_here
-                                    .then(|| positions.exact_range(&schema_key, Some(finding.property())))
-                                    .flatten()
+                                let site = finding.declaration.as_ref();
+                                let declaration = site
+                                    .and_then(|site| {
+                                        let (path, key) = site.position();
+                                        positions.exact_range(&path, key)
+                                    })
                                     .filter(|_| source.loaded_text().is_some());
-                                LocatedRequiredProperty { finding, declaration }
+                                let referenced = site.and_then(|site| site.referenced.as_ref()).map(|referenced| {
+                                    // The file the effective schema was just
+                                    // assembled from.
+                                    let text: Option<std::sync::Arc<str>> =
+                                        simplified_schema::resolve::buffers::read_to_string(&referenced.file).ok().map(Into::into);
+                                    let range = text.as_deref().and_then(|text| referenced.locate(text));
+                                    ReferencedSite { file: referenced.file.clone(), text, range }
+                                });
+                                LocatedRequiredProperty { finding, declaration, referenced }
                             })
                             .collect();
                         PromptValidation { report, caller_inputs, findings }

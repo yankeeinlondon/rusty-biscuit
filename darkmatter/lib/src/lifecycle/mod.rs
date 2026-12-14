@@ -108,7 +108,7 @@ pub use action_shape::{action_value_to_expr, closest_spelling, did_you_mean_verb
 pub use action_shape::{ParserVerbShape, PositionalParameter, call_signatures, parser_verb_shape};
 pub(crate) use action_shape::{edit_flag_problem, edit_target_problem};
 pub use authored_order::AuthoredOrder;
-pub use created_files::{CreatedFile, created_files, file_change};
+pub use created_files::{CreatedFile, created_files, file_change, writes_unknown_files};
 pub use context::{LifecycleCause, LifecycleErrorInfo, LifecycleEvaluationReason, LifecycleTiming};
 pub use effects::{LifecycleEffects, dispatch_communication, render_prose_line, render_status_line};
 pub use envelope::{

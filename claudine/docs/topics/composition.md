@@ -800,6 +800,18 @@ fails the `string` type at launch. A value with text around its template
 (`"{{ ctx.repo_root }}/notes.md"`) or a whole-value `$( … )` always renders
 to something, so it counts as present at launch and is judged by its type.
 
+The placeholder belongs to whoever supplied the winning value. In a
+sequence, a task's document inherits the sequence's values beneath its own:
+
+| The task's document writes | The sequence holds | At launch |
+|---|---|---|
+| `owner: "{{ null }}"` (or any expression rendering `null`) | `owner: parent` | the document's expression wins: a placeholder |
+| `owner: null` | `owner: parent` | the sequence's `parent` is used |
+| `owner: null` | `owner: null` | the sequence's `null`: fails the `string` type |
+
+A task's `with: {owner: null}` and a `key=value` setter are the caller's
+values too, and fail the type the same way.
+
 #### Checking a deferred property before launch
 
 Before `start`, each attempt runs an **admission check**: it reads the
@@ -816,7 +828,12 @@ values, and a `prep` target runs its own.
 | The property is certainly missing and nothing before the verdict can supply it | refused before `start` | warning, then runs |
 
 Both the warning and the refusal are
-`■ … Required Prompt Property (output/required-property)`. A run is never
+`■ … Required Prompt Property (output/required-property)`, shown at the
+line that declares the property, with that line marked: the key under
+`$schema` (in a root union, the key in the alternative the document can still
+match), or, for a property a referenced schema file declares, the `$schema`
+line or list entry that names the file. A sequence's refusal before its first
+task points at the declaration in the prompt it names. A run is never
 refused when it could leave before its verdict (`skip`, `proxy`, `break`,
 `error`, `retry`, `resume`, or `defer` in `start`) or when its `failure` or
 `finalize` holds a `retry`, `resume`, or `proxy` it still has budget for,
@@ -850,7 +867,10 @@ exits without launching the provider; `claudine compose review.md
 revision=r42` runs. `blocked` cannot `retry` or `proxy` (see
 [`blocked` cannot recover](flow-control/lifecycle.md#blocked-cannot-recover)).
 A `prep` target that is refused runs its own `blocked`, and the caller's
-`failure` sees the failed `prep` with the same `err.code`.
+`failure` sees the failed `prep` with the same `err.code`. In a sequence, a
+target that an entry event calls and that is certain to be refused stops the
+run before its first task instead (see
+[Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)).
 
 #### Handling a failed completion
 
@@ -1490,7 +1510,9 @@ A dry run is passive. Whatever the YOLO setting, it:
 - runs no command: `$( … )` values, `::shell` lines and blocks, and sequence
   `shell:` and `side_effect:` tasks are skipped, and no approval is asked for;
 - fires no lifecycle event, follows no `proxy`, and runs no `prep` target or
-  loop pass; a file the document's own `initialize` creates
+  loop pass (a sequence check still reads a literal `prep` or `proxy` target
+  of an entry event to judge its required properties, see
+  [Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)); a file the document's own `initialize` creates
   (`ensure_file: [gen/notes.md, "…"]`, a `{{ … }}` target resolved from
   the document's values) and that does not exist yet, or whose contents
   it changes (an append or a frontmatter rewrite), is read as known only
@@ -1655,9 +1677,10 @@ A required, non-eager property is not a missing input. The dry run runs the
 same [admission check](#checking-a-deferred-property-before-launch) a real
 run makes before `start`, from the document's values and lifecycle, and
 reports each finding as one `output/required-property` row at the
-property's declaration in `$schema`. For a property declared in a
-referenced schema file, the row points at the document's `$schema` line and
-names the file's declaration as a related location:
+property's declaration in `$schema` (in a root union, the alternative the
+document can still match). For a property declared in a referenced schema
+file, the row points at the document's `$schema` line, or at the list entry
+that names the file, and names the file's declaration as a related location:
 
 | Finding | Severity | Exit |
 |---|---|---|
@@ -1671,7 +1694,13 @@ prompt.md
   ┃ The required property `revision` is missing at completion. Supply it at
   ┃ launch, set it in a lifecycle action that runs before completion, or mark
   ┃ it eager so the caller is asked for it.
-  ┃ …
+  ┃
+  ┃ prompt.md:4:5
+  ┃   agent: goose
+  ┃   $schema:
+  ┃ ▶     revision: string(required)
+  ┃       ^
+  ┃   ---
 ```
 
 A writer the dry run can see settles the property: the same `prompt.md` with
@@ -1681,6 +1710,21 @@ supply the property (its writes end with the event), so the dry run grades
 it as the real run's refusal. What `initialize` writes to the file on disk,
 or assigns in a looping document, is known only at launch, so that property
 is reported as not checked instead of graded.
+
+The dry run fires no `initialize`, while the real check runs after it. A
+document whose `initialize` always `skip`s or `proxy`s never reaches that
+check, so it gets no row; one whose `initialize` does so only under a
+`when:` the dry run cannot decide gets a warning instead of an error:
+
+```yaml
+---
+$schema:
+  revision: string(required)
+initialize:
+  - skip        # the real run ends here: no admission check, no launch
+---
+Review revision {{ revision }}.
+```
 
 On a terminal, a choice a real run would ask for (no provider, several
 listed providers installed, a missing input it can prompt for) is a warning;
@@ -2360,14 +2404,29 @@ missing include blocks launch through the existing typed diagnostic.
 `--dry-run` fires no `initialize` and follows no proxy, so a dependency that
 only initialization creates can still fail discovery. Sequences retain their
 separate static-preflight boundary: create required includes **before starting
-the sequence**. A prior task in that sequence cannot satisfy preflight. A task's
-prompt is composed before its own initialization; changes to an existing
-include during that initialization do not enter that already-composed prompt.
+the sequence**. A prior task in that sequence cannot satisfy preflight. At its
+turn, a `prompt:` task whose document declares `initialize` is composed once
+before that event, then reread after it: the reread's schema verdict, prompt,
+and admission check are the ones the launch uses, as for `compose`. So an
+`initialize` `set_frontmatter` on the task's own document, or a change it makes
+to an existing include, reaches the prompt the agent receives.
 
 
 A document declaring an `initialize` lifecycle stack defers the full invocation-boundary verdict and missing-value collection. Explicitly supplied eager file partials are still completed before initialization, as described above. `initialize` runs before schema validation (R4), and it can add or repair the very property a verdict would reject — writing frontmatter with `set_frontmatter`, or producing a file a `file`-typed property points at. Judging first would fail the document for a violation the next stage is about to fix, and prompting the caller would ask a question the document is about to answer itself.
 
-The verdict is instead reached by the **stabilized reread**: canonical preparation re-reads the document after `initialize` returns and validates that read. A violation that survives `initialize` is therefore reported *after* the document's own `initialize` has run and *through* its own `blocked`/`finalize` stacks, as the same typed `CompositionError` a directly-invoked document reports. A proxied target follows the identical order through its staged bootstrap, which is what makes the diagnostic route-independent.
+The verdict is instead reached by the **stabilized reread**: canonical preparation re-reads the document after `initialize` returns and validates that read. A violation that survives `initialize` is therefore reported *after* the document's own `initialize` has run and *through* its own `blocked`/`finalize` stacks, as the same typed `CompositionError` a directly-invoked document reports. A proxied target follows the identical order through its staged bootstrap, and a sequence `prompt:` task's document through the reread its launch makes after its `initialize`, which is what makes the diagnostic route-independent. For example, with this task document, `claudine compose needs.md` and a sequence task `prompt: ./needs.md` both deliver `Summary: ready` and pass the completion check:
+
+```markdown
+---
+$schema:
+  summary: string(required)
+initialize:
+  - set_frontmatter: ["./needs.md", "summary", "ready"]
+---
+Summary: {{ summary || '(pending)' }}
+```
+
+The sequence's pre-flight check and `--dry-run` count such a rewrite as a value supplied before the check, so they report no missing `summary` for it. A `set` in the same `initialize` is different: its writes end with the event, so the reread does not see them and the property is still missing.
 
 Documents without an `initialize` are unaffected: nothing can change their frontmatter between the read and the verdict, so they are judged where they are read.
 

@@ -225,7 +225,7 @@ pub(super) struct RootPlan {
 }
 
 impl RootPlanRequest<'_> {
-    fn layers(&self, overrides: Option<&serde_json::Value>) -> claudine::composition::CallerInputLayers {
+    pub(super) fn layers(&self, overrides: Option<&serde_json::Value>) -> claudine::composition::CallerInputLayers {
         let mut layers = claudine::composition::CallerInputLayers::from_caller_overrides(overrides.cloned(), self.launch.clone()).called_with(self.handed);
         layers.caller_input_records.extend(self.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
         layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);

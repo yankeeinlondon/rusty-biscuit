@@ -223,7 +223,11 @@ A top-level `null` is a placeholder only when all of these hold:
 - the document's own frontmatter wrote the winning value, as a literal `null`
   or as an expression that resolved to `null`. A `null` from `--set`, a
   `key=value` setter, a data override (a sequence's `with:`), `--state`, or
-  inherited live state is a value the caller passed and keeps its type check;
+  inherited live state is a value the caller passed and keeps its type check.
+  The winner decides, not which inputs hold the key: the document's
+  expression wins over a `--state` or inherited `owner: parent`, so the `null`
+  it renders is still a placeholder, while a document's literal `null` meeting
+  an inherited or `--state` `null` is the caller's `null`;
 - no `default(...)` fills it (defaults are applied first);
 - the winning declaration comes from a SimplifiedSchema layer (raw JSON
   Schema has no placeholders);

@@ -126,3 +126,29 @@ impl RootInitialize {
         written.into_iter().collect()
     }
 }
+
+/// What a called prompt's own `initialize` rewrites in the prompt's file
+/// (`set_frontmatter: [./needs.md, summary, ready]` in `needs.md` →
+/// `summary`). A sequence task fires that event at its turn and then judges,
+/// composes, and admits the reread, so each such key is known only at
+/// launch. A stack with a file effect whose destinations cannot be resolved
+/// (no observed launch) writes nothing: that run fails first.
+pub(super) fn own_rewrites(document: &ResolvedCompositionSource, invocation: &claudine::invocation_context::InvocationContext) -> DocumentWrites {
+    let frontmatter = document.markdown.frontmatter().as_map();
+    if !frontmatter.contains_key("initialize") {
+        return DocumentWrites::default();
+    }
+    let Ok(config) = claudine::composition::parse_lifecycle_config(
+        &serde_json::Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect()),
+        &document.resolved_path,
+    ) else {
+        return DocumentWrites::default();
+    };
+    let Ok(source) = invocation.derive_composition_source(document) else { return DocumentWrites::default() };
+    let context = source.file_resolution_context();
+    let Ok(mutation_root) = claudine::invocation_context::lifecycle_mutation_root(Some(invocation), context) else {
+        return DocumentWrites::default();
+    };
+    let created = darkmatter::lifecycle::created_files(config.stack(claudine::composition::LifecycleSignal::Initialize));
+    claudine::composition::initializer_writes::writes_to_document(&created, &document.resolved_path, context, mutation_root)
+}

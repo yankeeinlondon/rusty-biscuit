@@ -45,10 +45,16 @@ impl Stage {
     /// `claudine sequence <root>` with the fake in plan mode: each launch
     /// records its prompt under `launches/`.
     fn run(&self, root: &str) -> Run {
+        self.run_with(root, &[])
+    }
+
+    /// [`Self::run`] with `env` added to the child's environment.
+    fn run_with(&self, root: &str, env: &[(&str, PathBuf)]) -> Run {
         let output = self
             .fixture
             .command()
             .env("FAKE_DIR", self.path("launches"))
+            .envs(env.iter().map(|(name, value)| (*name, value)))
             .args(["sequence", root])
             .output()
             .unwrap();
@@ -154,6 +160,43 @@ fn required_property_sequence_later_task_refused_before_any_launch() {
     assert!(!run.success, "{}", run.stderr);
     assert_eq!(stage.launches(), 0, "no task runs before the refusal: {}", run.stderr);
     assert_eq!(stage.events(), [ROOT_REFUSED], "{}", run.stderr);
+}
+
+/// A nested sequence's `start` that calls a prompt with `prep` runs it
+/// whenever the sequence is reached: a provably failing target refuses the
+/// run before the earlier task launches.
+#[test]
+fn required_property_sequence_entry_prep_target_refused_before_any_launch() {
+    let tasks = concat!(
+        "  - name: one\n    prompt: ./plain.md\n",
+        "  - name: inner\n    sequence:\n      - name: two\n        prompt: ./plain.md\n    start:\n      - prep: ./needs.md\n",
+    );
+    let stage = Stage::new(
+        "required-property-sequence-entry-prep",
+        &[("seq.yaml", &sequence(tasks)), ("plain.md", PLAIN), ("needs.md", NEEDS)],
+    );
+
+    let run = stage.run("seq.yaml");
+
+    assert!(!run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 0, "no task runs before the refusal: {}", run.stderr);
+    assert_eq!(stage.events(), [ROOT_REFUSED], "{}", run.stderr);
+}
+
+/// The barrier's refusal is placed at the declaration in the prompt it
+/// names, shown with that line marked.
+#[test]
+fn required_property_sequence_barrier_refusal_is_placed_at_its_declaration() {
+    let stage = Stage::new(
+        "required-property-sequence-located",
+        &[("seq.yaml", &sequence("  - name: one\n    prompt: ./needs.md\n")), ("needs.md", NEEDS)],
+    );
+
+    let run = stage.run("seq.yaml");
+
+    assert!(!run.success, "{}", run.stderr);
+    assert!(run.stderr.contains("needs.md:3"), "at the declaration: {}", run.stderr);
+    assert!(run.stderr.lines().any(|shown| shown.trim_end().ends_with("summary: string(required)")), "{}", run.stderr);
 }
 
 /// A guard is decided at the task's turn, so the barrier leaves it to the
@@ -265,4 +308,309 @@ fn required_property_sequence_earlier_task_writer_leaves_the_reader_to_its_turn(
     assert!(stage.launches() >= 1, "{}", run.stderr);
     assert_eq!(stage.prompt(1).trim(), "Write.", "{}", run.stderr);
     assert!(!stage.events().iter().any(|event| event.starts_with("root blocked")), "{}", run.stderr);
+}
+
+/// A prompt requiring `revision` that it does not supply.
+const REVISION: &str = "---\nagent: goose\n$schema:\n    revision: string(required)\n---\nRevision {{ revision }}.\n";
+/// The same prompt once the command has published `revision`.
+const PUBLISHED: &str = "---\nagent: goose\n$schema:\n    revision: string(required)\nrevision: ready\n---\nRevision {{ revision }}.\n";
+
+/// A stage whose `publish <file>` command (the native fake editor) copies
+/// `published.md` over `<file>`: a writer whose effects the run cannot
+/// declare.
+fn publishing_stage(name: &str, root: &str) -> Stage {
+    let stage = Stage::new(name, &[("seq.yaml", root), ("doc.md", REVISION), ("published.md", PUBLISHED)]);
+    stage.fixture.install_fixture_executable(&biscuit_test_harness::bin_exe!("claudine-fake-editor"), "publish");
+    crate::common::write_shell_permissions(stage.fixture.home(), "prefix publish\n");
+    stage
+}
+
+fn assert_published_then_read(stage: &Stage) {
+    let run = stage.run_with("seq.yaml", &[(test_toolkit::fake_editor::FAKE_EDITOR_WRITE, stage.path("published.md"))]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(fs::read_to_string(stage.path("doc.md")).unwrap(), PUBLISHED, "the command ran: {}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.prompt(1).trim(), "Revision ready.", "{}", run.stderr);
+    assert_eq!(stage.events(), ["root success"], "{}", run.stderr);
+}
+
+/// An earlier `shell:` task may write anything, so the barrier leaves the
+/// reader to its turn, which reads the file the command rewrote.
+#[test]
+fn required_property_sequence_earlier_shell_task_leaves_the_reader_to_its_turn() {
+    let tasks = "  - name: publish\n    shell: \"publish ./doc.md\"\n  - name: read\n    prompt: ./doc.md\n";
+    let stage = publishing_stage("required-property-sequence-shell-task", &sequence(tasks));
+
+    assert_published_then_read(&stage);
+}
+
+/// The same command in the root's `start`, which runs before the first task.
+#[test]
+fn required_property_sequence_root_start_command_leaves_the_reader_to_its_turn() {
+    let root = format!("{}start:\n    - shell: \"publish ./doc.md\"\n", sequence("  - name: read\n    prompt: ./doc.md\n"));
+    let stage = publishing_stage("required-property-sequence-start-command", &root);
+
+    assert_published_then_read(&stage);
+}
+
+/// A prompt whose own expression wins over the sequence's `revision` and
+/// renders `null`: the document's launch placeholder, which `start` fills.
+/// `extra` adds frontmatter lines (an inline `prompt`).
+fn expression_placeholder(extra: &str) -> String {
+    format!(
+        "---\nagent: goose\n$schema:\n    revision: string(required)\nrevision: \"{{{{ null }}}}\"\n{extra}start:\n    - set: {{revision: ready}}\n---\nThe page.\n"
+    )
+}
+
+/// A `kind: sequence` root whose own `revision` its prompt inherits.
+fn inheriting_root(task: &str) -> String {
+    format!("kind: sequence\nagent: goose\nrevision: parent-value\nsequence:\n  - name: one\n    {task}\n{ROOT_RECORDERS}")
+}
+
+fn inherited_stage(label: &str, task: &str, extra: &str) -> (Stage, Run) {
+    let stage = Stage::new(
+        &format!("required-property-sequence-inherited-{label}"),
+        &[("seq.yaml", &inheriting_root(task)), ("child.md", &expression_placeholder(extra))],
+    );
+    let run = stage.run("seq.yaml");
+    assert!(!run.stderr.contains("parameters/invalid-type"), "{label}: {}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{label}: {}", run.stderr);
+    (stage, run)
+}
+
+#[test]
+fn required_property_sequence_compose_expression_over_inherited_state_is_a_placeholder() {
+    let (stage, run) = inherited_stage("compose", "compose: ./child.md", "");
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.events(), ["root success"], "`start` supplies the value completion requires: {}", run.stderr);
+}
+
+/// The inline run launches; the fake provider leaves the body unchanged, so
+/// the inline closure (not the placeholder) is what ends it.
+#[test]
+fn required_property_sequence_inline_expression_over_inherited_state_is_a_placeholder() {
+    let (_, run) = inherited_stage("inline-compose", "inline-compose: ./child.md", "prompt: \"Revise the page.\"\n");
+
+    assert!(run.stderr.contains("output/unchanged"), "{}", run.stderr);
+    assert!(!run.stderr.contains("output/required-property"), "{}", run.stderr);
+}
+
+/// Control: the same prompt composed directly, with no inherited value.
+#[test]
+fn required_property_direct_compose_expression_placeholder_runs() {
+    let stage = Stage::new("required-property-direct-expression", &[("child.md", &expression_placeholder(""))]);
+
+    let output = stage.fixture.command().env("FAKE_DIR", stage.path("launches")).args(["compose", "child.md"]).output().unwrap();
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stage.launches(), 1, "{stderr}");
+}
+
+/// A Markdown document requiring `summary` whose `rows` are one body row.
+const ROWS_OWNER: &str = "---\n$schema:\n    summary: string(required)\nrows:\n  - name: inner\n---\nChild: {{ summary || '(pending)' }}\n";
+
+/// A selected nested body composes its own document with nothing able to
+/// supply `summary`: refused before the earlier plain prompt launches.
+#[test]
+fn required_property_sequence_selected_nested_body_refused_before_any_launch() {
+    let tasks = concat!(
+        "  - name: first\n    prompt: ./plain.md\n",
+        "  - name: nested\n    sequence: './child.md -> rows'\n",
+    );
+    let stage = Stage::new(
+        "required-property-sequence-nested-body",
+        &[("seq.yaml", &sequence(tasks)), ("plain.md", PLAIN), ("child.md", ROWS_OWNER)],
+    );
+
+    let run = stage.run("seq.yaml");
+
+    assert!(!run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 0, "{}", run.stderr);
+    assert_eq!(stage.events(), [ROOT_REFUSED], "{}", run.stderr);
+}
+
+/// The plain prompt, then the prompt that needs `summary`.
+const PLAIN_THEN_NEEDS: &str = "  - name: one\n    prompt: ./plain.md\n  - name: two\n    prompt: ./needs.md\n";
+
+/// Runs `root` beside `rows.yaml` holding `rows` and asserts it is refused
+/// before any launch, through the root's `blocked`.
+fn assert_rows_refused_before_any_launch(form: &str, root: &str, rows: &str) {
+    let stage = Stage::new(
+        &format!("required-property-sequence-reference-{form}"),
+        &[("seq.yaml", root), ("rows.yaml", rows), ("plain.md", PLAIN), ("needs.md", NEEDS)],
+    );
+
+    let run = stage.run("seq.yaml");
+
+    assert!(!run.success, "{form}: {}", run.stderr);
+    assert_eq!(stage.launches(), 0, "{form}: {}", run.stderr);
+    assert_eq!(stage.events(), [ROOT_REFUSED], "{form}: {}", run.stderr);
+}
+
+/// Control: the rows inline.
+#[test]
+fn required_property_sequence_inline_rows_refused_before_any_launch() {
+    assert_rows_refused_before_any_launch("inline", &sequence(PLAIN_THEN_NEEDS), "");
+}
+
+/// The same rows in a whole referenced sequence document are refused as
+/// the inline rows are.
+#[test]
+fn required_property_sequence_root_reference_rows_refused_before_any_launch() {
+    assert_rows_refused_before_any_launch(
+        "whole",
+        &format!("kind: sequence\nagent: goose\nsequence: ./rows.yaml\n{ROOT_RECORDERS}"),
+        &format!("kind: sequence\nsequence:\n{PLAIN_THEN_NEEDS}"),
+    );
+}
+
+/// And selected out of a file.
+#[test]
+fn required_property_sequence_root_selected_rows_refused_before_any_launch() {
+    assert_rows_refused_before_any_launch(
+        "selected",
+        &format!("kind: sequence\nagent: goose\nsequence: ./rows.yaml -> sequence\n{ROOT_RECORDERS}"),
+        &format!("sequence:\n{PLAIN_THEN_NEEDS}"),
+    );
+}
+
+/// The root's `start` stops before its `prep`, so the call never runs: the
+/// barrier does not judge its target, and the plain task runs.
+#[test]
+fn required_property_sequence_root_prep_after_a_stop_never_refuses() {
+    let root = format!(
+        "{}start:\n    - when: \"true\"\n      then: [stop]\n    - prep: ./needs.md\n",
+        sequence("  - name: plain\n    prompt: ./plain.md\n"),
+    );
+    let stage = Stage::new("required-property-sequence-stopped-prep", &[("seq.yaml", &root), ("plain.md", PLAIN), ("needs.md", NEEDS)]);
+
+    let run = stage.run("seq.yaml");
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.prompt(1).trim(), "Plain.", "{}", run.stderr);
+    assert_eq!(stage.events(), ["root success"], "{}", run.stderr);
+}
+
+/// A prompt requiring `summary` whose own `initialize` is `initialize`.
+fn leaving(initialize: &str) -> String {
+    format!("---\n$schema:\n    summary: string(required)\ninitialize:\n{initialize}---\nSummary.\n")
+}
+
+/// `claudine sequence` of one task running a prompt whose own `initialize`
+/// is `initialize`, and the stage it ran in.
+fn leaving_run(label: &str, initialize: &str) -> (Stage, Run) {
+    let stage = Stage::new(&format!("required-property-sequence-initialize-{label}"), &[
+        ("seq.yaml", &sequence("  - name: one\n    prompt: ./needs.md\n")),
+        ("needs.md", &leaving(initialize)),
+        ("target.md", "---\nagent: goose\n---\nTarget.\n"),
+    ]);
+    let run = stage.run("seq.yaml");
+    (stage, run)
+}
+
+/// A prompt whose own `initialize` skips never reaches its completion
+/// check: the barrier leaves it to its turn, where nothing launches.
+#[test]
+fn required_property_sequence_prompt_whose_initialize_skips_runs() {
+    let (stage, run) = leaving_run("skip", "    - skip\n");
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 0, "{}", run.stderr);
+    assert_eq!(stage.events(), ["root success"], "{}", run.stderr);
+}
+
+/// A prompt whose own `initialize` proxies hands its turn to the target,
+/// which launches; the abandoned prompt's requirement is never judged.
+#[test]
+fn required_property_sequence_prompt_whose_initialize_proxies_runs() {
+    let (stage, run) = leaving_run("proxy", "    - proxy: ./target.md\n");
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.prompt(1).trim(), "Target.", "{}", run.stderr);
+    assert_eq!(stage.events(), ["root success"], "{}", run.stderr);
+}
+
+/// A prompt requiring `summary` that records its own `blocked`, whose own
+/// `initialize` is `initialize`, and whose body reads `summary` and a
+/// caller's `note`.
+fn initializing(initialize: &str) -> String {
+    format!(
+        "---\n$schema:\n    summary: string(required)\ninitialize:\n{initialize}blocked:\n    - append_line: [\"./events.log\", \"needs blocked code={{{{ err.code }}}}\"]\n---\nSummary: {{{{ summary || '(pending)' }}}} note={{{{ note || 'none' }}}}\n"
+    )
+}
+
+/// `needs.md`'s own `initialize`: it records that it ran, then rewrites the
+/// document's own `summary` on disk.
+const REWRITES_ITSELF: &str = concat!(
+    "    - append_line: [\"./events.log\", \"needs initialize\"]\n",
+    "    - set_frontmatter: [\"./needs.md\", \"summary\", \"ready\"]\n",
+);
+
+/// Runs a task (`guard` adds its own keys) whose prompt's own `initialize`
+/// rewrites the prompt's file: it is composed and admitted from the reread
+/// that follows that event, so the file holds the value, the delivered
+/// prompt reads it beside the task's `with:` value, `initialize` ran once,
+/// and the one launch completes.
+fn assert_self_rewrite_runs(label: &str, guard: &str) {
+    let stage = Stage::new(&format!("required-property-sequence-self-rewrite-{label}"), &[
+        ("seq.yaml", &sequence(&format!("  - name: one\n    prompt: ./needs.md\n    with:\n      note: given\n{guard}"))),
+        ("needs.md", &initializing(REWRITES_ITSELF)),
+    ]);
+
+    let run = stage.run("seq.yaml");
+
+    assert!(run.success, "{}", run.stderr);
+    assert!(fs::read_to_string(stage.path("needs.md")).unwrap().contains("summary: ready"));
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.prompt(1).trim(), "Summary: ready note=given", "{}", run.stderr);
+    assert_eq!(stage.events(), ["needs initialize", "root success"], "{}", run.stderr);
+}
+
+#[test]
+fn required_property_sequence_prompt_whose_initialize_rewrites_it_runs() {
+    assert_self_rewrite_runs("plain", "");
+}
+
+/// The same with a task guard, which also leaves the barrier to the turn.
+#[test]
+fn required_property_sequence_guarded_prompt_whose_initialize_rewrites_it_runs() {
+    assert_self_rewrite_runs("guarded", "    when: \"true\"\n");
+}
+
+/// Control: an `initialize` `set` is the event's own state and never reaches
+/// the reread, so the task's admission still refuses at its turn.
+#[test]
+fn required_property_sequence_prompt_whose_initialize_sets_is_refused_at_its_turn() {
+    let stage = Stage::new("required-property-sequence-initialize-set", &[
+        ("seq.yaml", &sequence("  - name: one\n    prompt: ./needs.md\n    when: \"true\"\n")),
+        ("needs.md", &initializing("    - set:\n          summary: ready\n")),
+    ]);
+
+    let run = stage.run("seq.yaml");
+
+    assert!(!run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 0, "{}", run.stderr);
+    assert_eq!(stage.events(), ["needs blocked code=output/required-property", "root failure"], "{}", run.stderr);
+}
+
+/// An eager property the task prompt's own `initialize` writes into its file
+/// is judged on the reread too: the task launches with it.
+#[test]
+fn required_property_sequence_eager_value_its_own_initialize_writes_runs() {
+    let stage = Stage::new("required-property-sequence-eager-self-rewrite", &[
+        ("seq.yaml", &sequence("  - name: one\n    prompt: ./needs.md\n")),
+        ("needs.md", &initializing(REWRITES_ITSELF).replace("string(required)", "string(required; eager)")),
+    ]);
+
+    let run = stage.run("seq.yaml");
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(stage.launches(), 1, "{}", run.stderr);
+    assert_eq!(stage.prompt(1).trim(), "Summary: ready note=none", "{}", run.stderr);
+    assert_eq!(stage.events(), ["needs initialize", "root success"], "{}", run.stderr);
 }
