@@ -351,6 +351,17 @@ pub const CODES: &[CodeSpec] = &[
         detail: &["source_path", "reason"],
     },
     CodeSpec {
+        code: "composition.required_property",
+        category: Category::Composition,
+        disposition: Disposition::Correctable,
+        // The document leaves a required property to a later actor that,
+        // on every path the attempt can take, never supplies it.
+        origin: Origin::Author,
+        dry_run_report: false,
+        severity_override: None,
+        detail: &["source_path", "property", "problem", "certainty"],
+    },
+    CodeSpec {
         code: "composition.completion_schema",
         category: Category::Composition,
         disposition: Disposition::Correctable,

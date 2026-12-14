@@ -13,6 +13,7 @@
 
 use std::path::Path;
 
+pub mod admission;
 pub mod agent_message;
 pub use darkmatter::lifecycle::authored_order;
 pub mod child_inputs;

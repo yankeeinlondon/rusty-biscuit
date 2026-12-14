@@ -751,6 +751,7 @@ fn resolve_launch_schema(
             effective,
             schema_use,
             report: None,
+            placeholders: Default::default(),
         })),
         Err(_) if options.defer_schema_verdict => Ok(None),
         // A dry run left a template it could not resolve without asking

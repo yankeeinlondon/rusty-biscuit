@@ -405,7 +405,7 @@ pub(crate) fn execute_sequence(
         let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
             source: &root_sequence.authored, compose_context: context.clone(),
             invocation: &invocation, source_context: &source_context, caller_layers: Some(&layers),
-            launch_dir: Some(invocation.launch_cwd()), session: None,
+            launch_dir: Some(invocation.launch_cwd()), session: None, completion: false,
         });
         for task in &mut checked.tasks {
             if let Some(index) = task.admission_failure
@@ -764,6 +764,7 @@ fn execute_sequence_inner(
                 Some(&prepared.layers),
                 &prepared.inventory,
             )?;
+            completion_barrier(source, root_sequence, &graph, &prepared.layers, &graph_context, &prep_context)?;
             // Empty containers still enter their lifecycle and produce an
             // empty result.
             if prepared.plan.steps.is_empty() {
@@ -1208,6 +1209,41 @@ fn execute_sequence_inner(
                 return Err(error.into());
             }
         }
+    }
+}
+
+/// The sequence-wide required-property barrier, after the root's
+/// `initialize` settled and its caller inputs were collected (`layers` holds
+/// both): refuse before any task when a prompt the run is certain to reach
+/// certainly fails its completion check
+/// ([`SequenceCheck::completion_refusal`](composition::SequenceCheck::completion_refusal)).
+/// The refusal is a setup failure, so the root's `blocked` owns it. A graph
+/// with no schema-bearing prompt has nothing to check and is not walked.
+fn completion_barrier(
+    source: &ResolvedCompositionSource,
+    root_sequence: &RootSequence<'_>,
+    graph: &composition::PreflightGraph,
+    layers: &composition::CallerInputLayers,
+    graph_context: &darkmatter::markdown::compose::ComposeContext,
+    prep_context: &super::composition::CompositionPrepContext,
+) -> Result<()> {
+    let root_body = graph.steps.iter().any(|step| step.task.is_none())
+        && source.markdown.frontmatter().as_map().contains_key("$schema");
+    if !root_body && !graph.prompt_documents.iter().any(|document| document.has_schema) {
+        return Ok(());
+    }
+    let checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
+        source: &root_sequence.authored,
+        compose_context: graph_context.clone(),
+        invocation: &prep_context.invocation,
+        source_context: &prep_context.source_context,
+        caller_layers: Some(layers),
+        launch_dir: Some(prep_context.invocation.launch_cwd()),
+        session: None, completion: true,
+    });
+    match checked.completion_refusal() {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
     }
 }
 

@@ -1153,6 +1153,10 @@ pub struct LaunchSchema {
     /// declaration order. `None` for a raw JSON Schema or a root union, whose
     /// property table is not modelled.
     pub report: Option<super::schema::SchemaStatusReport>,
+    /// The launch placeholders the prompt verdict set aside: top-level keys
+    /// whose document-authored `null` stands for a value a later actor
+    /// supplies. Empty for a container.
+    pub placeholders: std::collections::BTreeSet<String>,
 }
 
 impl LaunchSchema {

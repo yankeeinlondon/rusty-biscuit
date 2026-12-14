@@ -640,6 +640,10 @@ fn prepare_attempt_phase(
     install_recovery_preparation(&mut prompt, &mut lifecycle, &document.materialized)?;
     publish_pass_preparation(prompt.prompt_state, lifecycle.guard, &document.materialized);
 
+    if let Some(step) = admit_prompt_phase(&mut prompt, &mut lifecycle, &mut control, &document.materialized)? {
+        return Ok(PhaseResult::Transition(Box::new(step)));
+    }
+
     let plan = prepare_harness_plan_phase(
         &mut prompt,
         &mut lifecycle,
@@ -657,6 +661,105 @@ fn prepare_attempt_phase(
     }
 
     Ok(PhaseResult::Ready(PreparedHarnessAttempt { document, plan }))
+}
+
+/// The attempt's admission check, after its stabilized read and before
+/// `start` and the provider: a required prompt property this attempt can
+/// never supply refuses it through `blocked`, and every other completion
+/// finding is reported as a warning before the launch goes ahead.
+///
+/// One check per attempt: retry, resume, and an adopted handoff each re-enter
+/// here with their own values and remaining recoveries.
+fn admit_prompt_phase(
+    prompt: &mut AttemptPromptPreparation<'_>,
+    lifecycle: &mut AttemptLifecycleExecution<'_, '_>,
+    control: &mut AttemptRetryProxyControl<'_>,
+    materialized: &MaterializedHarnessPrompt,
+) -> Result<Option<LoopStep>> {
+    let mode = match prompt.prompt_state.mode {
+        HarnessPromptMode::Passthrough => return Ok(None),
+        HarnessPromptMode::Compose => claudine::composition::CompositionMode::ChainedDocument,
+        HarnessPromptMode::Inline => claudine::composition::CompositionMode::InlineFrontmatterPrompt,
+    };
+    let attempt = control.active.iteration().attempt().number();
+    let proxy_hops_used = {
+        let shared = control.handoff_ledger.map(|ledger| ledger.lock().unwrap());
+        shared.as_deref().unwrap_or_else(|| control.coordinator.ledger()).chain().len()
+    };
+    // What the completion check's `failure` could still do: a spent budget
+    // or a provider that cannot resume supplies no repair.
+    let recovery = darkmatter::lifecycle::prompt_completion::RecoveryAvailability {
+        retry: control.active.iteration().retry_budget().permits(attempt),
+        resume: control.profile.supports_resume() && control.active.iteration().resume_budget().permits(attempt),
+        proxy: !darkmatter::lifecycle::policy::proxy_budget_exhausted(proxy_hops_used),
+    };
+    let verdict = claudine::composition::admission::PromptAdmission::new(
+        &prompt.prompt_state.source_path,
+        mode,
+        materialized.launch_schema.as_ref(),
+        &materialized.frontmatter,
+        materialized.lifecycle.as_ref(),
+    )
+    .with_inline_plan(materialized.inline_closure_plan.as_ref())
+    .with_recovery(recovery)
+    .check();
+    if !prompt.silent && !verdict.warnings.is_empty() {
+        let source = darkmatter::findings::DiagnosticSource::file_only(Some(prompt.prompt_state.source_path.clone()));
+        let records: Vec<_> = verdict.warnings.iter().map(|finding| finding.diagnostic(Some(source.clone()))).collect();
+        crate::output::error_walker::emit_document_entries(&records);
+    }
+    let Some(error) = verdict.refusal else { return Ok(None) };
+    let error = error.capture_user_event();
+    let err_info = LifecycleErrorInfo::from_composition_error(&error);
+    let lifecycle_guard = &mut *lifecycle.guard;
+    let prompt_state = &mut *prompt.prompt_state;
+    let repo_root = prompt.repo_root;
+    let recovery = {
+        let shared = control.handoff_ledger.map(|ledger| ledger.lock().unwrap());
+        let ledger: &RunLedger = shared.as_deref().unwrap_or_else(|| control.coordinator.ledger());
+        drive_terminal_recovery(
+            lifecycle_guard,
+            LifecycleSignal::Blocked,
+            Some(&err_info),
+            materialized,
+            repo_root,
+            lifecycle.term,
+            lifecycle.effect_engine,
+            lifecycle.loop_start,
+            attempt,
+            control.active.iteration_mut(),
+            None,
+            control.profile,
+            control.provider,
+            prompt_state,
+            ledger,
+            prompt.show_checks,
+        )?
+    };
+    match recovery {
+        TerminalRecovery::NextAttempt => Ok(Some(LoopStep::NextAttempt)),
+        TerminalRecovery::Proxy(request) => surface_or_adopt_terminal_proxy(
+            control.handoff_ledger,
+            control.provider,
+            request,
+            repo_root,
+            prompt_state,
+            lifecycle_guard,
+            materialized,
+            lifecycle.term,
+            lifecycle.effect_engine,
+            lifecycle.loop_start,
+            None,
+            None,
+        )
+        .map(Some),
+        TerminalRecovery::Cancelled => Ok(Some(settle_cancelled_recovery(
+            None, lifecycle_guard, materialized, prompt_state,
+            repo_root, lifecycle.term, lifecycle.effect_engine, lifecycle.loop_start, None, None,
+        ))),
+        // Nothing recovered: the refusal is the run's outcome.
+        TerminalRecovery::Completed => Err(error.into()),
+    }
 }
 
 fn start_lifecycle_phase(

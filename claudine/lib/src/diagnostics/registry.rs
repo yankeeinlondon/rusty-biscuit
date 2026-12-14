@@ -272,8 +272,9 @@ mod tests {
         // plus a `current` read naming no member
         // (`composition.unknown_current_member`) → 74, plus the three
         // Markdown-sequence and list dispatch refusals → 77, plus the two agent-availability advisories → 79,
-        // plus `composition.task_with_reserved` → 80.
+        // plus `composition.task_with_reserved` → 80, plus the pre-launch
+        // completion refusal `composition.required_property` → 81.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 80);
+        assert_eq!(CODES.len(), 81);
     }
 }

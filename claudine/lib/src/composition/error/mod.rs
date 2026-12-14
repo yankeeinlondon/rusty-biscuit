@@ -562,6 +562,24 @@ pub enum CompositionError {
         status: super::schema::SchemaStatusReport,
     },
 
+    /// A required prompt property is certainly missing at completion, and
+    /// nothing the attempt can still do before the check supplies it.
+    ///
+    /// Raised before the provider starts, so the attempt routes through
+    /// `blocked` with `err.code == 'output/required-property'`. The finding
+    /// carries the registered detail; the registered template words it.
+    #[error(
+        "{} cannot complete: its required property `{}` is missing and nothing before completion supplies it",
+        biscuit_file::to_forward_slash_string(source_path),
+        finding.property()
+    )]
+    RequiredProperty {
+        /// The prompt document the attempt would launch.
+        source_path: PathBuf,
+        /// The refusal ([`Severity::Error`](darkmatter::findings::Severity::Error)).
+        finding: Box<darkmatter::lifecycle::prompt_completion::RequiredPropertyFinding>,
+    },
+
     /// Restoring the inline guard's captured baseline failed.
     ///
     /// The rollback cause attached to an initiating failure (spec §D4). Its

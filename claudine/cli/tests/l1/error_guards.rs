@@ -1338,6 +1338,22 @@ mod corpus {
                     },
                 }),
             ),
+            // The pre-launch completion refusal.
+            (
+                "CompositionError::RequiredProperty",
+                Box::new(CompositionError::RequiredProperty {
+                    source_path: PathBuf::from("run.md"),
+                    finding: Box::new(darkmatter::lifecycle::prompt_completion::RequiredPropertyFinding::new(
+                        darkmatter::lifecycle::prompt_completion::RequiredPropertyDetail {
+                            property: "revision".to_string(),
+                            problem: darkmatter::lifecycle::prompt_completion::RequiredPropertyProblem::Missing,
+                            certainty: darkmatter::lifecycle::prompt_completion::RequiredPropertyCertainty::Certain,
+                        },
+                        darkmatter::findings::Severity::Error,
+                        None,
+                    )),
+                }),
+            ),
             (
                 "CompositionError::InlineGuardMissing",
                 Box::new(CompositionError::InlineGuardMissing {

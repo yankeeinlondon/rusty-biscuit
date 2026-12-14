@@ -205,6 +205,11 @@ mod initialize_state_matrix;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod retry_unknown_agent;
+// Installs the compiled `claudine-fake-goose`, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod required_property_runtime;
+#[cfg(feature = "test-fixtures")]
+mod required_property_sequence;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]

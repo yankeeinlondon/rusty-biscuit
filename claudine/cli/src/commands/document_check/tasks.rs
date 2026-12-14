@@ -539,7 +539,7 @@ impl Check {
             source_context: &source_context,
             caller_layers: layers.as_ref(),
             launch_dir: self.launch_dir.as_deref(),
-            session: Some(&self.observations),
+            session: Some(&self.observations), completion: false,
         });
         // Every task composing a prompt is checked against the walk's read.
         self.loaded.extend(std::mem::take(&mut check.prompts));

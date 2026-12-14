@@ -101,6 +101,7 @@ mod tests {
             effective,
             schema_use: crate::composition::SchemaUse::Prompt,
             report: None,
+            placeholders: Default::default(),
         }
     }
 
@@ -217,6 +218,7 @@ mod tests {
             effective,
             schema_use: crate::composition::SchemaUse::Prompt,
             report: None,
+            placeholders: Default::default(),
         };
         let header = build_inline_prompt_header(&document, Some(&schema), &json!({}));
         assert_eq!(header, format!("**Document:** `{}`", document.display()));

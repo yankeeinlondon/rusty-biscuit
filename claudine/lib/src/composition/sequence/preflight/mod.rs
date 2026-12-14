@@ -54,6 +54,7 @@ use super::{reserved, source as source_resolution};
 use crate::invocation_context::{InvocationContext, SourceContext};
 
 mod check;
+mod completion;
 mod inputs;
 mod reapproval;
 mod shape;
@@ -68,6 +69,7 @@ pub use inputs::{
 pub use check::{
     CheckFailure, CheckedSource, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
 };
+pub use completion::CheckedCompletion;
 pub use reapproval::PreflightApproval;
 pub use task_source::AuthoredTask;
 pub use shape::{
@@ -5448,3 +5450,7 @@ mod lifecycle_call_form_sites_tests;
 #[cfg(test)]
 #[path = "tests/lifecycle_call_form_shell.rs"]
 mod lifecycle_call_form_shell_tests;
+
+#[cfg(test)]
+#[path = "tests/required_property.rs"]
+mod required_property_tests;

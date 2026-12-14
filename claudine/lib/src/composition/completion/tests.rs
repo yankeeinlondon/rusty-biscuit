@@ -30,6 +30,7 @@ fn launch_schema(document: &str) -> LaunchSchema {
         effective,
         schema_use: crate::composition::SchemaUse::Prompt,
         report: None,
+        placeholders: Default::default(),
     }
 }
 

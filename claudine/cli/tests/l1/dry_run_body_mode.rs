@@ -368,7 +368,8 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
 }
 
 /// A selected body step is a prompt: its non-eager `topic` is not a launch
-/// finding, so the provider starts and the absence fails the completion check.
+/// finding. Its hooks are masked and nothing else supplies `topic`, so the
+/// step's admission check refuses it before the provider starts.
 #[test]
 fn selected_nested_body_defers_ordinary_inputs() {
     let fixture = input_fixture("required-selected", SELECTED, ROWS, "string(required)");
@@ -378,9 +379,10 @@ fn selected_nested_body_defers_ordinary_inputs() {
 
     let live = sequence(&fixture, &[]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
-    assert!(crate::common::report_words(&String::from_utf8_lossy(&live.stderr)).contains("output/invalid-value"), "{live:?}");
-    assert!(fixture.cwd().join("launches/launch-1.txt").exists(), "{live:?}");
-    assert_no_launch(&fixture, 2);
+    let words = crate::common::report_words(&String::from_utf8_lossy(&live.stderr));
+    assert!(words.contains("output/required-property"), "{live:?}");
+    assert!(!words.contains("parameters/missing"), "{live:?}");
+    assert_no_launch(&fixture, 1);
 }
 
 #[test]

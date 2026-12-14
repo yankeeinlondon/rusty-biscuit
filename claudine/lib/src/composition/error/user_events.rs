@@ -154,6 +154,16 @@ impl CompositionError {
                 darkmatter::user_events::document_schema::validation_problem(record, problem, true);
                 return;
             }
+            Self::RequiredProperty { source_path, finding } => {
+                // The detail is closed and states its own certainty, so the
+                // finding's registered projection is the occurrence; the
+                // generic attach would add a boolean `certain` it refuses.
+                let source = record.source.clone().filter(|source| source.file.is_some())
+                    .unwrap_or_else(|| DiagnosticSource::file_only(Some(source_path.clone())));
+                record.event = finding.diagnostic(Some(source)).event;
+                darkmatter::user_events::document::refresh(record);
+                return;
+            }
             Self::LifecycleActionFailed { info, .. } if info.event.occurrence().is_some() => {
                 record.event = info.event.clone();
                 darkmatter::user_events::document::refresh(record);
@@ -1046,6 +1056,7 @@ fn classification(error: &CompositionError) -> &'static str {
         | E::CompletionSchemaFailed { .. } => "output/invalid-value",
         E::CompletionBodyUnchanged { reason: crate::composition::BodyRejection::Empty, .. } => "output/empty",
         E::CompletionBodyUnchanged { .. } => "output/unchanged",
+        E::RequiredProperty { .. } => darkmatter::lifecycle::prompt_completion::REQUIRED_PROPERTY_CODE,
         E::InlineArtifactUnreadable { .. }
         | E::LaunchRepositoryUnreadable { .. }
         | E::SequenceSourceRead { .. } => "system/file/not-readable",

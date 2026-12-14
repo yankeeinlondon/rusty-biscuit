@@ -59,6 +59,10 @@ pub struct SequenceCheckRequest<'a> {
     /// walk reads through so the host's later passes reuse them; `None`
     /// gives the walk observations of its own.
     pub session: Option<&'a darkmatter::markdown::compose::passive::PassiveSession>,
+    /// Whether to attach each prompt occurrence's completion findings
+    /// ([`CheckedTask::completion`]). Each one prepares its prompt's schema
+    /// under the call's inputs, so only a caller that reads them asks.
+    pub completion: bool,
 }
 
 /// How the root's `sequence` reads.
@@ -306,6 +310,12 @@ pub struct CheckedTask {
     /// run's to know), and a looping container's later tasks write before
     /// its earlier ones on the next pass, which is not counted.
     pub turn_writes: Option<darkmatter::markdown::compose::passive::PassiveSession>,
+    /// The completion analysis of a prompt occurrence (an explicit prompt
+    /// task, the prompt a `task:` file names, or a root body step); `None`
+    /// for any other task, a nested body step, and a prompt whose schema the
+    /// walk could not prepare, or when the request did not ask for completion
+    /// ([`SequenceCheckRequest::completion`]).
+    pub completion: Option<super::CheckedCompletion>,
 }
 
 impl CheckedTask {
@@ -409,6 +419,23 @@ impl SequenceCheck {
             yaml: document.yaml.as_ref(),
             json_lines: document.json_lines.as_ref(),
             orders: &document.orders,
+        })
+    }
+
+    /// The sequence-wide required-property barrier: the first occurrence, in
+    /// run order, whose [`CheckedCompletion::decisive`](super::CheckedCompletion::decisive)
+    /// analysis refuses, as [`CompositionError::RequiredProperty`]. `None`
+    /// leaves every prompt to its own admission check. Warnings are not the
+    /// barrier's: each attempt reports its own.
+    #[must_use]
+    pub fn completion_refusal(&self) -> Option<CompositionError> {
+        self.tasks.iter().find_map(|task| {
+            let completion = task.completion.as_ref().filter(|completion| completion.decisive)?;
+            let finding = completion.findings.iter().find(|finding| finding.severity == darkmatter::findings::Severity::Error)?;
+            Some(CompositionError::RequiredProperty {
+                source_path: completion.document.clone(),
+                finding: Box::new(finding.clone()),
+            })
         })
     }
 }
@@ -725,6 +752,7 @@ impl CheckState {
             loaded: Vec::new(),
             // A copy: what a later task writes is not this one's.
             turn_writes: self.turn.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::forking_declarations),
+            completion: None,
         });
         self.tasks.len() - 1
     }
@@ -1229,7 +1257,7 @@ fn stack_writes(
 /// is not decided ([`RootList::Deferred`]).
 #[must_use]
 pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
-    let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session } = request;
+    let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session, completion } = request;
     // Every evaluator the walk reaches builds its expression context under
     // this session, so an effectful function is refused, not called.
     let request_needs_initializer_observations = session.is_none();
@@ -1436,6 +1464,38 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             task.failures.push(CheckFailure { error, finding: None, pending: None });
         }
     }
+    let clean = list == RootList::Read
+        && state.root_failures.is_empty()
+        && state.tasks.iter().all(|task| task.failures.is_empty())
+        // A root `sequence:` reference runs the named document's rows under
+        // that document's own events, which the barrier does not model.
+        && inventory.as_ref().is_ok_and(|inventory| {
+            inventory.failed_owners.is_empty()
+                && inventory.pending.is_empty()
+                && inventory.owners.iter().all(|owner| owner.role != super::InputOwnerRole::RootReference)
+        });
+    // A missing owner input is asked for before the first task, and then
+    // every task reads the answer. The root's own are left to its per-step
+    // probes, which ask only for what a prompt needs at launch.
+    let missing_inputs = inventory.as_ref().map_or_else(|_| Default::default(), |inventory| {
+        inventory.owners.iter()
+            .filter(|owner| owner.role != super::InputOwnerRole::Root)
+            .filter_map(|owner| owner.missing.as_ref())
+            .flat_map(|entry| entry.missing.iter().map(|property| property.name.clone()))
+            .collect()
+    });
+    let root_ordinals = std::mem::take(&mut state.root_ordinals);
+    if completion { super::completion::attach_completion(&mut state.tasks, &super::completion::CompletionFacts {
+        graph: &loader.graph,
+        root: source,
+        resolution,
+        caller_layers,
+        root_initialize_writes: &loader.root_initialize_writes,
+        missing_inputs,
+        root_ordinals: &root_ordinals,
+        clean,
+    }); }
+    state.root_ordinals = root_ordinals;
     let mut check = finish(state, list, inventory, &|path| {
         root_text(source, path).or_else(|| loader.graph.captured_text(path))
     });
@@ -1458,7 +1518,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
 
 /// `document` as the source a composition of it reads, from the walk's own
 /// read.
-fn prompt_source(document: &super::PromptDocument) -> ResolvedCompositionSource {
+pub(super) fn prompt_source(document: &super::PromptDocument) -> ResolvedCompositionSource {
     ResolvedCompositionSource {
         original_ref: document.path.to_string_lossy().into_owned(),
         resolved_path: document.path.clone(),

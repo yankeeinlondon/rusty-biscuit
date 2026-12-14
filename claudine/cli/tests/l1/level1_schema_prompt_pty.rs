@@ -674,3 +674,68 @@ fn level1_pty_inline_compose_frontmatter_interactive_collects_before_launch() {
 
     drive_inline_compose_collection(cmd, &marker);
 }
+
+/// The collector asks for a `required; eager` property and never for a
+/// plain `required` one, which is due at completion: one submitted value is
+/// enough for the provider to launch. `start` supplies `notes` so the
+/// admission check has nothing to refuse.
+#[test]
+fn level1_pty_compose_schema_prompt_collects_only_eager_required() {
+    expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
+
+    let (fixture, marker) = staged_fixture();
+    let md_file = write_plan(
+        &fixture,
+        concat!(
+            "---\n",
+            "$schema:\n",
+            "  topic: 'string(required; eager)'\n",
+            "  notes: 'string(required)'\n",
+            "start:\n",
+            "  - set: {notes: from start}\n",
+            "---\n",
+            "Plan for {{topic}}.\n",
+        ),
+    );
+
+    let mut session: OsSession = Session::spawn(compose_command(&fixture, &md_file)).expect("spawn PTY session");
+    let pre = wait_for_marker(&mut session, "topic", Duration::from_secs(10));
+    let pre = wait_for_raw_mode(&mut session, pre, Duration::from_secs(10));
+    session.write_all(b"async\r").expect("write topic value");
+    session.flush().ok();
+    let transcript = drain_until_marker(&mut session, &marker, pre, Duration::from_secs(15));
+
+    assert!(
+        marker.exists(),
+        "the provider launches after `topic` alone; a prompt for the deferred \
+         `notes` would hold the run.\ntranscript:\n{}",
+        common::strip_ansi(&transcript)
+    );
+}
+
+/// The inline counterpart: `topic` is collected before launch, and `notes`,
+/// which the agent may write, is not asked for.
+#[test]
+fn level1_pty_inline_compose_schema_prompt_collects_only_eager_required() {
+    expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
+
+    let fixture = CliProcessFixture::named("level1-schema-prompt-pty");
+    let marker = fixture.cwd().join("launched.flag");
+    stage_codex_inline_stub(fixture.bin_dir(), &marker);
+    let md_file = write_plan(
+        &fixture,
+        concat!(
+            "---\n",
+            "$schema:\n",
+            "  topic: 'string(required;eager)'\n",
+            "  notes: 'string(required)'\n",
+            "prompt: Generate notes about {{topic}}.\n",
+            "---\n",
+            "Original body.\n",
+        ),
+    );
+
+    let cmd = claudine_command(&fixture, &["inline-compose", "-i", "--codex", md_file.to_str().unwrap()]);
+
+    drive_inline_compose_collection(cmd, &marker);
+}

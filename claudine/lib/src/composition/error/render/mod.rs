@@ -98,6 +98,7 @@ impl BlockError for CompositionError {
             | CompositionError::MissingProperties { .. }
             | CompositionError::CompletionBodyUnchanged { .. }
             | CompositionError::CompletionSchemaFailed { .. }
+            | CompositionError::RequiredProperty { .. }
             | CompositionError::InlineAgentFrontmatterRejected { .. }
             | CompositionError::InlineBaselineUnstampable { .. }
             | CompositionError::UnsupportedInteractiveSchema { .. } => schema::status_block(self),
@@ -600,6 +601,7 @@ impl Diagnostic for CompositionError {
                 "composition.invalid_file_reference"
             }
             CompositionError::CompletionBodyUnchanged { .. } => "composition.body_unchanged",
+            CompositionError::RequiredProperty { .. } => "composition.required_property",
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
             CompositionError::MarkdownRowAction { .. } => "composition.markdown_row_action",
             CompositionError::MarkdownSequenceWithoutAction { .. } => "composition.markdown_sequence_without_action",
@@ -1022,6 +1024,14 @@ impl Diagnostic for CompositionError {
             } => {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
                 base["reason"] = json!(reason.as_str());
+            }
+            // `composition.required_property` declares `source_path` and the
+            // registered finding's `property`, `problem`, `certainty`.
+            CompositionError::RequiredProperty { source_path, finding } => {
+                base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
+                base["property"] = json!(finding.detail.property);
+                base["problem"] = json!(finding.detail.problem);
+                base["certainty"] = json!(finding.detail.certainty);
             }
             // `composition.completion_schema` declares `source_path`,
             // `properties`.

@@ -520,8 +520,13 @@ fn post_shell_validate(
             instance_map(&prepared.effective_frontmatter),
             validation,
         );
+        let placeholders = match schema_use {
+            SchemaUse::Prompt => effective.prompt_launch_instance(&prepared.effective_frontmatter, &document_keys).placeholders,
+            SchemaUse::Container => Default::default(),
+        };
         if let Some(launch) = prepared.launch_schema.as_mut() {
             launch.report = report;
+            launch.placeholders = placeholders;
         }
         prepared.dropped_optionals = dropped;
         prepared
