@@ -34,6 +34,7 @@ mod installed_registration;
 mod installed_registration_agreement;
 mod claudine_identification;
 mod invalid_trigger_findings;
+mod prompt_launch_contract;
 mod kimi_wire;
 mod lifecycle_control_flow_spike;
 mod lifecycle_lift_ready_guard;

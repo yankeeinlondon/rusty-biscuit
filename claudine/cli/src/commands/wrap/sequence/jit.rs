@@ -246,11 +246,7 @@ pub(super) fn compose_step_selecting(
         ctx.inherited.as_ref(),
         ctx.launch_area,
         ctx.file_resolution_context,
-        if ctx.inline_mode {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        },
+        composition::SchemaUse::Prompt,
         ctx.invocation.trigger_findings(),
         Some(&slot_session),
     )?;
@@ -285,7 +281,7 @@ pub(super) fn compose_step_selecting(
     } else {
         composition::CompositionMode::ChainedDocument
     };
-    let hints = bind_effective_yolo(&step_source, &mut prepare_options, mode, ctx.shared.yolo);
+    let hints = bind_effective_yolo(&step_source, &mut prepare_options, ctx.shared.yolo);
     let cli_yolo = ctx.shared.yolo;
     let with_intent = select.filter(|_| !ctx.validation_probe).map(|select| {
         move |hints: &composition::EffectiveSelectionHints| {
@@ -373,10 +369,9 @@ pub(super) fn compose_step_selecting(
 pub(super) fn bind_effective_yolo(
     source: &ResolvedCompositionSource,
     options: &mut PrepareOptions,
-    mode: composition::CompositionMode,
     cli_yolo: bool,
 ) -> Option<composition::EffectiveSelectionHints> {
-    let hints = composition::read_selection_hints(source, options, mode)?;
+    let hints = composition::read_selection_hints(source, options)?;
     let yolo = hints.yolo_enabled(cli_yolo).to_string();
     if let Some(context) = options.prepared_context.as_mut() {
         context.env_mut().insert("YOLO".to_string(), yolo.clone());

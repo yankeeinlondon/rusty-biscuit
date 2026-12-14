@@ -13,7 +13,7 @@ task write (sequence[0])
   ┃ write.md:4:3
   ┃   agent: goose
   ┃   $schema:
-  ┃ ▶   topic: string(required)
+  ┃ ▶   topic: string(required; eager)
   ┃     ^
   ┃   ---
 

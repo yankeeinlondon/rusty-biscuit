@@ -389,7 +389,7 @@ pub(crate) fn run_composition_inner(
             launch_area_fallback.as_deref(),
             &file_resolution_context,
             super::setters::has_setters_beyond_selection_flags(&shared, caller_input_records.keys()),
-            kind.mode(),
+            claudine::composition::SchemaUse::Prompt,
             invocation.trigger_findings(),
             Some(&session),
         )
@@ -728,7 +728,7 @@ pub(crate) fn prepare_and_run_active_document(
         options.data_defaults = call_defaults;
         options.inherited = call_inherited;
         options.value_tiers = handed.value_tiers(step_scope);
-        if let Some(prepared) = claudine::composition::read_selection_hints(&source, &options, kind.mode()) {
+        if let Some(prepared) = claudine::composition::read_selection_hints(&source, &options) {
             raw_hints = prepared;
         }
     }
@@ -2110,8 +2110,8 @@ struct StagedBoot {
 
 /// Prepare a document at `stage`, collecting a missing required value once.
 ///
-/// A required property the document's own expression left `null` (or an eager
-/// value that only the composed frontmatter can judge) is a launch gap the
+/// A `required; eager` property the document's own expression left `null` (or
+/// an eager value that only the composed frontmatter can judge) is a launch gap the
 /// caller may still fill interactively — exactly as the pre-prepare collector
 /// does for a property absent from the raw source. One collection, one retry; a
 /// denied or cancelled collection keeps the typed `MissingProperties` so the

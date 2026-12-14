@@ -154,14 +154,19 @@ In your own `$schema`, a missing key and `null` are the same value:
 $schema:
   depth: number(default(2))             # missing or null → 2 (optional defaults are filled too)
   retries: number(required; default(3)) # missing or null → 3; never prompted
-  count: number(required)               # missing → prompted or MissingProperties; `count: null` → fails the type
+  topic: string(required; eager)        # missing → prompted or MissingProperties
+  count: number(required)               # missing → left for the agent; `count=null` from a caller → fails the type
 ```
 
 - **`required` only asks whether the key was written.** A written `null`
   meets it and is then judged by the type.
-- **`inline-compose` at launch** leaves a missing required, non-`eager`
-  value to the agent, but a value that resolves to `null` is type-checked
-  then: `foo: string(required)` holding `null` refuses the launch.
+- **At launch, `compose` and `inline-compose` collect only `required; eager`
+  values.** A missing required, non-`eager` value is left to the agent (or a
+  lifecycle `set`) and checked when the run completes; so is a `null` the
+  document itself writes for one, such as `foo: "{{ spec ? spec : null }}"`.
+  A value a caller supplies, `null` included, is type-checked at launch.
+- **A sequence or group needs its own `required` inputs before it starts**,
+  whether its task list is inline or in a referenced file.
 
 ## Overrides from the command line
 
@@ -173,7 +178,7 @@ claudine compose @review.md --set '{target: "lib"}' depth=3     # setters beat -
 Values are parsed as JSON5 and fall back to a string. A relative file value
 resolves from the launch folder. Setters reach transcluded children, as in
 `md compose`. If `prompt_for_missing` is `true` in config, Claudine asks for
-missing required values on a terminal.
+missing values it collects at launch on a terminal.
 
 ## What a called document receives
 

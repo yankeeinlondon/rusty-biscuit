@@ -315,7 +315,7 @@ impl Check {
                 && launch_reason(task, "model").is_none()
                 && ["$schema", "default-values"].iter().any(|key| task.prompt.markdown.frontmatter().as_map().contains_key(*key))
                 && let Some(options) = self.passive_prepare_options(task, self.task_session(task), false)
-                && let Some(hints) = composition::read_selection_hints(task.prompt, &options, task.mode)
+                && let Some(hints) = composition::read_selection_hints(task.prompt, &options)
             {
                 let env = self.selection_env.as_ref().expect("provider was selected");
                 (target.model, target.model_reason) = crate::commands::wrap::composition::resolve_document_model(
@@ -798,7 +798,7 @@ impl Check {
             LaunchStage::RootStep | LaunchStage::Probe(_) => return None,
         }
         let options = self.passive_prepare_options(task, self.turn_session(task), false)?;
-        composition::authored_launch_hint_refusal(task.prompt, &options, task.mode, key).ok()?
+        composition::authored_launch_hint_refusal(task.prompt, &options, composition::SchemaUse::Prompt, key).ok()?
     }
 
     fn environment(&self) -> claudine::invocation_context::DocumentEnvironment {

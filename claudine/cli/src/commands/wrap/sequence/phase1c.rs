@@ -502,14 +502,21 @@ fn collect_sequence_missing_values(
                 &failure.source_path.display().to_string(),
                 file_resolution_context,
             )
-                && let Ok(Some(report)) = composition::build_schema_status_report(
+                && let Ok(Some(report)) = composition::build_schema_status_report_for_mode(
                     &source.document,
                     ctx.effective_overrides.as_ref(),
                     launch_area,
                     file_resolution_context,
+                    // A step's own inputs are a prompt's; a document's are
+                    // the container's it reads before any step runs.
+                    match failure.subject {
+                        SequenceMissingSubject::Step { .. } => composition::SchemaUse::Prompt,
+                        SequenceMissingSubject::Document { .. } => composition::SchemaUse::Container,
+                    },
                     // Display only: the step's own pre-validation already
                     // recorded the triggers its discovery skipped.
                     &composition::TriggerFindings::default(),
+                    None,
                 )
             {
                 let heading = match &failure.subject {

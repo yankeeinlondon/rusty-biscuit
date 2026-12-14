@@ -71,13 +71,13 @@ fn assert_both_findings(run: &Run, remedy: &str) {
     assert!(report.contains("transclude/missing-file") && report.contains("No file exists at `./gone.md`, which `::file` names."), "{report}");
 }
 
-/// Direct compose: a required `topic` with no value and a broken `::file`
+/// Direct compose: an eager required `topic` with no value and a broken `::file`
 /// beside it are both reported, and the static text is previewed with the
 /// placeholder marked. Supplied and repaired, it checks clean.
 #[test]
 fn compose_reports_the_missing_input_and_the_independent_inclusion_and_previews_the_rest() {
     let fixture = fixture("dry-run-missing-compose");
-    let doc = "---\nagent: claude\n$schema:\n  topic: string(required)\n---\nStatic intro.\n\nTopic is {{ topic }}.\n\n::file ./gone.md\n";
+    let doc = "---\nagent: claude\n$schema:\n  topic: \"string(required; eager)\"\n---\nStatic intro.\n\nTopic is {{ topic }}.\n\n::file ./gone.md\n";
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
 
     let missing = run(&fixture, &["compose", "doc.md", "--dry-run"]);
@@ -96,7 +96,7 @@ fn compose_reports_the_missing_input_and_the_independent_inclusion_and_previews_
 #[test]
 fn each_repair_removes_only_its_own_finding() {
     let fixture = fixture("dry-run-missing-repairs");
-    let doc = "---\nagent: claude\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n\n::file ./gone.md\n";
+    let doc = "---\nagent: claude\n$schema:\n  topic: \"string(required; eager)\"\n---\nTopic is {{ topic }}.\n\n::file ./gone.md\n";
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
 
     let supplied = run(&fixture, &["compose", "doc.md", "topic=docs", "--dry-run", "--json"]);
@@ -128,6 +128,28 @@ fn inline_compose_reports_an_eager_input_and_lets_a_completion_only_one_stay_abs
     assert!(control.stdout.contains("Static intro about docs."), "stdout:\n{}", control.stdout);
 }
 
+/// The spec's reproduction, through `compose`: a required `revision` the body
+/// never reads and `start` assigns is left for completion, as at the inline
+/// launch. The dry run reports nothing, and the real run passes its completion
+/// verdict with the value `start` wrote.
+#[test]
+fn prompt_launch_compose_lets_a_value_start_writes_stay_absent_at_launch() {
+    let fixture = fixture("dry-run-missing-compose-start-writes");
+    let doc = "---\nagent: claude\n$schema:\n  revision: string(required)\nstart:\n  - set:\n      revision: ready\n---\nStatic intro.\n";
+    fs::write(fixture.cwd().join("prompt.md"), doc).unwrap();
+
+    let dry = run(&fixture, &["compose", "prompt.md", "--dry-run", "--json"]);
+    assert_eq!(dry.code, Some(0), "stderr:\n{}", dry.stderr);
+    assert!(codes(&dry).is_empty(), "{}", dry.stdout);
+
+    #[cfg(unix)]
+    {
+        crate::common::write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\ncat > /dev/null\nexit 0\n");
+        let live = run(&fixture, &["compose", "--goose", "prompt.md"]);
+        assert_eq!(live.code, Some(0), "stderr:\n{}", live.stderr);
+    }
+}
+
 /// A sequence step composing its document's body: the root owner's missing
 /// input is reported once, and the body is previewed beside the broken
 /// inclusion.
@@ -153,7 +175,7 @@ fn a_sequence_body_is_previewed_beside_its_missing_input() {
 fn a_prompt_task_keeps_its_reference_check_and_preview_beside_its_missing_input() {
     let fixture = fixture("dry-run-missing-prompt-task");
     fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nagent: claude\nsequence:\n  - name: write\n    prompt: ./task.md\n").unwrap();
-    let task = "---\n$schema:\n  topic: string(required)\n---\nTask intro on {{ topic }}.\n\n::file ./gone.md\n";
+    let task = "---\n$schema:\n  topic: \"string(required; eager)\"\n---\nTask intro on {{ topic }}.\n\n::file ./gone.md\n";
     fs::write(fixture.cwd().join("task.md"), task).unwrap();
 
     let missing = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
@@ -191,7 +213,7 @@ fn a_referenced_task_names_the_file_that_accepts_its_missing_input() {
     let fixture = fixture("dry-run-missing-referenced-task-input");
     let task = "kind: task\nprompt: ./prompt.md\n";
     fs::write(fixture.cwd().join("review.yaml"), task).unwrap();
-    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n").unwrap();
+    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: \"string(required; eager)\"\n---\nTopic is {{ topic }}.\n").unwrap();
     let sequence = "kind: sequence\nagent: claude\nsequence: [{name: ask, task: ./review.yaml}]\n";
     fs::write(fixture.cwd().join("seq.yaml"), sequence).unwrap();
     let missing = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
@@ -210,7 +232,7 @@ fn a_referenced_task_names_the_file_that_accepts_its_missing_input() {
 #[test]
 fn a_group_prompt_leg_accepts_the_mapping_named_in_the_missing_input_hint() {
     let fixture = fixture("dry-run-missing-group-leg-input");
-    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: string(required)\n---\nTopic is {{ topic }}.\n").unwrap();
+    fs::write(fixture.cwd().join("prompt.md"), "---\n$schema:\n  topic: \"string(required; eager)\"\n---\nTopic is {{ topic }}.\n").unwrap();
     let sequence = |additional: &str| format!(
         "kind: sequence\nagent: claude\nsequence:\n  - name: group\n    group:\n      tasks:\n        - name: leg\n          prompt: ./prompt.md\n{additional}"
     );

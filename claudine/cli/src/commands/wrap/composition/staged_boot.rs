@@ -85,7 +85,7 @@ pub(crate) fn bootstrap_document(
     approval_options: &claudine::harness::ShellApprovalOptions,
 ) -> Result<(BootstrapPreparation, darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals), CompositionError> {
     let approved =
-        claudine::composition::preflight_bootstrap_shell(source, mode, &options, approval_options)?;
+        claudine::composition::preflight_bootstrap_shell(source, &options, approval_options)?;
     options.pre_approved_commands = Some(approved.clone());
     let bootstrap = claudine::composition::prepare_bootstrap(BootstrapRequest {
         entry,

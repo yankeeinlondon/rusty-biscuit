@@ -529,7 +529,7 @@ fn canonical_compose_options(
     source: &ResolvedCompositionSource,
     ctx: &ComposeContext,
     options: &PrepareOptions,
-    schema_phase: Option<SchemaPhase>,
+    schema_use: SchemaUse,
 ) -> Result<ComposeOptions, CompositionError> {
     let local = admitted_default_values(source)?;
     // A transcluded source may name a group the root did not. The snapshot
@@ -639,7 +639,11 @@ fn canonical_compose_options(
         .with_deferred_shell_roots(options.deferred_shell_roots.clone())
         .with_deferred_shell_value_validation(options.validate_deferred_shell_values)
         .with_deferred_schema_verdict(options.defer_schema_verdict)
-        .with_schema_phase(schema_phase)
+        .with_schema_phase(schema_use.phase())
+        // A prompt's compose-time verdict treats the document's own `null`
+        // for a required property as a placeholder, as its launch verdict
+        // does; a container's keeps the authored contract.
+        .with_prompt_launch_validation(schema_use == SchemaUse::Prompt)
         // `prepare_*_with_schema` re-validates the post-shell frontmatter and
         // drops invalid optional values rather than failing on them.
         .with_caller_owned_post_shell_verdict(true))
@@ -730,7 +734,7 @@ fn resolve_launch_schema(
     source: &ResolvedCompositionSource,
     effective_frontmatter: &serde_json::Value,
     options: &PrepareOptions,
-    phase: Option<SchemaPhase>,
+    schema_use: SchemaUse,
     request: &ComposeRequest,
     recording: Option<&DeferralScope>,
 ) -> Result<Option<LaunchSchema>, CompositionError> {
@@ -745,7 +749,7 @@ fn resolve_launch_schema(
     ) {
         Ok(effective) => Ok(effective.map(|effective| LaunchSchema {
             effective,
-            phase,
+            schema_use,
             report: None,
         })),
         Err(_) if options.defer_schema_verdict => Ok(None),
@@ -892,7 +896,7 @@ pub fn approve_document_shell(
     };
     let ctx = derive_compose_context(source, options);
     let compose_request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?,
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?,
         options,
     )?;
     super::preflight::resolve_document_shell_approvals(
@@ -950,7 +954,7 @@ pub fn document_shell_blacklist(
     };
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?.with_deferred_schema_verdict(true),
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?.with_deferred_schema_verdict(true),
         options,
     )?;
     let prompt = PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text);
@@ -1009,7 +1013,7 @@ pub fn unresolved_inclusions(
         ),
     };
     let ctx = derive_compose_context(source, options);
-    let request = prepared_request(canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?, options)?
+    let request = prepared_request(canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?, options)?
         .map_options(|compose_opts| {
             compose_opts
                 .for_reference_check()
@@ -1446,14 +1450,6 @@ fn with_iteration(message: String, path: &darkmatter::markdown::compose::express
     if path.is_empty() { message } else { format!("{message} at {path}") }
 }
 
-/// The schema phase a preparation in `mode` composes at.
-fn schema_phase_for(mode: CompositionMode) -> Option<SchemaPhase> {
-    match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    }
-}
-
 use super::error::{CompositionError, InlinePromptInput};
 use super::guardrails::{load_or_create_guardrails, retired_custom_guardrails_path};
 use super::lifecycle::{
@@ -1466,7 +1462,7 @@ use super::types::{
     CompositionClosurePlan, CompositionMode, EffectiveSelectionHints, InlineClosurePlan,
     LaunchSchema, PreparedComposition, ResolvedCompositionSource,
 };
-use simplified_schema::SchemaPhase;
+use super::schema::SchemaUse;
 
 /// Whether a dry run's preparation (`options.passive`), whose deferrals
 /// `recording` holds, left a `prologue:` or `epilogue:` unread because the
@@ -1778,17 +1774,12 @@ pub fn prepare_sequence_probe(
 pub fn read_selection_hints(
     source: &ResolvedCompositionSource,
     options: &PrepareOptions,
-    mode: CompositionMode,
 ) -> Option<EffectiveSelectionHints> {
     let mut ctx = derive_compose_context(source, options);
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
-    let compose_opts = canonical_compose_options(source, &ctx, options, schema_phase).ok()?
+    let compose_opts = canonical_compose_options(source, &ctx, options, SchemaUse::Prompt).ok()?
         .with_deferred_schema_verdict(true)
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
@@ -1826,6 +1817,7 @@ pub(super) fn prepare_values_on(
     source: &ResolvedCompositionSource,
     options: PrepareOptions,
     mode: CompositionMode,
+    schema_use: SchemaUse,
 ) -> Result<PreparedComposition, CompositionError> {
     observe_prepared_context(
         &options,
@@ -1835,11 +1827,7 @@ pub(super) fn prepare_values_on(
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
-    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_phase)?
+    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_use)?
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
         .with_pre_approved_commands(
@@ -1852,7 +1840,7 @@ pub(super) fn prepare_values_on(
         recording_triggers(source.markdown.compose_with_warnings(&request), &source.resolved_path, &options)?;
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let launch_schema =
-        resolve_launch_schema(source, &effective_frontmatter, &options, schema_phase, &request, recording.as_ref())?;
+        resolve_launch_schema(source, &effective_frontmatter, &options, schema_use, &request, recording.as_ref())?;
     let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode,
@@ -1955,7 +1943,7 @@ fn prepare_direct_on(
     }
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, None)?)
+            .apply(canonical_compose_options(source, &ctx, &options, SchemaUse::Prompt)?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
@@ -2001,7 +1989,7 @@ fn prepare_direct_on(
     // Resolved after a successful compose so a schema that cannot be prepared
     // keeps surfacing through the composer's own typed failure.
     let launch_schema =
-        resolve_launch_schema(source, &effective_frontmatter, &options, None, &compose_request, recording.as_ref())?;
+        resolve_launch_schema(source, &effective_frontmatter, &options, SchemaUse::Prompt, &compose_request, recording.as_ref())?;
     let lifecycle_warnings = super::lifecycle::reject_incompatible_calls(
         &effective_frontmatter,
         &lifecycle,
@@ -2044,7 +2032,8 @@ fn prepare_direct_on(
 /// document so it interpolates against the same frontmatter, and wrapped in
 /// the file-aware header and guardrails. Component fallbacks are exported as
 /// plain Markdown without internal render metadata. The schema verdict is judged
-/// at [`SchemaPhase::Launch`]: a `required; eager` property must be present and
+/// at [`simplified_schema::SchemaPhase::Launch`], as for every agent prompt
+/// ([`SchemaUse::Prompt`]): a `required; eager` property must be present and
 /// valid, while an eager-only or required-but-not-eager property may stay
 /// absent for the agent to supply.
 pub fn prepare_inline(
@@ -2125,7 +2114,7 @@ fn prepare_inline_on(
     // an early-binding lookup over the same `ctx.*`/`env.*` state main compose saw.
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, Some(SchemaPhase::Launch))?)
+            .apply(canonical_compose_options(source, &ctx, &options, SchemaUse::Prompt)?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
@@ -2185,7 +2174,7 @@ fn prepare_inline_on(
             source,
             &effective_frontmatter,
             &options,
-            Some(SchemaPhase::Launch),
+            SchemaUse::Prompt,
             &compose_request,
             recording.as_ref(),
         )?;
@@ -2410,19 +2399,15 @@ fn effective_surface(
 /// Shell expansion is forbidden even when the caller supplied approvals.
 fn bootstrap_compose_options(
     source: &ResolvedCompositionSource,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     options: &PrepareOptions,
 ) -> Result<(ComposeContext, ComposeRequest), CompositionError> {
     let mut ctx = derive_compose_context(source, options);
     for (key, value) in &options.env_overrides {
         ctx.env_mut().insert(key.clone(), value.clone());
     }
-    let schema_phase = match mode {
-        CompositionMode::ChainedDocument => None,
-        CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
-    };
     let compose_opts =
-        canonical_compose_options(source, &ctx, options, schema_phase)?
+        canonical_compose_options(source, &ctx, options, schema_use)?
             .with_deferred_schema_verdict(true)
             .only_frontmatter_surface()
             .with_pre_approved_commands(
@@ -2444,7 +2429,6 @@ fn bootstrap_compose_options(
 /// Collection failures are diagnosed by the bootstrap composer.
 pub fn preflight_bootstrap_shell(
     source: &ResolvedCompositionSource,
-    mode: CompositionMode,
     options: &PrepareOptions,
     _approval_options: &crate::harness::ShellApprovalOptions,
 ) -> Result<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals, CompositionError> {
@@ -2452,7 +2436,7 @@ pub fn preflight_bootstrap_shell(
         options,
         crate::invocation_context::PreparedContextConsumer::Preflight,
     );
-    let (_ctx, compose_opts) = bootstrap_compose_options(source, mode, options)?;
+    let (_ctx, compose_opts) = bootstrap_compose_options(source, SchemaUse::Prompt, options)?;
     let Ok(entries) = darkmatter::markdown::compose::collect_frontmatter_shell_commands(
         &source.markdown,
         &compose_opts,
@@ -2497,7 +2481,7 @@ pub(super) fn compose_bootstrap(
         &options,
         crate::invocation_context::PreparedContextConsumer::EffectiveFrontmatter,
     );
-    let (ctx, compose_request) = bootstrap_compose_options(source, mode, &options)?;
+    let (ctx, compose_request) = bootstrap_compose_options(source, SchemaUse::Prompt, &options)?;
     let input_layers = super::CallerInputLayers::from_options(&options);
     if let Some(invocation) = options.invocation_context.as_ref() {
         invocation.record_compose_operation();
@@ -2627,7 +2611,7 @@ pub fn validate_document_shell_late_values(
     observe_prepared_context(options, crate::invocation_context::PreparedContextConsumer::Preflight);
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?
+        canonical_compose_options(source, &ctx, options, SchemaUse::Prompt)?
             .with_deferred_shell_value_validation(true),
         options,
     )?;

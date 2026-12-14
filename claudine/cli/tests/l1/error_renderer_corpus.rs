@@ -439,11 +439,20 @@ fn corpus_07_invalid_block_condition() {
     ], "dm.expression.parse_failure", false);
 }
 
+/// The shared corpus declares `topic: string(required)` for `md compose`. A
+/// Claudine prompt collects a missing required property at launch only when it
+/// is also `eager`, so these cases declare it eager to keep the launch verdict
+/// they render.
+fn eager_topic(document: &str) -> String {
+    let eager = document.replace("topic: string(required)", "topic: string(required; eager)");
+    assert_ne!(eager, document, "the corpus document declares `topic: string(required)`");
+    eager
+}
+
 #[test]
 fn corpus_08_required_input_missing() {
-    assert_case("08-required-input-missing", &[
-        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md")),
-    ], "composition.missing_properties", false);
+    let doc = eager_topic(include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md"));
+    assert_case("08-required-input-missing", &[("doc.md", doc.as_str())], "composition.missing_properties", false);
 }
 
 #[test]
@@ -463,9 +472,10 @@ fn corpus_10_sequence_missing_prompt() {
 
 #[test]
 fn corpus_11_sequence_with_key_typo() {
+    let write = eager_topic(include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md"));
     assert_case("11-sequence-with-key-typo", &[
         ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.yaml")),
-        ("write.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md")),
+        ("write.md", write.as_str()),
     ], "composition.missing_properties", false);
 }
 
@@ -495,9 +505,10 @@ fn corpus_10_sequence_missing_prompt_live() {
 
 #[test]
 fn corpus_11_sequence_with_key_typo_live() {
+    let write = eager_topic(include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md"));
     assert_sequence_live("11-sequence-with-key-typo", &[
         ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.yaml")),
-        ("write.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md")),
+        ("write.md", write.as_str()),
     ], "dm.schema.missing_required");
 }
 

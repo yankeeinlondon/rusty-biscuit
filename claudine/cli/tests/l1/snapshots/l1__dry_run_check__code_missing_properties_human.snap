@@ -12,7 +12,7 @@ doc.md
   ┃ doc.md:4:3
   ┃   agent: claude
   ┃   $schema:
-  ┃ ▶   topic: string(required)
+  ┃ ▶   topic: "string(required; eager)"
   ┃     ^
   ┃   ---
 

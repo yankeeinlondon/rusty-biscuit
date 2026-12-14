@@ -17,7 +17,7 @@ use common::{CliProcessFixture, strip_ansi, write_executable};
 #[cfg(unix)]
 #[test]
 fn sequence_aggregates_missing_required_properties_across_steps() {
-    // A non-TTY sequence run with `$schema` declaring a required property
+    // A non-TTY sequence run with `$schema` declaring an eager required property
     // that no step supplies must abort BEFORE any provider session is
     // launched, surfacing every failing step in a single error.
     let fixture = CliProcessFixture::named("sequence-unsupported-shape");
@@ -28,7 +28,7 @@ fn sequence_aggregates_missing_required_properties_across_steps() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 sequence:
   - alpha
   - beta
@@ -141,7 +141,7 @@ fn sequence_unsupported_shape_surfaces_typed_error_under_tty_pref() {
         &md_file,
         r#"---
 $schema:
-  config: 'object(required)'
+  config: 'object(required; eager)'
 sequence:
   - alpha
   - beta

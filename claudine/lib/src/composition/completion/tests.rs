@@ -28,7 +28,7 @@ fn launch_schema(document: &str) -> LaunchSchema {
         .expect("the fixture declares a SimplifiedSchema");
     LaunchSchema {
         effective,
-        phase: Some(SchemaPhase::Launch),
+        schema_use: crate::composition::SchemaUse::Prompt,
         report: None,
     }
 }

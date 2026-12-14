@@ -1798,6 +1798,14 @@
       ]
     },
     {
+      "code": "output/required-property",
+      "detail": [
+        "property",
+        "problem",
+        "certainty"
+      ]
+    },
+    {
       "code": "output/unchanged",
       "detail": [
         "reason",

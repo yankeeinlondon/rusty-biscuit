@@ -44,7 +44,9 @@ fn placed(stderr: &str, link: &str) -> Vec<String> {
 }
 
 const GRAMMAR: &str = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: x\n---\nPlan.\n";
-const MISSING: &str = "---\nagent: goose\n$schema:\n    topic: string(required)\nother: neighbor\n---\nBody.\n";
+/// `topic` is `eager`: a prompt reports a missing required input at launch
+/// only when it is eager.
+const MISSING: &str = "---\nagent: goose\n$schema:\n    topic: string(required; eager)\nother: neighbor\n---\nBody.\n";
 const WRONG_TYPE: &str = "---\nagent: goose\n$schema:\n    count: number(required)\ncount: nope\nother: neighbor\n---\nBody.\n";
 
 #[test]
@@ -82,7 +84,7 @@ fn a_live_missing_input_shows_its_declaration_between_its_neighbors() {
     assert_eq!(placed(&stderr, "doc.md:4"), [
         "  agent: goose",
         "  $schema:",
-        "▶     topic: string(required)",
+        "▶     topic: string(required; eager)",
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
@@ -90,20 +92,20 @@ fn a_live_missing_input_shows_its_declaration_between_its_neighbors() {
 
 #[test]
 fn each_live_missing_input_shows_its_own_declaration() {
-    let both = MISSING.replace("    topic: string(required)\n", "    topic: string(required)\n    count: number(required)\n");
+    let both = MISSING.replace("    topic: string(required; eager)\n", "    topic: string(required; eager)\n    count: number(required; eager)\n");
     let fixture = stage("site-context-missing-two", &[("doc.md", &both)]);
     let stderr = refused(&fixture, &["compose", "doc.md"]);
     assert_eq!(placed(&stderr, "doc.md:4"), [
         "  agent: goose",
         "  $schema:",
-        "▶     topic: string(required)",
-        "      count: number(required)",
+        "▶     topic: string(required; eager)",
+        "      count: number(required; eager)",
         "  other: neighbor",
     ], "{stderr}");
     assert_eq!(placed(&stderr, "doc.md:5"), [
         "  $schema:",
-        "      topic: string(required)",
-        "▶     count: number(required)",
+        "      topic: string(required; eager)",
+        "▶     count: number(required; eager)",
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
@@ -118,13 +120,13 @@ fn a_dry_run_missing_input_is_located_at_its_declaration_with_context() {
     let rows: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == "parameters/missing").collect();
     let [row] = rows.as_slice() else { panic!("{report:#}") };
     assert_eq!((&row["location"]["line"], &row["location"]["column"]), (&4.into(), &5.into()), "{row:#}");
-    assert!(!row["message"].as_str().unwrap().contains("string(required)"), "the message carries no source: {row:#}");
+    assert!(!row["message"].as_str().unwrap().contains("string(required; eager)"), "the message carries no source: {row:#}");
 
     let stderr = refused(&fixture, &["compose", "doc.md", "--dry-run"]);
     assert_eq!(placed(&stderr, "doc.md:4:5"), [
         "  agent: goose",
         "  $schema:",
-        "▶     topic: string(required)",
+        "▶     topic: string(required; eager)",
         "      ^",
         "  other: neighbor",
         "  ---",
@@ -214,12 +216,12 @@ fn refused_task(name: &str, step: &str, extra: &[(&str, &str)]) -> (String, Stri
 /// that line is the missing value, so no caret is drawn.
 #[test]
 fn a_live_sequence_prompt_tasks_missing_input_shows_its_declaration_without_a_caret() {
-    let step = "---\n$schema:\n    topic: string(required)\nother: neighbor\n---\nBody.\n";
+    let step = "---\n$schema:\n    topic: string(required; eager)\nother: neighbor\n---\nBody.\n";
     let (stderr, handler) = refused_task("site-context-task-missing", step, &[]);
     assert_eq!(placed(&stderr, "step.md:3"), [
         "  ---",
         "  $schema:",
-        "▶     topic: string(required)",
+        "▶     topic: string(required; eager)",
         "  other: neighbor",
         "  ---",
     ], "{stderr}");
@@ -230,7 +232,7 @@ fn a_live_sequence_prompt_tasks_missing_input_shows_its_declaration_without_a_ca
 #[test]
 fn a_live_sequence_prompt_tasks_missing_input_declared_in_another_file_names_the_file_alone() {
     let step = "---\n$schema: ./shape.yaml\nother: neighbor\n---\nBody.\n";
-    let (stderr, handler) = refused_task("site-context-task-missing-elsewhere", step, &[("shape.yaml", "$schema:\n    topic: string(required)\n")]);
+    let (stderr, handler) = refused_task("site-context-task-missing-elsewhere", step, &[("shape.yaml", "$schema:\n    topic: string(required; eager)\n")]);
     assert!(stderr.contains("(parameters/missing)"), "{stderr}");
     assert!(stderr.lines().any(|line| line.trim_end() == "┃ step.md"), "{stderr}");
     assert!(!stderr.contains("step.md:") && !stderr.contains('▶') && !stderr.contains('^'), "no line is proven: {stderr}");
@@ -242,7 +244,7 @@ fn a_live_sequence_prompt_tasks_missing_input_declared_in_another_file_names_the
 #[test]
 fn a_live_sequence_prompt_tasks_missing_nested_input_marks_the_mapping_that_lacks_it() {
     let step = "---\n$schema: ./shape.yaml\nother: neighbor\ncfg:\n    size: 1\nlast: 2\n---\nBody.\n";
-    let shape = "$schema:\n    cfg:\n        size: number\n        name: string(required)\n";
+    let shape = "$schema:\n    cfg:\n        size: number\n        name: string(required; eager)\n";
     let (stderr, handler) = refused_task("site-context-task-missing-nested", step, &[("shape.yaml", shape)]);
     assert_eq!(placed(&stderr, "step.md:4"), [
         "  $schema: ./shape.yaml",
@@ -273,13 +275,13 @@ fn a_live_sequence_prompt_tasks_wrong_typed_value_shows_its_line_between_its_nei
 /// input the preflight report locates at its declaration, caret included.
 #[test]
 fn a_live_inline_sequence_steps_missing_input_shows_its_declaration() {
-    let doc = "---\nagent: goose\n$schema:\n    topic: string(required)\nother: neighbor\nsequence:\n  - name: one\n  - name: two\n---\nBody {{ topic }}.\n";
+    let doc = "---\nagent: goose\n$schema:\n    topic: string(required; eager)\nother: neighbor\nsequence:\n  - name: one\n  - name: two\n---\nBody {{ topic }}.\n";
     let fixture = stage("site-context-inline-step-missing", &[("doc.md", doc)]);
     let stderr = refused(&fixture, &["sequence", "doc.md"]);
     assert_eq!(placed(&stderr, "doc.md:4:5"), [
         "  agent: goose",
         "  $schema:",
-        "▶     topic: string(required)",
+        "▶     topic: string(required; eager)",
         "      ^",
         "  other: neighbor",
         "  sequence:",

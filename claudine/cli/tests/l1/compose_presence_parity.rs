@@ -10,6 +10,9 @@
 //! shows which gate decided: a launch-gate failure never starts the provider;
 //! a completion-gate failure starts it and then fails the run. Darkmatter's
 //! own surfaces are covered by its `schemas_effective_presence` suite.
+//!
+//! Every required property is `eager`: a prompt's launch gate judges only
+//! eager presence, and these rows need it to judge presence at launch.
 
 use std::path::Path;
 
@@ -18,11 +21,11 @@ use common::{CliProcessFixture, write};
 
 const SCHEMA: &str = concat!(
     "$schema:\n",
-    "  a: 'null(required)'\n",
-    "  b: 'unknown(required)'\n",
-    "  c: ['string(required; min(3))', 'null']\n",
-    "  d: 'string(required)'\n",
-    "  e: 'unknown[](required)'\n",
+    "  a: 'null(required; eager)'\n",
+    "  b: 'unknown(required; eager)'\n",
+    "  c: ['string(required; eager; min(3))', 'null']\n",
+    "  d: 'string(required; eager)'\n",
+    "  e: 'unknown[](required; eager)'\n",
     "  f: ['string(min(3))', 'null']\n",
 );
 
@@ -110,8 +113,8 @@ presence_rows! {
     // A null-admitting type does not make its key optional.
     null_admitting_required_properties_must_be_written:
         "d: present\ne: []\n" => Outcome::FailedAtLaunch, &["(parameters/missing)", "Missing Parameter: a", "Missing Parameter: b", "Missing Parameter: c"];
-    // Direct `compose` has no agent to supply a property, so its launch gate
-    // already demands every required one.
+    // The required properties are `eager`, so the launch gate demands them;
+    // a non-eager one would wait for the completion gate.
     an_omitted_required_string_fails_before_launch:
         "a: null\nb: null\nc: null\ne: []\n" => Outcome::FailedAtLaunch, &["(parameters/missing)", "`d` (string) is required and has no value"];
     an_omitted_required_unknown_list_fails_before_launch:

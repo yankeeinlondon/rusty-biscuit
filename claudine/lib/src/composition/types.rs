@@ -1144,21 +1144,29 @@ pub enum CompositionClosurePlan {
 pub struct LaunchSchema {
     /// The effective schema resolved during stabilized launch preparation.
     pub effective: darkmatter::markdown::schemas::EffectiveSchema,
-    /// The runtime phase the launch verdict was judged at: `Launch` for
-    /// `inline-compose` (required-but-not-eager properties may still be
-    /// absent), `None` for direct compose, whose launch verdict is the
-    /// unphased authoring contract.
-    pub phase: Option<simplified_schema::SchemaPhase>,
+    /// What the verdict was judged for, which decides its phase
+    /// ([`Self::phase`]): an agent prompt at `Launch`, where
+    /// required-but-not-eager properties may still be absent, or a container
+    /// by the unphased authoring contract.
+    pub schema_use: super::schema::SchemaUse,
     /// The per-property launch status the preparation reached, in schema
     /// declaration order. `None` for a raw JSON Schema or a root union, whose
     /// property table is not modelled.
     pub report: Option<super::schema::SchemaStatusReport>,
 }
 
+impl LaunchSchema {
+    /// The runtime phase the launch verdict was judged at.
+    #[must_use]
+    pub const fn phase(&self) -> Option<simplified_schema::SchemaPhase> {
+        self.schema_use.phase()
+    }
+}
+
 impl std::fmt::Debug for LaunchSchema {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchSchema")
-            .field("phase", &self.phase)
+            .field("schema_use", &self.schema_use)
             .field("simplified", &self.effective.simplified.is_some())
             .field("report", &self.report)
             .finish()

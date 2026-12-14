@@ -274,7 +274,7 @@ impl Check {
         };
         let value_keys: Vec<_> = LAUNCH_KEYS.into_iter().chain(GUARD_KEYS).collect();
         let Ok(controls) = composition::authored_launch_controls(
-            task.prompt, &options, task.mode, &value_keys, |key| self.runtime_late_reason(task, &session, key).is_none(),
+            task.prompt, &options, composition::SchemaUse::Prompt, &value_keys, |key| self.runtime_late_reason(task, &session, key).is_none(),
         ) else {
             self.not_checked(task.subject, "launch controls", "the launch schema could not be prepared", None);
             launch.defer_unavailable_defaults();

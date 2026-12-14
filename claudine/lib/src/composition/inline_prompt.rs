@@ -88,7 +88,6 @@ fn def_is_required_at_completion(def: &PropertyDef) -> bool {
 mod tests {
     use super::*;
     use darkmatter::markdown::schemas::DarkmatterSchemas;
-use simplified_schema::SchemaPhase;
     use darkmatter::markdown::Markdown;
     use serde_json::json;
 
@@ -100,7 +99,7 @@ use simplified_schema::SchemaPhase;
             .expect("document declares a schema");
         LaunchSchema {
             effective,
-            phase: Some(SchemaPhase::Launch),
+            schema_use: crate::composition::SchemaUse::Prompt,
             report: None,
         }
     }
@@ -216,7 +215,7 @@ use simplified_schema::SchemaPhase;
         assert!(effective.simplified.is_none(), "fixture must be raw JSON Schema");
         let schema = LaunchSchema {
             effective,
-            phase: Some(SchemaPhase::Launch),
+            schema_use: crate::composition::SchemaUse::Prompt,
             report: None,
         };
         let header = build_inline_prompt_header(&document, Some(&schema), &json!({}));

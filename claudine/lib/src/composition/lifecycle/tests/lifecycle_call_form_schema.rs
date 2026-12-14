@@ -188,3 +188,52 @@ fn lifecycle_call_form_stack_validators_walk_the_input_matrix() {
         assert_eq!(refused_property(&format!("{event}: \"info(\"")), event);
     }
 }
+
+/// An operand of the wrong type in a call the schema also refuses keeps the
+/// passive call check's classification through schema-aware preparation,
+/// direct and inline, and through launch pre-validation: `expression/arguments/invalid-type` with the operand's
+/// index, located on the operand, never the schema's `parameters/*` problem.
+#[test]
+fn lifecycle_call_form_a_mistyped_object_operand_keeps_its_expression_code_through_schema_preparation() {
+    use crate::composition::lifecycle::context::{LifecycleErrorInfo, LifecycleErrorInfoExt};
+    for operand in ["[1, 2]", "'text'", "true", "null", "5"] {
+        for mode in ["direct", "inline", "pre-validation"] {
+            let prompt = if mode != "direct" { "prompt: Body\n" } else { "" };
+            let text = document(&format!("{prompt}start:\n  - merge_frontmatter('./x.md', {operand})"));
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("doc.md");
+            std::fs::write(&file, &text).unwrap();
+            let source = ResolvedCompositionSource {
+                original_ref: file.display().to_string(),
+                resolved_path: file.clone(),
+                original_text: text.clone(),
+                markdown: Markdown::from(text.clone()),
+            };
+            let options = PrepareOptions::new(crate::test_support::context_for(&file));
+            let prepared = match mode {
+                "direct" => prepare_direct_with_schema(&source, options),
+                "inline" => crate::composition::prepare_inline_with_schema(&source, options),
+                _ => crate::composition::pre_validate_schema_for_mode(
+                    &source,
+                    None,
+                    None,
+                    &crate::test_support::context_for(&file),
+                    crate::composition::SchemaUse::Prompt,
+                    &crate::composition::TriggerFindings::default(),
+                    None,
+                )
+                .map(|_| -> PreparedComposition { panic!("{mode} `{operand}` is refused") }),
+            };
+            let error = prepared.err().unwrap_or_else(|| panic!("{mode} `{operand}` is refused"));
+            assert!(matches!(error, CompositionError::LifecycleCallRejected { .. }), "{mode} `{operand}`: {error:?}");
+            let err = LifecycleErrorInfo::from_composition_error(&error).to_value();
+            assert_eq!(err["code"], "expression/arguments/invalid-type", "{mode} `{operand}`: {err:#}");
+            assert_eq!(err["detail"]["property"], "start[0]", "{mode} `{operand}`: {err:#}");
+            let diagnostic = error.lifecycle_call_diagnostic().expect("the shared record");
+            let line = text.lines().position(|line| line.contains("merge_frontmatter")).unwrap() + 1;
+            assert_eq!(diagnostic.source.as_ref().and_then(|source| source.line), Some(line), "{mode} `{operand}`");
+            let column = text.lines().nth(line - 1).unwrap().find(operand).unwrap() + 1;
+            assert_eq!(diagnostic.source.as_ref().and_then(|source| source.column), Some(column), "{mode} `{operand}`: on the operand");
+        }
+    }
+}

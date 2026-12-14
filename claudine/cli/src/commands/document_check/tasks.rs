@@ -1734,7 +1734,7 @@ impl Check {
         }
         let Some(options) = self.passive_prepare_options(&task, session, true) else { return false };
         matches!(
-            composition::sequence::document::prepare_sequence_document_values(root, options, task.mode),
+            composition::sequence::document::prepare_prompt_values_with_schema(root, options, task.mode),
             Ok(_) | Err(CompositionError::MissingProperties { .. })
         )
     }

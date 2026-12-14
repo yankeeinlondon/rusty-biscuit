@@ -1246,7 +1246,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
 
     if let Err(error) = super::reject_non_sequence_kind(source) {
         fail(&mut state, error);
-        return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)));
+        return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)), &|path| root_text(source, path));
     }
     let resolution = source_context.file_resolution_context();
     let mut initialize_writes = HashSet::new();
@@ -1340,7 +1340,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
 
     let Some((plan, ordinals, item_failures)) = recovered else {
-        return finish(state, list, inventory);
+        return finish(state, list, inventory, &|path| root_text(source, path));
     };
     let mut loader = Loader::new_with_invocation(source, compose_context.clone(), invocation, source_context.clone());
     let mut state = state;
@@ -1436,7 +1436,9 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             task.failures.push(CheckFailure { error, finding: None, pending: None });
         }
     }
-    let mut check = finish(state, list, inventory);
+    let mut check = finish(state, list, inventory, &|path| {
+        root_text(source, path).or_else(|| loader.graph.captured_text(path))
+    });
     check.runtime_written = runtime_written;
     let mut written_beyond_root_entry: Vec<String> = beyond_root_entry.into_iter().collect();
     written_beyond_root_entry.sort();
@@ -1573,11 +1575,38 @@ fn no_discovery(root: &Path) -> CompositionError {
     CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskListUnreadable), "the task list could not be read", crate::composition::SequenceSite::at(root, "sequence"))
 }
 
-fn finish(
+/// `source`'s text, when `path` is the root document.
+fn root_text<'s>(source: &'s ResolvedCompositionSource, path: &Path) -> Option<&'s str> {
+    (path == source.resolved_path).then_some(source.original_text.as_str())
+}
+
+/// `captured` reads the text the walk held for a file it did not record as
+/// a referenced document; failures in a file neither holds stay file-only.
+fn finish<'c>(
     mut state: CheckState,
     list: RootList,
     inventory: Result<SequenceInputInventory, CompositionError>,
+    captured: &dyn Fn(&Path) -> Option<&'c str>,
 ) -> SequenceCheck {
+    // A recovered lifecycle call failure is located in the file that wrote
+    // it, as the escaping error of a real run's walk is: a report reads the
+    // position from the failure and never reopens the file.
+    let documents = &state.documents;
+    let locate = |failures: Vec<CheckFailure>| -> Vec<CheckFailure> {
+        failures.into_iter().map(|mut failure| {
+            failure.error = super::located_call_failure(failure.error, |path| {
+                documents.get(path).and_then(|document| document.text()).or_else(|| captured(path))
+            });
+            failure
+        }).collect()
+    };
+    let root_failures = locate(std::mem::take(&mut state.root_failures));
+    let mut tasks = std::mem::take(&mut state.tasks);
+    for task in &mut tasks {
+        task.failures = locate(std::mem::take(&mut task.failures));
+    }
+    state.root_failures = root_failures;
+    state.tasks = tasks;
     // Root steps were recorded as the walk reached them and failed items as
     // the plan was read; authored order is the identities' order.
     state.tasks.sort_by_key(|task| identity_order(&task.site.identity));

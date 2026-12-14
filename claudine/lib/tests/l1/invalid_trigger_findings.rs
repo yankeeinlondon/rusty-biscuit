@@ -21,7 +21,7 @@ use simplified_schema::triggers::TriggerSource;
 const MEMORY_TRIGGER: &str = "kind: schema-trigger\ntitle: Memory Trigger\nnotes: TODO\nmatch:\n";
 
 /// A valid trigger: a document setting `gate` must carry a numeric `count`.
-const GATE_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  count: number(required)\n";
+const GATE_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  count: number(required; eager)\n";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -104,7 +104,7 @@ fn counted<T>(body: impl FnOnce() -> T) -> (T, u64, u64) {
 /// A trigger selected by a string or numeric `count`, requiring `ticket`. The
 /// optional numeric `count` is declared by the document's own `$schema`:
 /// cleanup drops only values the authored schema declares optional.
-const COUNT_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  group:\n    - count: string(required)\n    - count: number(required)\n$schema:\n  ticket: string(required)\n";
+const COUNT_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  group:\n    - count: string(required)\n    - count: number(required)\n$schema:\n  ticket: string(required; eager)\n";
 
 fn sources(findings: &TriggerFindings) -> Vec<TriggerSource> {
     findings.warnings().into_iter().map(|warning| warning.source).collect()
@@ -398,7 +398,7 @@ fn separate_calls_see_trigger_creation_replacement_removal_and_repair() {
 
     verdict().expect("no trigger applies");
 
-    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required)\n");
+    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required; eager)\n");
     let error = verdict().expect_err("`ticket` is required");
     assert!(matches!(error, CompositionError::MissingProperties { .. }), "{error:?}");
 
@@ -413,7 +413,7 @@ fn separate_calls_see_trigger_creation_replacement_removal_and_repair() {
     assert_eq!(sources(&findings), [fixture.trigger("memory.yaml"), fixture.trigger(trigger)]);
     assert_eq!(findings.take_undelivered().len(), 2);
 
-    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required)\n");
+    fixture.write_trigger(trigger, "kind: schema-trigger\nmatch:\n  gate: string(required)\n$schema:\n  ticket: string(required; eager)\n");
     let error = verdict().expect_err("the repaired trigger applies");
     assert!(matches!(error, CompositionError::MissingProperties { .. }), "{error:?}");
     assert!(findings.take_undelivered().is_empty(), "the earlier warning is not repeated");

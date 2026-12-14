@@ -836,7 +836,7 @@ impl Check {
             } else {
                 options.prepared_context = Some(prepared_context.clone());
                 options.passive = Some(session.clone());
-                composition::read_selection_hints(task.prompt, &options, task.mode)
+                composition::read_selection_hints(task.prompt, &options)
                     .map(|hints| hints.yolo_enabled(false))
             };
             for (key, value) in self.launch_env(task, &session, yolo) {

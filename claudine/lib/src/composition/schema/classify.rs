@@ -136,10 +136,12 @@ fn defaulted_properties(report: &ValidationReport) -> std::collections::BTreeSet
 /// Reclassify a required top-level property whose effective value is `null`
 /// from "invalid" to "missing".
 ///
-/// A direct-compose document commonly authors
+/// A container ([`SchemaUse::Container`]) can author
 /// `foo: {{ spec ? parent_dir(spec) + '/bar.md' : null }}`; when the
-/// expression resolves to `null` the caller must supply `foo` at launch, which
-/// is the interactive-collection path, not a wrong-type failure.
+/// expression resolves to `null` the caller must supply `foo` before it runs,
+/// which is the interactive-collection path, not a wrong-type failure. A
+/// prompt needs no promotion: its launch verdict treats such a `null` as a
+/// placeholder, missing only for a `required; eager` property.
 ///
 /// `instance` is the judged effective frontmatter when the caller has it;
 /// the compose-time failure path has no instance and reads the validator's
@@ -506,18 +508,19 @@ pub enum PropertyState {
     /// The property is absent from the (effective) frontmatter.
     Missing,
     /// The property is required by completion but not at launch, and is
-    /// absent: a later actor (the inline agent, or the closure for
+    /// absent (or holds the document's own `null` placeholder): a later actor
+    /// (a lifecycle `set`, the inline agent, or the closure for
     /// `last_updated`) is expected to supply it. Only reported when the
-    /// report was judged at [`SchemaPhase::Launch`] for `inline-compose`.
+    /// report was judged at [`SchemaPhase::Launch`], for an agent prompt.
     Deferred,
     /// The property is required, absent, and answered by its schema
     /// `default(...)`, which composition inserts; it is never collected.
     Defaulted,
 }
 
-/// Build a [`SchemaStatusReport`] for `source` under the supplied
-/// `set_overrides`, mirroring the validation Darkmatter would run during
-/// composition.
+/// Build a [`SchemaStatusReport`] for the agent prompt `source` under the
+/// supplied `set_overrides`, mirroring the validation Darkmatter would run
+/// during composition.
 ///
 /// `file_ref_fallback_dir` is captured launch metadata retained by
 /// `file`-typed property diagnostics. Pass `None` only when no launch area is
@@ -541,15 +544,16 @@ pub fn build_schema_status_report(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        CompositionMode::ChainedDocument,
+        SchemaUse::Prompt,
         trigger_findings,
         None,
     )
 }
 
-/// [`build_schema_status_report`] judged at the launch phase of `mode`.
+/// [`build_schema_status_report`] judged for `schema_use`, by the same
+/// verdict [`super::pre_validate_schema_for_mode`] reaches.
 ///
-/// For `inline-compose` a required-but-not-eager property that is absent is
+/// For a prompt a required-but-not-eager property that is absent is
 /// reported as [`PropertyState::Deferred`] rather than [`PropertyState::Missing`].
 /// A `$schema` template resolves through `slot_session`, as for
 /// [`super::pre_validate_schema_for_mode`].
@@ -562,11 +566,11 @@ pub fn build_schema_status_report_for_mode(
     set_overrides: Option<&serde_json::Value>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &super::TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<Option<SchemaStatusReport>, CompositionError> {
-    let phase = launch_phase_for_mode(mode);
+    let phase = schema_use.phase();
     // Skip when the document has no `$schema`.
     if source
         .markdown
@@ -622,8 +626,14 @@ pub fn build_schema_status_report_for_mode(
     // the stored tokens and never defers as a template; `fm_map` keeps them
     // so the status below still sees them as data rather than pending.
     let stored = serde_json::Value::Object(fm_map.clone());
-    let mut report = effective
-        .validate_stored(&stored, &simplified_schema::PositionMap::new(), phase)
+    let positions = simplified_schema::PositionMap::new();
+    let mut report = match schema_use {
+        SchemaUse::Prompt => {
+            let document_keys = super::document_authored_keys(source, &super::override_keys(set_overrides), None);
+            effective.validate_prompt_launch(&stored, &document_keys, &positions).map(|launch| launch.report)
+        }
+        SchemaUse::Container => effective.validate_stored(&stored, &positions, phase),
+    }
     .map_err(|error| {
         schema_error_to_composition_error(
             &source.resolved_path,
@@ -727,11 +737,12 @@ pub(in crate::composition) fn status_report_from_validation(
         let is_null = fm_map.get(name).is_some_and(serde_json::Value::is_null);
         let is_missing = missing_by_name.contains(name);
         let is_invalid = invalid_by_name.contains(name);
-        // At launch an inline run may leave a required-but-not-eager property
-        // for the agent; it is deferred, not missing.
+        // A prompt's launch verdict owes nothing for a required property it
+        // did not report missing: its value is due at completion, so its
+        // absence (or the document's `null` placeholder) is deferred.
         let deferred = phase == Some(SchemaPhase::Launch)
             && is_required(Some(shape), name)
-            && !is_eager(Some(shape), name)
+            && !is_missing
             && (!is_present || is_null);
         let state = if is_invalid {
             PropertyState::Invalid

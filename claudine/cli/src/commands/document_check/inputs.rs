@@ -59,9 +59,9 @@ impl Check {
         // target.
         let Some(options) = self.passive_prepare_options(task, session.clone(), true) else { return };
         let (source, _) = self.prompt_at_read(task, &session, true);
-        // Judged by the mode the task composes in, so an inline prompt's
-        // completion-only required value may stay absent, as at its launch.
-        match composition::sequence::document::prepare_sequence_document_values(&source, options, task.mode) {
+        // Judged as the prompt launch judges it, so a completion-only
+        // required value may stay absent, in either composition mode.
+        match composition::sequence::document::prepare_prompt_values_with_schema(&source, options, task.mode) {
             Ok(_) => {}
             Err(CompositionError::MissingProperties { source_path, missing, .. }) => {
                 // A value the task already waits for (its sequence's own

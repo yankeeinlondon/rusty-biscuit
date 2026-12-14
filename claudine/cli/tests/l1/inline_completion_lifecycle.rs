@@ -974,12 +974,11 @@ mod sequence_task_with_satisfies_the_referenced_documents_completion_schema {
 }
 
 /// A required-but-not-eager property whose authored expression resolves to
-/// `null`: launch does not demand the property, but the value written for it
-/// is still judged by its declared type, and `null` is not a string, so the
-/// inline launch is refused before the agent runs. (An *omitted* non-eager
-/// property is deferred to completion instead.)
+/// `null` is a placeholder the document leaves for the agent: the inline
+/// launch defers it as it defers an omitted one, and the completion verdict
+/// refuses the run when the agent leaves it unset.
 #[test]
-fn a_conditional_required_property_resolved_to_null_fails_the_inline_launch() {
+fn a_conditional_required_property_resolved_to_null_is_deferred_to_completion() {
     let source = concat!(
         "---\n",
         "$schema:\n",
@@ -1015,13 +1014,13 @@ fn a_conditional_required_property_resolved_to_null_fails_the_inline_launch() {
         .assert()
         .failure();
 
+    let stderr = stderr_of(&assert);
     assert_eq!(
         fs::read_to_string(&calls).unwrap_or_default().len(),
-        0,
-        "the launch is refused before the agent runs; stderr:\n{}",
-        stderr_of(&assert)
+        1,
+        "the launch leaves the placeholder to the agent; stderr:\n{stderr}"
     );
-    let stderr = stderr_of(&assert);
+    assert!(stderr.contains("(output/invalid-value)"), "the completion verdict refuses the run:\n{stderr}");
     assert!(stderr.contains("foo"), "the refusal names the property:\n{stderr}");
 
     // Supplying `spec` lets the document's own expression fill `foo`, and the

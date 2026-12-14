@@ -330,7 +330,7 @@ a trigger), the location is the document alone:
 ```yaml
 ---
 $schema:
-  topic: string(required)   # ← doc.md:3 when `topic` has no value
+  topic: string(required; eager)   # ← doc.md:3 when `topic` has no value
 ---
 ```
 

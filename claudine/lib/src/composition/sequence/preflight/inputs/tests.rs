@@ -501,3 +501,31 @@ fn a_documents_relative_references_resolve_beside_it_through_a_root_reference() 
     assert_eq!(graph.steps.iter().map(|step| step.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d"], "the root keeps the child's rows, in order");
     assert!(graph.steps.iter().enumerate().all(|(index, step)| step.task.as_ref().is_some_and(|task| task.identity == TaskIdentity::root(index))));
 }
+
+/// A container's own `required` inputs keep the up-front contract whatever
+/// its prompts' launch timing: omitted, the container is refused before any
+/// task; supplied, it passes. The same list behaves identically written inline
+/// (YAML or Markdown root) or in a file the root references.
+#[test]
+fn prompt_launch_container_inputs_are_required_inline_and_referenced() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "p.md", "---\ntitle: p\n---\nP.\n");
+    let list = "sequence:\n  - name: one\n    prompt: ./p.md\n";
+    let owner = format!("$schema:\n  target: string(required)\n{list}");
+    write(dir.path(), "steps.yaml", &format!("kind: sequence\n{owner}"));
+    let roots = [
+        write(dir.path(), "inline.yaml", &format!("kind: sequence\n{owner}")),
+        write(dir.path(), "inline.md", &format!("---\n{owner}---\n")),
+        write(dir.path(), "referenced.yaml", "kind: sequence\nsequence: steps.yaml\n"),
+    ];
+
+    for root in &roots {
+        let omitted = discover(root, dir.path(), json!({})).unwrap();
+        let missing: Vec<String> = omitted.owners.iter().flat_map(missing_names).collect();
+        assert_eq!(missing, ["target"], "{}", root.display());
+        assert!(omitted.missing_error().is_some(), "{}", root.display());
+
+        let supplied = discover(root, dir.path(), json!({ "target": "main" })).unwrap();
+        assert!(supplied.missing_error().is_none(), "{}: {:?}", root.display(), supplied.missing_entries());
+    }
+}

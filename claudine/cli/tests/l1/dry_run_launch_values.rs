@@ -922,7 +922,7 @@ mod defaults_after_preview_failure {
 
     #[test]
     fn a_missing_required_mode_leaves_model_eligibility_unchecked() {
-        let prompt = document("opencode", "$schema:\n  interactive: boolean(required)\n", false, BAD);
+        let prompt = document("opencode", "$schema:\n  interactive: boolean(required; eager)\n", false, BAD);
         let report = dry("required-session", doc!(&prompt), &["compose", "doc.md"],
             &["parameters/missing", EVALUATION]);
         unchecked(&report, "model requirement");

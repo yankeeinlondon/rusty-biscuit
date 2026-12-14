@@ -351,7 +351,7 @@ fn a_launch_error_keeps_its_code_and_task_trail() {
 #[test]
 fn a_preparation_error_keeps_its_code_and_task_trail() {
     let scenario = Scenario::new();
-    scenario.write("task.md", "---\nagent: claude\nmodel: haiku\n$schema:\n    title: string(required)\n---\nWork on {{ title }}.\n");
+    scenario.write("task.md", "---\nagent: claude\nmodel: haiku\n$schema:\n    title: string(required; eager)\n---\nWork on {{ title }}.\n");
     scenario.sequence("compose: ./task.md");
 
     let run = scenario.run("ok");

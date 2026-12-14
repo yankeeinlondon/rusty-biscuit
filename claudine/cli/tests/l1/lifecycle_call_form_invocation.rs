@@ -148,7 +148,24 @@ const NOTE: &str = "---\nvalue: before\n---\n";
 /// same code and file for the target composed directly, and its dry run's
 /// record carries the same code, property, and file.
 fn assert_refused_alike(name: &str, call: &str, code: &str, property: &str) -> Run {
-    let handled = format!("{code} {property}");
+    assert_refused(name, call, code, Some(property), Initialize::NeverRuns)
+}
+
+/// Whether a refused `prep` target's `initialize` runs first: the parser's
+/// refusals come before it, while the passive call check's rejection (an
+/// operand of the wrong type, a nested expression's own code) comes after
+/// it, as for any staged target.
+#[derive(Clone, Copy, PartialEq)]
+enum Initialize {
+    NeverRuns,
+    RunsFirst,
+}
+
+/// [`assert_refused_alike`] for a call whose record may name no `property`
+/// (a nested call keeps its ordinary expression record) and whose `prep`
+/// target may run its `initialize` first.
+fn assert_refused(name: &str, call: &str, code: &str, property: Option<&str>, initialize: Initialize) -> Run {
+    let handled = format!("{code} {}", property.unwrap_or_default());
     let target = refused_target(call);
     let fixture = fixture(name, &[("caller.md", CALLER), ("target.md", &target), ("note.md", NOTE)]);
 
@@ -156,14 +173,21 @@ fn assert_refused_alike(name: &str, call: &str, code: &str, property: &str) -> R
     assert_eq!(caller.status, Some(1), "{call}: {}", caller.stderr);
     assert!(caller.prompts.is_empty(), "{call}: nothing launches: {:?}", caller.prompts);
     assert_eq!(lines(&fixture, "trace.log"), [handled, "finalize".to_string()], "{call}: {}", caller.stderr);
-    assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}: the target's `initialize` never ran");
+    if initialize == Initialize::NeverRuns {
+        assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}: the target's `initialize` never ran");
+    }
+    fs::write(fixture.cwd().join("note.md"), NOTE).unwrap();
 
     let direct = run(&fixture, &["compose"], "target.md");
     assert_eq!(direct.status, Some(1), "{call}: {}", direct.stderr);
     assert!(direct.prompts.is_empty(), "{call}");
     assert!(direct.stderr.contains(&format!("({code})")), "{call}: {}", direct.stderr);
+    assert!(!direct.stderr.contains("parameters/"), "{call}: no schema finding stands for the call: {}", direct.stderr);
     assert!(direct.stderr.contains("target.md:5"), "{call}: located at the call: {}", direct.stderr);
-    assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}");
+    if initialize == Initialize::NeverRuns {
+        assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}");
+    }
+    fs::write(fixture.cwd().join("note.md"), NOTE).unwrap();
 
     let output = fixture
         .command()
@@ -175,7 +199,9 @@ fn assert_refused_alike(name: &str, call: &str, code: &str, property: &str) -> R
         .unwrap_or_else(|err| panic!("{call}: {err}: {}", String::from_utf8_lossy(&output.stderr)));
     let rows: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == code).collect();
     let [row] = rows.as_slice() else { panic!("{call}: the passive check reports one `{code}`: {report:#}") };
-    assert_eq!(row["detail"]["property"].as_str(), Some(property), "{call}: {row:#}");
+    if property.is_some() {
+        assert_eq!(row["detail"]["property"].as_str(), property, "{call}: {row:#}");
+    }
     assert!(row["location"]["file"].as_str().is_some_and(|file| file.ends_with("target.md")), "{call}: {row:#}");
     assert_eq!(read(&fixture, "note.md").as_deref(), Some(NOTE), "{call}");
     direct
@@ -198,6 +224,65 @@ refused_calls! {
     lifecycle_call_form_refused_surplus_argument: "info('a', 'b')" => "expression/arguments/too-many", "start[0]";
     lifecycle_call_form_refused_type_mismatch: "retry('x')" => "expression/arguments/invalid-type", "start[0]";
     lifecycle_call_form_refused_set_destination: "set(key, true)" => "lifecycle/invalid-value/set-destination", "start[0]";
+}
+
+/// The same refusal in a document with no `initialize`, so launch
+/// pre-validation judges it first, through `compose`, `inline-compose`, and
+/// a sequence task's `prompt:` document: each route reports the call's own
+/// code, never the schema's `parameters/*` finding, and launches nothing.
+fn assert_refused_on_other_routes(name: &str, call: &str, code: &str) {
+    let inline = format!("---\nprompt: Body\nstart:\n  - {call}\n---\n");
+    let target = format!("---\nstart:\n  - {call}\n---\nTarget\n");
+    let seq = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./target.md\n";
+    let fixture = fixture(name, &[("inline.md", &inline), ("target.md", &target), ("seq.yaml", seq)]);
+    for (command, entry) in [("compose", "target.md"), ("inline-compose", "inline.md"), ("sequence", "seq.yaml")] {
+        let ran = run(&fixture, &[command], entry);
+        assert_eq!(ran.status, Some(1), "{command} {call}: {}", ran.stderr);
+        assert!(ran.prompts.is_empty(), "{command} {call}: nothing launches: {:?}", ran.prompts);
+        let cause = ran.stderr.find(code).unwrap_or_else(|| panic!("{command} {call}: {}", ran.stderr));
+        // A sequence's pre-flight report also lists the passive check's other
+        // rows after the cause, as its dry run does; the cause comes first.
+        let schema = ran.stderr.find("parameters/");
+        match command {
+            "sequence" => assert!(schema.is_none_or(|schema| cause < schema), "{command} {call}: {}", ran.stderr),
+            _ => assert!(schema.is_none(), "{command} {call}: {}", ran.stderr),
+        }
+    }
+}
+
+macro_rules! refused_on_other_routes {
+    ($($test:ident: $call:expr => $code:expr;)*) => {$(
+        #[test]
+        fn $test() {
+            assert_refused_on_other_routes(concat!("lifecycle-call-form-routes-", stringify!($test)), $call, $code);
+        }
+    )*};
+}
+
+refused_on_other_routes! {
+    lifecycle_call_form_routes_refuse_a_parser_owned_type: "retry('x')" => "expression/arguments/invalid-type";
+    lifecycle_call_form_routes_refuse_a_catalog_operand_type: "merge_frontmatter('./x.md', 5)" => "expression/arguments/invalid-type";
+    lifecycle_call_form_routes_refuse_a_nested_operand_type: "warn(keys(true))" => "expression/arguments/invalid-type";
+    lifecycle_call_form_routes_refuse_a_pure_function_operand_type: "keys(true)" => "expression/arguments/invalid-type";
+    lifecycle_call_form_routes_refuse_a_nested_unknown_function: "info(unknownfn(1))" => "expression/unknown";
+}
+
+/// Calls the passive call check rejects, which the schema also refuses: each
+/// keeps its own code on every route, never the schema's `parameters/*`.
+macro_rules! checked_calls {
+    ($($test:ident: $call:expr => $code:expr, $property:expr;)*) => {$(
+        #[test]
+        fn $test() {
+            let name = concat!("lifecycle-call-form-checked-", stringify!($test));
+            assert_refused(name, $call, $code, $property, Initialize::RunsFirst);
+        }
+    )*};
+}
+
+checked_calls! {
+    lifecycle_call_form_refused_catalog_operand_type: "merge_frontmatter('./x.md', 5)" => "expression/arguments/invalid-type", Some("start[0]");
+    lifecycle_call_form_refused_pure_function_operand_type: "keys(true)" => "expression/arguments/invalid-type", Some("start[0]");
+    lifecycle_call_form_refused_nested_operand_type: "warn(keys(true))" => "expression/arguments/invalid-type", None;
 }
 
 /// `proxy`'s `with` is an option only its mapping names: a `prep` caller's
@@ -345,4 +430,76 @@ fn lifecycle_call_form_a_groups_prep_call_does_not_pass_an_isolated_value() {
 #[test]
 fn lifecycle_call_form_a_groups_prep_call_passes_a_value_that_is_not_isolated() {
     assert_eq!(group_prep_sees("lifecycle-call-form-group-shared", ""), ["TOPIC=[private]", "Leg"]);
+}
+
+// ── A late read in a `shell` call is reported at the read ────────────────
+
+/// `claudine compose doc.md`, whose `failure` stack holds a `shell` call
+/// reading `err.message`, refuses before launching and reports the refusal
+/// at the read (`location`), mapped back through the scalar form `doc` uses.
+fn assert_late_shell_read_located(name: &str, doc: &str, location: &str) {
+    let fixture = fixture(name, &[("doc.md", doc)]);
+    let ran = run(&fixture, &["compose"], "doc.md");
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.prompts.is_empty(), "nothing launches: {:?}", ran.prompts);
+    assert!(ran.stderr.contains("lifecycle/not-allowed/shell-call"), "{}", ran.stderr);
+    assert!(ran.stderr.contains(location), "located at the read, {location}: {}", ran.stderr);
+}
+
+macro_rules! late_shell_reads {
+    ($($test:ident: $doc:expr => $location:expr;)*) => {$(
+        #[test]
+        fn $test() {
+            assert_late_shell_read_located(concat!("lifecycle-call-form-late-read-", stringify!($test)), $doc, $location);
+        }
+    )*};
+}
+
+late_shell_reads! {
+    lifecycle_call_form_late_shell_read_plain: "---\nfailure:\n  - shell('echo ' + err.message)\n---\nBody\n" => "doc.md:3:21";
+    lifecycle_call_form_late_shell_read_double_quoted: "---\nfailure:\n  - \"shell('echo ' + err.message)\"\n---\nBody\n" => "doc.md:3:22";
+    lifecycle_call_form_late_shell_read_block: "---\nfailure:\n  - |-\n    shell('echo ' + err.message)\n---\nBody\n" => "doc.md:4:21";
+    lifecycle_call_form_late_shell_read_multiline_block: "---\nfailure:\n  - |-\n    shell(\n      'echo ' + err.message)\n---\nBody\n" => "doc.md:5:17";
+}
+
+/// A referenced sequence file whose `success` holds a `shell` call reading
+/// `seq.index`, which has no value when commands are approved: line 3,
+/// column 22 is the read.
+const LATE_READ_LIVE: &str =
+    "kind: sequence\nsuccess:\n  - \"shell('echo ' + seq.index)\"\nsequence: [{name: leg, prompt: ./ok.md}]\n";
+
+fn late_read_fixture(name: &str) -> CliProcessFixture {
+    let seq = "kind: sequence\nsequence:\n  - name: one\n    sequence: ./live.yaml\n";
+    fixture(name, &[("seq.yaml", seq), ("live.yaml", LATE_READ_LIVE), ("ok.md", "ok\n")])
+}
+
+/// `claudine sequence` refuses before any task runs, and its pre-flight
+/// report places the refusal at the read in the referenced file.
+#[test]
+fn lifecycle_call_form_a_sequence_reports_a_referenced_late_shell_read_at_the_read() {
+    let fixture = late_read_fixture("lifecycle-call-form-sequence-late-read");
+    let ran = run(&fixture, &["sequence"], "seq.yaml");
+    assert_eq!(ran.status, Some(1), "{}", ran.stderr);
+    assert!(ran.prompts.is_empty(), "nothing launches: {:?}", ran.prompts);
+    assert!(ran.stderr.contains("live.yaml:3:22"), "located at the read: {}", ran.stderr);
+}
+
+/// The dry run's record carries the same file, line, and column.
+#[test]
+fn lifecycle_call_form_a_sequence_dry_run_reports_a_referenced_late_shell_read_at_the_read() {
+    let fixture = late_read_fixture("lifecycle-call-form-sequence-late-read-dry");
+    let output = fixture
+        .command()
+        .args(["sequence", "--claude", "--dry-run", "--json"])
+        .arg(fixture.cwd().join("seq.yaml"))
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&output.stderr)));
+    let rows: Vec<_> =
+        report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == "lifecycle/not-allowed/shell-call").collect();
+    let [row] = rows.as_slice() else { panic!("one refusal: {report:#}") };
+    let location = &row["location"];
+    assert!(location["file"].as_str().is_some_and(|file| file.ends_with("live.yaml")), "{row:#}");
+    assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(3), Some(22)), "{row:#}");
 }

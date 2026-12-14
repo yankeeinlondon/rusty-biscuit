@@ -143,7 +143,7 @@ fn compose_missing_required_property_reports_without_launching_provider() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 ---
 Plan for {{topic}}.
 "#,
@@ -222,7 +222,7 @@ finalize:
         let md_file = fixture.cwd().join("plan.md");
         fs::write(
             &md_file,
-            format!("---\n$schema:\n  topic: 'string(required)'\n{initialize}{STACKS}---\nPlan for {{{{topic}}}}.\n"),
+            format!("---\n$schema:\n  topic: 'string(required; eager)'\n{initialize}{STACKS}---\nPlan for {{{{topic}}}}.\n"),
         )
         .unwrap();
         write_executable(
@@ -245,9 +245,9 @@ finalize:
     }
 }
 
-/// AC9a / AC13, compose half: a required property authored as a conditional
-/// expression is judged *after* the document's own expression has had its
-/// chance. With no caller value the expression yields `null`, which — with
+/// AC9a / AC13, compose half: an eager required property authored as a
+/// conditional expression is judged *after* the document's own expression has
+/// had its chance. With no caller value the expression yields `null`, which — with
 /// Interactive Mode denied on a non-TTY — is a launch error naming the
 /// property, not a wrong-type failure and not a silent launch. Supplying the
 /// input the expression depends on makes the same run succeed.
@@ -264,7 +264,7 @@ fn compose_conditional_required_property_fails_before_launch_when_interaction_is
             "---\n",
             "$schema:\n",
             "  spec: 'string'\n",
-            "  foo: 'string(required)'\n",
+            "  foo: 'string(required; eager)'\n",
             "foo: \"{{ spec ? spec + '-derived' : null }}\"\n",
             "---\n",
             "Plan for {{foo}}.\n",
@@ -323,7 +323,7 @@ fn compose_frontmatter_interactive_true_still_reports_missing_on_non_tty() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 interactive: true
 ---
 Plan for {{topic}}.
@@ -374,7 +374,7 @@ fn compose_set_override_satisfies_required_schema() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 ---
 Plan for {{topic}}.
 "#,
@@ -659,7 +659,7 @@ fn compose_loop_missing_required_surfaces_typed_missing_properties() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 loop:
   max: 2
   while: 'loop.count < 1'
@@ -2433,7 +2433,8 @@ mod compose_caller_file_resolves_from_the_launch_directory_for_every_schema_shap
 /// Ruling D1 through `claudine compose`: a file outside an arm's contested
 /// `match` glob rules that arm out, while a single schema's glob only suggests.
 ///
-/// Only the `fix` arm requires `severity`, so an undecided union that fails on
+/// Only the `fix` arm requires `severity` (eager, so the launch gate demands
+/// it), so an undecided union that fails on
 /// a missing `severity` for a `fixes/…` path proves the `feature` arm, which
 /// would otherwise accept it, was ruled out by its glob.
 ///
@@ -2449,7 +2450,7 @@ mod compose_contested_file_match_selects_and_rejects_union_arms {
         "    spec: 'file(required;eager;match(**/features/**/spec.md))'\n",
         "  - kind: 'literal(fix)'\n",
         "    spec: 'file(required;eager;match(**/fixes/**/spec.md))'\n",
-        "    severity: 'string(required)'\n",
+        "    severity: 'string(required; eager)'\n",
     );
     const SINGLE: &str = "$schema:\n  spec: 'file(required;eager;match(**/fixes/**/spec.md))'\n";
 
@@ -2506,7 +2507,7 @@ mod compose_contested_file_match_selects_and_rejects_union_arms {
         // The fix arm's own `spec` line is context beside its `severity`
         // declaration; the feature arm's glob is what must stay out.
         assert!(!stderr.contains("match(**/features/"), "the feature arm is ruled out; stderr:\n{stderr}");
-        assert!(stderr.contains("▶     severity: 'string(required)'"), "the fix arm's declaration is marked; stderr:\n{stderr}");
+        assert!(stderr.contains("▶     severity: 'string(required; eager)'"), "the fix arm's declaration is marked; stderr:\n{stderr}");
     }
 
     fn assert_row_launches(label: &str) {

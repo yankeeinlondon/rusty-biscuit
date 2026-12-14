@@ -323,13 +323,16 @@ fn a_guard_on_one_value_defers_neither_another_value_nor_an_unguarded_read() {
 }
 
 /// AC 9: a declaration that rules out `null` does not make an actual `null`
-/// present. `string` leaves it to the missing-value rule; `string(required)`
-/// is refused earlier by schema validation. Either way nothing runs.
+/// present. `string`, and `string(required)` whose written `null` is a
+/// placeholder left for the agent, leave it to the missing-value rule;
+/// `string(required; eager)` is refused earlier as a missing input. Either way
+/// nothing runs.
 #[test]
 fn a_non_null_declaration_does_not_hide_an_actual_null() {
     for (declaration, refusal) in [
         ("string", "reads `msg`, which has no value when the command runs"),
-        ("string(required)", "null is not of type \"string\""),
+        ("string(required)", "reads `msg`, which has no value when the command runs"),
+        ("string(required; eager)", "`msg` (string) is required and has no value"),
     ] {
         let document = Run::new(
             "declared-null",

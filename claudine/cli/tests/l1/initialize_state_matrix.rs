@@ -280,11 +280,11 @@ matrix! {
     lifecycle_call_form_sequence_file_after_creating_it: Sequence, CreateFileCall, File, false;
 }
 
-/// A sequence whose required `topic` only an `initialize` branch under
+/// A sequence whose eager required `topic` only an `initialize` branch under
 /// `condition` assigns.
 fn branch_assigned_topic(condition: &str) -> String {
     format!(
-        "---\nagent: goose\n$schema:\n  topic: string(required)\ninitialize:\n  - when: \"{condition}\"\n    then:\n      - set: {{topic: a}}\nsequence:\n  - name: body\n---\nRead {{{{ topic }}}}.\n"
+        "---\nagent: goose\n$schema:\n  topic: string(required; eager)\ninitialize:\n  - when: \"{condition}\"\n    then:\n      - set: {{topic: a}}\nsequence:\n  - name: body\n---\nRead {{{{ topic }}}}.\n"
     )
 }
 
@@ -428,7 +428,8 @@ fn assert_judged_at_launch((name, head, body, command, extra, launches): &Assign
 
 #[test]
 fn a_standalone_roots_assignment_keeps_the_verdict_on_its_own_value() {
-    let text = format!("---\nagent: goose\n{}---\nPass.\n", assigned_schema("; required", "a", ""));
+    // `eager`, so the dry run's launch verdict demands the value it holds.
+    let text = format!("---\nagent: goose\n{}---\nPass.\n", assigned_schema("; required; eager", "a", ""));
     let fixture = staged("init-assigned-standalone-control", &text, Present::Old);
     let output = fixture
         .command()

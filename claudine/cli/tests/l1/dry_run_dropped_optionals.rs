@@ -38,7 +38,7 @@ const OPTIONAL_TEMPLATE: &str =
     "---\nagent: goose\ntopic: \"{{ 'missing' }}\"\n$schema:\n  topic: enum(a)\n---\n\nRead {{ topic }}.\n";
 const OPTIONAL_NUMBER: &str = "---\nagent: goose\ncount: many\n$schema:\n  count: number\n---\n\nRead {{ count }}.\n";
 const REQUIRED: &str = "---\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a; required)\n---\n\nRead {{ topic }}.\n";
-const REQUIRED_ABSENT: &str = "---\nagent: goose\n$schema:\n  topic: string(required)\n---\n\nRead {{ topic }}.\n";
+const REQUIRED_ABSENT: &str = "---\nagent: goose\n$schema:\n  topic: string(required; eager)\n---\n\nRead {{ topic }}.\n";
 const INLINE: &str = "---\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\nprompt: \"Write about {{ topic }}.\"\n---\n";
 /// An invalid required `count` beside an invalid optional `topic`, each
 /// literal or a template the composition renders.
@@ -193,7 +193,7 @@ dropped_optionals! {
         Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_drops_an_optional_of_the_wrong_type: single("doc.md", OPTIONAL_NUMBER), ["compose", "doc.md"],
         Dry::Dropped(&[("count", "parameters/invalid-type")]), real: 0, launched: 1;
-    compose_drops_an_invalid_optional_setter: single("doc.md", REQUIRED_ABSENT.replace("string(required)", "enum(a)").as_str()),
+    compose_drops_an_invalid_optional_setter: single("doc.md", REQUIRED_ABSENT.replace("string(required; eager)", "enum(a)").as_str()),
         ["compose", "doc.md", "topic=missing"],
         Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_refuses_an_invalid_required_value: single("doc.md", REQUIRED), ["compose", "doc.md"],

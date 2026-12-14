@@ -487,7 +487,7 @@ impl Discovery<'_> {
             options.inherited.as_ref(),
             options.file_ref_fallback_dir.as_deref(),
             &options.file_resolution_context,
-            CompositionMode::ChainedDocument,
+            composition::SchemaUse::Container,
             &options.trigger_findings(),
             slots.as_ref(),
         ).map(|_| ())

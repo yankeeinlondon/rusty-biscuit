@@ -360,9 +360,12 @@ registered schema refuses a document, `schema/mod.rs::prefer_removed_grammar`
 reports the lifecycle parser's error instead of the schema's `parameters/*`
 problem for a retired spelling and for an action written as a call
 (`LifecycleCall`, `LifecycleCallRejected`, and `LifecycleUnknownVerb` whose
-value is a call scalar), so a call keeps its registered code on the CLI and in
-a `prep` caller's `err.code`; a bare verb or a mapping keeps the schema's
-finding. The directive
+value is a call scalar), and, when the lifecycle parses, the passive call
+check's `LifecycleCallRejected` (`lifecycle::reject_incompatible_calls`, no
+schema: an operand of the wrong type, a nested expression's own code), so a
+call keeps its registered code on every schema-aware route (direct, inline,
+values, launch pre-validation) and in a `prep` caller's `err.code`; a bare
+verb or a mapping keeps the schema's finding. The directive
 verbs live in one list (`signatures.rs::LIFECYCLE_CONTROL_VERBS`); `prep` is
 the one directive that returns (`LifecycleControlAction::returns`), so it is
 exempt from the last-item rule. `edit` (open a file in the user's editor
@@ -510,13 +513,19 @@ gate `no_error` reads `false` from the parser. Tests:
 `composition/lifecycle/tests/grammar.rs::no_error_must_be_a_boolean_in_both_homes`,
 `prepare/service/tests.rs::a_loop_document_prepares_as_authored_and_an_invalid_loop_flag_is_refused`.
 
-**Launch keeps the declared type.** `SchemaPhase::Launch` relaxes presence for
-non-eager `required` properties but not their type: an omitted one is
-`Deferred`, while one written or resolved as `null` is judged by its type (a
-`string(required)` holding `null` refuses the inline launch;
-`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
-Direct `compose` still promotes a required top-level `null` to
-`MissingProperties` (`classify.rs::promote_null_required_to_missing`).
+**Launch judges by use, not by mode.** `schema::SchemaUse` decides the phase:
+`Prompt` (`compose`, `inline-compose`, sequence prompt and body steps, the
+dry-run `prompt_inputs`) judges at `SchemaPhase::Launch` through Darkmatter's
+`validate_prompt_launch`, so a non-eager `required` property may be absent, and
+a `null` the document wrote for it (`schema::document_authored_keys`: not
+supplied by a caller, not inherited) is a placeholder, both `Deferred`; a
+supplied value, a caller's `null` included, is judged by its type
+(`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
+`Container` (a sequence or group owner's own inputs,
+`preflight/inputs.rs::check_stored_owner`, `sequence::document::prepare_sequence_document_values`)
+keeps the unphased verdict, and only there is a required top-level `null`
+promoted to `MissingProperties` (`classify.rs::promote_null_required_to_missing`).
+Regressions: `lib/tests/l1/prompt_launch_contract.rs`.
 Defaults fill missing or `null` values whether or not the property is required
 (`PropertyState::Defaulted`).
 
@@ -1103,8 +1112,8 @@ the preview session declares each missing name with Darkmatter's
 `PassiveSession::defer_absent` (`DeferralReason::MissingInput`), so a read of
 it stays as written (marked `[missing input]`, no `not checked` row) and the
 schema stage does not report it again; the input check
-(`tasks.rs::prompt_inputs`, judged in the mode the task composes in, so an
-inline completion-only `required` may stay absent) is the one finding. A
+(`tasks.rs::prompt_inputs`, judged as the prompt launch judges it, so a
+completion-only `required` may stay absent in either mode) is the one finding. A
 prompt or body whose owner misses an input (`waiting_prompts`,
 `owner_missing`, `root_absent`) previews with the owner's names absent and
 does not report them again. `check_sequence_tree` reruns discovery with every

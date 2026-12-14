@@ -29,8 +29,8 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
 use claudine::composition::{
-    CompositionError, CompositionMode, DroppedOptional, FileDetail, InteractiveSchemaOptions,
-    InteractiveShape, MissingProperty, PreValidatedSchema, ResolvedCompositionSource, TextFormat,
+    CompositionError, DroppedOptional, FileDetail, InteractiveSchemaOptions,
+    InteractiveShape, MissingProperty, PreValidatedSchema, ResolvedCompositionSource, SchemaUse, TextFormat,
     build_schema_status_report_for_mode, extract_markdown_detail, pre_validate_schema_for_mode,
 };
 use biscuit_tui::prelude::*;
@@ -77,8 +77,8 @@ pub fn resolve_interactive_options(silent: bool) -> InteractiveSchemaOptions {
 /// 1. Properties with no [`InteractiveShape`] short-circuit to
 ///    [`CompositionError::UnsupportedInteractiveSchema`] — matching the
 ///    direct `compose` path.
-/// 2. The schema status report is rendered to `term`, judged at `mode`'s
-///    launch phase (an inline run defers required-but-not-eager gaps).
+/// 2. The schema status report is rendered to `term`, judged for
+///    `schema_use` (a prompt defers required-but-not-eager gaps).
 /// 3. [`collect_missing_values`] drives a `biscuit-tui` prompt per
 ///    missing property.
 /// 4. Collected values are merged into `set_overrides` and validation
@@ -105,7 +105,7 @@ pub fn pre_validate_with_interactive_collection(
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
     defer_schema_verdict: bool,
-    mode: CompositionMode,
+    schema_use: SchemaUse,
     trigger_findings: &claudine::composition::TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -114,7 +114,7 @@ pub fn pre_validate_with_interactive_collection(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     );
@@ -147,6 +147,7 @@ pub fn pre_validate_with_interactive_collection(
             err,
             file_ref_fallback_dir,
             file_resolution_context,
+            schema_use,
             trigger_findings,
             slot_session,
         );
@@ -181,7 +182,7 @@ pub fn pre_validate_with_interactive_collection(
         set_overrides,
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     ) {
@@ -202,7 +203,7 @@ pub fn pre_validate_with_interactive_collection(
         Some(&serde_json::Value::Object(merged)),
         file_ref_fallback_dir,
         file_resolution_context,
-        mode,
+        schema_use,
         trigger_findings,
         slot_session,
     )
@@ -231,6 +232,7 @@ fn resolve_unresolved_file_reference(
     err: CompositionError,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
+    schema_use: SchemaUse,
     trigger_findings: &claudine::composition::TriggerFindings,
     slot_session: Option<&std::sync::Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
 ) -> Result<PreValidatedSchema, CompositionError> {
@@ -267,7 +269,7 @@ fn resolve_unresolved_file_reference(
         Some(&serde_json::Value::Object(merged)),
         file_ref_fallback_dir,
         file_resolution_context,
-        CompositionMode::ChainedDocument,
+        schema_use,
         trigger_findings,
         slot_session,
     )

@@ -193,7 +193,7 @@ const TARGET_READS_TOPIC: &str = "not checked: transclusion (reads `topic`, whic
 #[test]
 fn a_directive_target_reading_a_missing_input_is_not_checked() {
     let fixture = fixture("dry-run-refs-missing-target");
-    let doc = "---\ntitle: x\nagent: claude\n$schema:\n  topic: string(required)\n---\nIntro.\n\n::file ./{{ topic }}.md\n\n::code ./{{topic}}.rs\n";
+    let doc = "---\ntitle: x\nagent: claude\n$schema:\n  topic: \"string(required; eager)\"\n---\nIntro.\n\n::file ./{{ topic }}.md\n\n::code ./{{topic}}.rs\n";
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
 
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
@@ -210,7 +210,7 @@ fn a_directive_target_reading_a_missing_input_is_not_checked() {
 #[test]
 fn a_prologue_target_reading_a_missing_input_is_not_checked() {
     let fixture = fixture("dry-run-refs-missing-prologue");
-    let doc = "---\ntitle: x\nagent: claude\nprologue: ./{{ topic }}.md\nepilogue: ./{{topic}}.md\n$schema:\n  topic: string(required)\n---\nIntro.\n";
+    let doc = "---\ntitle: x\nagent: claude\nprologue: ./{{ topic }}.md\nepilogue: ./{{topic}}.md\n$schema:\n  topic: \"string(required; eager)\"\n---\nIntro.\n";
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
     fs::write(fixture.cwd().join("a.md"), "Included.\n").unwrap();
 

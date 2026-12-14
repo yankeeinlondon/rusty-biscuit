@@ -1177,8 +1177,8 @@ fn well_formed_graph_passes_preflight() {
 /// is the part that can stall or prompt. A status emitted after it would be
 /// describing finished work while the user stared at nothing throughout.
 ///
-/// The proof is a run that never survives Phase 1c: a `$schema` requiring a
-/// property no step supplies aborts the sequence there. If the status still
+/// The proof is a run that never survives Phase 1c: a `$schema` requiring an
+/// eager property no step supplies aborts the sequence there. If the status still
 /// appears, it can only have been written before Phase 1c ran.
 #[cfg(unix)]
 #[test]
@@ -1187,7 +1187,7 @@ fn starting_preflight_status_precedes_phase_1c_work() {
     let md_file = fixture.cwd().join("seq.md");
     fs::write(
         &md_file,
-        "---\n$schema:\n  topic: 'string(required)'\nsequence:\n    - alpha\n---\nStep about {{topic}}.\n",
+        "---\n$schema:\n  topic: 'string(required; eager)'\nsequence:\n    - alpha\n---\nStep about {{topic}}.\n",
     )
     .unwrap();
 

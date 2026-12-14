@@ -1004,7 +1004,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         };
         // The barrier renders the body the launch will, so it binds the same
         // effective `YOLO` the launch's composition does.
-        super::jit::bind_effective_yolo(&source, &mut options, mode, self.run.shared.yolo);
+        super::jit::bind_effective_yolo(&source, &mut options, self.run.shared.yolo);
         let lifecycle = composition::validate_document_shell_late_values(&source, &options, mode)?;
         let mut approval_options = super::super::build_harness_shell_options_with_cache(
             claudine::harness::CapturedPermissions::for_source(context.invocation, context.file_resolution_context),

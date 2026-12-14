@@ -90,3 +90,70 @@ fn a_call_in_another_file_is_not_located_in_the_root_text() {
     let enriched = located.enrich_supplied_frontmatter_from_source(&root, &Default::default(), false);
     assert!(enriched.frontmatter_excerpt().is_none(), "{enriched:?}");
 }
+
+/// A container's `success` holding a `shell` call that reads `seq.index`,
+/// which has no value when commands are approved.
+const LATE_SHELL_READ: &str = "success:\n  - \"shell('echo ' + seq.index)\"\n";
+
+/// A container's `failure` holding a `proxy` call with a surplus operand.
+const SURPLUS_OPERAND: &str = "failure:\n  - \"proxy('./ok.md', 1)\"\n";
+
+/// The placement `index` of `events` (`None`: the root sequence's own
+/// events), checked as `claudine sequence` and its dry run check it: the
+/// one lifecycle call failure the recovering walk records is reported in
+/// the file that wrote it, at `marker` there.
+fn assert_checked_at(events: &str, index: Option<usize>, marker: &str) {
+    let (files, file) = match index {
+        None => (vec![("seq.yaml", format!("kind: sequence\n{events}sequence: [{{name: leg, prompt: ./ok.md}}]\n"))], "seq.yaml"),
+        Some(index) => {
+            let (files, file, _) = placements(events).remove(index);
+            (files, file)
+        }
+    };
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(OK.0), OK.1).unwrap();
+    for (name, text) in &files {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let check = super::check_tree_tests::check(dir.path(), files[0].0);
+    let failures: Vec<_> = check.root_failures.iter()
+        .chain(check.tasks.iter().flat_map(|task| task.failures.iter()))
+        .map(|failure| &failure.error)
+        .filter(|error| matches!(error.presented(), CompositionError::LifecycleCall(_)))
+        .collect();
+    let [error] = failures.as_slice() else { panic!("{files:?}: one call failure: {failures:#?}") };
+    let text = &files.iter().find(|(name, _)| *name == file).unwrap().1;
+    let at = text.find(marker).unwrap();
+    let (line, column) = position(text, at);
+    assert_eq!(reported(error), (file.to_string(), Some(line), Some(column), Some(at)), "{files:?}");
+}
+
+macro_rules! checked_call_sites {
+    ($($test:ident: $events:expr, $index:expr => $marker:expr;)*) => {$(
+        #[test]
+        fn $test() {
+            assert_checked_at($events, $index, $marker);
+        }
+    )*};
+}
+
+checked_call_sites! {
+    lifecycle_call_form_checked_root_events_late_read: LATE_SHELL_READ, None => "seq.index";
+    lifecycle_call_form_checked_root_events_surplus: SURPLUS_OPERAND, None => "1)";
+    lifecycle_call_form_checked_referenced_sequence_late_read: LATE_SHELL_READ, Some(0) => "seq.index";
+    lifecycle_call_form_checked_referenced_sequence_surplus: SURPLUS_OPERAND, Some(0) => "1)";
+    lifecycle_call_form_checked_referenced_group_late_read: LATE_SHELL_READ, Some(1) => "seq.index";
+    lifecycle_call_form_checked_referenced_group_surplus: SURPLUS_OPERAND, Some(1) => "1)";
+    lifecycle_call_form_checked_catalog_entry_late_read: LATE_SHELL_READ, Some(2) => "seq.index";
+    lifecycle_call_form_checked_catalog_entry_surplus: SURPLUS_OPERAND, Some(2) => "1)";
+    lifecycle_call_form_checked_inline_sequence_late_read: LATE_SHELL_READ, Some(3) => "seq.index";
+    lifecycle_call_form_checked_inline_sequence_surplus: SURPLUS_OPERAND, Some(3) => "1)";
+    lifecycle_call_form_checked_inline_group_late_read: LATE_SHELL_READ, Some(4) => "seq.index";
+    lifecycle_call_form_checked_inline_group_surplus: SURPLUS_OPERAND, Some(4) => "1)";
+    lifecycle_call_form_checked_leg_sequence_late_read: LATE_SHELL_READ, Some(5) => "seq.index";
+    lifecycle_call_form_checked_leg_sequence_surplus: SURPLUS_OPERAND, Some(5) => "1)";
+    lifecycle_call_form_checked_referenced_task_late_read: LATE_SHELL_READ, Some(6) => "seq.index";
+    lifecycle_call_form_checked_referenced_task_surplus: SURPLUS_OPERAND, Some(6) => "1)";
+    lifecycle_call_form_checked_markdown_sequence_late_read: LATE_SHELL_READ, Some(7) => "seq.index";
+    lifecycle_call_form_checked_markdown_sequence_surplus: SURPLUS_OPERAND, Some(7) => "1)";
+}

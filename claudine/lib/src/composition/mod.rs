@@ -169,7 +169,7 @@ pub use schema::{
     InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,
     authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
     SchemaStatusReport, build_schema_status_report, build_schema_status_report_for_mode,
-    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, launch_phase_for_mode,
+    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, SchemaUse,
     pre_validate_layered_for_mode, pre_validate_schema, pre_validate_schema_for_mode,
     prepare_direct_with_schema, prepare_direct_with_schema_selecting,
     prepare_direct_with_schema_and_prompt, prepare_inline_with_schema,

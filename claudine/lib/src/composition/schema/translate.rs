@@ -173,12 +173,14 @@ pub(super) fn translate_schema_failure(
         &options.trigger_findings(),
         slot_session.as_ref(),
     )?;
-    let phase = mode.is_inline().then_some(SchemaPhase::Launch);
+    let schema_use = mode.schema_use();
+    let phase = schema_use.phase();
     let mut categorized = categorize_problems(&problems, effective.as_ref(), phase);
-    if !mode.is_inline() {
-        // Direct compose fills a required property its own expression left
-        // `null` at launch, through interactive collection; see
-        // `promote_null_required_to_missing`.
+    if schema_use == SchemaUse::Container {
+        // A container fills a required property its own expression left
+        // `null` before it runs, through interactive collection; see
+        // `promote_null_required_to_missing`. A prompt's compose-time verdict
+        // already treats the document's own `null` as a placeholder.
         promote_null_required_to_missing(&mut categorized, effective.as_ref(), None);
     }
 
@@ -281,9 +283,9 @@ pub(super) fn refusal_beside_optionals(
         slot_session.as_ref(),
     )
     .ok()?;
-    let phase = mode.is_inline().then_some(SchemaPhase::Launch);
-    let mut categorized = categorize_problems(problems, effective.as_ref(), phase);
-    if !mode.is_inline() {
+    let schema_use = mode.schema_use();
+    let mut categorized = categorize_problems(problems, effective.as_ref(), schema_use.phase());
+    if schema_use == SchemaUse::Container {
         promote_null_required_to_missing(&mut categorized, effective.as_ref(), None);
     }
     if categorized.invalid_required.is_empty() {

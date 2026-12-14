@@ -16,7 +16,7 @@ expression: "normalize(&stderr, &fixture)"
 ┃ write.md:4
 ┃   agent: goose
 ┃   $schema:
-┃ ▶   topic: string(required)
+┃ ▶   topic: string(required; eager)
 ┃   ---
 ┃
 ┃ property: topic

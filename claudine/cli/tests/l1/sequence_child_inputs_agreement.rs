@@ -122,7 +122,8 @@ fn in_document(row: &Value) -> bool {
     row["location"]["file"].as_str().is_some_and(|file| file.ends_with("t.md"))
 }
 
-const TOPIC: &str = "$schema:\n  topic: string(required)\n";
+/// `eager`, so the prompt's launch demands it on both runs.
+const TOPIC: &str = "$schema:\n  topic: string(required; eager)\n";
 
 #[test]
 fn an_inherited_value_satisfies_the_documents_required_property() {

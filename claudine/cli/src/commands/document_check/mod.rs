@@ -1165,6 +1165,20 @@ impl Check {
         document: Option<&Path>, task: Option<&composition::CheckedTask>,
     ) -> Option<FindingId> {
         use claudine::composition::report_diagnostics;
+        // A lifecycle call failure the walk located in the file that wrote it
+        // carries its position only in that wrapper's excerpt, so it is
+        // published from the wrapper.
+        if let Some(composition) = error.downcast_ref::<CompositionError>()
+            && composition.frontmatter_excerpt().is_some()
+            && matches!(composition.presented(), CompositionError::LifecycleCall(_))
+        {
+            let mut first = None;
+            for diagnostic in report_diagnostics::failure_diagnostics(composition, &report_diagnostics::ReportContext::default()) {
+                let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail.clone()) };
+                first.get_or_insert(self.push_row(subject, diagnostic));
+            }
+            return first;
+        }
         // A display wrapper changes how an error is shown, not what it is:
         // its class, code, and site are the error's it presents.
         if let Some(composition) = error.downcast_ref::<CompositionError>()

@@ -570,13 +570,13 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
 }
 
 /// Each occurrence of a referenced sequence is its own subject, labeled by
-/// the task that references it, and a missing required input is one
+/// the task that references it, and a missing eager input is one
 /// `parameters/missing` row under its task.
 #[test]
 fn nested_occurrences_and_missing_inputs_are_reported_under_their_task() {
     let fixture = CliProcessFixture::named("dry-run-occurrences");
     install_provider_binary(&fixture, "claude");
-    fs::write(fixture.cwd().join("needs.md"), "---\n$schema:\n  topic: string(required)\n---\nAbout {{ topic }}\n").unwrap();
+    fs::write(fixture.cwd().join("needs.md"), "---\n$schema:\n  topic: \"string(required; eager)\"\n---\nAbout {{ topic }}\n").unwrap();
     fs::write(fixture.cwd().join("child.yaml"), "kind: sequence\nsequence:\n  - name: inner\n    prompt: ./gone.md\n").unwrap();
     fs::write(
         fixture.cwd().join("seq.yaml"),

@@ -187,10 +187,10 @@ mod boundaries {
         cause = ("`nosuch`, set by `tasks[0].with.agent`", "cannot select a provider from `tasks[0].with.agent`"),
         rows = &["task ask (sequence[0])", "`nosuch` is not a provider Claudine knows"];
 
-        /// The root's required input, missing in a non-interactive run.
+        /// The root's eager required input, missing in a non-interactive run.
         inputs: files = &[(
             "seq.md",
-            &format!("---\nagent: goose\n$schema:\n  topic: string(required)\nsequence:\n  - name: one\n{FINALIZE}---\nWrite about {{{{ topic }}}}.\n"),
+            &format!("---\nagent: goose\n$schema:\n  topic: string(required; eager)\nsequence:\n  - name: one\n{FINALIZE}---\nWrite about {{{{ topic }}}}.\n"),
         )],
         facets = "parameters/missing parameters correctable author",
         cause = ("`topic` (string) is required and has no value", "sequence schema validation failed for 1 step(s) or document(s); missing required properties"),
@@ -203,7 +203,7 @@ mod boundaries {
     fn a_missing_root_input_is_reported_once() {
         let outcome = run(&[(
             "seq.md",
-            &format!("---\nagent: goose\n$schema:\n  topic: string(required)\nsequence:\n  - name: one\n{FINALIZE}---\nWrite about {{{{ topic }}}}.\n"),
+            &format!("---\nagent: goose\n$schema:\n  topic: string(required; eager)\nsequence:\n  - name: one\n{FINALIZE}---\nWrite about {{{{ topic }}}}.\n"),
         )]);
         assert!(!outcome.stderr.contains("is a required property"), "stderr:\n{}", outcome.stderr);
         assert!(outcome.stderr.contains("Sequence preflight found 1 error and 0 warnings"), "stderr:\n{}", outcome.stderr);
@@ -236,7 +236,7 @@ fn a_missing_root_document_is_reported_as_before() {
 #[test]
 fn a_later_graph_refusal_wins_over_an_earlier_missing_input() {
     let outcome = run(&[
-        ("needs.md", "---\n$schema:\n  topic: string(required)\n---\nWrite about {{ topic }}.\n"),
+        ("needs.md", "---\n$schema:\n  topic: string(required; eager)\n---\nWrite about {{ topic }}.\n"),
         (
             "seq.yaml",
             &format!(

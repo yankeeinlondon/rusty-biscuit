@@ -24,6 +24,7 @@ use serde_json::{Map, Value};
 
 use super::super::error::{CompositionError, DroppedOptional};
 use super::super::prepare::PrepareOptions;
+use super::super::schema::SchemaUse;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
 /// A root sequence document as the sender of the handoff its own lifecycle
@@ -135,7 +136,9 @@ impl super::expr::DocumentFrontmatter for OwnerValues {
     }
 }
 
-/// Prepare the values of the sequence document `source` under `options`.
+/// Prepare the values of the sequence document `source` under `options`, as
+/// a container ([`SchemaUse::Container`]): the values it reads to build and
+/// feed its children, every `required` one due now.
 ///
 /// This is the canonical preparation of `mode` narrowed to the document's
 /// frontmatter, in its composition view: the body is never read, no shell
@@ -158,12 +161,38 @@ pub fn prepare_sequence_document_values(
     options: PrepareOptions,
     mode: CompositionMode,
 ) -> Result<SequenceDocumentPreparation, CompositionError> {
+    prepare_values(source, options, mode, SchemaUse::Container)
+}
+
+/// [`prepare_sequence_document_values`] for a document read as the agent
+/// prompt it sends in `mode` ([`SchemaUse::Prompt`]): judged by the prompt
+/// launch verdict, so only a `required; eager` property is missing now and a
+/// required-but-not-eager one is left for the completion verdict. A dry run
+/// inspects a prompt's inputs this way, without its body.
+///
+/// ## Errors
+///
+/// As [`prepare_sequence_document_values`].
+pub fn prepare_prompt_values_with_schema(
+    source: &ResolvedCompositionSource,
+    options: PrepareOptions,
+    mode: CompositionMode,
+) -> Result<SequenceDocumentPreparation, CompositionError> {
+    prepare_values(source, options, mode, SchemaUse::Prompt)
+}
+
+fn prepare_values(
+    source: &ResolvedCompositionSource,
+    options: PrepareOptions,
+    mode: CompositionMode,
+    schema_use: SchemaUse,
+) -> Result<SequenceDocumentPreparation, CompositionError> {
     let view = super::super::resolve::composition_view(source);
     let deferred = options.defer_schema_verdict;
     let prepared = if deferred {
-        super::super::prepare::prepare_values_on(&view, options, mode)?
+        super::super::prepare::prepare_values_on(&view, options, mode, schema_use)?
     } else {
-        super::super::schema::prepare_values_with_schema(&view, options, mode)?
+        super::super::schema::prepare_values_with_schema(&view, options, mode, schema_use)?
     };
     let values = match prepared.effective_frontmatter {
         Value::Object(values) => values

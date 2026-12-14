@@ -425,11 +425,13 @@ Steps:
    `compose`; an eager-only property remains optional, while a
    required-but-not-eager property may stay absent (the agent supplies it, the
    completion verdict enforces it) and renders as *deferred* in the launch
-   report. A present value is always type-checked against its declared type,
-   and a value that resolves to `null` is present: with
+   report. A present value is always type-checked against its declared type.
+   A `null` the document itself writes for a required-but-not-eager property
+   is a placeholder for the agent and is deferred like an absent value: with
    `foo: string(required)` and `foo: "{{ spec ? spec : null }}"`, a run
-   without `spec` is refused before the agent starts, because `null` is not
-   a string. Only the spot that still
+   without `spec` starts, and the completion verdict refuses it if `foo` is
+   still `null`. A `null` a caller supplies (`foo=null`) is a value and fails
+   the `string` type before the agent starts. Only the spot that still
    holds `{{ … }}` or `$( … )` text waits for composition, so in
    `counts: [three, "{{ fm.x }}"]` against `number[]` the launch fails at
    `/counts/0` while the template's own element is judged once rendered. The intrinsic `prompt`
@@ -1582,8 +1584,8 @@ The rules:
   type and cleanup rules apply instead. This can weaken Claudine's type; the
   lifecycle parser still enforces what can run.
 - **Selection adds no required inputs.** The trigger payloads declare nothing
-  required. `compose` keeps its unphased verdict and `inline-compose` keeps
-  `SchemaPhase::Launch`, exactly as described below.
+  required. Both `compose` and `inline-compose` keep `SchemaPhase::Launch`,
+  exactly as described below.
 - **Two decisions still read only the authored `$schema`:** which argument
   tokens are setters ([type-aware ownership](argv-normalization.md#type-aware-ownership)),
   and which caller values are eager files to complete before `initialize`
@@ -1794,8 +1796,8 @@ For each property declared in `$schema`, claudine routes the validation outcome 
 | Outcome                | Required                                                            | Optional                                                                                |
 | ---------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Present and valid      | continue                                                            | continue                                                                                |
-| Present as `null`      | takes the default if one is declared; otherwise judged by its type, so `string(required)` is a hard `SchemaValidation` abort and a null-admitting type is valid | takes the default if one is declared; otherwise treated as absent (valid) |
-| Missing                | prompt in Interactive Mode when allowed; otherwise `MissingProperties` | continue                                                                                |
+| Present as `null`      | takes the default if one is declared; a `null` the document writes for a non-eager property is deferred at launch like a missing one; otherwise judged by its type, so `string(required)` is a hard `SchemaValidation` abort and a null-admitting type is valid | takes the default if one is declared; otherwise treated as absent (valid) |
+| Missing                | for a `required; eager` property, prompt in Interactive Mode when allowed, otherwise `MissingProperties`; a non-eager one is deferred to completion | continue                                                                                |
 | Present but invalid    | hard `SchemaValidation` abort (no prompt, no recovery)              | the value is dropped from the prompt context with a warning, and composition retries once |
 
 The drop-and-retry for invalid optionals is automatic, and each drop prints a
@@ -1976,17 +1978,22 @@ key), beside the validator's words in `detail.validator_message`
 (`"Duration(3mo)" is not valid under any of the schemas …`) for a wrong type
 or a broken rule.
 
-The `Missing` row above is the **launch** view, and it splits by mode and by
-constraint. `eager` means "validate at launch when present"; `required` means
-"the value must be present by the time the composition completes".
+The `Missing` row above is the **launch** view of an agent prompt, and it
+splits by constraint, the same way for `compose` and `inline-compose`. `eager`
+means "validate at launch when present"; `required` means "the value must be
+present by the time the composition completes".
 
-| Declaration | `compose` at launch | `inline-compose` at launch | Both at completion |
-|---|---|---|---|
-| `eager`, not required | validate when present; absence continues | validate when present; absence continues | valid if present |
-| `required; eager` | prompt when allowed, otherwise `MissingProperties` | prompt when allowed, otherwise `MissingProperties` | must be present and valid |
-| `required`, not eager | judged after the document's own expression has run: prompt when allowed, otherwise `MissingProperties` | absent: never prompted, never a launch error (deferred); present, `null` included: type-checked | must be present and valid |
-| `generated; required` | exempt from launch collection | exempt from launch collection | must be present and valid |
-| neither | continue | continue | valid if present |
+| Declaration | At launch (`compose` and `inline-compose`) | At completion |
+|---|---|---|
+| `eager`, not required | validate when present; absence continues | valid if present |
+| `required; eager` | judged after the document's own expression has run: prompt when allowed, otherwise `MissingProperties` | must be present and valid |
+| `required`, not eager | absent, or `null` written by the document: never prompted, never a launch error (deferred); a supplied value, a caller's `null` included: type-checked | must be present and valid |
+| `generated; required` | exempt from launch collection | must be present and valid |
+| neither | continue | valid if present |
+
+A sequence or group container is not a prompt: it needs every `required`
+input it declares before its first task, whether its list is written inline or
+in a file it references.
 
 `eager` controls validation timing and `required` controls presence. Therefore
 `file(eager)` expresses an optional file that is resolved and validated at
@@ -2004,13 +2011,15 @@ marks the property as using its default:
 $schema:
   retries: number(required; default(3))   # absent or null: runs with retries = 3
   depth: number(default(2))               # absent or null: runs with depth = 2
-  topic: string(required)                 # absent: prompted, as before
-  count: number(required)                 # `count: null`: judged by type; null is not a number
+  topic: string(required; eager)          # absent: prompted, as before
+  count: number(required)                 # `count=null` from a caller: judged by type; null is not a number
 ```
 
 - A missing key and an explicit `null` are the same value. `required` asks
   only whether the key was written: `count: null` meets it and then fails
-  the `number` type, while a missing `count` is a missing property. The
+  the `number` type, while a missing `count` is a missing property. At an
+  agent prompt's launch, a `count: null` the document writes for a non-eager
+  property is instead a placeholder, deferred to completion. The
   full rule is SimplifiedSchema's
   [Validation](../../../simplified-schema/docs/topics/validation.md) page.
 - Earlier releases treated an optional property's default as documentation
@@ -2180,7 +2189,7 @@ For every flavor (`compose`, `inline-compose`, `sequence`):
 6. If required values are missing and Interactive Mode is allowed: collect, apply as overrides, re-compose, re-validate.
 7. Proceed to provider/model resolution only after validation succeeds.
 
-`inline-compose` validates at `SchemaPhase::Launch` (see [Inline Composition](#inline-composition)); `compose` keeps the unphased authoring verdict. A required property whose own expression resolved to `null` after composition is a `MissingProperties` gap for `compose` — collected interactively once, or a launch error when Interactive Mode is denied — and is never a wrong-type failure. `inline-compose` never prompts for a required, non-eager property and never refuses to launch over its absence; the completion verdict is where that is reported. A value it does have is judged by its declared type at launch, so one that resolves to `null` for a type that does not admit `null` refuses the launch. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
+`compose` and `inline-compose` both validate an agent prompt at `SchemaPhase::Launch` (see [Required vs Optional](#required-vs-optional)). Only a missing `required; eager` property is collected interactively once, or is a launch error when Interactive Mode is denied; that includes an eager property whose own expression resolved to `null`, which is a gap and never a wrong-type failure. Neither mode prompts for a required, non-eager property or refuses to launch over its absence, or over a `null` the document wrote for it; the completion verdict is where that is reported. A value supplied for it is judged by its declared type at launch, so a caller's `null` for a type that does not admit `null` refuses the launch. A sequence or group container's own required inputs are still all due before its first task. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
 
 Source loading (shared by all three commands) parses frontmatter strictly. A document whose `---` block contains malformed YAML — e.g. inconsistent block-scalar indentation — surfaces as a `FrontmatterParse` error that renders Darkmatter's rich frontmatter-parse block (file link, YAML location, offending-line excerpt), not as a misleading `PromptPropertyMissing`.
 

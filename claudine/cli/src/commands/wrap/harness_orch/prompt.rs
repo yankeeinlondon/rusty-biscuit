@@ -461,7 +461,7 @@ pub(crate) fn bootstrap_harness_prompt(
         }
     };
     let approved =
-        claudine::composition::preflight_bootstrap_shell(&source, mode, &options, approval_options)?;
+        claudine::composition::preflight_bootstrap_shell(&source, &options, approval_options)?;
     state.input_layers.add_approved_commands(approved.clone());
     match options.pre_approved_commands.as_mut() {
         Some(set) => set.extend(approved),

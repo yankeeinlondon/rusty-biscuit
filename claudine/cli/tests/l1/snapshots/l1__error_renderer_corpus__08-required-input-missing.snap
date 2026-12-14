@@ -10,7 +10,7 @@ real entries:
 ┃ doc.md:4
 ┃   agent: goose
 ┃   $schema:
-┃ ▶   topic: string(required)
+┃ ▶   topic: string(required; eager)
 ┃   ---
 
 dry report:
@@ -24,7 +24,7 @@ doc.md
   ┃ doc.md:4:3
   ┃   agent: goose
   ┃   $schema:
-  ┃ ▶   topic: string(required)
+  ┃ ▶   topic: string(required; eager)
   ┃     ^
   ┃   ---
 

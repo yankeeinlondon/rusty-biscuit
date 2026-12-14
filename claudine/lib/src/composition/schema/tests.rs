@@ -1,7 +1,6 @@
 //! Tests for composition schema validation.
 
 use super::*;
-use crate::composition::CompositionMode;
 use crate::composition::resolve::resolve_composition_source;
 #[cfg(feature = "prompt-tests")]
 use crate::composition::resolve::resolve_composition_source_in_context;
@@ -270,7 +269,7 @@ fn missing_required_returns_missing_properties_error() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -415,7 +414,7 @@ fn invalid_optional_drop_leaves_missing_required_surfaced() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n  count: 'number'\ncount: not-a-number\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n  count: 'number'\ncount: not-a-number\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -475,7 +474,7 @@ fn missing_required_surfaces_description_metadata() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required) -> The page title'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager) -> The page title'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -492,7 +491,7 @@ fn missing_required_surfaces_frontmatter_description() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\ndescription: Plan a feature implementation\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\ndescription: Plan a feature implementation\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -515,7 +514,7 @@ fn enum_missing_required_includes_members_in_type_label() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tier: 'enum(small, medium, large; required)'\n---\nbody\n",
+        "---\n$schema:\n  tier: 'enum(small, medium, large; required; eager)'\n---\nbody\n",
     );
 
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
@@ -648,18 +647,20 @@ fn optional_string_resolved_to_null_passes_inline() {
 }
 
 #[test]
-fn required_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
-    // AC9a / AC13: a required property authored as a conditional expression
-    // that resolves to `null` is a gap the caller fills at launch, so direct
-    // compose reports it as `MissingProperties` (the interactive-collection
-    // shape, with a text widget) rather than as a wrong-type value.
+fn required_eager_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
+    // AC9a / AC13: a `required; eager` property authored as a conditional
+    // expression that resolves to `null` is a launch placeholder the caller
+    // fills at launch, so direct compose reports it as `MissingProperties`
+    // (the interactive-collection shape, with a text widget) rather than as a
+    // wrong-type value. Without `eager` it is deferred to completion
+    // (`prompt_launch` tests).
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         concat!(
             "---\n",
             "$schema:\n",
-            "  design: 'string(required)'\n",
+            "  design: 'string(required; eager)'\n",
             "design: \"{{ file_exists('design.md') ? 'design.md' : null }}\"\n",
             "---\nbody\n",
         ),
@@ -679,11 +680,10 @@ fn required_string_resolved_to_null_is_a_missing_property_for_direct_compose() {
 }
 
 #[test]
-fn required_expression_resolved_to_null_is_a_wrong_type_at_inline_launch() {
-    // The same document under `inline-compose`: launch does not demand the
-    // non-eager `design`, but the value it was given is still judged by its
-    // declared type, and `null` is not a string. (An omitted `design` is
-    // deferred; see `inline_launch_succeeds_with_required_non_eager_properties_absent`.)
+fn required_expression_resolved_to_null_is_a_deferred_placeholder_at_inline_launch() {
+    // The same placeholder under `inline-compose` for a non-eager `design`:
+    // the document's own `null` stands for a value a later actor supplies, so
+    // launch defers it; the completion verdict still requires a string.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
@@ -698,8 +698,11 @@ fn required_expression_resolved_to_null_is_a_wrong_type_at_inline_launch() {
         ),
     );
 
-    let error = prepare_inline_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
-    assert!(error.to_string().contains("/design"), "{error}");
+    let prepared = prepare_inline_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+    let report = prepared.launch_schema.as_ref().and_then(|launch| launch.report.as_ref()).expect("launch report");
+    let design = report.required.iter().find(|property| property.name == "design").expect("design is listed");
+    assert_eq!(design.state, PropertyState::Deferred);
+    assert_eq!(prepared.effective_frontmatter["design"], serde_json::Value::Null, "the working value is kept");
 }
 
 /// The voip.md shape as authored on 2026-09-05: `prompt` eager, the three
@@ -751,22 +754,21 @@ fn inline_launch_succeeds_with_required_non_eager_properties_absent() {
 }
 
 #[test]
-fn direct_compose_of_the_same_document_reports_every_required_gap() {
-    // The same document through direct compose has no later actor to fill
-    // the gaps, so launch reports them as missing (collectable).
+fn direct_compose_of_the_same_document_defers_every_required_gap() {
+    // Both prompt modes share one launch contract: a lifecycle `set` or the
+    // agent may still supply the gaps before the completion verdict.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\n---\nbody\n"),
     );
 
-    let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
-    let CompositionError::MissingProperties { missing, .. } = err else {
-        panic!("expected MissingProperties, got: {err:?}");
-    };
-    let mut names: Vec<&str> = missing.iter().map(|p| p.name.as_str()).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["last_updated", "products", "researched_by"]);
+    let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+    let report = prepared.launch_schema.as_ref().and_then(|launch| launch.report.as_ref()).expect("launch report retained");
+    for name in ["last_updated", "products", "researched_by"] {
+        let state = report.required.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name} is required")).state;
+        assert_eq!(state, PropertyState::Deferred, "{name}");
+    }
 }
 
 #[test]
@@ -776,7 +778,7 @@ fn inline_launch_fails_naming_a_missing_eager_prompt() {
     let dir = TempDir::new().unwrap();
     let source = make_source(&dir, &format!("---\n{VOIP_SHAPED_SCHEMA}---\nbody\n"));
 
-    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap_err();
     let CompositionError::MissingProperties { missing, .. } = err else {
         panic!("expected MissingProperties naming prompt, got: {err:?}");
@@ -800,7 +802,7 @@ fn inline_launch_type_checks_a_present_required_non_eager_value() {
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\nproducts: not-an-object\n---\nbody\n"),
     );
 
-    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let err = pre_validate_schema_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap_err();
     assert!(
         matches!(err, CompositionError::SchemaValidation { ref problems, .. } if problems.iter().any(|p| p == "/products")),
@@ -819,7 +821,7 @@ fn a_caller_supplied_prompt_satisfies_the_eager_launch_gate_transiently() {
     let source = make_source(&dir, &format!("---\n{VOIP_SHAPED_SCHEMA}---\nauthored body\n"));
     let overrides = serde_json::json!({ "prompt": "Research VoIP handsets" });
 
-    let pre = pre_validate_schema_for_mode(&source, Some(&overrides), None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let pre = pre_validate_schema_for_mode(&source, Some(&overrides), None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap();
     let prepared = prepare_inline_with_schema(
         &pre.source,
@@ -840,23 +842,25 @@ fn a_caller_supplied_prompt_satisfies_the_eager_launch_gate_transiently() {
 }
 
 #[test]
-fn status_report_for_inline_mode_defers_required_non_eager_gaps() {
+fn status_report_for_a_prompt_defers_required_non_eager_gaps() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &format!("---\n{VOIP_SHAPED_SCHEMA}prompt: Research VoIP\n---\nbody\n"),
     );
-    let inline = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    let inline = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .unwrap()
     .unwrap();
-    let direct = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
+    let container = build_schema_status_report_for_mode(&source, None, None, &crate::test_support::context(), SchemaUse::Container, &crate::composition::TriggerFindings::default(), None)
+    .unwrap()
+    .unwrap();
     let state = |report: &SchemaStatusReport, name: &str| {
         report.required.iter().find(|p| p.name == name).unwrap().state
     };
     assert_eq!(state(&inline, "products"), PropertyState::Deferred);
-    assert_eq!(state(&direct, "products"), PropertyState::Missing);
+    assert_eq!(state(&container, "products"), PropertyState::Missing);
     assert_eq!(state(&inline, "prompt"), PropertyState::Valid);
-    assert_eq!(state(&direct, "prompt"), PropertyState::Valid);
+    assert_eq!(state(&container, "prompt"), PropertyState::Valid);
 }
 
 // -- interactive_shape -----------------------------------------------
@@ -866,7 +870,7 @@ fn missing_string_property_maps_to_text_plain_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -889,7 +893,7 @@ fn missing_number_property_maps_to_number_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  count: 'number(required; integer)'\n---\nbody\n",
+        "---\n$schema:\n  count: 'number(required; integer; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -912,7 +916,7 @@ fn missing_boolean_property_maps_to_boolean_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  ready: 'boolean(required)'\n---\nbody\n",
+        "---\n$schema:\n  ready: 'boolean(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -928,7 +932,7 @@ fn missing_enum_property_maps_to_enum_one_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tier: 'enum(small, medium, large; required)'\n---\nbody\n",
+        "---\n$schema:\n  tier: 'enum(small, medium, large; required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -951,7 +955,7 @@ fn missing_enum_array_property_maps_to_enum_many_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  tags: 'enum(a, b, c)[](required)'\n---\nbody\n",
+        "---\n$schema:\n  tags: 'enum(a, b, c)[](required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -970,7 +974,7 @@ fn missing_file_property_maps_to_file_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  template: 'file(required)'\n---\nbody\n",
+        "---\n$schema:\n  template: 'file(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -992,7 +996,7 @@ fn missing_file_array_property_maps_to_file_array_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  attachments: 'file[](required)'\n---\nbody\n",
+        "---\n$schema:\n  attachments: 'file[](required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1014,7 +1018,7 @@ fn missing_file_property_preserves_match_patterns() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  cover: \"file(match('*.png', '*.jpg'); required)\"\n---\nbody\n",
+        "---\n$schema:\n  cover: \"file(match('*.png', '*.jpg'); required; eager)\"\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1111,7 +1115,7 @@ fn missing_object_property_has_no_interactive_shape() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: 'object(required)'\n---\nbody\n",
+        "---\n$schema:\n  config: 'object(required; eager)'\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1129,7 +1133,7 @@ fn missing_nested_field_reports_its_instance_path() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: '{ name: string(required) }(required)'\nconfig: {}\n---\nbody\n",
+        "---\n$schema:\n  config: '{ name: string(required; eager) }(required)'\nconfig: {}\n---\nbody\n",
     );
     let err = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap_err();
     match err {
@@ -1173,7 +1177,7 @@ fn status_report_marks_missing_required_correctly() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
     let report = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
     assert_eq!(report.required[0].state, PropertyState::Missing);
@@ -1195,7 +1199,7 @@ fn status_report_marks_a_value_missing_a_nested_field_invalid() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  config: '{ name: string(required) }(required)'\nconfig: {}\n---\nbody\n",
+        "---\n$schema:\n  config: '{ name: string(required; eager) }(required)'\nconfig: {}\n---\nbody\n",
     );
     let report = build_schema_status_report(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap().unwrap();
     assert_eq!(report.required[0].name, "config");
@@ -1270,7 +1274,7 @@ fn status_report_does_not_mark_templated_required_as_invalid() {
             "---\n",
             "$schema:\n",
             "  runtime_agent: 'enum(goose; required)'\n",
-            "  topic: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
             "runtime_agent: '{{ env.AGENT }}'\n",
             "---\nbody\n",
         ),
@@ -1508,7 +1512,7 @@ fn pre_validate_still_surfaces_genuinely_missing_required() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     );
 
     let err = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap_err();
@@ -1612,7 +1616,7 @@ fn inline_launch_allows_absent_eager_but_rejects_present_invalid_eager() {
         &dir,
         "---\n$schema:\n  label: 'string(eager)'\n---\nbody\n",
     );
-    pre_validate_schema_for_mode(&absent, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None)
+    pre_validate_schema_for_mode(&absent, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
     .expect("an eager-only property remains optional");
 
     let invalid = make_source(
@@ -1620,7 +1624,7 @@ fn inline_launch_allows_absent_eager_but_rejects_present_invalid_eager() {
         "---\n$schema:\n  label: 'string(eager)'\nlabel: []\n---\nbody\n",
     );
     assert!(matches!(
-        pre_validate_schema_for_mode(&invalid, None, None, &crate::test_support::context(), CompositionMode::InlineFrontmatterPrompt, &crate::composition::TriggerFindings::default(), None),
+        pre_validate_schema_for_mode(&invalid, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None),
         Err(CompositionError::SchemaValidation { .. })
     ));
 }
@@ -2494,13 +2498,13 @@ fn a_data_override_is_judged_and_an_authored_one_is_deferred() {
     let value = serde_json::json!({"count": "{{ n }}"});
 
     let authored = LayeredOverrides::from_parts(Some(&value), &Default::default());
-    pre_validate_layered_for_mode(&source, &authored, None, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+    pre_validate_layered_for_mode(&source, &authored, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
         .expect("an authored template is deferred to composition");
 
     let data_keys = std::collections::BTreeSet::from(["count".to_string()]);
     let data = LayeredOverrides::from_parts(Some(&value), &data_keys);
     let error =
-        pre_validate_layered_for_mode(&source, &data, None, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+        pre_validate_layered_for_mode(&source, &data, None, None, &crate::test_support::context(), SchemaUse::Prompt, &crate::composition::TriggerFindings::default(), None)
             .expect_err("a data string cannot satisfy `number`");
     assert!(matches!(error, CompositionError::SchemaValidation { .. }), "{error:?}");
 }
@@ -2514,7 +2518,7 @@ fn provided_file_match_partial_in_a_union_reports_unresolved_file_reference() {
     let overrides = serde_json::json!({ "spec": "everywhere" });
     for (schema, expected) in [
         (
-            "  - spec: 'file(required;match(**/*spec*.md);eager)'\n  - design: 'file(required)'\n",
+            "  - spec: 'file(required;match(**/*spec*.md);eager)'\n  - design: 'file(required; eager)'\n",
             vec![vec![vec!["**/*spec*.md"]]],
         ),
         (
@@ -3168,7 +3172,7 @@ fn a_drop_points_at_the_key_a_key_problem_names() {
         [("settings".to_string(), UnknownKey, Some("/settings/inner/keeep".to_string()))],
     );
     assert_eq!(
-        pointers("  settings: '{ keep: string(required) }'\n", "settings: {}\n"),
+        pointers("  settings: '{ keep: string(required; eager) }'\n", "settings: {}\n"),
         [("settings".to_string(), MissingRequired, Some("/settings/keep".to_string()))],
     );
     assert_eq!(

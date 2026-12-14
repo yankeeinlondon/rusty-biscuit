@@ -304,7 +304,7 @@ fn every_table_row_generates_its_tests() {
 // An authored `$schema` merges with the payload; phase rules are unchanged
 // ---------------------------------------------------------------------------
 
-// `compose` reports an omitted authored required property as missing, and
+// `compose` reports an omitted authored eager required property as missing, and
 // once the caller supplies it the payload still judges the Claudine controls
 // beside it.
 launch_verdict_cases! {
@@ -319,7 +319,7 @@ fn authored_property_case(supplied: bool) {
     let doc = write_doc(
         &fixture,
         "prompt.md",
-        &format!("---\n$schema:\n  topic: string(required)\n{control}---\nPlan {{{{ topic }}}}\n"),
+        &format!("---\n$schema:\n  topic: string(required; eager)\n{control}---\nPlan {{{{ topic }}}}\n"),
     );
     let setters = if supplied { &["topic=diffs"][..] } else { &[] };
     let result = run(&fixture, "compose", &doc, setters);
