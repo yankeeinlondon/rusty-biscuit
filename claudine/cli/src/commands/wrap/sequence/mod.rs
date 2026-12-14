@@ -405,7 +405,7 @@ pub(crate) fn execute_sequence(
         let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
             source: &root_sequence.authored, compose_context: context.clone(),
             invocation: &invocation, source_context: &source_context, caller_layers: Some(&layers),
-            launch_dir: Some(invocation.launch_cwd()), session: None, completion: false,
+            launch_dir: Some(invocation.launch_cwd()), session: None, completion: composition::CompletionCheck::Off,
         });
         for task in &mut checked.tasks {
             if let Some(index) = task.admission_failure
@@ -1239,7 +1239,7 @@ fn completion_barrier(
         source_context: &prep_context.source_context,
         caller_layers: Some(layers),
         launch_dir: Some(prep_context.invocation.launch_cwd()),
-        session: None, completion: true,
+        session: None, completion: composition::CompletionCheck::Findings,
     });
     match checked.completion_refusal() {
         Some(refusal) => Err(refusal.into()),

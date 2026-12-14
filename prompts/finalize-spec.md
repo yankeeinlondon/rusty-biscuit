@@ -2,11 +2,12 @@
 description: |-
     This prompt takes a spec and does the following:
 
-    1. checks if the file is "unstaged" 
-    2. if the spec is _unstaged_ we will assume that an inline review just completed but the review changes are not yet committed and then ask another agent to validate one last time and only accept what they agree with
-    3. if there are any open rulings in the spec it will forward to the `./close-rulings.md` prompt
+    1. stops with an error when the spec has not been reviewed (its `reviewed` frontmatter is not set)
+    2. when a reviewed spec is untracked or staged, commits it through `./commit.md` and forwards to `./open-rulings.md`
+    3. when a reviewed spec has no uncommitted changes, reports it as ready for planning and stops
+    4. otherwise the spec carries uncommitted review changes: an agent validates them one last time and accepts only what it agrees with, and any open rulings that remain forward to `./open-rulings.md`
 $schema:
-    unstaged: boolean(required)
+    unstaged: boolean
     untracked: boolean(required)
     dirty: boolean(required)
     reviewed: boolean(required)

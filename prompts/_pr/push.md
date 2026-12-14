@@ -5,8 +5,8 @@ description: |-
 
     The agent is given the repository facts it would otherwise spend tool calls discovering. Its own work is the part that cannot be scripted: `git push` is on the shell blacklist for lifecycle and template commands, so only an agent can run it. It records a raw outcome and stops; explaining a blocked push belongs to `_pr/diagnose.md`.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: string(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: string(required; eager) -> the report file shared by every stage of the PR flow
     branch: string -> the name for the proposed branch when one has to be created (the checkout is on the base branch); derived from the commits when omitted
     title: string -> an optional pull request title; derived from the commits when omitted
     about: string -> optional context from the caller about what this work is

@@ -114,7 +114,8 @@ impl Check {
                 if !stopped_before {
                     self.warning_rows(task, &prepared, &references);
                 }
-                self.assigned_schema_rows(task, &prepared);
+                let assigned = self.assigned_schema_rows(task, &prepared);
+                self.completion_rows(task, &prepared, missing, &assigned);
                 // A document's own lifecycle `shell` actions are audited
                 // before it launches; a sequence root's events are the
                 // walk's.
@@ -147,7 +148,8 @@ impl Check {
                         self.prepared_launch.insert(task.subject, launch);
                         self.deferral_rows(task, &retried, &deferrals);
                         self.warning_rows(task, &prepared, &references);
-                        self.assigned_schema_rows(task, &prepared);
+                        let assigned = self.assigned_schema_rows(task, &prepared);
+                        self.completion_rows(task, &prepared, missing, &assigned);
                         self.previews.push(marked(&prepared.prompt, &retried));
                     }
                     Some((_, Err(CompositionError::ComposedBodyEmpty { .. }))) | None => {}
@@ -262,10 +264,11 @@ impl Check {
 
     /// A `not checked` schema row for each property `prepared`'s schema
     /// declares whose value the root's `initialize` assigns before this
-    /// composition. The preview judged the value held before that stack ran,
-    /// which passing proves nothing about the one the run judges.
-    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) {
-        let Some(launch) = &prepared.launch_schema else { return };
+    /// composition, which it returns. The preview judged the value held
+    /// before that stack ran, which passing proves nothing about the one the
+    /// run judges.
+    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) -> std::collections::BTreeSet<String> {
+        let Some(launch) = &prepared.launch_schema else { return std::collections::BTreeSet::new() };
         let sequence = self.mode == super::Mode::Sequence;
         let assigned: std::collections::BTreeSet<String> = self
             .root_initialize
@@ -274,10 +277,11 @@ impl Check {
             .filter(|key| !sequence || self.root_write_reaches(task, key))
             .cloned()
             .collect();
-        for name in assigned {
-            let reason = DeferralReason::WrittenAtLaunch { name };
+        for name in &assigned {
+            let reason = DeferralReason::WrittenAtLaunch { name: name.clone() };
             self.not_checked(task.subject, "schema check", &reason.describe(), None);
         }
+        assigned
     }
 
     /// A warning row for each warning of `prepared` (a tolerated

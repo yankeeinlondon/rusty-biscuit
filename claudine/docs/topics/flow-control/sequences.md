@@ -2420,6 +2420,28 @@ Nothing runs, whatever the YOLO setting:
 | Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for the bypass the launch would request: `true` under `--yolo` or `CLAUDINE_YOLO=true`, else the document's effective `yolo` (its own value, the task's `with:`, or what the sequence passed down), read from frontmatter alone. When that value cannot be read before launch and the invocation did not request the bypass, what reads `env.YOLO` is not checked. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
 
+Each prompt task and body step also gets the completion check of
+[Container inputs and prompt inputs](#container-inputs-and-prompt-inputs),
+graded per task as in a direct dry run (see
+[Composition → Dry Run](../composition.md#what-it-checks)): a `compose`
+prompt certain to miss a required property is an `output/required-property`
+error (exit `2`), any other finding a warning (exit `1`). A property that an
+earlier task or an enclosing event writes is not graded: the task gets an
+``ℹ not checked: completion of `…` `` row and the exit status is unchanged.
+
+```yaml
+kind: sequence
+sequence:
+    - name: publish
+      side_effect: { set: { summary: ready } }
+    - name: read
+      prompt: ./needs.md   # declares summary: string(required)
+```
+
+Here `read` reports ``not checked: completion of `summary` `` and the dry
+run exits `0`; without `publish`, `read` is an error. A nested body step is
+graded with its document's events masked, as it runs.
+
 #### What a dry run reads as known only at launch
 
 Some values a task reads are written by the run before the task composes.
@@ -2853,11 +2875,13 @@ ways:
 1. Preflight approves **all** shell expansion across the entire sequence before
    the first step starts — including commands in conditional blocks that will
    never run. No exceptions. Once the sequence starts, nothing stops to ask.
-2. Missing required properties aggregate across every step, every referenced
-   prompt document, and every sequence document that owns steps (the root and
-   each referenced sequence, reached directly, through a nested container, or
+2. Missing inputs aggregate across every step, every referenced prompt
+   document, and every sequence document that owns steps (the root and each
+   referenced sequence, reached directly, through a nested container, or
    through a group leg) into one interactive collection pass. An empty
-   sequence's document is judged too.
+   sequence's document is judged too. For a sequence document that means
+   every `required` input; for a prompt, only its `required; eager` ones (see
+   [Container inputs and prompt inputs](#container-inputs-and-prompt-inputs)).
 
 Collection runs after the root's shell-free `initialize`, so a value its
 `set` writes counts as supplied. It prepares each document passively: no
@@ -2901,6 +2925,58 @@ the report lists them under those steps instead (`Step 1: p (/work/f.md)`),
 because each such step composes with the root's frontmatter. Two kinds of requirement never ask the caller:
 a required `$state` field (a step that lacks it fails validation), and an
 inline container's `$schema`, which is checked at the container's turn.
+
+### Container inputs and prompt inputs
+
+A sequence or group container sends no prompt of its own; it reads its
+inputs to build its task list and to pass values to its children. So every
+`required` input a container declares is due when the container is
+prepared, before its first task, whether its list is written inline or in a
+file another document references:
+
+```yaml
+# review.yaml
+kind: sequence
+$schema:
+    target: string(required)   # due before any task: asked for, or the run is refused
+sequence:
+    - name: check
+      prompt: ./check.md
+```
+
+A prompt document, whether a `prompt:` task's target or a Markdown
+sequence whose steps send its own body to the provider, follows the prompt
+timing instead (see
+[Composition → When a required property is due](../composition.md#when-a-required-property-is-due)):
+only its `required; eager` inputs are due at launch. A required, non-eager
+one can come from the task's `with:`, from an earlier task's write, or from
+the prompt's own `start`, and is checked at that step's completion verdict.
+A body step runs with the document's lifecycle events masked, since they
+run around the whole sequence, so its own `start` cannot supply the value.
+
+Before the first task, the sequence checks every prompt it will run with
+the same admission check a direct `compose` makes. When a prompt is certain
+to reach its verdict without a required property, and no earlier task,
+`when:` guard, enclosing event, or recovery could change that, the run is
+refused before any task starts, through the **root's** `blocked` event with
+`err.code == 'output/required-property'`:
+
+```yaml
+kind: sequence
+sequence:
+    - name: one
+      prompt: ./needs.md   # declares summary: string(required) and sets nothing
+blocked:
+    - when: "err.code == 'output/required-property'"
+      then:
+          - warn: "A task needs {{ err.detail.property }}; pass it with `with:` or a setter."
+```
+
+Otherwise each prompt is checked again at its turn, with the values it
+actually has. A refusal there is the task's: the prompt document's own
+`blocked` runs, and the enclosing container's `failure` receives the
+failed task with the same `err.code`. One leg of a parallel group never supplies a value to another
+leg, since they run at the same time.
 
 Claudine cannot guarantee that runtime mutations satisfy every later step. If
 just-in-time validation still finds a required property missing, the normal

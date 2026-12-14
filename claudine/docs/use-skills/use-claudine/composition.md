@@ -163,10 +163,56 @@ $schema:
 - **At launch, `compose` and `inline-compose` collect only `required; eager`
   values.** A missing required, non-`eager` value is left to the agent (or a
   lifecycle `set`) and checked when the run completes; so is a `null` the
-  document itself writes for one, such as `foo: "{{ spec ? spec : null }}"`.
+  document itself writes for one, such as `foo: "{{{ spec ? spec : null }}}"`.
   A value a caller supplies, `null` included, is type-checked at launch.
 - **A sequence or group needs its own `required` inputs before it starts**,
-  whether its task list is inline or in a referenced file.
+  whether its task list is inline or in a referenced file. A body step that
+  sends the document's own prompt follows the prompt rule above.
+
+### When a deferred value arrives
+
+The body is composed before `start`, so give a value that `start` sets a
+fallback, or declare it `eager` if the prompt needs the real value:
+
+```markdown
+---
+$schema:
+  revision: string(required)
+start:
+  - set: { revision: ready }
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+The agent reads `Revision: (pending)`; the completion check sees
+`revision: ready`. What counts before that check: caller setters, `with:`,
+a `start` `set` or frontmatter write to the document, and, for
+`inline-compose` only, the agent's own edit. A `set` in a non-looping
+document's `initialize` does not count, and neither does anything in
+`success`, `finalize`, or `blocked`.
+
+Before `start`, each attempt checks whether every required, non-eager value
+can still arrive. It runs nothing to find out:
+
+| Finding | `compose` | `inline-compose` |
+|---|---|---|
+| may be missing or invalid | warning, runs | warning, runs; none if the authored `prompt` names the property as a whole word (`release-id` does not name `id`) |
+| certainly missing, no route out (`skip`, `proxy`, …) and no `retry`/`resume`/`proxy` left in `failure` or `finalize` | refused before `start`: `blocked`, then `finalize` | warning, runs |
+
+```yaml
+blocked:
+  - when: "err.code == 'output/required-property'"   # detail: property, problem (missing|invalid), certainty (certain|possible)
+    then:
+      - warn: "Pass {{ err.detail.property }}=<value>."
+failure:
+  - when: "err.code == 'output/invalid-value'"       # the completion check failed after launch
+    then:
+      - set_frontmatter: ["./doc.md", "revision", "fixed"]
+      - retry: 1
+```
+
+`blocked` cannot `retry` or `proxy`. A `prep` target runs its own check and
+its own `blocked`; the caller's `failure` sees the same `err.code`.
 
 ## Overrides from the command line
 
@@ -388,6 +434,11 @@ question, and nothing is written. What needs a command stays as written,
 marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
 for errors, `1` for warnings alone, and `0` for a clean or informational report.
+
+A missing required, non-`eager` property is reported as
+`output/required-property` at its `$schema` declaration: an error (exit `2`)
+when a `compose` run would refuse it, a warning (exit `1`) otherwise. A
+`set` in the document's `initialize` (without `loop:`) does not clear it.
 
 Each failed inclusion gets its own entry in the report. If a prompt includes the
 same child twice and that child has a missing inclusion, both occurrences

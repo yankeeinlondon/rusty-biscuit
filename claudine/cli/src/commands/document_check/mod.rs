@@ -257,6 +257,26 @@ struct PromptTask<'a> {
     /// A `prompt:` task's `operation`, which its document reads as
     /// `env.OPERATION` when it runs its own `loop:`.
     operation: TaskOperation,
+    /// Where the occurrence's completion analysis reads its facts.
+    completion: CompletionRead<'a>,
+}
+
+/// Where a prompt occurrence's completion analysis
+/// ([`Check::completion_rows`]) reads the facts of its invocation besides
+/// the schema its preview prepared.
+#[derive(Clone, Copy)]
+enum CompletionRead<'a> {
+    /// No provider completion is judged here (a probe of the invocation
+    /// document, or a prompt the walk could not analyze).
+    None,
+    /// `compose` or `inline-compose`: the preview's own values and
+    /// lifecycle.
+    Direct,
+    /// A sequence occurrence the walk analyzed in run order.
+    Checked(&'a composition::CheckedCompletion),
+    /// A nested body step: the preview's values with the document's events
+    /// masked, which its container runs around the step.
+    MaskedBody,
 }
 
 /// A `prompt:` task's effective `operation`.
@@ -1605,6 +1625,7 @@ impl Check {
             allow_empty_body: false,
             launch: LaunchStage::Direct,
             operation: TaskOperation::None,
+            completion: CompletionRead::Direct,
         };
         let mut rows = Vec::new();
         self.check_task_prompt(&task, &mut rows);

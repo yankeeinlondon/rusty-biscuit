@@ -109,7 +109,8 @@ fn each_repair_removes_only_its_own_finding() {
 
 /// Inline compose: a missing `string(required; eager)` the frontmatter
 /// `prompt:` reads is reported and marked, while a completion-only required
-/// value stays absent without a finding, as at the inline launch.
+/// value stays absent at launch. The `prompt:` never names it, so its only
+/// report is the completion warning, never a missing input.
 #[test]
 fn inline_compose_reports_an_eager_input_and_lets_a_completion_only_one_stay_absent() {
     let fixture = fixture("dry-run-missing-inline");
@@ -124,7 +125,11 @@ fn inline_compose_reports_an_eager_input_and_lets_a_completion_only_one_stay_abs
     assert!(missing.stdout.contains(&format!("Static intro about {MARKED}.")), "stdout:\n{}", missing.stdout);
 
     let control = run(&fixture, &["inline-compose", "notes.md", "topic=docs", "--dry-run"]);
-    assert_eq!(control.code, Some(0), "stderr:\n{}", control.stderr);
+    assert_eq!(control.code, Some(1), "stderr:\n{}", control.stderr);
+    let report = prose(&control.stderr);
+    assert!(!report.contains("has no value"), "{report}");
+    assert_eq!(report.matches("(output/required-property)").count(), 1, "{report}");
+    assert!(report.contains("The required property `summary` is missing at completion."), "{report}");
     assert!(control.stdout.contains("Static intro about docs."), "stdout:\n{}", control.stdout);
 }
 

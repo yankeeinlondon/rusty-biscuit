@@ -3,8 +3,8 @@ name: Triage Local Test Failures
 description: |-
     An interactive session reached from `_pr/diagnose.md` when local testing blocked a push and the caller asked to be consulted (`on-failure=ask`). Presents the diagnosis, answers questions about it, and asks whether to fix it; a "yes" proxies to `_pr/fix.md`.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: file(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: file(required; eager) -> the report file shared by every stage of the PR flow
     committed: boolean -> whether `commit.md` already ran in this invocation (a proxy chain can visit it only once)
 interactive: true
 committed: false

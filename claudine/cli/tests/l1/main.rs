@@ -207,6 +207,8 @@ mod initialize_state_matrix;
 mod retry_unknown_agent;
 // Installs the compiled `claudine-fake-goose`, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod required_property_dry_run;
+#[cfg(feature = "test-fixtures")]
 mod required_property_runtime;
 #[cfg(feature = "test-fixtures")]
 mod required_property_sequence;
@@ -402,6 +404,10 @@ mod prompt_reporting;
 // builds.
 #[cfg(feature = "test-fixtures")]
 mod pi_managed_rpc;
+// Installs the `claudine-fake-goose` fixture binary, which only `test-fixtures`
+// builds.
+#[cfg(feature = "test-fixtures")]
+mod pr_dirty_frozen;
 mod propagated_context_fixtures;
 mod prose_escape_guard;
 mod protect_cli;

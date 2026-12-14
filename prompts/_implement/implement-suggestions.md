@@ -1,6 +1,6 @@
 ---
 $schema:
-    spec: file(required; match(**/*spec*.md)) -> the specification file defining the target functionality
+    spec: file(required; match(**/*spec*.md); eager) -> the specification file defining the target functionality
     design: file(match(**/*design*.md)) -> optionally, a design file which compliments the spec file with more details on the technical design
     review: file -> the review file who's findings/suggestions we will implementing; the latest review beside the spec
     iteration: number(required;default(1)) -> what _iteration_ of the review/implement cycle that we are on

@@ -1,7 +1,17 @@
 //! The missing inputs a check reports: each prompt's own, prepared
-//! passively, and each owning sequence document's, graded as one cohort.
+//! passively, and each owning sequence document's, graded as one cohort;
+//! and each prompt occurrence's completion findings
+//! ([`Check::completion_rows`]), the only presence report for a required
+//! property that is not `eager`.
+
+use std::collections::BTreeSet;
 
 use claudine::composition::{MissingProperty, SequenceCheck};
+use darkmatter::findings::DiagnosticRelated;
+use darkmatter::lifecycle::prompt_completion::{
+    CompletionInputs, InvocationKnowledge, PromptMode, RecoveryAvailability, RequiredPropertyCertainty, RequiredPropertyFinding,
+    analyze_completion, pending_keys,
+};
 use darkmatter::markdown::compose::passive::DeferralReason;
 
 use super::*;
@@ -245,5 +255,131 @@ impl Check {
             }
             self.sink.push(row.subject, record.with_trail(row.trail));
         }
+    }
+}
+
+impl Check {
+    /// One `output/required-property` row per completion finding of `task`'s
+    /// occurrence, judged against the launch schema its preview `prepared`
+    /// as a run's attempt ([`InvocationKnowledge::Run`]) with the facts of
+    /// the proposed invocation. A certain refusal of `compose` is an error,
+    /// every other finding a warning. `missing` names inputs already reported
+    /// as missing for this occurrence, a value its owner waits for is the
+    /// owner's row, a late `with:` value arrives at the task's turn (`not
+    /// checked` by [`Self::prompt_inputs`]), and `assigned` holds the values
+    /// the root's `initialize` assigns, whose schema check is already `not
+    /// checked`: none gets a row here. A finding the run's earlier writes
+    /// leave open is `not checked` too, as the input check reads them.
+    pub(super) fn completion_rows(
+        &mut self,
+        task: &PromptTask<'_>,
+        prepared: &composition::PreparedComposition,
+        missing: &[(String, DeferralReason)],
+        assigned: &BTreeSet<String>,
+    ) {
+        // A real run that stopped at preflight met its own barrier and
+        // checks each attempt at its turn.
+        if self.purpose != Purpose::DryRun {
+            return;
+        }
+        let Some(launch) = prepared.launch_schema.as_ref().filter(|launch| launch.schema_use == composition::SchemaUse::Prompt) else {
+            return;
+        };
+        let findings = match task.completion {
+            CompletionRead::None => return,
+            CompletionRead::Checked(completion) => completion.analyze(&launch.effective),
+            CompletionRead::Direct | CompletionRead::MaskedBody => self.previewed_completion(task, prepared, launch),
+        };
+        let reported = |name: &str| {
+            missing.iter().chain(&task.absent).any(|(absent, _)| absent == name)
+                || task.with_late.iter().any(|key| key == name)
+                || assigned.contains(name)
+        };
+        for finding in findings.into_iter().filter(|finding| !reported(finding.property())) {
+            let property = finding.property();
+            if finding.detail.certainty == RequiredPropertyCertainty::Possible && task.written.iter().any(|key| key == property) {
+                let check = format!("completion of `{property}`");
+                self.not_checked(task.subject, &check, "the run writes it before this task, so it is known only at launch", None);
+                continue;
+            }
+            let row = self.completion_row(task, &finding);
+            self.push_row(task.subject, row);
+        }
+    }
+
+    /// [`analyze_completion`] over the values `task`'s preview prepared: a
+    /// direct run's own lifecycle, or a nested body step's with its events
+    /// masked. A value written before the task ([`PromptTask::written`],
+    /// which for a direct run holds what the root's `initialize` rewrites in
+    /// the document, or every key it assigns when the document loops), a
+    /// late `with:`, and a value a later rendering resolves are pending. A
+    /// `set` of a document with no loop never reaches the values the
+    /// admission check reads, so it is not.
+    fn previewed_completion(
+        &self,
+        task: &PromptTask<'_>,
+        prepared: &composition::PreparedComposition,
+        launch: &composition::LaunchSchema,
+    ) -> Vec<RequiredPropertyFinding> {
+        let values = &prepared.effective_frontmatter;
+        let mut pending: BTreeSet<String> = pending_keys(values);
+        pending.extend(task.written.iter().cloned());
+        pending.extend(task.with_late.iter().cloned());
+        let masked = composition::LifecycleConfig::default();
+        let (lifecycle, runs_start, recovery) = match task.completion {
+            CompletionRead::MaskedBody => (&masked, false, RecoveryAvailability::NONE),
+            _ => (&prepared.lifecycle, true, RecoveryAvailability::ALL),
+        };
+        let (mode, producers, prompt_text) = match task.mode {
+            composition::CompositionMode::ChainedDocument => (PromptMode::Compose, Vec::new(), None),
+            // A successful inline closure stamps its owned properties; it
+            // restores `prompt` rather than producing it. Only the authored
+            // `prompt` can mention a property, never a caller's replacement.
+            composition::CompositionMode::InlineFrontmatterPrompt => (
+                PromptMode::Inline,
+                composition::CLOSURE_OWNED_PROPERTIES.iter().filter(|key| **key != "prompt").map(|key| (*key).to_string()).collect(),
+                task.prompt.markdown.frontmatter().as_map().get("prompt").and_then(Value::as_str),
+            ),
+        };
+        analyze_completion(
+            CompletionInputs::new(&launch.effective, values, lifecycle, mode, InvocationKnowledge::Run)
+                .with_prompt_text(prompt_text)
+                .with_pending(pending)
+                .with_placeholders(launch.placeholders.iter().cloned())
+                .with_producers(producers)
+                .with_start(runs_start)
+                .with_recovery(recovery),
+        )
+    }
+
+    /// `finding` as a row of `task`'s occurrence, at the property's
+    /// declaration: the document's inline `$schema` entry, or, for a
+    /// property a schema file declares, the document's `$schema` with the
+    /// file's declaration as a related location.
+    fn completion_row(&self, task: &PromptTask<'_>, finding: &RequiredPropertyFinding) -> Diagnostic {
+        let document = &task.prompt.resolved_path;
+        let property = finding.property();
+        let schema_key = |check: &Self, file: &Path, nested: bool| {
+            let mut path = vec![YamlPathSegment::Key("$schema".to_string())];
+            if nested {
+                path.push(YamlPathSegment::Key(property.to_string()));
+            }
+            check.locate_held_path(file, &path)
+        };
+        let declared_in = finding.origin.as_ref().and_then(simplified_schema::SchemaOrigin::file).filter(|file| *file != document.as_path());
+        let source = match declared_in {
+            None => schema_key(self, document, true),
+            Some(_) => schema_key(self, document, false),
+        }
+        .unwrap_or_else(|| DiagnosticSource::file_only(Some(document.clone())));
+        let mut row = finding.diagnostic(Some(source)).with_trail(task.trail.clone());
+        if let Some(file) = declared_in {
+            // A schema file may wrap its declarations in `$schema:` or not.
+            let key = YamlPathSegment::Key(property.to_string());
+            let wrapped = self.locate_path(file, &[YamlPathSegment::Key("$schema".to_string()), key.clone()], false);
+            let declaration = if wrapped.line.is_some() { wrapped } else { self.locate_path(file, &[key], false) };
+            row = row.with_related(DiagnosticRelated { message: format!("`{property}` is declared here"), source: declaration });
+        }
+        row
     }
 }

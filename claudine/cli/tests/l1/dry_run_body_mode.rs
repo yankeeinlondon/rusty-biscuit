@@ -369,12 +369,17 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
 
 /// A selected body step is a prompt: its non-eager `topic` is not a launch
 /// finding. Its hooks are masked and nothing else supplies `topic`, so the
-/// step's admission check refuses it before the provider starts.
+/// step's admission check refuses it before the provider starts, and the dry
+/// run reports that refusal at the declaration.
 #[test]
 fn selected_nested_body_defers_ordinary_inputs() {
     let fixture = input_fixture("required-selected", SELECTED, ROWS, "string(required)");
-    let report = report(&fixture, 0);
-    assert!(errors(&report).is_empty(), "{report:#}");
+    let report = report(&fixture, 2);
+    let errors = errors(&report);
+    assert_eq!(errors.len(), 1, "{report:#}");
+    assert_eq!(errors[0]["code"], "output/required-property", "{report:#}");
+    assert_eq!(errors[0]["detail"], serde_json::json!({"property": "topic", "problem": "missing", "certainty": "certain"}), "{report:#}");
+    assert_eq!((&errors[0]["location"]["line"], &errors[0]["location"]["column"]), (&Value::from(4), &Value::from(11)), "{report:#}");
     assert!(report["diagnostics"].as_array().unwrap().iter().all(|row| row["code"] != "parameters/missing"), "{report:#}");
 
     let live = sequence(&fixture, &[]);

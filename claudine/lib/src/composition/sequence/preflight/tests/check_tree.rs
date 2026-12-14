@@ -30,7 +30,7 @@ pub(super) fn check(dir: &Path, root: &str) -> SequenceCheck {
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir),
-        session: None, completion: true,
+        session: None, completion: crate::composition::CompletionCheck::Findings,
     })
 }
 
@@ -968,7 +968,7 @@ fn walk_counting_opens(dir: &Path, root: &str, watched: &[&str]) -> (SequenceChe
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir),
-        session: None, completion: false,
+        session: None, completion: crate::composition::CompletionCheck::Off,
     });
 
     let reads = crate::work_counters::snapshot().since(&work).get(crate::work_counters::Work::CompositionSourceRead);
@@ -1180,7 +1180,7 @@ fn check_after_facts_write_with(writer: FactsWriter, tasks: &str, files: &[(&str
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir.path()),
-        session: Some(&session), completion: false,
+        session: Some(&session), completion: crate::composition::CompletionCheck::Off,
     });
     assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
     check

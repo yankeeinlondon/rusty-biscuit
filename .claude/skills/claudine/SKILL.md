@@ -526,6 +526,19 @@ supplied value, a caller's `null` included, is judged by its type
 keeps the unphased verdict, and only there is a required top-level `null`
 promoted to `MissingProperties` (`classify.rs::promote_null_required_to_missing`).
 Regressions: `lib/tests/l1/prompt_launch_contract.rs`.
+A deferred property is judged before `start` by Darkmatter's passive
+`lifecycle::prompt_completion::analyze_completion` (no action, expression,
+or read runs; exact-token `mentions_property` silences an inline warning).
+Callers: the per-attempt `composition::admission::PromptAdmission::check`
+(CLI `harness_orch/loop_control.rs::admit_prompt_phase`; a certain `compose`
+miss is `CompositionError::RequiredProperty` → `blocked`,
+`output/required-property`), the sequence barrier
+`SequenceCheck::completion_refusal` over `check_sequence_tree` with
+`CompletionCheck::Findings` (`sequence/preflight/completion.rs`, CLI
+`wrap/sequence/mod.rs::completion_barrier` → root `blocked`), and the dry
+run's `document_check/inputs.rs::completion_rows`. Regressions:
+`cli/tests/l1/required_property_{runtime,sequence,dry_run}.rs`. User-facing
+contract: `claudine/docs/topics/composition.md` ("When a required property is due").
 Defaults fill missing or `null` values whether or not the property is required
 (`PropertyState::Defaulted`).
 

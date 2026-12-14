@@ -539,7 +539,7 @@ impl Check {
             source_context: &source_context,
             caller_layers: layers.as_ref(),
             launch_dir: self.launch_dir.as_deref(),
-            session: Some(&self.observations), completion: false,
+            session: Some(&self.observations), completion: composition::CompletionCheck::Facts,
         });
         // Every task composing a prompt is checked against the walk's read.
         self.loaded.extend(std::mem::take(&mut check.prompts));
@@ -1367,6 +1367,7 @@ impl Check {
                         }
                         _ => TaskOperation::None,
                     },
+                    completion: task.completion.as_ref().map_or(CompletionRead::None, CompletionRead::Checked),
                 };
                 self.check_task_prompt(&prompt_task, rows);
             }
@@ -1526,6 +1527,13 @@ impl Check {
             allow_empty_body: false,
             launch: if root_step { LaunchStage::RootStep } else { LaunchStage::Task },
             operation: TaskOperation::None,
+            // The walk judges a root step; a nested body step, whose
+            // container's hooks run around it, is judged from its preview.
+            completion: match (&task.completion, root_step) {
+                (Some(completion), _) => CompletionRead::Checked(completion),
+                (None, true) => CompletionRead::None,
+                (None, false) => CompletionRead::MaskedBody,
+            },
             // The document's own inputs are its owner's, reported once.
             absent: if is_root {
                 self.root_absent.clone()
@@ -1578,6 +1586,7 @@ impl Check {
             allow_empty_body: true,
             launch: LaunchStage::Probe(LaunchIdentity::None),
             operation: TaskOperation::None,
+            completion: CompletionRead::None,
         }
     }
 
@@ -1727,6 +1736,7 @@ impl Check {
             allow_empty_body: true,
             launch: LaunchStage::Probe(LaunchIdentity::AtLaunch),
             operation: TaskOperation::None,
+            completion: CompletionRead::None,
         };
         let session = self.session();
         for name in &task.written {

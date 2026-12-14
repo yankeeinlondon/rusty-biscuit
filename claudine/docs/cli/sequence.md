@@ -992,8 +992,9 @@ What the check does:
   A sequence `prompt:` task's document, and a body step of a nested or
   referenced sequence, are composed by the task's pre-launch check, which
   refuses the value, so there it is the schema's error, as the task fails in
-  a real run. A required property's invalid or missing value is an error on
-  every route.
+  a real run. A required property's invalid value, or a missing one that is
+  due at launch, is an error on every route; a missing required, non-eager
+  property of a prompt is graded by its completion check instead.
 - The whole tree is read the way a real run's preflight reads it: every root
   task, group leg, nested or referenced sequence, `task:` file, and selected
   catalog entry. A problem is reported under the task or leg it belongs to,
@@ -1120,10 +1121,12 @@ What the check does:
   missing value (`prompt_for_missing` is on, both stdin and stderr are
   terminals, and every missing value has a type the input prompt can
   collect), otherwise an error, since a run that cannot ask fails there.
-  A value that comes from a skipped command still counts as given. An
-  `inline-compose` prompt, or a sequence step with a string `prompt:`, is
-  judged as its launch judges it: a `required` value that is not `eager`
-  may stay absent for the agent to fill in, and is not reported.
+  A value that comes from a skipped command still counts as given. A
+  prompt, whether `compose` or `inline-compose`, is judged as its launch
+  judges it: a `required` value that is not `eager` is not a missing input,
+  since something before its completion check may supply it. Its completion
+  is graded instead, as an `output/required-property` finding (see the next
+  item). A sequence document's own `required` inputs are all missing inputs.
   For a task file reference, the hint names the file where the prompt
   task accepts `with:`. A body step can take a caller setter or a
   schema default.
@@ -1137,7 +1140,7 @@ What the check does:
   ```yaml
   ---
   $schema:
-    topic: string(required)
+    topic: string(required; eager)
   ---
   Static intro.
 
@@ -1198,6 +1201,25 @@ What the check does:
   sequence, and the task's preview marks what reads it, including a
   `with:` value derived from it, while the task's other checks still run.
   This works the same for `compose` and `inline-compose`.
+- A required, non-eager property each prompt needs at completion is
+  checked as a real run checks it before `start`, and reported as one
+  `output/required-property` finding under its task, located at the
+  property's declaration in `$schema` (for a referenced schema file, at the
+  document's `$schema` with the file's declaration as a related location).
+  `detail` carries `property`, `problem` (`missing` or `invalid`), and
+  `certainty` (`certain` or `possible`):
+
+  | Finding | Reported as |
+  | --- | --- |
+  | a `compose` prompt (a `prompt:` task or a body step) certain to miss the property, which a real run refuses | error |
+  | any other finding, including every finding of an `inline-compose` prompt that does not name the property in its `prompt` | warning |
+  | a property an earlier task or an enclosing event writes first | ``ℹ not checked: completion of `…` ``, no change to the exit status |
+
+  A `set` in a non-looping prompt's own `initialize` does not supply the
+  property, so it is still the error a real run refuses with. A nested body
+  step is graded with its document's events masked, since they run around
+  the sequence and not around the step. See
+  [Sequences → Container inputs and prompt inputs](../topics/flow-control/sequences.md#container-inputs-and-prompt-inputs).
 - A file the real command would ask you to choose is a pending choice, a
   `parameters/ambiguous` warning that lists the files it found;
   no chooser opens. Two routes ask: a bare file name such as `plan.md`,

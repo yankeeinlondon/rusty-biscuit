@@ -100,7 +100,7 @@ They take every wrapper switch above, plus:
 | `--exclude <P>` | remove a provider from automatic selection (repeatable) |
 | `--no-interactive` | force non-interactive |
 | `--set '<JSON5 object>'` | override frontmatter (once; setters beat it) |
-| `--dry-run` | check the document and print each composed prompt to stdout, with findings on stderr. Runs no provider, command, or lifecycle event and writes nothing. Exits `2` for errors, `1` for warnings alone, and `0` for an informational or clean report |
+| `--dry-run` | check the document and print each composed prompt to stdout, with findings on stderr. Runs no provider, command, or lifecycle event and writes nothing. A missing `required; eager` input is `parameters/missing`; a required, non-`eager` property is graded by its completion check (`output/required-property`, see [composition.md](composition.md#when-a-deferred-value-arrives)). Exits `2` for errors, `1` for warnings alone, and `0` for an informational or clean report |
 | `--json` | with `--dry-run`, print one JSON report (`file`, `outcome`, `diagnostics`, `summary`, `models`) on stdout |
 | `--max-iterations <N>` | loop cap override |
 | `--on-rate-limit pause\|abort\|continue` | rate-limit policy for loops (`abort` exits 75) |

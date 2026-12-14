@@ -434,7 +434,11 @@ Steps:
    the `string` type before the agent starts. Only the spot that still
    holds `{{ … }}` or `$( … )` text waits for composition, so in
    `counts: [three, "{{ fm.x }}"]` against `number[]` the launch fails at
-   `/counts/0` while the template's own element is judged once rendered. The intrinsic `prompt`
+   `/counts/0` while the template's own element is judged once rendered.
+   Before `start`, a deferred property the agent may leave unset is a
+   warning unless the authored `prompt` names it; an inline launch never
+   refuses over one (see
+   [Inline prompts: naming the property](#inline-prompts-naming-the-property)). The intrinsic `prompt`
    verdict comes **after** this step, so a `--set`, positional `prompt=…`, or
    interactively collected eager `prompt` satisfies the gate and becomes the
    delivered prompt without being written to the file.
@@ -675,8 +679,11 @@ in the producing slice: caller inputs, `initialize`, `start`, the provider, and
 the inline closure have all had their opportunity.
 
 ```
-initialize → launch validation → start → provider → inline closure → verdict → success | failure → finalize
+initialize → launch validation → admission check → start → provider → inline closure → verdict → success | failure → finalize
 ```
+
+The admission check is described in
+[Checking a deferred property before launch](#checking-a-deferred-property-before-launch).
 
 | Check | `inline-compose` | `compose` |
 |---|---|---|
@@ -694,10 +701,12 @@ initialize → launch validation → start → provider → inline closure → v
   are still never written to the source. An owned property the file does not
   carry is *not* an absence: a caller-supplied `prompt` that was deliberately
   never persisted still satisfies completion.
-- `compose` performs no source read or write at completion. The only way a
-  `compose` run reaches an unsatisfied requirement is a producing lifecycle
-  effect that invalidated a value, since launch collection guarantees the
-  property was satisfied when the provider started.
+- `compose` performs no source read or write at completion, so the agent's
+  edit to the file on disk does not count until a later read (a `retry`,
+  `resume`, or the next run). Launch collects only `required; eager`
+  properties, so a `compose` run reaches an unsatisfied requirement when a
+  deferred property was never supplied, or when a lifecycle effect removed
+  or replaced a valid value.
 - Problems render through the same `SchemaStatusReport` the launch report uses,
   in schema declaration order, so both ends of a run look alike. A property that
   is present and valid prints as satisfied, so the author sees the whole schema
@@ -722,6 +731,170 @@ initialize → launch validation → start → provider → inline closure → v
 - A schema is validated **per composition**: once per sequence step and once per
   loop iteration. A document that needs a property to accumulate across steps
   must not declare it `required`.
+
+#### When a required property is due
+
+A property declared `required` must be present and valid when the
+completion verdict runs. Only a property declared `required; eager` must
+also be present at launch, where Claudine collects it from the caller or
+refuses with `parameters/missing` (see
+[Required vs Optional](#required-vs-optional)). Everything else that runs
+before the verdict can supply a required, non-eager property:
+
+```mermaid
+flowchart LR
+    Init["initialize<br/>and stabilized reread"] --> Launch["launch validation<br/>(eager inputs collected)"]
+    Launch --> Compose["compose the prompt"]
+    Compose --> Admit["admission check"]
+    Admit -->|certainly missing| Blocked["blocked → finalize"]
+    Admit --> Start["start"]
+    Start --> Agent["agent runs"]
+    Agent -->|compose| Verdict["completion verdict"]
+    Agent -->|inline-compose| Closure["inline closure<br/>(agent's edits merged)"]
+    Closure --> Verdict
+    Verdict -->|pass| Success["success"]
+    Verdict -->|"fail: output/invalid-value"| Failure["failure"]
+```
+
+| Writer | Counts for the verdict |
+|---|---|
+| A caller's `key=value`, `--set`, a sequence task's `with:`, a `proxy` or `retry` overlay | yes |
+| A `set` in `start`, or a frontmatter action in `start` that writes this document (`set_frontmatter`, `delete_frontmatter`, …) | yes |
+| The document's own file, as the stabilized reread finds it after `initialize` (for example, an `initialize` `set_frontmatter` on the document) | yes |
+| A `set` in the `initialize` of a document with no `loop:` | no: its writes end with the event |
+| The agent's edit to the document's frontmatter | `inline-compose` only; under `compose` it is read by a later attempt or run |
+| A write in `success` or `finalize` | no: it runs after the verdict |
+| A write in `blocked` | no: a blocked attempt does not continue |
+
+The prompt is composed **before** `start` runs, so a value that `start`
+sets is not there yet when the body reads it. Give the body a fallback:
+
+```markdown
+---
+$schema:
+  revision: string(required)
+start:
+  - set: { revision: ready }
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+The agent receives `Revision: (pending)`, and the verdict sees
+`revision: ready` and passes. When the prompt needs the real value, declare
+the property `required; eager` so the caller supplies it before launch.
+
+A document can also leave a **launch placeholder**: a whole-value
+`{{ … }}` it writes for a required, non-eager property may render `null`,
+and launch then treats the property as not yet supplied rather than as a
+wrong type:
+
+```yaml
+$schema:
+  owner: string(required)
+owner: "{{ spec ? frontmatter(spec, 'owner') : null }}"
+```
+
+Without `spec`, the run starts and something before the verdict must set
+`owner`. A `null` a caller supplies (`owner=null`) is still a value and
+fails the `string` type at launch. A value with text around its template
+(`"{{ ctx.repo_root }}/notes.md"`) or a whole-value `$( … )` always renders
+to something, so it counts as present at launch and is judged by its type.
+
+#### Checking a deferred property before launch
+
+Before `start`, each attempt runs an **admission check**: it reads the
+stabilized values, the launch schema, and the document's lifecycle, and
+asks whether each required, non-eager property can still be valid at the
+verdict. It runs no action, expression, or command to find out. A `retry`,
+a `resume`, and an adopted `proxy` target each run it again with their own
+values, and a `prep` target runs its own.
+
+| What the check finds | `compose` | `inline-compose` |
+|---|---|---|
+| A supplied value, or a writer on every path before the verdict | runs | runs |
+| The property may be missing or invalid: a write behind a `when:`, a write to a target only known at run time, a value a later action may delete or replace | warning, then runs | warning, then runs |
+| The property is certainly missing and nothing before the verdict can supply it | refused before `start` | warning, then runs |
+
+Both the warning and the refusal are
+`■ … Required Prompt Property (output/required-property)`. A run is never
+refused when it could leave before its verdict (`skip`, `proxy`, `break`,
+`error`, `retry`, `resume`, or `defer` in `start`) or when its `failure` or
+`finalize` holds a `retry`, `resume`, or `proxy` it still has budget for,
+since that recovery could supply the value. A value that is certainly
+*invalid* is a warning, never a refusal.
+
+A refused attempt launches nothing and `start` does not run. The refusal
+fires the document's `blocked` event, then `finalize`, with:
+
+| Field | Value |
+|---|---|
+| `err.code` | `output/required-property` |
+| `err.detail.property` | the top-level property, as declared |
+| `err.detail.problem` | `missing` or `invalid` |
+| `err.detail.certainty` | `certain` or `possible` |
+
+```yaml
+---
+$schema:
+  revision: string(required)
+blocked:
+  - when: "err.code == 'output/required-property'"
+    then:
+      - warn: "Pass {{ err.detail.property }}=<value>, or set it in start."
+---
+Review revision {{ revision || '(pending)' }}.
+```
+
+`claudine compose review.md` prints the refusal, runs this `blocked`, and
+exits without launching the provider; `claudine compose review.md
+revision=r42` runs. `blocked` cannot `retry` or `proxy` (see
+[`blocked` cannot recover](flow-control/lifecycle.md#blocked-cannot-recover)).
+A `prep` target that is refused runs its own `blocked`, and the caller's
+`failure` sees the failed `prep` with the same `err.code`.
+
+#### Handling a failed completion
+
+A run the admission check let through can still fail its verdict. That
+failure fires `failure` with `output/invalid-value` (`err.detail.problems[]`,
+described above), where a recovery can repair the value and run again:
+
+```yaml
+---
+$schema:
+  revision: string(required)
+failure:
+  - when: "err.code == 'output/invalid-value'"
+    then:
+      - set_frontmatter: ["./doc.md", "revision", "fixed"]
+      - retry: 1
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+Because this `failure` can still `retry`, the first attempt only warns,
+launches with `Revision: (pending)`, and fails its verdict. The retry
+rereads `doc.md`, composes `Revision: fixed`, and passes. See
+[What survives a retry or resume](flow-control/flow-control-reference.md#what-survives-a-retry-or-resume).
+
+#### Inline prompts: naming the property
+
+An `inline-compose` agent can write the document's frontmatter itself, so
+inline launch never refuses over a deferred property. It warns about one
+that may be missing or invalid unless the authored `prompt` names it as a
+whole token. Tokens are split on every character other than a letter,
+digit, `_`, or `-`, and compared case-sensitively, so `release-id` and
+`provide` do not name `id`:
+
+```yaml
+$schema:
+  summary: string(required)
+  score: number(required)
+prompt: "Review the page and set `summary` in its frontmatter."
+```
+
+This warns about `score` only. The mention is a hint about what the agent
+was asked to do: the verdict still requires both values. Only the
+document's own `prompt` counts; a caller's `prompt=` replacement does not.
 
 ### `hash` property (auto-stamped)
 
@@ -1478,6 +1651,37 @@ add an unconditional line to the body or write text in the prologue.
 In inline composition, write prompt text in the value that supplied the
 prompt, such as `prompt: "Review this draft."`.
 
+A required, non-eager property is not a missing input. The dry run runs the
+same [admission check](#checking-a-deferred-property-before-launch) a real
+run makes before `start`, from the document's values and lifecycle, and
+reports each finding as one `output/required-property` row at the
+property's declaration in `$schema`. For a property declared in a
+referenced schema file, the row points at the document's `$schema` line and
+names the file's declaration as a related location:
+
+| Finding | Severity | Exit |
+|---|---|---|
+| A `compose` prompt, run directly or as a sequence task or body step, whose property is certainly missing, so a real run refuses it | error | `2` |
+| Any other finding, including every `inline-compose` finding | warning | `1` |
+| A property the run writes before this prompt (an earlier task, an enclosing container's event, or the document's own `initialize` rewriting its file) | ``ℹ not checked: completion of `…` `` | unchanged |
+
+```text
+prompt.md
+  ■ Error: Required Prompt Property (output/required-property)
+  ┃ The required property `revision` is missing at completion. Supply it at
+  ┃ launch, set it in a lifecycle action that runs before completion, or mark
+  ┃ it eager so the caller is asked for it.
+  ┃ …
+```
+
+A writer the dry run can see settles the property: the same `prompt.md` with
+`start: [{ set: { revision: ready } }]`, or run with `revision=ready`, checks
+clean. A `set` in the `initialize` of a document with no `loop:` does not
+supply the property (its writes end with the event), so the dry run grades
+it as the real run's refusal. What `initialize` writes to the file on disk,
+or assigns in a looping document, is known only at launch, so that property
+is reported as not checked instead of graded.
+
 On a terminal, a choice a real run would ask for (no provider, several
 listed providers installed, a missing input it can prompt for) is a warning;
 without a terminal it is an error, since the real run fails there.
@@ -1797,7 +2001,7 @@ For each property declared in `$schema`, claudine routes the validation outcome 
 | ---------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Present and valid      | continue                                                            | continue                                                                                |
 | Present as `null`      | takes the default if one is declared; a `null` the document writes for a non-eager property is deferred at launch like a missing one; otherwise judged by its type, so `string(required)` is a hard `SchemaValidation` abort and a null-admitting type is valid | takes the default if one is declared; otherwise treated as absent (valid) |
-| Missing                | for a `required; eager` property, prompt in Interactive Mode when allowed, otherwise `MissingProperties`; a non-eager one is deferred to completion | continue                                                                                |
+| Missing                | for a `required; eager` property, prompt in Interactive Mode when allowed, otherwise `MissingProperties`; a non-eager one is deferred to completion ([when it is due](#when-a-required-property-is-due)) | continue                                                                                |
 | Present but invalid    | hard `SchemaValidation` abort (no prompt, no recovery)              | the value is dropped from the prompt context with a warning, and composition retries once |
 
 The drop-and-retry for invalid optionals is automatic, and each drop prints a
@@ -1993,7 +2197,9 @@ present by the time the composition completes".
 
 A sequence or group container is not a prompt: it needs every `required`
 input it declares before its first task, whether its list is written inline or
-in a file it references.
+in a file it references. A body step that sends the document's own prompt to
+a provider is a prompt, and follows the table above (see
+[Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)).
 
 `eager` controls validation timing and `required` controls presence. Therefore
 `file(eager)` expresses an optional file that is resolved and validated at
@@ -2040,7 +2246,7 @@ SimplifiedSchema when an actor inside the run is meant to produce the value.
 
 ### Interactive Mode
 
-When required properties are missing, claudine offers to collect them interactively. Interactive Mode is allowed only when **every** condition is true:
+When properties due at launch are missing (a prompt's `required; eager` properties, or any `required` input of a sequence or group container), claudine offers to collect them interactively. A required, non-eager property of a prompt is never collected; it is due at the [completion verdict](#when-a-required-property-is-due). Interactive Mode is allowed only when **every** condition is true:
 
 1. `prompt_for_missing` is `true` (the default user-config value),
 2. stdin is attached to a TTY,
@@ -2186,10 +2392,10 @@ For every flavor (`compose`, `inline-compose`, `sequence`):
 3. Compose through Darkmatter.
 4. Build the effective schema for the composed document.
 5. Validate effective frontmatter.
-6. If required values are missing and Interactive Mode is allowed: collect, apply as overrides, re-compose, re-validate.
+6. If values due at launch are missing and Interactive Mode is allowed: collect, apply as overrides, re-compose, re-validate.
 7. Proceed to provider/model resolution only after validation succeeds.
 
-`compose` and `inline-compose` both validate an agent prompt at `SchemaPhase::Launch` (see [Required vs Optional](#required-vs-optional)). Only a missing `required; eager` property is collected interactively once, or is a launch error when Interactive Mode is denied; that includes an eager property whose own expression resolved to `null`, which is a gap and never a wrong-type failure. Neither mode prompts for a required, non-eager property or refuses to launch over its absence, or over a `null` the document wrote for it; the completion verdict is where that is reported. A value supplied for it is judged by its declared type at launch, so a caller's `null` for a type that does not admit `null` refuses the launch. A sequence or group container's own required inputs are still all due before its first task. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
+`compose` and `inline-compose` both validate an agent prompt at `SchemaPhase::Launch` (see [Required vs Optional](#required-vs-optional)). Only a missing `required; eager` property is collected interactively once, or is a launch error when Interactive Mode is denied; that includes an eager property whose own expression resolved to `null`, which is a gap and never a wrong-type failure. Neither mode prompts for a required, non-eager property or refuses to launch over its absence, or over a `null` the document wrote for it; the completion verdict is where that is reported, and `compose` refuses before `start` only when the admission check proves the property cannot arrive (see [Checking a deferred property before launch](#checking-a-deferred-property-before-launch)). A value supplied for it is judged by its declared type at launch, so a caller's `null` for a type that does not admit `null` refuses the launch. A sequence or group container's own required inputs are still all due before its first task. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
 
 Source loading (shared by all three commands) parses frontmatter strictly. A document whose `---` block contains malformed YAML — e.g. inconsistent block-scalar indentation — surfaces as a `FrontmatterParse` error that renders Darkmatter's rich frontmatter-parse block (file link, YAML location, offending-line excerpt), not as a misleading `PromptPropertyMissing`.
 

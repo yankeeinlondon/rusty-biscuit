@@ -5,8 +5,8 @@ description: |-
     review's `## Human rulings` heading, and sets `human-resolved` so the
     review/fix cycle (`just fix`) can continue.
 $schema:
-    review: file(required; match(**/review-*.md)) -> the review whose `human-in-the-loop` items need rulings
-    spec: file(required; match(**/*spec*.md)) -> the specification the review is based on
+    review: file(required; match(**/review-*.md); eager) -> the review whose `human-in-the-loop` items need rulings
+    spec: file(required; match(**/*spec*.md); eager) -> the specification the review is based on
 dir: "{{dirname(review)}}"
 interactive: true
 initialize:

@@ -62,7 +62,7 @@ fn findings(files: &[(&str, String)]) -> Vec<Finding> {
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir.path()),
-        session: None, completion: false,
+        session: None, completion: crate::composition::CompletionCheck::Off,
     });
     assert_eq!(files_in(dir.path()), written, "the check wrote a file");
     let mut found: Vec<Finding> = check.root_failures.iter().map(|failure| finding("root", &failure.error)).collect();

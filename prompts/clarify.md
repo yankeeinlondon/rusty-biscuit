@@ -4,7 +4,7 @@ description: |-
 $schema:
     - spec: file(required; match(**/*spec*.md); eager) -> pass in a specification file for clarification
       doc: file
-    - design: file(required; match(**/*design*.md)) -> pass in a design document for clarification
+    - design: file(required; match(**/*design*.md); eager) -> pass in a design document for clarification
       doc: file
 doc: "{{spec || design}}"
 doc-desc: |-

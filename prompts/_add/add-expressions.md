@@ -12,7 +12,7 @@ description: |-
 
     Omit `requirements` in a terminal and Claudine collects it interactively before launch.
 $schema:
-    requirements: string(required; not-empty) -> the caller's description of the expression function(s) to add; rough prose is fine, the session clarifies it
+    requirements: string(required; not-empty; eager) -> the caller's description of the expression function(s) to add; rough prose is fine, the session clarifies it
     name: string -> short kebab-case name for the feature directory; derived from the requirements when omitted
 kind: "expression function"
 kinds: "expression functions"

@@ -5,8 +5,8 @@ description: |-
 
     `on-failure` chooses what follows: `ask` hands the diagnosis to the interactive `_pr/triage.md`, `fix` goes straight to `_pr/fix.md`, and `stop` ends the flow with the diagnosis.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: file(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: file(required; eager) -> the report file shared by every stage of the PR flow
     on-failure: enum(ask, fix, stop) -> what happens once the diagnosis is complete
     committed: boolean -> whether `commit.md` already ran in this invocation (a proxy chain can visit it only once)
 on-failure: ask

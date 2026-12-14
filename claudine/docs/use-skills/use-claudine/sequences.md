@@ -335,6 +335,19 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 
 ## Failure, recovery, and exit codes
 
+- A sequence or group's own `required` inputs are due before its first
+  task. A prompt task's document, or a body step, needs only its
+  `required; eager` inputs at launch; a plain `required` one can come from
+  `with:`, an earlier task's write, or the prompt's `start`, and is checked
+  at that task's completion (see
+  [composition.md](composition.md#when-a-deferred-value-arrives)). When a
+  prompt is certain to miss one and nothing earlier (a task, a `when:`, an
+  enclosing event or recovery) could change that, the run is refused before
+  any task through the **root's** `blocked` with
+  `err.code == 'output/required-property'`. Otherwise the task's own check
+  refuses it at its turn: its document's `blocked`, then the container's
+  `failure` with the same code. A parallel leg's write never counts for a
+  sibling leg.
 - A sequence stops at the first unhandled task failure. The container's
   `failure` handler can `retry` or `proxy` it. `resume` isn't valid on a
   container.
@@ -433,6 +446,12 @@ An optional `$schema` value that fails its schema is graded as the run
 treats it: the sequence's own values and a root body step drop it with a
 warning (`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable`), while a `prompt:` task's document
 refuses it (the schema's error).
+Each prompt task and body step gets its completion check too: a
+`compose` prompt certain to miss a required, non-`eager` property is an
+`output/required-property` error, any other finding a warning, and a
+property an earlier task or enclosing event writes is
+``ℹ not checked: completion of `…` `` (exit unchanged). A nested body step
+is checked with its document's events masked.
 A previewed prompt reads `env.YOLO` as the bypass its launch would request:
 `true` under `--yolo` or `CLAUDINE_YOLO`, else the document's effective
 `yolo`, read without running anything, or `not checked` when that value

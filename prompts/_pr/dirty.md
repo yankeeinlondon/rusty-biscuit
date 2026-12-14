@@ -5,9 +5,9 @@ description: |-
 
     `commit` stages the changes and hands off to `commit.md`, overlaying its `success` event so the flow continues to `_pr/push.md` once the commits exist. `abort` ends the flow.
 $schema:
-    uncommitted: enum(commit, abort; required) -> The working tree has uncommitted changes. `commit` stages them and runs the commit prompt before anything is pushed; `abort` stops the PR flow so you can deal with them yourself
-    base: string(required) -> the branch the pull request targets
-    report: string(required) -> the report file shared by every stage of the PR flow
+    uncommitted: enum(commit, abort; required; eager) -> The working tree has uncommitted changes. `commit` stages them and runs the commit prompt before anything is pushed; `abort` stops the PR flow so you can deal with them yourself
+    base: string(required; eager) -> the branch the pull request targets
+    report: string(required; eager) -> the report file shared by every stage of the PR flow
     branch: string -> the name for the proposed branch when the push stage has to create one
     title: string -> an optional pull request title
     about: string -> optional context from the caller about what this work is

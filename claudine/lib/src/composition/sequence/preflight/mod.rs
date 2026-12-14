@@ -69,7 +69,7 @@ pub use inputs::{
 pub use check::{
     CheckFailure, CheckedSource, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, OwnerFailure, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
 };
-pub use completion::CheckedCompletion;
+pub use completion::{CheckedCompletion, CompletionCheck};
 pub use reapproval::PreflightApproval;
 pub use task_source::AuthoredTask;
 pub use shape::{

@@ -9,6 +9,9 @@
 //! ([`super::PromptCallInputs`]), the `with:` values known only at the task's
 //! turn, and the keys an earlier task or an enclosing container may write
 //! first. It reads no file the walk did not read and runs nothing.
+//! Under [`CompletionCheck::Facts`] it keeps those facts and prepares no
+//! schema: a dry run judges them with [`CheckedCompletion::analyze`] against
+//! the launch schema its own preview already prepared.
 //!
 //! [`SequenceCheck::completion_refusal`](super::SequenceCheck::completion_refusal)
 //! is the barrier: it refuses only an occurrence whose
@@ -33,6 +36,7 @@ use darkmatter::lifecycle::prompt_completion::{
     CompletionInputs, InvocationKnowledge, PromptMode, RecoveryAvailability, RequiredPropertyCertainty,
     RequiredPropertyFinding, analyze_completion, pending_keys,
 };
+use darkmatter::markdown::schemas::EffectiveSchema;
 use serde_json::{Map, Value};
 
 use super::check::CheckedTask;
@@ -40,6 +44,23 @@ use super::{GroupExecution, PreflightAction, PreflightGraph, PreflightStep, Pref
 use crate::composition::lifecycle::LifecycleSignal;
 use crate::composition::types::{CallerInputLayers, ResolvedCompositionSource};
 use crate::composition::{CLOSURE_OWNED_PROPERTIES, CompositionMode, LifecycleConfig};
+
+/// How much of each prompt occurrence's completion analysis
+/// [`check_sequence_tree`](super::check_sequence_tree) attaches
+/// ([`CheckedTask::completion`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompletionCheck {
+    /// None.
+    #[default]
+    Off,
+    /// Each occurrence's facts, judged later by [`CheckedCompletion::analyze`]
+    /// against a schema the caller already prepared; no schema is prepared
+    /// for it and [`CheckedCompletion::findings`] stays empty.
+    Facts,
+    /// The facts and their findings, each prompt's schema prepared under the
+    /// call's inputs.
+    Findings,
+}
 
 /// The completion analysis of one checked prompt occurrence: an explicit
 /// prompt task (or the prompt a `task:` file names), or a root body step.
@@ -49,12 +70,11 @@ pub struct CheckedCompletion {
     /// The prompt whose completion is judged: the task's document, or the
     /// root sequence for a body step.
     pub document: std::path::PathBuf,
-    /// [`analyze_completion`] for this occurrence as a run's attempt
-    /// ([`InvocationKnowledge::Run`]) in the target's mode, with every key an
-    /// earlier task, an enclosing container's entry event, or a late `with:`
-    /// may supply counted as pending. An
-    /// [`Severity::Error`] finding is a refusal at the task's own admission
-    /// point, once its turn comes with these facts.
+    /// [`Self::analyze`] against the schema the walk prepared for the
+    /// occurrence ([`CompletionCheck::Findings`]); empty under
+    /// [`CompletionCheck::Facts`]. An [`Severity::Error`] finding is a
+    /// refusal at the task's own admission point, once its turn comes with
+    /// these facts.
     pub findings: Vec<RequiredPropertyFinding>,
     /// Whether an error finding refuses the whole run before its first
     /// task: the visit is guaranteed (no `when:` on it or an enclosing
@@ -62,6 +82,69 @@ pub struct CheckedCompletion {
     /// no enclosing container's hook can skip, hand off, retry, or stop
     /// first.
     pub decisive: bool,
+    facts: OccurrenceFacts,
+}
+
+impl CheckedCompletion {
+    /// [`analyze_completion`] for this occurrence as a run's attempt
+    /// ([`InvocationKnowledge::Run`]) in the target's mode against `schema`,
+    /// the prompt's effective launch schema, with every key an earlier task,
+    /// an enclosing container's entry event, or a late `with:` may supply
+    /// counted as pending.
+    #[must_use]
+    pub fn analyze(&self, schema: &EffectiveSchema) -> Vec<RequiredPropertyFinding> {
+        self.facts.analyze(schema)
+    }
+}
+
+/// What one occurrence's analysis reads besides its schema.
+#[derive(Debug, Clone)]
+struct OccurrenceFacts {
+    values: Value,
+    authored_keys: BTreeSet<String>,
+    lifecycle: LifecycleConfig,
+    mode: CompositionMode,
+    /// The authored inline `prompt`, never a caller's replacement.
+    authored_prompt: Option<String>,
+    runs_start: bool,
+    recovery: RecoveryAvailability,
+    pending: BTreeSet<String>,
+    /// An earlier step writes what the walk cannot know.
+    unknown: bool,
+}
+
+impl OccurrenceFacts {
+    fn analyze(&self, schema: &EffectiveSchema) -> Vec<RequiredPropertyFinding> {
+        let placeholders = schema.prompt_launch_instance(&self.values, &self.authored_keys).placeholders;
+        let (mode, producers, prompt_text) = match self.mode {
+            CompositionMode::ChainedDocument => (PromptMode::Compose, Vec::new(), None),
+            // A successful inline closure stamps its owned properties; it
+            // restores `prompt` rather than producing it.
+            CompositionMode::InlineFrontmatterPrompt => (
+                PromptMode::Inline,
+                CLOSURE_OWNED_PROPERTIES.iter().filter(|key| **key != "prompt").map(|key| (*key).to_string()).collect(),
+                self.authored_prompt.as_deref(),
+            ),
+        };
+        let mut findings = analyze_completion(
+            CompletionInputs::new(schema, &self.values, &self.lifecycle, mode, InvocationKnowledge::Run)
+                .with_prompt_text(prompt_text)
+                .with_pending(self.pending.iter().cloned())
+                .with_placeholders(placeholders)
+                .with_producers(producers)
+                .with_start(self.runs_start)
+                .with_recovery(self.recovery),
+        );
+        // An earlier step whose writes the walk cannot know may supply any
+        // key: nothing is certain past it.
+        if self.unknown {
+            for finding in &mut findings {
+                finding.severity = Severity::Warning;
+                finding.detail.certainty = RequiredPropertyCertainty::Possible;
+            }
+        }
+        findings
+    }
 }
 
 /// What the walk already holds that the analysis reads.
@@ -79,6 +162,9 @@ pub(super) struct CompletionFacts<'a> {
     /// The walk read the whole graph and recorded no failure: anything less
     /// and no occurrence is decisive.
     pub(super) clean: bool,
+    /// Whether to prepare each prompt's schema and judge it here
+    /// ([`CompletionCheck::Findings`]) or only keep the facts.
+    pub(super) findings: bool,
 }
 
 /// What holds at a point of the run, from the barrier's seat.
@@ -249,16 +335,16 @@ impl Walk<'_, '_> {
             source: &source,
             authored: &authored,
             values: Value::Object(values),
-            lifecycle: &lifecycle,
+            lifecycle,
             mode,
             runs_start: true,
             recovery: RecoveryAvailability::ALL,
             pending,
             records: &records,
         };
-        let findings = self.analyze(&analysis, here)?;
+        let (findings, facts) = self.analyze(analysis, here)?;
         let decisive = here.decisive() && task.failures.is_empty() && task.turn_writes.is_none();
-        Some(CheckedCompletion { document: path.to_path_buf(), findings, decisive })
+        Some(CheckedCompletion { document: path.to_path_buf(), findings, decisive, facts })
     }
 
     /// A root body step: the root document composed as a prompt with its
@@ -285,23 +371,43 @@ impl Walk<'_, '_> {
             source: root,
             authored: &authored,
             values: Value::Object(values),
-            lifecycle: &masked,
+            lifecycle: masked,
             mode,
             runs_start: false,
             recovery: RecoveryAvailability::NONE,
             pending: here.written.clone(),
             records: &records,
         };
-        let findings = self.analyze(&analysis, here)?;
+        let (findings, facts) = self.analyze(analysis, here)?;
         let decisive = here.decisive() && task.failures.is_empty() && task.turn_writes.is_none();
-        Some(CheckedCompletion { document: root.resolved_path.clone(), findings, decisive })
+        Some(CheckedCompletion { document: root.resolved_path.clone(), findings, decisive, facts })
     }
 
-    fn analyze(&self, occurrence: &Occurrence<'_>, here: &Reach) -> Option<Vec<RequiredPropertyFinding>> {
+    /// The occurrence's facts and, when the request asks for them, its
+    /// findings against the schema prepared here; `None` when that schema
+    /// cannot be prepared or the document declares none.
+    fn analyze(&self, occurrence: Occurrence<'_>, here: &Reach) -> Option<(Vec<RequiredPropertyFinding>, OccurrenceFacts)> {
+        let mut pending = occurrence.pending;
+        pending.extend(self.facts.missing_inputs.iter().cloned());
+        pending.extend(pending_keys(&occurrence.values));
+        let facts = OccurrenceFacts {
+            authored_keys: occurrence.authored.keys().cloned().collect(),
+            authored_prompt: occurrence.authored.get("prompt").and_then(Value::as_str).map(str::to_owned),
+            values: occurrence.values,
+            lifecycle: occurrence.lifecycle,
+            mode: occurrence.mode,
+            runs_start: occurrence.runs_start,
+            recovery: occurrence.recovery,
+            pending,
+            unknown: here.unknown,
+        };
+        if !self.facts.findings {
+            return Some((Vec::new(), facts));
+        }
         let resolution = self.facts.resolution.for_source(&occurrence.source.resolved_path);
         let schema = crate::composition::schema::load_effective_schema(
             occurrence.source,
-            Some(&occurrence.values),
+            Some(&facts.values),
             None,
             &resolution,
             occurrence.records,
@@ -309,39 +415,7 @@ impl Walk<'_, '_> {
             None,
         )
         .ok()??;
-        let authored_keys: BTreeSet<String> = occurrence.authored.keys().cloned().collect();
-        let placeholders = schema.prompt_launch_instance(&occurrence.values, &authored_keys).placeholders;
-        let (mode, producers, prompt_text) = match occurrence.mode {
-            CompositionMode::ChainedDocument => (PromptMode::Compose, Vec::new(), None),
-            // A successful inline closure stamps its owned properties; it
-            // restores `prompt` rather than producing it.
-            CompositionMode::InlineFrontmatterPrompt => (
-                PromptMode::Inline,
-                CLOSURE_OWNED_PROPERTIES.iter().filter(|key| **key != "prompt").map(|key| (*key).to_string()).collect(),
-                occurrence.authored.get("prompt").and_then(Value::as_str),
-            ),
-        };
-        let mut pending = occurrence.pending.clone();
-        pending.extend(self.facts.missing_inputs.iter().cloned());
-        pending.extend(pending_keys(&occurrence.values));
-        let mut findings = analyze_completion(
-            CompletionInputs::new(&schema, &occurrence.values, occurrence.lifecycle, mode, InvocationKnowledge::Run)
-                .with_prompt_text(prompt_text)
-                .with_pending(pending)
-                .with_placeholders(placeholders)
-                .with_producers(producers)
-                .with_start(occurrence.runs_start)
-                .with_recovery(occurrence.recovery),
-        );
-        // An earlier step whose writes the walk cannot know may supply any
-        // key: nothing is certain past it.
-        if here.unknown {
-            for finding in &mut findings {
-                finding.severity = Severity::Warning;
-                finding.detail.certainty = RequiredPropertyCertainty::Possible;
-            }
-        }
-        Some(findings)
+        Some((facts.analyze(&schema), facts))
     }
 }
 
@@ -349,7 +423,7 @@ struct Occurrence<'a> {
     source: &'a ResolvedCompositionSource,
     authored: &'a Map<String, Value>,
     values: Value,
-    lifecycle: &'a LifecycleConfig,
+    lifecycle: LifecycleConfig,
     mode: CompositionMode,
     runs_start: bool,
     recovery: RecoveryAvailability,

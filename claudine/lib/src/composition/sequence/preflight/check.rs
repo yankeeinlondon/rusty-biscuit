@@ -59,10 +59,10 @@ pub struct SequenceCheckRequest<'a> {
     /// walk reads through so the host's later passes reuse them; `None`
     /// gives the walk observations of its own.
     pub session: Option<&'a darkmatter::markdown::compose::passive::PassiveSession>,
-    /// Whether to attach each prompt occurrence's completion findings
-    /// ([`CheckedTask::completion`]). Each one prepares its prompt's schema
+    /// How much of each prompt occurrence's completion analysis to attach
+    /// ([`CheckedTask::completion`]). Findings prepare each prompt's schema
     /// under the call's inputs, so only a caller that reads them asks.
-    pub completion: bool,
+    pub completion: super::CompletionCheck,
 }
 
 /// How the root's `sequence` reads.
@@ -314,7 +314,9 @@ pub struct CheckedTask {
     /// task, the prompt a `task:` file names, or a root body step); `None`
     /// for any other task, a nested body step, and a prompt whose schema the
     /// walk could not prepare, or when the request did not ask for completion
-    /// ([`SequenceCheckRequest::completion`]).
+    /// ([`SequenceCheckRequest::completion`]). Under
+    /// [`CompletionCheck::Facts`](super::CompletionCheck::Facts) it is the
+    /// occurrence's facts alone, for every prompt occurrence.
     pub completion: Option<super::CheckedCompletion>,
 }
 
@@ -1485,7 +1487,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             .collect()
     });
     let root_ordinals = std::mem::take(&mut state.root_ordinals);
-    if completion { super::completion::attach_completion(&mut state.tasks, &super::completion::CompletionFacts {
+    if completion != super::CompletionCheck::Off { super::completion::attach_completion(&mut state.tasks, &super::completion::CompletionFacts {
         graph: &loader.graph,
         root: source,
         resolution,
@@ -1494,6 +1496,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         missing_inputs,
         root_ordinals: &root_ordinals,
         clean,
+        findings: completion == super::CompletionCheck::Findings,
     }); }
     state.root_ordinals = root_ordinals;
     let mut check = finish(state, list, inventory, &|path| {
