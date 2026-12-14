@@ -3,9 +3,122 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - simplified-schema/lib/src/phase.rs
+    - simplified-schema/lib/src/simplified/convert.rs
+    - simplified-schema/lib/src/simplified/types.rs
+    - simplified-schema/lib/tests/l1/phase_projection.rs
+    - simplified-schema/lib/tests/l1/schema_identities.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/nested.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/document.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/mod.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/src/user_events/prompt_completion.rs
+    - darkmatter/user-events/output/required-property/event.md
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/prompt_launch_layers.rs
+    - darkmatter/lib/tests/l1/prompt_launch_placeholders.rs
+    - darkmatter/lib/tests/l1/schema_phase_validation.rs
+    - darkmatter/lib/tests/l1/section_site_guard.rs
+    - darkmatter/lib/tests/l1/user_event_required_property.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/dmls/tests/l1/claudine_task_guards.rs
+    - claudine/registration/inline-composition.yaml
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/inline_prompt.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/classify.rs
+    - claudine/lib/src/composition/schema/translate.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/schema/defaults_tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/completion/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/lifecycle_call_form_schema.rs
+    - claudine/lib/src/composition/looping/engine/tests/seed_state.rs
+    - claudine/lib/src/composition/prepare/bootstrap/tests.rs
+    - claudine/lib/src/composition/prepare/service/tests.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/lib/tests/l1/prompt_launch_contract.rs
+    - claudine/lib/tests/l1/embedded_inventory_preflight.rs
+    - claudine/lib/tests/l1/invalid_trigger_findings.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/document_check/inputs.rs
+    - claudine/cli/src/commands/document_check/launch.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/document_check/selection.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/src/commands/schema_interactive/mod.rs
+    - claudine/cli/src/commands/schema_interactive/status.rs
+    - claudine/cli/src/commands/schema_interactive/tests.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/fixtures/check/codes/missing_properties/control/doc.md
+    - claudine/cli/tests/fixtures/check/codes/missing_properties/finding/doc.md
+    - claudine/cli/tests/l1/authored_site_context.rs
+    - claudine/cli/tests/l1/compose_presence_parity.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_check.rs
+    - claudine/cli/tests/l1/dry_run_dropped_optionals.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/cli/tests/l1/dry_run_launch_values.rs
+    - claudine/cli/tests/l1/dry_run_missing_inputs.rs
+    - claudine/cli/tests/l1/error_renderer_corpus.rs
+    - claudine/cli/tests/l1/guarded_shell_values.rs
+    - claudine/cli/tests/l1/initialize_state_matrix.rs
+    - claudine/cli/tests/l1/inline_completion_lifecycle.rs
+    - claudine/cli/tests/l1/launch_trigger_schemas.rs
+    - claudine/cli/tests/l1/level1_schema_prompt_pty.rs
+    - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+    - claudine/cli/tests/l1/sequence_cli.rs
+    - claudine/cli/tests/l1/sequence_overlay_pty.rs
+    - claudine/cli/tests/l1/sequence_preflight_baselines.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_task_causes.rs
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__08-required-input-missing.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo.snap
+docs_updated_during_phase_1:
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/error-architecture.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/schema.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+packages:
+    - simplified-schema
+    - darkmatter
+    - darkmatter-lsp
+    - claudine
+    - claudine-cli
 ---
 
 # Implement required eager inputs for Claudine prompts
@@ -335,7 +448,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 1
 
-- [ ] **Project schema layers**
+- [x] **Project schema layers**
   - Implement Rule 3 in SimplifiedSchema and Darkmatter's effective schema assembly and phase
     projection. Cover raw layers, authored/trigger/baseline precedence, generated eager rules,
     nested definition requirements, and the registered-host/document union product.
@@ -343,7 +456,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     trigger-only requirements in both phases, higher-layer overrides, eager files, defaults, root
     unions, and a raw-schema control. Keep shipped phase cache identities distinct.
 
-- [ ] **Register completion finding**
+- [x] **Register completion finding**
   - Implement the catalog, typed detail and reusable finding projection from Rule 15. Own
     Darkmatter's event and finding files. Test the embedded template, invalid enum and extra-field
     rejection, and warning-grade projection with the same template used for errors.
@@ -352,7 +465,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 2
 
-- [ ] **Normalize launch placeholders**
+- [x] **Normalize launch placeholders**
   - Implement Rule 5 on top of the phased validators from Wave 1. Own the Darkmatter helper and
     composed validation seam. Expose the stored-value entry point for use in the Claudine adapter in
     Wave 3. Keep pending expression policy and eager file normalization intact. Use the prompt
@@ -364,7 +477,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 3
 
-- [ ] **Unify Claudine preparation**
+- [x] **Unify Claudine preparation**
   - Implement Rules 1, 2, and 4 and the Claudine adapter from Rule 5. Own the inline registration
     YAML. Run root `just shipped-schemas` before the wave checkpoint so tests use the updated inline
     trigger. Update stored and canonical validation, translators, interactive status, direct/harness
