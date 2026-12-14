@@ -52,6 +52,26 @@ decisions-for-review:
     The barrier refuses only in narrow, certain cases: no guard on the task or any enclosing container, no looping, no averting control action in the root or enclosing stacks, no earlier task with unknown effect or a declared file write, and no task whose target is decided at its turn. Earlier shell tasks count as writing nothing (matching the existing rule that shell file writes are undeclared), the root's own missing inputs are not treated as pending, and nested body steps and root `sequence:` references get no barrier finding. Everything else is left to the per-task check at its turn. Alternatives: treat an earlier shell task as unknown (one-line change in the barrier's walk), or model nested body steps.
   - |-
     `dry_run_body_mode::selected_nested_body_defers_ordinary_inputs` now expects the live run of a selected nested body step with a missing non-eager `topic` to be refused before launch (`output/required-property`, zero launches), because the step's hooks are masked and nothing else supplies `topic`. Before, it expected a launch followed by `output/invalid-value`. Its dry-run half still expects no error; Phase 4 grades that occurrence.
+  - |-
+    `md schema validate --composed` with a `key=value` assignment on a recognized prompt is refused with `parameters/invalid-value`, and the registered reason list had no fitting value, so a new reason `composed_setter` (with its own message block) was added to `darkmatter/user-events/parameters/invalid-value/event.md`. The plan names the classification but not a reason. The refusal stops the whole run with exit 2 before any file is validated. `--composed` on anything that is not a recognized prompt (ordinary Markdown, YAML, another host) changes nothing. Alternatives: reuse an existing reason (each one's message reads wrong), or fail only the affected file with exit 1. Reversing touches the event template and `darkmatter/cli/src/commands/schema/validate.rs::run_validate` plus `required_property_schema_validate::required_property_schema_validate_refuses_an_assignment_with_composed`.
+  - |-
+    Where a completion finding points differs by surface. The dry run and DMLS point at the document's own `$schema` entry, or, for a property declared in a referenced schema file, at the document's `$schema` with the file's declaration as a related location. `md schema validate` gives a line only when the document's own `$schema` declares the property, and otherwise reports the file with no line. Neither the plan nor the spec settles the `md` case. Aligning `md` would mean reading the referenced file in `darkmatter/lib/src/markdown/schemas/prompt_validation.rs`, as DMLS does in `darkmatter/dmls/src/diagnostics/required_property.rs`.
+  - |-
+    DMLS judges a recognized Claudine prompt's whole schema pass on the passive launch verdict, not on the generic validation with deferred absences filtered out. As a result an authored `null` placeholder for a deferred property is no longer a type error either, and an absent `eager` input is a warning even without `schema.strict` (before, a missing required key showed nothing outside strict mode). The alternative keeps the generic report and drops only root deferred-missing and placeholder problems. Reversing is local to `darkmatter/dmls/src/diagnostics/frontmatter.rs`.
+  - |-
+    Dry run, `initialize` writes: a non-looping prompt's `initialize` `set` does not supply a required property, because those writes end with the event (`wrap/composition/staged_boot.rs`) and neither the live admission check nor the provider completion verdict sees them. The dry run therefore grades `initialize: [{ set: { revision: ready } }]` with no other writer as a certain error (exit 2), matching the live refusal. What `initialize` rewrites in the file on disk, or assigns in a looping document, stays uncertain. The alternative grades every `initialize` writer as uncertain (a warning), which would let the dry run pass a document the real run refuses. Reversing is the filter in `document_check/inputs.rs::completion_rows`, and `required_property_dry_run::required_property_dry_run_{,task_}initialize_set_matches_the_live_refusal`.
+  - |-
+    Dry run, earlier writers: a possible finding for a property an earlier task or event writes is reported as `not checked: completion of `x`` (exit unchanged) instead of a warning, matching how the input check already treats values known only at launch. A late `with:` value, a value the owner waits for, and a key the root's `initialize` assigns get no completion row, since another row already reports them. Without this, every sequence where an earlier task publishes what a later prompt requires would exit 1. Nested body steps are graded too (from the preview's values, hooks masked), so `dry_run_body_mode::selected_nested_body_defers_ordinary_inputs` now expects exit 2. Only `--dry-run` reports completion rows; a real run that stops at preflight leaves them to its barrier and per-task checks. `SequenceCheckRequest::completion` became `CompletionCheck { Off, Facts, Findings }` so the dry run reuses its own launch schema (keeps the at-most-3-preparations bound). Reversing touches `completion_rows` and the nine call sites of the enum.
+  - |-
+    Shared analysis: a required property whose stored value is the document's own template (`"{{ctx.repo_root}}/x"`, a whole-value `$( … )`) now starts as present and valid, because it renders before launch and the launch verdict judges the result. Only a whole-value `{{ … }}`, which can render `null`, can still be missing. Before, every template-valued required property read before rendering (the dry run's sequence walk, `md schema validate`, DMLS) got a "may be missing" warning, which broke `research_sequence_artifacts::…::sandboxing_coordinator_previews_its_own_body` (`research_dir`). A value pending for another reason (an earlier writer) is unchanged. The alternative keeps the warning, which is noisy for every interpolated input. Reversing is the `authored` branch in `Analysis::run` in `darkmatter/lib/src/lifecycle/prompt_completion.rs` and `prompt_completion::prompt_completion_authored_template_with_text_is_present_at_launch`.
+  - |-
+    The published output contract for `md schema validate --output json` (`darkmatter/cli/schemas/output/schema-validate.yaml`) did not describe the warnings added in Phase 4: a recognized prompt's launch-input and completion warnings are full user-event records with no `source` field, but the contract only allowed the older `{source, code, path, message}` warning shape. I widened each record's `warnings` to `file-warning`, a union of the old shape and the shared user-event record, and added a conformance test. The alternative is to flatten the prompt warnings into the old shape (adding a `source`), which keeps the contract narrow but loses the typed `detail`, location, and classification the docs and DMLS rely on. Reversing means changing `prompt_warnings` serialization in `darkmatter/cli/src/commands/schema/validate.rs`, reverting the contract edit, and updating `required_property_schema_validate_data_output_conforms_to_its_contract` and `darkmatter/docs/cli/data-contracts.md`.
+  - |-
+    The frozen copy of `_pr/dirty.md` used by CI (`claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/`) replaces `shell: "git add ."` with a built-in `append_line` that records `staged` in a log, and its fake `commit.md` records `commit` and then `skip`s. The plan asked for "a harmless staging recorder"; a recording shell was the other option. `append_line` behaves the same on every OS, needs no shell approval, and lets all three documents write one ordered log, but the fixture no longer exercises shell approval of the staging command, and because the fake commit ends in `skip` the overlaid `success` handoff to the push stage is kept in shape but never fires (the live handoff is covered by the opt-in `pr_flow_rehearsal::dirty_tree_with_commit_commits_then_pushes`). Choosing a shell recorder means editing the fixture's `start` and the three `pr_dirty_frozen` tests.
+  - |-
+    The Claudine caller skill (`claudine/docs/use-skills/use-claudine/`) summarizes the new timing rules in its own words and links to the canonical sections instead of transcluding them with `::file`, although the plan said to use transclusion "where it avoids duplication". `::file` can exclude sections but cannot select one, so a passage of the ~3,000-line `composition.md` cannot be pulled in by itself. The cost is a short summary that can drift from `docs/`. The alternative is to split the relevant `composition.md` sections into their own topic file and transclude it, which changes the docs layout. Reversing means that split plus replacing the summaries in `composition.md`, `sequences.md` and `cli.md` of the caller skill.
+  - |-
+    `prompts/finalize-spec.md` now declares `unstaged` as an optional boolean and its description lists what its branches actually do (Rule 16). While rewriting it I left its `untracked` value alone: `"{{ !contains(ctx.untracked_files, spec) }}"` is true when the spec is NOT untracked, so a reviewed, tracked spec takes the "commit it" branch. That looks inverted, but changing it alters the prompt's routing, which is outside this fix's migration list. Fixing it means dropping the `!` and checking that `reviewed && (untracked || staged)` then routes as the description says.
 source_files_during_phase_1:
   - simplified-schema/lib/src/phase.rs
   - simplified-schema/lib/src/simplified/convert.rs
@@ -162,6 +182,7 @@ skills_files_updated_during_phase_1:
 packages:
   - simplified-schema
   - darkmatter
+  - darkmatter-cli
   - darkmatter-lsp
   - claudine
   - claudine-cli
@@ -179,8 +200,6 @@ docs_updated_during_phase_2:
 docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
   - .claude/skills/darkmatter/lifecycle.md
-message-to-agent: |-
-  Phase 3 landed the live checks. Per attempt: `claudine::composition::admission::PromptAdmission` (library) called from `harness_orch/loop_control.rs::admit_prompt_phase`; a certain refusal is `CompositionError::RequiredProperty` (classification `output/required-property`, legacy code `composition.required_property`) routed through `blocked`; warnings print via `emit_document_entries` with a file-only location (no declaration line yet: Rule 15's positions are yours for the dry run). `LaunchSchema` now carries `placeholders`. Sequence-wide: `CheckedTask::completion: Option<CheckedCompletion { document, findings, decisive }>` is attached by `sequence/preflight/completion.rs::attach_completion`, but ONLY when `SequenceCheckRequest { completion: true, .. }`; today only the live barrier (`wrap/sequence/mod.rs::completion_barrier`) and the `check_tree_tests::check` helper ask. For the dry run (Wave 7) set it in `document_check/tasks.rs`, and keep `dry_run_shared_observations::one_preparation_per_schema::one_or_two_tasks_of_one_prompt_prepare_its_schema_alike` within its bound (<= 3 preparations): the attach calls `load_effective_schema` with the call's records and no fallback dir, which is a different memo key than the dry run's own prompt pass, so reuse the `launch_schema` that `prompt_inputs` already prepares instead of adding a preparation. `dry_run_body_mode::selected_nested_body_defers_ordinary_inputs` still expects no dry-run error for a selected nested body step whose `topic` is now refused live (hooks masked); Phase 4 should grade that occurrence and update the dry-run half. The barrier only attaches findings to explicit prompts, `task:` prompts and root body steps (not nested body steps). Mutation targets are never passed as facts (see decisions-for-review). Docs (composition topic, flow-control, sequences, skills) are untouched; Phase 5 owns them.
 source_files_during_phase_3:
   - claudine/lib/src/composition/admission.rs
   - claudine/lib/src/composition/admission/tests.rs
@@ -221,6 +240,105 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+  - claudine/cli/src/commands/document_check/inputs.rs
+  - claudine/cli/src/commands/document_check/mod.rs
+  - claudine/cli/src/commands/document_check/preview.rs
+  - claudine/cli/src/commands/document_check/tasks.rs
+  - claudine/cli/src/commands/wrap/sequence/mod.rs
+  - claudine/cli/tests/l1/dry_run_body_mode.rs
+  - claudine/cli/tests/l1/dry_run_missing_inputs.rs
+  - claudine/cli/tests/l1/main.rs
+  - claudine/cli/tests/l1/required_property_dry_run.rs
+  - claudine/lib/src/composition/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/check.rs
+  - claudine/lib/src/composition/sequence/preflight/completion.rs
+  - claudine/lib/src/composition/sequence/preflight/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/provider_dependencies.rs
+  - claudine/lib/tests/l1/list_sequence_routes.rs
+  - claudine/lib/tests/l1/sequence_list_parity.rs
+  - darkmatter/cli/src/args/target.rs
+  - darkmatter/cli/src/commands/mod.rs
+  - darkmatter/cli/src/commands/schema/validate.rs
+  - darkmatter/cli/tests/l1/located_diagnostic_guard.rs
+  - darkmatter/cli/tests/l1/main.rs
+  - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+  - darkmatter/dmls/src/diagnostics/frontmatter.rs
+  - darkmatter/dmls/src/diagnostics/mod.rs
+  - darkmatter/dmls/src/diagnostics/required_property.rs
+  - darkmatter/dmls/src/overlay/hosts.rs
+  - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+  - darkmatter/dmls/tests/l1/registered_error_codes.rs
+  - darkmatter/lib/src/lifecycle/prompt_completion.rs
+  - darkmatter/lib/src/markdown/schemas/mod.rs
+  - darkmatter/lib/src/markdown/schemas/prompt_validation.rs
+  - darkmatter/lib/tests/l1/prompt_completion.rs
+  - darkmatter/user-events/parameters/invalid-value/event.md
+docs_updated_during_phase_4:
+  - darkmatter/docs/topics/schemas/dmls-schema-support.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+  - .claude/skills/darkmatter/dmls.md
+  - darkmatter/docs/use-skills/use-dmls/features.md
+source_files_during_phase_5:
+  - prompts/_add/add-context-variables.md
+  - prompts/_add/add-expressions.md
+  - prompts/_implement/implement-suggestions.md
+  - prompts/_pr/diagnose.md
+  - prompts/_pr/dirty.md
+  - prompts/_pr/fix.md
+  - prompts/_pr/open.md
+  - prompts/_pr/push.md
+  - prompts/_pr/triage.md
+  - prompts/_reviews/human-rulings.md
+  - prompts/clarify.md
+  - prompts/finalize-spec.md
+  - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md
+  - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md
+  - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md
+  - claudine/cli/tests/l1/pr_dirty_frozen.rs
+  - claudine/cli/tests/l1/main.rs
+  - claudine/cli/tests/prompts/pr_flow_rehearsal.rs
+  - claudine/lib/tests/l1/claudine_schema_shipped_corpus.rs
+  - darkmatter/cli/schemas/output/schema-validate.yaml
+  - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+docs_updated_during_phase_5:
+  - claudine/README.md
+  - claudine/docs/topics/composition.md
+  - claudine/docs/topics/flow-control/sequences.md
+  - claudine/docs/cli/sequence.md
+  - darkmatter/docs/cli/data-contracts.md
+  - darkmatter/docs/cli/schema.md
+  - darkmatter/docs/errors/user-events.md
+  - darkmatter/docs/topics/schemas/definition.md
+  - darkmatter/docs/topics/schemas/dmls-schema-support.md
+  - darkmatter/docs/topics/schemas/schema-validation.md
+  - darkmatter/dmls/docs/diagnostics.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+  - .claude/skills/claudine/SKILL.md
+  - .claude/skills/darkmatter/cli.md
+  - .claude/skills/darkmatter/dmls.md
+  - .claude/skills/darkmatter/schema.md
+  - claudine/docs/use-skills/use-claudine/cli.md
+  - claudine/docs/use-skills/use-claudine/composition.md
+  - claudine/docs/use-skills/use-claudine/sequences.md
+  - darkmatter/docs/use-skills/use-darkmatter/cli.md
+  - darkmatter/docs/use-skills/use-dmls/features.md
+  - darkmatter/docs/use-skills/use-dmls/schemas.md
+message-to-agent: |-
+  Phase 5 migrated the shipped prompts, added the frozen `_pr/dirty.md` regression (`claudine/cli/tests/l1/pr_dirty_frozen.rs`), and wrote the docs and skills for both areas. `just publish-skills` was NOT run in `claudine/` or `darkmatter/`; Wave 10 owns it.
+  - Gates at the end of Phase 5 (Linux): darkmatter `just test` 21,388 passed (2 slow); claudine `just test` 18,062 passed with 1 failure, the corpus guard `claudine_schema_shipped_corpus::every_shipped_document_has_one_test` (new fixtures undeclared). It is fixed (`frozen_cli_pr_dirty_*`) and was verified by slice only, so your full claudine run is its first full confirmation. Both lints pass.
+  - Slow tests: about 490 claudine-cli L1 tests are slow on Linux, concentrated in `dry_run_*` modules (e.g. `dry_run_body_mode::standalone_task_group_conflict_precedes_competing_group` takes 8.3 s alone). The ledger shows 440-490 slow per run since before this fix's Phase 1 (commit b51a39df0), so the set predates Phase 4, but the dry-run completion analysis may add to it. Phase 5 made no speed attempt; the two-attempt rule for this group is still open.
+  - `darkmatter/cli/schemas/output/schema-validate.yaml` now admits user-event records in `warnings` (`file-warning`); see decisions-for-review.
+  - The opt-in `pr_flow_rehearsal` (`just test-prompts pr_flow_rehearsal::` in `claudine/`) passes 13/13 after its stub was updated to the kebab-case report keys.
+  - Open questions from the Claudine docs pass, for your review against the Definition of Done:
+    (a) `admit_prompt_phase` routes a refusal through `drive_terminal_recovery(Blocked)`, which has `NextAttempt`/`Proxy` arms, while `lifecycle.md` says `blocked` cannot retry or proxy. Confirm those arms are unreachable.
+    (b) No test covers a Markdown sequence root with both body steps and `prompt:` tasks.
+    (c) Live-run refusals point at the prompt file without a line, unlike the dry run.
+    (d) Still open from Phase 4: the `output/required-property` template renders no source excerpt in the terminal.
 ---
 
 # Implementation Log for 2026-12-05-compose-prompts-only-for-eager-required (6 phases)
@@ -679,3 +797,171 @@ The first `just test --no-fail-fast` in `claudine/` (18,049 tests) had 3 failure
 
 - `dry_run_body_mode::selected_nested_body_defers_ordinary_inputs` (edited this phase): Linux, 5.67 s in the package run, 5.06 s alone. It was already recorded as slow before this phase. Its untouched sibling `selected_nested_body_requires_eager_inputs` takes 6.03 s in the package run and 4.74 s alone. Attempt 1: measured both alone; the time is in the shared nested-body dry run (the slow dry-run group noted in Phase 1), and this phase's edit made the live half cheaper (refused before launch). No second attempt: the cause is the dry-run path Phase 4 reworks.
 - All 394 Claudine slow tests (≥5 s in the package run) predate this phase except as noted above. Every new Phase 3 test runs under 3.2 s (`required_property_sequence` parallel case split after measuring 5.6 s as one test).
+
+## Phase 4
+
+### Starting state
+
+- Tree clean at `86e26c22a` (Phase 3 committed). Wave 7's three tasks own disjoint files and ran as three parallel subagents: dry run (`claudine/cli`), `md schema validate` (`darkmatter/cli` plus any `darkmatter/lib/src/markdown/schemas` entry point), and DMLS (`darkmatter/dmls`). Each verified only its own slice; the area gates ran afterwards.
+
+### Report dry runs (Wave 7)
+
+- `document_check/inputs.rs::Check::completion_rows` adds one `output/required-property` row per finding of each prompt occurrence, for `compose`, `inline-compose` and `sequence` `--dry-run`. It runs inside the preview after a successful preparation (first attempt and retry), against the launch schema the preview already prepared. Direct runs and nested body steps (hooks masked, no recovery) are analyzed from the preview's values with `InvocationKnowledge::Run`. Sequence prompt occurrences reuse the facts of the checked walk.
+- `SequenceCheckRequest::completion` is now `CompletionCheck { Off, Facts, Findings }`. The dry run asks for `Facts`, and `CheckedCompletion::analyze(&EffectiveSchema)` grades them against the dry run's own launch schema. Asking for `Findings` would prepare each prompt's schema a fourth time and break `dry_run_shared_observations::one_preparation_per_schema` (bound ≤ 3). The live barrier keeps `Findings`.
+- Grades: a proven missing value under `compose` is an error (exit 2), every other finding a warning (exit 1), and a clean document exits 0. Checking continues past a finding. A property that an earlier task or event writes, a late `with:` value, a value the owner waits for, and a key the root's `initialize` assigns are reported the way the input check already reports them (`not checked`, or not at all), never as a duplicate warning.
+- Checked a claim against the source before accepting it: a non-looping prompt's `initialize` `set` does not supply a required property. `staged_boot.rs` keeps those writes only for the event ("It ends with the event"), and the completion verdict reads `live_frontmatter`, which is seeded from the prepared frontmatter. So the live run refuses that document before launch, and the dry run's certain error matches it.
+- Positions go through the existing `locate_path` / `locate_held_path`: the document's `$schema` entry, or for a schema file the document's `$schema` with the file's declaration as a related location. `located_diagnostic_guard.rs` needed no new entry.
+- Tests: new `claudine/cli/tests/l1/required_property_dry_run.rs` (11 tests); `dry_run_body_mode::selected_nested_body_defers_ordinary_inputs` (dry-run half now exit 2, one error at `child.md` 4:11) and `dry_run_missing_inputs::inline_compose_reports_an_eager_input_and_lets_a_completion_only_one_stay_absent` (now a warning, exit 1) updated.
+
+### Validate stored prompts (Wave 7)
+
+- New `darkmatter/lib/src/markdown/schemas/prompt_validation.rs`: `DarkmatterSchemas::validate_prompt_summarized(&Markdown, PromptView)` prepares the schema once, as `validate_summarized` does. `PromptView::Run` wraps `validate_passive_prompt`: missing eager inputs become `parameters/missing` warnings, and completion findings are located on their key in the document's own `$schema`. `PromptView::Composed` is `validate_stored(…, Some(SchemaPhase::Completion))`.
+- `md schema validate`: recognition reuses `registered_selection_for` plus `registered_prompt_mode`, decided before assignments are applied. Assigned keys leave the authored-key set, so they count as supplied values. The lifecycle is parsed with the host's `parse_options` (on a parse error, analyzed as empty). Warnings go to `FileOutcome::Validated.prompt_warnings`: yellow bullets in the terminal, full registered events in the JSON record's `warnings`. They never change a successful exit.
+- `--composed` (`args/target.rs`) on a recognized prompt checks stored values at completion. With an assignment the run is refused with exit 2 and `parameters/invalid-value` (new reason `composed_setter`). On anything else the flag changes nothing.
+- Tests: new `darkmatter/cli/tests/l1/required_property_schema_validate.rs` (7 tests: run-view warning and exit 0, assignment counts as supplied, `--composed` missing/invalid/valid, assignment refusal, ordinary Markdown and YAML controls, another host, help via the clap model). `located_diagnostic_guard.rs` gained one `captures` entry (`located_warning`).
+
+### Project editor diagnostics (Wave 7)
+
+- `overlay/hosts.rs::HostView::select` keeps the prompt mode from `registered_prompt_mode` before it drops the matched triggers. `diagnostics/frontmatter.rs` branches on it (`ProblemGrading::Prompt`). For a recognized prompt, the new `diagnostics/required_property.rs` builds the passive verdict with the existing schema bundle and `LifecycleHost::parse_lifecycle`, and publishes findings through `document_events::project`. There is no generic missing-required diagnostic for a deferred property, and a missing eager input is a `parameters/missing` warning. Findings are skipped when the frontmatter tree is stale.
+- Library: `RequiredPropertyFinding::classify(&self, &mut Diagnostic)` was added to `prompt_completion.rs`, because the public `attach` adds the generic boolean `certain` that the closed detail refuses.
+- Completion and detail validation of `output/required-property` in `failure`/`blocked` already worked from the registered catalog, and the new tests prove it.
+- Tests: `claudine_schema_discovery::required_property::*` (6) and `registered_error_codes::required_property::*` (2).
+- The subagent also edited `darkmatter/docs/topics/schemas/dmls-schema-support.md`, `darkmatter/docs/use-skills/use-dmls/features.md` and `.claude/skills/darkmatter/dmls.md`. `just publish-skills` was not run, because Phase 5/6 publish.
+
+### Integration fix after the first full run
+
+- The first `claudine/` `just test --no-fail-fast` (18,060 tests) failed 4, all cases of `research_sequence_artifacts::shipped_fleet_graphs_resolve_per_row_prompt_lifecycles::sandboxing_coordinator_previews_its_own_body`. The dry run warned that `research_dir` "may be missing", but it is authored as `"{{ctx.repo_root}}/…"`.
+- Cause: the shared analysis treated every pending key as possibly missing, valid, or invalid. That is right for an earlier writer, but wrong for the document's own template, which renders before launch where the launch verdict judges it. The same false warning would have reached `md schema validate` and DMLS.
+- Fix in `darkmatter/lib/src/lifecycle/prompt_completion.rs::Analysis::run`: a key whose stored value holds pending syntax starts as `{valid}`, or `{missing, valid}` for a whole-value `{{ … }}` (which can render `null`). `schemas/mod.rs::pending_reason` became `pub(crate)`.
+- Regression: `prompt_completion::prompt_completion_authored_template_with_text_is_present_at_launch` covers a template with text and a whole-value shell (both knowledge levels), a whole-value expression (still possible), a later delete (still refused), and a literal pending for another reason (unchanged).
+
+### Gates (Linux, this host)
+
+- Bracket 1: skipped as a separate step. Three subagents edited in parallel, so each ran its own anchored slices (listed in their sections above) as the inner loop: `required_property_dry_run`, `dry_run_*`, `dry_run_shared_observations`, `required_property_{runtime,sequence}`, preflight test groups, `sequence_dry_run{,_parity}`, `located_diagnostic_guard`, `error_guards` in Claudine; `required_property_schema_validate`, `schema_validate*`, `help`, `user_event_*`, `prompt_completion`, `claudine_schema_*`, `registered_error_codes`, `diagnostics::frontmatter`, `overlay::hosts` in Darkmatter. All passed.
+- Bracket 2: `darkmatter/` `just test --no-fail-fast` → 21,386 passed. After the analysis fix it was rerun → 21,387 run, 21,387 passed, 3 slow. `claudine/` first run → 18,060 run, 4 failed (above). After the fix: the four cases, `required_property_dry_run`, `dry_run_body_mode`, `required_property_{runtime,sequence}` and the library `required_property` tests (195) passed in slices, then the full rerun gave 18,060 run, 18,060 passed, 467 slow. `just lint` passed in both areas. `just check-tier-coverage` passed in both: 0 stranded. `just shipped-schemas` (root): "every shipped artifact is current".
+- Bracket 3: skipped. No package outside the `darkmatter/` and `claudine/` areas names any changed symbol, the new `composed_setter` reason, or `md schema validate` output (searched every `*.rs` outside those areas). The seam changes are additive exports (`PromptView`, `PromptValidation`, `LocatedRequiredProperty`, `RequiredPropertyFinding::classify`), an enum value used only by the new refusal, and `SequenceCheckRequest::completion` (used only within Claudine). Both areas ran in full.
+- The gate-skip calculator was not consulted: `source_files_during_phase_4` is non-empty, so the gates run regardless.
+
+### Slow tests
+
+- No new test is slow: the new tests take 0.4–4.5 s (slowest `required_property_dry_run_task_initialize_set_matches_the_live_refusal`, about 4.5 s: a dry run plus a live sequence).
+- Claudine: 467 slow in the full run (394–487 across earlier runs of nearly the same tree). Tests slow in both Phase 3's and this phase's first run have a median time ratio of 1.01. Measured alone: `dry_run_root_probe::kind_task_file::nonzero_completes` 8.1 s and 7.8 s, against 8.1–9.1 s recorded before this phase. `dry_run_body_mode::admitted_standalone_task_group_registers` 8.2 s, against 8.9–10.0 s before. The newly listed slow tests are borderline `dry_run_*` tests that crossed 5 s under load. These are pre-existing and were not attempted (the dry-run cost is the sequence-kind default plan noted in Phase 1).
+- Darkmatter (`darkmatter-lsp`, Linux): `claudine_task_guards::task_guards_root_flow` 5.0 s in package run / 3.75 s alone; `…::task_guards_root_literal` 5.7 s / 3.79 s; `…::task_guards_malformed_yaml_expression_has_one_diagnostic` 6.0 s / 3.94 s; `lifecycle_host_profile::resume_pacing::resume_completes_delay_backoff_and_backoff_values` 5.8 s / 4.24 s; `registered_error_codes::container_events::reads::{task_file, catalog_document}` 5.3–5.7 s, already listed in Phases 2–3. All recorded at 5.0–9.4 s in earlier runs: load-sensitive and pre-existing. No attempt made.
+
+### Cross-OS check
+
+- Needed for this phase. The dry run and DMLS now read a referenced schema file to locate a declaration, which is a change in filesystem access. No `#[cfg]` code changed.
+- Ran `just cross-check <package> --os <os>` for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, `claudine-cli` in turn, one concurrent process per OS, on the final Linux-green tree. Every package's full L1 suite ran on every OS, with zero failures:
+
+| OS | darkmatter | darkmatter-cli | darkmatter-lsp | claudine | claudine-cli |
+| --- | --- | --- | --- | --- | --- |
+| Windows (build-win) | 15,115 passed, 6 slow | 3,413 passed, 5 slow | 2,725 passed, 64 slow | 8,229 passed, 6 slow | 7,974 passed, 2,226 slow |
+| WSL2 (build-wsl) | 15,198 passed, 14 slow | 3,435 passed, 2 slow | 2,731 passed, 63 slow | 8,328 passed, 16 slow | 9,411 passed, 2,000 slow |
+| macOS (bolt) | 15,199 passed, 0 slow | 3,437 passed, 0 slow | 2,732 passed, 0 slow | 8,328 passed, 0 slow | 9,410 passed, 92 slow |
+
+- The large slow counts for `claudine-cli` on Windows and WSL2 come from per-process spawn cost on those rigs, on tests this phase did not add (the new tests are under 5 s on Linux). Their slow lists were not inspected test by test. `os-failing` is not set.
+
+## Phase 5
+
+### Migrate shipped prompts
+
+- Applied Rule 16 to `prompts/`:
+  - `eager` added to `requirements` in both `_add` documents
+  - `uncommitted`, `base` and `report` in `_pr/dirty.md`
+  - `base`, `branch` and `report` in `_pr/open.md`
+  - `base` and `report` in `_pr/{push,diagnose,fix,triage}.md`
+  - both inputs of `_reviews/human-rulings.md`
+  - `spec` in `_implement/implement-suggestions.md`
+  - only the `design` arm of `clarify.md`
+  - Types are unchanged.
+- **Rule 16 addition (recorded as the plan asks):** `finalize-spec.md`'s dead `unstaged: boolean(required)` is now `unstaged: boolean`. Its introductory description was rewritten to list the four branches the prompt actually takes.
+- Kept as they were: `_pr/_facts.md`, `_docs.md`, `commit.md`, `plan.md`, `feature.md`, and the `_implement` phase/iteration declarations.
+- **Report existence:** `pr.md`'s `initialize` runs `ensure_file` on `report` before any proxy, so every file-typed eager `report` exists when its stage launches. `_facts.md` sees the stage's `base` in the rehearsal's push and open prompts.
+- **`claudine compose --dry-run prompts/_pr/dirty.md`** (worktree binary) now reports three `parameters/missing` rows at the eager declarations.
+- **`md schema validate` on the live prompts** reported generic missing-required failures, because this host's `md` config does not register the `claudine` host bundle. Recognition is covered by `required_property_schema_validate` with an installed host fixture.
+- **Opt-in PR rehearsal** (`just test-prompts pr_flow_rehearsal::`): 11 of 13 failed before and after the migration (same set with the migration reverted). The cause was drift in the rehearsal, not the migration:
+  - its stub still wrote the old snake_case report keys (`pr_url`, `fix_requested`, `fix_attempts`) and passed `on_failure=`, while the prompts use `pr-url`, `fix-requested`, `fix-attempts` and `on-failure`
+  - three assertions matched phrases that the event box now wraps across gutter lines
+
+  I fixed the stub keys and setters and added a `flattened` helper for the wrapped phrases. Result: 13/13 pass, none slow.
+- **Frozen regression:** `claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/` holds three files:
+  - `_pr/dirty.md`, with the live `$schema` and guard order; staging is an `append_line` recorder
+  - a `commit.md` stub that records and then `skip`s
+  - a `_pr/push.md` stub
+
+  New L1 tests in `claudine/cli/tests/l1/pr_dirty_frozen.rs` (behind `test-fixtures`, using the compiled fake goose):
+  - `pr_dirty_frozen_commit_stages_then_hands_off_to_commit_once`: the recorder holds exactly `staged`, `commit`; 0 launches
+  - `pr_dirty_frozen_abort_follows_the_abort_branch_and_takes_no_action`: `lifecycle/failed`, the report has `status: error`, the recorder is empty, 0 launches
+  - `pr_dirty_frozen_unattended_without_uncommitted_refuses_before_any_action`: `parameters/missing` naming `uncommitted`, no recorder file, the report is unchanged, 0 launches
+- **Corpus guard:** `claudine_schema_shipped_corpus::every_shipped_document_has_one_test` failed in the full run because the three new fixture files were not declared. I added `frozen_cli_pr_dirty_{dirty,push,commit}`:
+  - the stubs are not selected by any trigger (`NONE`)
+  - `dirty.md` is `Invalid(PR_DIRTY_PROBLEMS)`: its three eager inputs are unset in the stored file
+
+### Document input timing
+
+- **Claudine** (docs subagent):
+  - `claudine/README.md`
+  - `claudine/docs/topics/composition.md`: timing diagram; `start` fallback and launch placeholder; pre-launch refusal; a `blocked` handler on `output/required-property` reading `err.detail.property`; a `failure` handler on `output/invalid-value`; the inline exact-token rule; dry-run grades
+  - `claudine/docs/topics/flow-control/sequences.md` and `claudine/docs/cli/sequence.md`: the container versus prompt contract, dry-run grading, and the "not checked" earlier-writer row
+  - `.claude/skills/claudine/SKILL.md`
+  - the caller skill's `composition.md`, `sequences.md` and `cli.md`
+
+  Drift corrected along the way:
+  - Completion Verdict said launch collection guarantees the property for `compose`
+  - `cli/sequence.md` limited deferral to `inline-compose`, and its example used a non-eager input with `parameters/missing`
+  - the caller skill had an un-escaped `{{ … }}` example that would fail publication
+
+  No timing-drifted code comments remained; Phase 1 had fixed them.
+- **Darkmatter** (docs subagent):
+  - `docs/topics/schemas/schema-validation.md`: new "Validating a Claudine prompt" section
+  - `docs/cli/data-contracts.md`, `docs/cli/schema.md`, `docs/topics/schemas/definition.md`: the `--composed` flag, warnings, and exit codes
+  - `docs/errors/user-events.md`: `output/required-property` with its detail table and a `blocked` example; the file is hand-written, and its handler example is checked by `error_contract_handlers`
+  - `dmls/docs/diagnostics.md`, which had drifted
+  - `docs/topics/schemas/dmls-schema-support.md` and `docs/use-skills/use-dmls/features.md`: reviewed, with small fixes
+  - the caller skills `use-darkmatter/cli.md` and `use-dmls/schemas.md`
+  - the repo skills `.claude/skills/darkmatter/{cli,schema,dmls}.md`
+
+  `darkmatter/docs/topics/dmls.md` covers file references only, so it was left alone. SimplifiedSchema docs and skill already document `eager`.
+- **Contract defect found while documenting:** `darkmatter/cli/schemas/output/schema-validate.yaml` did not admit the Phase 4 prompt warnings, which are user-event records without `source`.
+  - Added `required_property_schema_validate::required_property_schema_validate_data_output_conforms_to_its_contract`. It failed first, and passes after `warnings` became `file-warning[]` (old warning shape or user-event record). See decisions-for-review.
+- `just publish-skills` was not run in either area; Phase 6 Wave 10 owns it.
+
+### Requirement-to-test mapping
+
+| Behavior | Test (tier) |
+| --- | --- |
+| `dirty.md` `commit` stages then hands off once | `pr_dirty_frozen::pr_dirty_frozen_commit_stages_then_hands_off_to_commit_once` (L1, F3 process) |
+| `dirty.md` `abort` takes the abort branch with no staging or launch | `pr_dirty_frozen::pr_dirty_frozen_abort_follows_the_abort_branch_and_takes_no_action` (L1) |
+| unattended run without `uncommitted` refuses before any action | `pr_dirty_frozen::pr_dirty_frozen_unattended_without_uncommitted_refuses_before_any_action` (L1) |
+| live PR prompts route with the migrated declarations | `pr_flow_rehearsal::*` (opt-in `prompts` binary, 13 tests) |
+| new fixtures carry declared schema verdicts | `claudine_schema_shipped_corpus::frozen_cli_pr_dirty_*` (L1) |
+| `md schema validate` data output matches its published contract | `required_property_schema_validate::required_property_schema_validate_data_output_conforms_to_its_contract` (L1) |
+
+### Gates (Linux, build-linux)
+
+- **Scope check:** `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` gave packages `claudine, claudine-cli, darkmatter, darkmatter-cli, darkmatter-lsp, test-toolkit` and change_class `package`, so the gates ran.
+- **`darkmatter/` `just test --no-fail-fast`:** 21,388 passed, 0 failed, 2 slow:
+  - `darkmatter-lsp::l1 lifecycle_host_profile::resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key` (5.6 s)
+  - `darkmatter-lsp::l1 registered_error_codes::container_events::reads::inline_sequence` (5.8 s)
+
+  Both were measured in the package run only.
+- **`claudine/` `just test --no-fail-fast`:** 18,062 passed, 1 failed (the corpus guard above, now fixed), 499 slow.
+  - After the fix: `just test-slice 'test(/^claudine_schema_shipped_corpus::/)'` gave 72/72 passed.
+  - The full area run was not repeated for a fix confined to that one test module.
+- `just lint`: exit 0 in `claudine/` and in `darkmatter/`.
+- **Bracket 3 (dependents):** skipped. No exported Rust signature changed. The changed seam is the `schema-validate` output contract, and its consumers are the `darkmatter-cli` conformance tests, which ran in the full darkmatter gate.
+
+### Slow tests
+
+- The claudine-cli slow set is pre-existing. This host's timing ledger records 440–490 slow claudine-cli tests per Linux run since commit `b51a39df0`, before this phase: 439–440 there, 390–482 at `d1bbb5065`, 464–492 at `86e26c22a`.
+- They are concentrated in the `dry_run_*` modules: `dry_run_task_turn_writes` 116, `dry_run_body_mode` 74, `dry_run_later_state` 48, `dry_run_initialized_files` 47, and others.
+- Measured alone on Linux:
+  - `dry_run_body_mode::standalone_task_group_conflict_precedes_competing_group`: 8.3 s alone, 10.2 s in the package run
+  - `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events::success`: 7.2 s alone, 9.7 s in the package run
+  - `dry_run_body_mode::` as a module: 73 of 131 tests slow
+- No speed attempt was made in this phase. The group is shared by hundreds of tests this phase did not touch, and its cause is in the dry-run pipeline that Phase 4 changed. It is handed to Phase 6 (see message-to-agent).
+- No test added in this phase is slow: 0.3–1.3 s.
+
+### OS check
+
+Neither criterion applies. This phase adds no OS-specific code, and it changes no path handling, file-system access or process spawning in production code; it only adds tests and fixtures. The cross-OS check is left to the final phase.

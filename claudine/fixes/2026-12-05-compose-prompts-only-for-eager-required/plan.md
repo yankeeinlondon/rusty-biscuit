@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -116,6 +116,7 @@ skills_files_updated_during_phase_1:
 packages:
     - simplified-schema
     - darkmatter
+    - darkmatter-cli
     - darkmatter-lsp
     - claudine
     - claudine-cli
@@ -173,6 +174,94 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - claudine/cli/src/commands/document_check/inputs.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_missing_inputs.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/required_property_dry_run.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/completion.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/provider_dependencies.rs
+    - claudine/lib/tests/l1/list_sequence_routes.rs
+    - claudine/lib/tests/l1/sequence_list_parity.rs
+    - darkmatter/cli/src/args/target.rs
+    - darkmatter/cli/src/commands/mod.rs
+    - darkmatter/cli/src/commands/schema/validate.rs
+    - darkmatter/cli/tests/l1/located_diagnostic_guard.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/mod.rs
+    - darkmatter/dmls/src/diagnostics/required_property.rs
+    - darkmatter/dmls/src/overlay/hosts.rs
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/src/lifecycle/prompt_completion.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/prompt_validation.rs
+    - darkmatter/lib/tests/l1/prompt_completion.rs
+    - darkmatter/user-events/parameters/invalid-value/event.md
+docs_updated_during_phase_4:
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/dmls.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+source_files_during_phase_5:
+    - prompts/_add/add-context-variables.md
+    - prompts/_add/add-expressions.md
+    - prompts/_implement/implement-suggestions.md
+    - prompts/_pr/diagnose.md
+    - prompts/_pr/dirty.md
+    - prompts/_pr/fix.md
+    - prompts/_pr/open.md
+    - prompts/_pr/push.md
+    - prompts/_pr/triage.md
+    - prompts/_reviews/human-rulings.md
+    - prompts/clarify.md
+    - prompts/finalize-spec.md
+    - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md
+    - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md
+    - claudine/cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md
+    - claudine/cli/tests/l1/pr_dirty_frozen.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/prompts/pr_flow_rehearsal.rs
+    - claudine/lib/tests/l1/claudine_schema_shipped_corpus.rs
+    - darkmatter/cli/schemas/output/schema-validate.yaml
+    - darkmatter/cli/tests/l1/required_property_schema_validate.rs
+docs_updated_during_phase_5:
+    - claudine/README.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/cli/sequence.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/dmls-schema-support.md
+    - darkmatter/docs/topics/schemas/schema-validation.md
+    - darkmatter/dmls/docs/diagnostics.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/cli.md
+    - .claude/skills/darkmatter/dmls.md
+    - .claude/skills/darkmatter/schema.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
 ---
 
 # Implement required eager inputs for Claudine prompts
@@ -627,7 +716,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 7
 
-- [ ] **Report dry runs**
+- [x] **Report dry runs**
   - In `claudine/cli/src/commands/document_check/{inputs,mod,preview,tasks,positions}.rs`, consume
     the shared prompt verdict from passive preparation and checked task occurrences. Analyze the
     known invocation once per prompt occurrence using its actual mode, supplied values, `with_late`,
@@ -639,7 +728,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     and JSON report, one completion finding at most, and no generic missing-input duplicate or
     launched effect.
 
-- [ ] **Validate stored prompts**
+- [x] **Validate stored prompts**
   - Implement Rule 14 in `md`, add the registered completion finding to the existing
     `FileOutcome`/rendered and structured result, and keep default-validation warnings from changing
     successful exit status. Implement the summarized entry point over the shared passive validator
@@ -651,7 +740,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     another registered host. Reuse the installed-host fixture and check CLI help via the argument
     model.
 
-- [ ] **Project editor diagnostics**
+- [x] **Project editor diagnostics**
   - In `darkmatter/dmls/src/diagnostics/frontmatter.rs`, branch on the registered prompt mode from
     `overlay/hosts.rs::HostView`. Reuse the existing schema bundle and
     `event_views.rs::LifecycleHost::parse_lifecycle`. Use the shared passive verdict in the Markdown
@@ -671,7 +760,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
 
 ### Wave 8
 
-- [ ] **Migrate shipped prompts**
+- [x] **Migrate shipped prompts**
   - Apply Rule 16. Add `eager` to `requirements` in both `_add` documents, `uncommitted`, `base`,
     and `report` in `_pr/dirty.md`, `base`, `branch`, and `report` in `_pr/open.md`, and `base` and
     `report` in `_pr/{push,diagnose,fix,triage}.md`. Add it to both `_reviews/human-rulings.md`
@@ -690,7 +779,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     lacking an answer returns the missing `uncommitted` error with zero attempted actions or
     provider launches. Keep live prompt reads in the opt-in suite.
 
-- [ ] **Document input timing**
+- [x] **Document input timing**
   - Update `claudine/README.md`, `claudine/docs/topics/composition.md` (Interactive Mode, Completion
     Verdict, Dry Run), `claudine/docs/topics/flow-control/sequences.md`,
     `claudine/docs/cli/sequence.md`, and `.claude/skills/claudine/SKILL.md`. Add start fallback,
