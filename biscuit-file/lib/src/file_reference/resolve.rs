@@ -40,6 +40,10 @@ pub(crate) struct CoreResolution {
     /// for failures that never reached candidate building; the detailed
     /// resolution then falls back to the authored kind.
     pub effective_kind: Option<FileReferenceKind>,
+    /// The containment rule a selected candidate is held to, decided after
+    /// interpolation; `None` when no rule applies or resolution failed
+    /// before candidates were built.
+    pub boundary: Option<SelectionBoundary>,
     pub outcome: CoreOutcome,
 }
 
@@ -307,6 +311,7 @@ fn failed_core(failure: ResolutionFailure, error: FileReferenceError) -> CoreRes
         search_roots: Vec::new(),
         repository_root: None,
         effective_kind: None,
+        boundary: None,
         outcome: CoreOutcome::Failed(failure, error),
     }
 }
@@ -435,6 +440,7 @@ fn resolve_direct_core(
     admit: &mut dyn FnMut(&Path) -> bool,
     present: &mut dyn FnMut(&Path) -> bool,
 ) -> CoreResolution {
+    let boundary = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref()).map(SelectionBoundary::from);
     let candidates = match build_candidates(
         parsed,
         interpolated,
@@ -452,6 +458,7 @@ fn resolve_direct_core(
                 search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
+                boundary: boundary.clone(),
                 outcome: CoreOutcome::Failed(failure, e),
             };
         }
@@ -466,18 +473,19 @@ fn resolve_direct_core(
                 search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
+                boundary: boundary.clone(),
                 outcome: CoreOutcome::NoMatch,
             };
         }
-        if let Some(boundary) =
-            candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref())
-            && let Err(error) = validate_containment(boundary, &parsed.authored, candidate.path())
+        if let Some(rule) = &boundary
+            && let Err(error) = validate_containment(rule.as_boundary(), &parsed.authored, candidate.path())
         {
             return CoreResolution {
                 candidates: probed,
                 search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
+                boundary: boundary.clone(),
                 outcome: CoreOutcome::Failed(classify_error(&error), error),
             };
         }
@@ -491,6 +499,7 @@ fn resolve_direct_core(
                     search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
+                    boundary: boundary.clone(),
                     outcome: CoreOutcome::Matched(resolved),
                 };
             }
@@ -502,6 +511,7 @@ fn resolve_direct_core(
                     search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
+                    boundary: boundary.clone(),
                     outcome: CoreOutcome::Matched(location),
                 };
             }
@@ -526,6 +536,7 @@ fn resolve_direct_core(
                     search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
+                    boundary: boundary.clone(),
                     outcome: CoreOutcome::Failed(ResolutionFailure::Io, typed),
                 };
             }
@@ -538,6 +549,7 @@ fn resolve_direct_core(
         search_roots: Vec::new(),
         repository_root,
         effective_kind: Some(effective_kind),
+        boundary: boundary.clone(),
         outcome: CoreOutcome::NoMatch,
     }
 }
@@ -560,11 +572,13 @@ fn resolve_recursive_core(
     effective_kind: FileReferenceKind,
     admit: &mut dyn FnMut(&Path) -> bool,
 ) -> CoreResolution {
+    let boundary = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref()).map(SelectionBoundary::from);
     let failed = |repository_root, search_roots, error: FileReferenceError| CoreResolution {
         candidates: Vec::new(),
         search_roots,
         repository_root,
         effective_kind: Some(effective_kind),
+        boundary: boundary.clone(),
         outcome: CoreOutcome::Failed(classify_error(&error), error),
     };
     let roots = match build_search_roots(
@@ -588,6 +602,7 @@ fn resolve_recursive_core(
             search_roots: Vec::new(),
             repository_root,
             effective_kind: Some(effective_kind),
+            boundary: boundary.clone(),
             outcome: CoreOutcome::NoMatch,
         };
     }
@@ -599,12 +614,13 @@ fn resolve_recursive_core(
 
     // The authored candidate under each root must not land outside its
     // boundary, as for a direct reference, even when nothing is found there.
-    if let Some(boundary) = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref()) {
+    if let Some(rule) = &boundary {
+        let rule = rule.as_boundary();
         for root in &roots {
             let authored_candidate = normalize_components(&root.path().join(interpolated));
-            if let Err(error) = validate_containment(boundary, &parsed.authored, &authored_candidate)
+            if let Err(error) = validate_containment(rule, &parsed.authored, &authored_candidate)
             {
-                search_roots.retain(|root| validate_containment(boundary, &parsed.authored, root).is_ok());
+                search_roots.retain(|root| validate_containment(rule, &parsed.authored, root).is_ok());
                 return failed(repository_root, search_roots, error);
             }
         }
@@ -624,8 +640,8 @@ fn resolve_recursive_core(
     };
     let found = found.map(|path| normalize_absolute(&path, &ctx.cwd));
     if let Some(matched) = &found
-        && let Some(boundary) = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref())
-        && let Err(error) = validate_containment(boundary, &parsed.authored, matched)
+        && let Some(rule) = &boundary
+        && let Err(error) = validate_containment(rule.as_boundary(), &parsed.authored, matched)
     {
         return failed(repository_root, search_roots, error);
     }
@@ -643,6 +659,7 @@ fn resolve_recursive_core(
         search_roots,
         repository_root,
         effective_kind: Some(effective_kind),
+        boundary: boundary.clone(),
         outcome: match found {
             Some(path) => CoreOutcome::Matched(path),
             None => CoreOutcome::NoMatch,
@@ -1261,16 +1278,28 @@ pub(crate) fn candidate_plan(
     vault_roots: &[PathBuf],
     ctx: &ResolutionContext,
 ) -> Result<Vec<ResolutionCandidate>, FileReferenceError> {
+    candidate_plan_with_boundary(parsed, magic_paths, vault_roots, ctx).map(|(candidates, _)| candidates)
+}
+
+/// [`candidate_plan`] with the containment rule its candidates are held to,
+/// decided from the same interpolation and anchoring.
+pub(crate) fn candidate_plan_with_boundary(
+    parsed: &ParsedReference,
+    magic_paths: &MagicPathList,
+    vault_roots: &[PathBuf],
+    ctx: &ResolutionContext,
+) -> Result<(Vec<ResolutionCandidate>, Option<SelectionBoundary>), FileReferenceError> {
     #[cfg(feature = "url")]
     if matches!(parsed.kind, ReferenceKind::Url(_)) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
 
     let interpolated = interpolate(parsed.kind.template(), ctx)?;
     let anchoring = compute_effective_anchoring(parsed, &interpolated)?;
     let repository_root = anchored_repository_root(parsed, anchoring, ctx)?;
+    let boundary = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref()).map(SelectionBoundary::from);
 
-    if parsed.recursive {
+    let candidates = if parsed.recursive {
         build_search_roots(
             parsed,
             &interpolated,
@@ -1290,6 +1319,18 @@ pub(crate) fn candidate_plan(
             ctx,
             repository_root.as_deref(),
         )
+    }?;
+    Ok((candidates, boundary))
+}
+
+/// Probe `path` for a regular file, distinguishing absence and a wrong entry
+/// kind from an I/O failure, as resolution probes a candidate.
+pub(crate) fn probe_selected_file(path: &Path) -> Result<ProbeDisposition, FileReferenceError> {
+    match probe_candidate(path, EntryKind::File) {
+        ProbeStep::Matched => Ok(ProbeDisposition::Matched),
+        ProbeStep::Missing => Ok(ProbeDisposition::Missing),
+        ProbeStep::WrongKind => Ok(ProbeDisposition::NonFile),
+        ProbeStep::Io(source) => Err(FileReferenceError::Io { path: path.to_path_buf(), source }),
     }
 }
 
@@ -1396,6 +1437,33 @@ impl Boundary<'_> {
                 candidate,
                 reference: reference.to_string(),
             },
+        }
+    }
+}
+
+/// An owned [`Boundary`], kept with a selected target so its containment can
+/// be checked again when the target is used, long after the context that
+/// decided it is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelectionBoundary {
+    Repository { sigil: char, root: PathBuf },
+    Tree { base_dir: PathBuf },
+}
+
+impl SelectionBoundary {
+    pub(crate) fn as_boundary(&self) -> Boundary<'_> {
+        match self {
+            Self::Repository { sigil, root } => Boundary::Repository { sigil: *sigil, root },
+            Self::Tree { base_dir } => Boundary::Tree { base_dir },
+        }
+    }
+}
+
+impl From<Boundary<'_>> for SelectionBoundary {
+    fn from(boundary: Boundary<'_>) -> Self {
+        match boundary {
+            Boundary::Repository { sigil, root } => Self::Repository { sigil, root: root.to_path_buf() },
+            Boundary::Tree { base_dir } => Self::Tree { base_dir: base_dir.to_path_buf() },
         }
     }
 }

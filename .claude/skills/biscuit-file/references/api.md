@@ -223,6 +223,7 @@ Which to use:
 |----------|----------|-----|
 | Markdown link destination, generated URL-adjacent text | `try_forward_slash_string` | CommonMark eats backslash escapes; a native spelling does not survive a parse. Error or preserve on `None`. |
 | Diagnostics, completion candidates, YAML scalars | `to_forward_slash_string` | Native text is still correct output for these. |
+| A value that must name the same path when read back (a selected file's spelling, Git file lists) | `faithful_path_text` | Never renames: Unix text verbatim (`\` stays a filename character), Windows `/` only where `dunce` reduces the prefix; `None` only for non-Unicode. |
 
 Declined (`None` / native fallback) on Windows: UNC, device-namespace, and any
 verbatim path `dunce::simplified` will not reduce — reserved DOS names,

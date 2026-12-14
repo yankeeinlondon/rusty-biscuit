@@ -45,6 +45,43 @@ pub fn to_forward_slash_string(path: &Path) -> String {
     try_forward_slash_string(path).unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
+/// The text of `path` that names exactly the same path when read back, with
+/// `/` separators wherever converting them preserves every filename; `None`
+/// when the path is not valid Unicode.
+///
+/// Unlike [`to_forward_slash_string`], nothing is renamed or replaced:
+///
+/// - **Unix:** the native text, verbatim. `/` already separates components,
+///   and `\` is an ordinary filename character (`my\report.md` stays one
+///   name).
+/// - **Windows:** a disk path, or a verbatim-disk path [`dunce::simplified`]
+///   reduces faithfully, gets `/` separators (`C:/repo/docs/x.md`). A UNC,
+///   device, or verbatim path that cannot be reduced keeps its native text,
+///   because no slash-separated form names it.
+///
+/// ## Examples
+///
+/// ```
+/// use std::path::Path;
+/// use biscuit_file::faithful_path_text;
+///
+/// assert_eq!(faithful_path_text(Path::new("docs/x.md")).as_deref(), Some("docs/x.md"));
+/// ```
+pub fn faithful_path_text(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let reduced = dunce::simplified(path);
+        if has_non_disk_prefix(reduced) {
+            return path.to_str().map(str::to_owned);
+        }
+        reduced.to_str().map(|text| text.replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_str().map(str::to_owned)
+    }
+}
+
 /// Canonicalize `path` and reduce a Windows verbatim-disk (`\\?\C:\...`)
 /// result to its legacy spelling when the reduction is faithful.
 ///
@@ -346,6 +383,60 @@ mod tests {
                 other => panic!("{spelling} should be the device-prefix error, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn faithful_text_keeps_a_relative_or_rooted_forward_slash_path() {
+        assert_eq!(faithful_path_text(Path::new("docs/file.md")).as_deref(), Some("docs/file.md"));
+        assert_eq!(faithful_path_text(Path::new("/repo/file.md")).as_deref(), Some("/repo/file.md"));
+    }
+
+    /// The display renderer converts a Unix `\\` (see
+    /// `unix_literal_backslash_in_a_filename_is_converted`); faithful text
+    /// must not, or the text names a different file.
+    #[test]
+    #[cfg(not(windows))]
+    fn faithful_text_keeps_a_unix_literal_backslash() {
+        assert_eq!(faithful_path_text(Path::new(r"my\report.md")).as_deref(), Some(r"my\report.md"));
+        assert_eq!(faithful_path_text(Path::new(r"/repo/a\b/c.md")).as_deref(), Some(r"/repo/a\b/c.md"));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn faithful_text_refuses_a_unix_non_unicode_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(faithful_path_text(Path::new(OsStr::from_bytes(b"bad\xFF.md"))), None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn faithful_text_uses_forward_slashes_for_disk_and_reducible_verbatim_paths() {
+        assert_eq!(faithful_path_text(Path::new(r"C:\repo\file.md")).as_deref(), Some("C:/repo/file.md"));
+        assert_eq!(faithful_path_text(Path::new(r"docs\file.md")).as_deref(), Some("docs/file.md"));
+        assert_eq!(
+            faithful_path_text(Path::new(r"\\?\C:\repo\docs\file.md")).as_deref(),
+            Some("C:/repo/docs/file.md")
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn faithful_text_keeps_an_irreducible_prefix_native() {
+        for input in [r"\\?\C:\repo\.\docs", r"\\?\C:\CON", r"\\server\share\file.md", r"\\.\COM1"] {
+            assert_eq!(faithful_path_text(Path::new(input)).as_deref(), Some(input));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn faithful_text_refuses_a_windows_non_unicode_path() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let raw: Vec<u16> = "bad".encode_utf16().chain([0xD800]).chain(".md".encode_utf16()).collect();
+        assert_eq!(faithful_path_text(Path::new(&OsString::from_wide(&raw))), None);
     }
 
     /// The predicate and the renderer must never disagree: every consumer

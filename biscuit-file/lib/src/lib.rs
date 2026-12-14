@@ -165,7 +165,7 @@ pub use indentation::{IndentStyle, Indentation};
 pub use list_format::{ListFormat, classify_list};
 
 // Re-export the path→text rendering boundary
-pub use path_text::{canonicalize_simplified, to_forward_slash_string, try_forward_slash_string};
+pub use path_text::{canonicalize_simplified, faithful_path_text, to_forward_slash_string, try_forward_slash_string};
 
 // Re-export format-specific types
 #[cfg(feature = "toml")]
@@ -224,7 +224,7 @@ pub use self::file_reference::{
 pub use self::file_reference::{
     CandidatePlanOrder, CompletionEntryForm, DetailedOutcome, DetailedResolution, EntryKind, GlobListing,
     MagicSearchRoot, PartialCompletion, PlannedTarget, PreparedGlobReference, ProbeDisposition, ProbedCandidate,
-    Resolved, SkippedEntry, find_git_root,
+    Resolved, SelectedLocalTarget, SkippedEntry, find_git_root,
 };
 
 #[cfg(feature = "file-reference")]

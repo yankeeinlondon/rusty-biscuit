@@ -210,6 +210,34 @@ uses the launch directory. Other forms fall back to their first candidate.
 Planning returns the path, the base's provenance, and whether it existed.
 A recursive reference such as `%spec.md` has no single planned target.
 
+### Keep the selected entry, not just its text
+
+A caller that shows a resolved file as text but must open the same entry
+later keeps a `SelectedLocalTarget` beside the text. It holds the absolute,
+lexically normalized entry path (a symbolic link keeps its own name), the
+root provenance, the reference as written, and the containment rule of the
+context that selected it.
+
+```rust
+use biscuit_file::{FileReference, ProbeDisposition};
+
+// Found on disk: the winning candidate, never re-searched from its text.
+let found = FileReference::new("sub/mod.md")?.resolve_detailed(&ctx);
+let selected = found.selected_local_target().expect("matched");
+
+// Not probed: the authoring base's candidate, even if a later base has the file.
+let planned = FileReference::new("out/new.md")?.plan_local_target(&ctx)?;
+
+// Each use rechecks the selecting rule where the path leads now.
+assert_eq!(planned.probe_file()?, ProbeDisposition::Missing);
+selected.check_containment()?;
+```
+
+`plan_local_target` checks containment lexically only; a link that leads out
+is caught by `check_containment` or `probe_file` when the target is used. It
+rejects a recursive reference, which needs a search to select anything, and a
+URL. `probe_file` reports `Matched`, `Missing`, or `NonFile`.
+
 ### Absolute
 
 The path is used exactly as written — one candidate, no search. POSIX
@@ -979,6 +1007,7 @@ process CWD or `cwd` respectively.
 | `resolve_detailed_with_presence(ctx, admit, present)` | `resolve_detailed_admitted`, also letting `present` declare a direct candidate with nothing on disk a match |
 | `candidate_plan(ctx)` | Build the complete ordered plan, no filesystem probes |
 | `candidate_plan_with_order(ctx, order)` | Build the unprobed plan using an explicit `CandidatePlanOrder` |
+| `plan_local_target(ctx)` | Select the authoring base's candidate without probing, as a `SelectedLocalTarget` (lexical checks only; rejects `%` and URLs) |
 | `validate_repository_candidate(candidate, repository_root)` | Apply the shared `&`/`^` containment check |
 | `validate_contained_candidate(candidate, boundary)` | Check any kind's candidate against a caller-chosen boundary, lexically and through symlinks |
 | `complete_partial(token, cwd)` | Expand an ambient completion token |
