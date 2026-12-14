@@ -57,7 +57,7 @@ pub mod merge;
 pub mod namespaces;
 mod selection;
 
-pub use selection::{HostSelection, RegisteredHosts, Selected, select};
+pub use selection::{HostSelection, RegisteredHosts, Selected, registered_prompt_mode, select};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

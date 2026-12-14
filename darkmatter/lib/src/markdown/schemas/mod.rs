@@ -60,6 +60,7 @@ pub mod slots;
 pub mod triggers;
 pub mod yaml_documents;
 mod positions;
+pub(crate) mod prompt_arms;
 mod preparation_memo;
 pub use preparation_memo::observe_preparations;
 pub(crate) mod embedded;

@@ -89,6 +89,7 @@ mod operands;
 mod parse;
 pub mod policy;
 pub mod preflight;
+pub mod prompt_completion;
 pub mod registry;
 pub mod run;
 pub mod run_guard;

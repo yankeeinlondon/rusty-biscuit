@@ -1354,6 +1354,29 @@ fn host_of(snapshot: &ConfigSnapshot, document: &Markdown, path: &std::path::Pat
 }
 ```
 
+### Is the document an agent prompt?
+
+Tools that judge an agent prompt differently from other Markdown (its
+required inputs may arrive after launch) ask which way the registered
+Claudine host runs it. `registered_prompt_mode` answers from the selection's
+matched triggers, reading nothing:
+
+| Matched `claudine` triggers | Result |
+| --- | --- |
+| `schemas/inline-composition.yaml` | `Some(PromptMode::Inline)` |
+| `schemas/composition.yaml` (and not the inline one) | `Some(PromptMode::Compose)` |
+| also a sequence, task, group, or group-catalog document trigger | `None`: the document owns other work |
+| another host, `Ambiguous`, or `Md` | `None` |
+
+```rust
+use darkmatter::config::registration::{Selected, registered_prompt_mode};
+use darkmatter::lifecycle::prompt_completion::PromptMode;
+
+fn is_inline_prompt(selected: &Selected) -> bool {
+    registered_prompt_mode(selected) == Some(PromptMode::Inline)
+}
+```
+
 A composition request carries the hosts with
 `ComposeOptions::with_registered_hosts`, and `ComposeOptions::host_selection_for`
 gives a document's selection. A caller that supplies its own host globals

@@ -483,6 +483,7 @@ mod user_event_sequence_producers;
 mod user_event_result_producers;
 mod user_event_runtime_producers;
 mod user_event_required_property;
+mod prompt_completion;
 
 mod user_event_migration;
 

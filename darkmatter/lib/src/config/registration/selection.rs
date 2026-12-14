@@ -336,3 +336,48 @@ pub fn select(
 ) -> Selected {
     registered.map_or_else(Selected::md, |registered| registered.identify(frontmatter, document, context))
 }
+
+/// The host that runs agent prompts.
+const PROMPT_HOST: &str = "claudine";
+/// Its trigger identifying an inline prompt.
+const INLINE_PROMPT_TRIGGER: &str = "schemas/inline-composition.yaml";
+/// Its trigger identifying a prompt the provider composes from the body.
+const COMPOSE_PROMPT_TRIGGER: &str = "schemas/composition.yaml";
+/// Its triggers identifying a document that owns other work (a sequence,
+/// task, group, or group catalog) rather than one provider run, even where
+/// its composition trigger matches it too. Both prompt triggers already
+/// refuse a `kind: list` document.
+const CONTAINER_TRIGGERS: [&str; 4] = [
+    "schemas/sequence-document.yaml",
+    "schemas/task-document.yaml",
+    "schemas/group-document.yaml",
+    "schemas/group-catalog-document.yaml",
+];
+
+/// How the selected host runs the document as an agent prompt, judged by
+/// which of its registered triggers matched: the `claudine` host's inline
+/// trigger gives [`PromptMode::Inline`](crate::lifecycle::prompt_completion::PromptMode::Inline),
+/// its composition trigger
+/// [`PromptMode::Compose`](crate::lifecycle::prompt_completion::PromptMode::Compose).
+/// `None` for an `md` document, another host, an ambiguous selection, and a
+/// document a container trigger (sequence, task, group, or group catalog)
+/// also identifies.
+#[must_use]
+pub fn registered_prompt_mode(selected: &Selected) -> Option<crate::lifecycle::prompt_completion::PromptMode> {
+    use crate::lifecycle::prompt_completion::PromptMode;
+    let profile = selected.selection.registered()?;
+    if profile.host() != PROMPT_HOST {
+        return None;
+    }
+    let matched: Vec<&str> = selected.matched_triggers().map(|trigger| trigger.bundle_path.as_str()).collect();
+    if matched.iter().any(|path| CONTAINER_TRIGGERS.contains(path)) {
+        return None;
+    }
+    if matched.contains(&INLINE_PROMPT_TRIGGER) {
+        Some(PromptMode::Inline)
+    } else if matched.contains(&COMPOSE_PROMPT_TRIGGER) {
+        Some(PromptMode::Compose)
+    } else {
+        None
+    }
+}
