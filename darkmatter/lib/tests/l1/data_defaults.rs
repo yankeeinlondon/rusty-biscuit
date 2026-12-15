@@ -60,8 +60,9 @@ impl Repo {
     }
 }
 
+/// A selected file outside the launch checkout shows its faithful absolute path.
 fn native(path: PathBuf) -> Value {
-    json!(path.to_string_lossy())
+    json!(biscuit_file::faithful_path_text(&path).expect("a Unicode fixture path"))
 }
 
 #[test]
@@ -95,7 +96,7 @@ fn nested_file_occurrences_in_a_default_resolve_from_its_origin() {
     let composed = repo.compose(&path, repo.options(&path).with_data_defaults(defaults)).expect("composes");
     assert_eq!(
         composed.frontmatter().as_map()["specs"],
-        json!([repo.root.join("callers").join("a.md").to_string_lossy(), repo.root.join("callers").join("b.md").to_string_lossy()])
+        json!([native(repo.root.join("callers").join("a.md")), native(repo.root.join("callers").join("b.md"))])
     );
 }
 

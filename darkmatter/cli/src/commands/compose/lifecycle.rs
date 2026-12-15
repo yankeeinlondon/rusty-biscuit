@@ -46,7 +46,7 @@ use darkmatter::markdown::compose::shell_expansion::{ShellApprovalHandler, Shell
 use darkmatter::markdown::compose::report_diagnostics::{lifecycle_failure_diagnostics, reference_issue_diagnostic};
 use darkmatter::markdown::compose::{ComposeOperation, ComposeReport, ComposeRequest, ComposeWarning};
 use darkmatter::user_events::catalog::EventAttachment;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::args::policy::ResolvedPolicy;
 
@@ -253,7 +253,7 @@ fn bootstrap_frontmatter(
     pending_triggers: &mut PendingTriggerWarnings,
     sink: Option<&ReportSink>,
     entries: &StderrEntries,
-) -> Result<Map<String, Value>> {
+) -> Result<darkmatter::markdown::compose::SharedFrontmatter> {
     let bootstrap = request.clone().map_options(|options| {
         options
             .with_deferred_schema_verdict(true)
@@ -267,7 +267,22 @@ fn bootstrap_frontmatter(
         compose_error(failure.error)
     })?;
     pending_triggers.hold(&report.warnings);
-    Ok(projected.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+    Ok(bound_frontmatter(projected.frontmatter().as_map(), &report.file_values))
+}
+
+/// The composed frontmatter `map` with the files `files` binds to its leaves,
+/// so a lifecycle action reads a bound property's selected file rather than
+/// looking its spelling up again.
+fn bound_frontmatter<'m>(
+    map: impl IntoIterator<Item = (&'m String, &'m Value)>,
+    files: &darkmatter::markdown::compose::FileValueBindings,
+) -> darkmatter::markdown::compose::SharedFrontmatter {
+    let mut frontmatter = darkmatter::markdown::compose::SharedFrontmatter::default();
+    for (key, value) in map {
+        let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+        frontmatter.insert_evaluated(key.clone(), darkmatter::markdown::compose::EvaluatedValue::new(value.clone(), bound));
+    }
+    frontmatter
 }
 
 /// The process's interrupt flag. The first Ctrl-C sets it; a second exits
@@ -445,7 +460,7 @@ impl From<(&'static str, Report)> for PrepareFailure {
 impl<'a> ComposeHost<'a> {
     fn new(
         compose: LifecycleCompose<'a>,
-        bootstrap: Map<String, Value>,
+        frontmatter: darkmatter::markdown::compose::SharedFrontmatter,
         effects: &'a TerminalEffects<'a>,
         entries: StderrEntries,
         interrupted: Arc<AtomicBool>,
@@ -458,7 +473,6 @@ impl<'a> ComposeHost<'a> {
             .launch_scope()
             .local_root()
             .to_path_buf();
-        let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(bootstrap);
         Self {
             md: compose.md,
             bootstrap: compose.request,
@@ -567,8 +581,13 @@ impl<'a> ComposeHost<'a> {
             }
         }
 
-        let effective = Value::Object(self.live.lock().expect("live frontmatter lock").to_map());
-        md_host::stamp_lifecycle_shells(&mut self.config, &effective, self.md, state.request(), &self.source_path)
+        let (effective, files) = {
+            let live = self.live.lock().expect("live frontmatter lock");
+            (Value::Object(live.to_map()), live.bindings().clone())
+        };
+        // Pre-flight renders `{{ absolute(spec) }}` from the same bound file
+        // the event later reads.
+        md_host::stamp_bound_lifecycle_shells(&mut self.config, &effective, &files, self.md, state.request(), &self.source_path)
             .map_err(|error| ("shell", shell_walk_failure(error, self.md, &self.source_path)))?;
 
         let extra = md_host::lifecycle_shell_sources(&self.config, &self.source_path);
@@ -656,11 +675,12 @@ impl<'a> ComposeHost<'a> {
         // reported by its last stages stops the run here, before `write`.
         blocked_diagnostics(state.request().options().blocking_policy(), &report.warnings, &[])
             .map_err(|error| ("compose", error))?;
-        self.frontmatter =
-            composed.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+        self.frontmatter = bound_frontmatter(composed.frontmatter().as_map(), &report.file_values);
         let mut live = self.live.lock().expect("live frontmatter lock");
-        for (key, value) in self.frontmatter.iter() {
-            live.insert(key.clone(), value.clone());
+        for key in self.frontmatter.keys() {
+            if let Some(value) = self.frontmatter.evaluated(key) {
+                live.insert_evaluated(key.clone(), value);
+            }
         }
         drop(live);
         self.composed = Some((composed, report));

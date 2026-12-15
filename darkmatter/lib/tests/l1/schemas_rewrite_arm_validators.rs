@@ -342,7 +342,7 @@ fn origin_fixture() -> (tempfile::TempDir, PathBuf) {
 /// `launch/a.md`'s absolute path, as a caller captured at `launch/` supplies
 /// it.
 fn launch_file(root: &Path) -> Value {
-    json!(root.join("launch").join("a.md").to_string_lossy())
+    json!(biscuit_file::faithful_path_text(&root.join("launch").join("a.md")).unwrap())
 }
 
 /// The effective schema for `schema`, with each `(property, raw)` of

@@ -128,7 +128,6 @@ pub(crate) fn run_stage(
     let (targets, target_roots) = {
         let sited = SiteLookup::new(&document, &body.scopes, Some(&runtime.iteration));
         let mut evaluator = Evaluator::new(&sited)
-            .with_presentation_values(state.presentation_values())
             .observing_missing_roots();
         // A template target's member reads are reported as the body pass
         // reports its own (see `rewrite_body`).
@@ -256,7 +255,6 @@ fn rewrite_body<L: EvaluationLookup>(
     let verdict = FinalVerdict { markdown, state, schemas };
     let lookup = SiteLookup::new(document, scopes, Some(&runtime.iteration));
     let mut evaluator = interpolation::Evaluator::new(&lookup)
-        .with_presentation_values(state.presentation_values())
         .observing_missing_roots();
     // A discovery pass reports no member reads; a body with no map to its
     // authored text names no site.
@@ -435,7 +433,6 @@ pub(crate) fn resolve_pending(
         let rewrite = {
             let sited = SiteLookup::new(&document, &body.scopes, Some(&runtime.iteration));
             let mut evaluator = interpolation::Evaluator::new(&sited)
-                .with_presentation_values(state.presentation_values())
                 .observing_missing_roots();
             // As in `run_stage`: a template target's reads are the body's.
             if let Some(origin) = origin.as_ref().filter(|_| !options.defer_expression_failures) {
@@ -535,7 +532,6 @@ pub(crate) fn evaluate_late_target(
     };
     let sited = SiteLookup::new(&document, scopes, Some(iteration));
     let mut evaluator = interpolation::Evaluator::new(&sited)
-        .with_presentation_values(state.presentation_values())
         .observing_missing_roots();
     // As in `run_stage`: a template target's reads are the body's.
     let origin = origin.filter(|origin| origin.describes(markdown.content()));
@@ -1010,6 +1006,17 @@ fn anchor_authored_failure(
     {
         error = error.with_authored_span(context, authored);
     }
+    // A target refused before its directive runs (a bound file escaping its
+    // boundary, `directive_targets::bound_target_text`) names the target's
+    // place, as the directive's own target failure does.
+    error = match (error, span.as_ref()) {
+        (MarkdownError::Transclusion(inner), Some(span)) => {
+            let site = super::super::site_scope::DirectiveSite::of_span(markdown, origin, span);
+            let site = super::super::transclusion::InclusionSite::of_directive(markdown, &site);
+            MarkdownError::Transclusion(Box::new(inner.at_inclusion(site)))
+        }
+        (other, _) => other,
+    };
     match span {
         Some(span) => super::super::site_scope::scope_failure(error, markdown, origin, ranges, span),
         None => error,

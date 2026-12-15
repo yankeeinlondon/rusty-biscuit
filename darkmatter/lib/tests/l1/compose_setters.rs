@@ -126,8 +126,9 @@ $schema:
         }
 
         fn avatar(&self) -> Value {
+            // An absolute spelling uses `/` wherever that keeps the name.
             let path = self.root.join("assets").join("avatar.png");
-            json!(path.to_str().unwrap())
+            json!(biscuit_file::faithful_path_text(&path).unwrap())
         }
 
         fn compose(&self, options: impl FnOnce(ComposeOptions) -> ComposeOptions) -> Result<Value, String> {
@@ -153,7 +154,10 @@ $schema:
         /// Writes a document authoring `author.cover` as the launch directory's
         /// avatar by its absolute path.
         fn author_a_copy_of_the_avatar(&self) {
-            let cover = serde_json::to_string(self.avatar().as_str().unwrap()).unwrap();
+            // The document writes the avatar's native path, as an author on
+            // this OS would; `avatar()` is the run's `/` spelling of it.
+            let native = self.root.join("assets").join("avatar.png");
+            let cover = serde_json::to_string(native.to_str().unwrap()).unwrap();
             self.write("sub/doc.md", &format!("---\n$schema: ../s.yaml\nkind: image\nauthor:\n  cover: {cover}\n  children: []\n---\nbody\n"));
         }
 

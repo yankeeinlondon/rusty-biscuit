@@ -581,6 +581,9 @@ pub(crate) struct WholeValueTrace {
     pub span: std::ops::Range<usize>,
     /// The source of a direct `load_data` result ([`trace`](crate::markdown::compose::expression::trace)).
     pub load: Option<std::sync::Arc<crate::markdown::compose::expression::trace::LoadOrigin>>,
+    /// The files bound to the value, which a whole-value expression copies
+    /// from what it read ([`evaluate_with_bindings`](crate::markdown::compose::expression::evaluate_with_bindings)).
+    pub files: crate::markdown::compose::FileValueBindings,
 }
 
 /// [`interpolate_value_guarded`], also returning the trace of a whole-value
@@ -628,10 +631,11 @@ pub(crate) fn interpolate_value_deferring<L: EvaluationLookup>(
         let mut warnings = evaluator.collect_context_warnings(&expr, warning_stage);
         let mut shown = 0;
         show_new_warnings(&mut before_eval, &warnings, &mut shown)?;
-        let (value, load) = crate::markdown::compose::expression::trace::traced(|| evaluator.eval_json(&expr));
+        let (value, load) =
+            crate::markdown::compose::expression::trace::traced(|| evaluator.eval_json_with_bindings(&expr));
         warnings.extend(evaluator.member_warnings(&loc.expression, &(loc.start..loc.end)));
-        let value = match value {
-            Ok(value) => value,
+        let (value, files) = match value {
+            Ok(value) => value.into_parts(),
             // A dry run could not produce this value without an effect: the
             // value stays as written.
             Err(cause) if cause.unavailable_reason().is_some() => {
@@ -652,7 +656,7 @@ pub(crate) fn interpolate_value_deferring<L: EvaluationLookup>(
             Err(cause) => return Err(located(interpolation_error(&loc.expression, cause)).after(warnings)),
         };
         show_new_warnings(&mut before_eval, &warnings, &mut shown).map_err(|failure| failure.after(warnings.clone()))?;
-        return Ok((value, 1, warnings, Some(WholeValueTrace { span: loc.start..loc.end, load })));
+        return Ok((value, 1, warnings, Some(WholeValueTrace { span: loc.start..loc.end, load, files })));
     }
     let result = interpolate_text_deferring(
         input,

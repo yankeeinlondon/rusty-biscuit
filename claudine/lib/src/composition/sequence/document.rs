@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use darkmatter::markdown::compose::expression::CallerFileOrigins;
+use darkmatter::markdown::compose::FileValueBindings;
 use serde_json::{Map, Value};
 
 use super::super::error::{CompositionError, DroppedOptional};
@@ -87,38 +87,37 @@ pub struct SequenceDocumentPreparation {
     pub input_layers: CallerInputLayers,
     /// The snapshot the values' `ctx.*` reads resolved against.
     pub compose_context: darkmatter::markdown::compose::ComposeContext,
-    /// The caller file values the schema projected into [`Self::values`],
-    /// with each caller's spelling.
-    pub caller_file_origins: CallerFileOrigins,
+    /// The files bound to [`Self::values`].
+    pub file_values: FileValueBindings,
 }
 
 /// The values an owner's `template:` reads, with the caller file values its
 /// preparation projected into them.
 ///
-/// A file a caller supplied for a `file(…)` property is already the caller's
-/// file here (an absolute path); the origins keep how the caller wrote it and
-/// where, so a template's failed read of it names the caller's reference, as
-/// the owner's own composition would.
+/// A file a caller supplied for a `file(…)` property shows its spelling here;
+/// its binding keeps the file it selected, how the caller wrote it, and where,
+/// so a template reads that file and a failed read names the caller's
+/// reference, as the owner's own composition would.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OwnerValues {
     /// The owner's prepared values, or its authored values under the
     /// caller's setters.
     pub values: Map<String, Value>,
-    /// The caller file values among them; empty for authored values.
-    pub caller_file_origins: CallerFileOrigins,
+    /// The files bound to them; empty for authored values.
+    pub file_values: FileValueBindings,
 }
 
 impl OwnerValues {
     /// Values no preparation made: none of them is a projected caller file.
     #[must_use]
     pub fn authored(values: Map<String, Value>) -> Self {
-        Self { values, caller_file_origins: CallerFileOrigins::default() }
+        Self { values, file_values: FileValueBindings::default() }
     }
 }
 
 impl From<SequenceDocumentPreparation> for OwnerValues {
     fn from(prepared: SequenceDocumentPreparation) -> Self {
-        Self { values: prepared.values, caller_file_origins: prepared.caller_file_origins }
+        Self { values: prepared.values, file_values: prepared.file_values }
     }
 }
 
@@ -131,8 +130,8 @@ impl super::expr::DocumentFrontmatter for OwnerValues {
         self.values.clone()
     }
 
-    fn caller_file_origins(&self) -> Option<&CallerFileOrigins> {
-        Some(&self.caller_file_origins)
+    fn file_values(&self) -> Option<&FileValueBindings> {
+        Some(&self.file_values)
     }
 }
 
@@ -209,7 +208,7 @@ fn prepare_values(
         dropped_optionals: prepared.dropped_optionals,
         input_layers: prepared.input_layers,
         compose_context: prepared.compose_context,
-        caller_file_origins: prepared.caller_file_origins,
+        file_values: prepared.file_values,
     })
 }
 

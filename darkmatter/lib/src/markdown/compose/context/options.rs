@@ -370,9 +370,15 @@ pub struct ComposeOptions {
     /// document, as `setter_bindings` is, so no cache key holds it.
     pub(crate) data_default_winners: CallerInputRecords,
 
-    /// Schema-selected property/array occurrences mapped back to caller provenance.
-    pub(crate) caller_file_provenance:
-        std::collections::HashMap<String, super::super::expression::resolve_ctx::CallerFileProvenance>,
+    /// The files the document's schema selected for its frontmatter, keyed
+    /// from the frontmatter root. Derived per document by composition.
+    pub(crate) file_values: crate::markdown::compose::FileValueBindings,
+
+    /// The files bound to the state the including document passed down
+    /// ([`Self::external_state`]), keyed from the frontmatter root, less the
+    /// including document's isolated keys. The document binds one where it
+    /// took the inherited value ([`Self::adopt_inherited_file_values`]).
+    pub(crate) inherited_file_values: crate::markdown::compose::FileValueBindings,
 
     // ── Transclusion ───────────────────────────────────────────────
     /// Maximum recursive transclusion depth before the pipeline
@@ -1226,7 +1232,8 @@ impl ComposeOptions {
             caller_input_records: CallerInputRecords::new(),
             data_defaults: CallerInputRecords::new(),
             data_default_winners: CallerInputRecords::new(),
-            caller_file_provenance: std::collections::HashMap::new(),
+            file_values: Default::default(),
+            inherited_file_values: Default::default(),
             max_transclusion_depth: 16,
             allow_remote_transclusion: false,
             allow_local_markdown: true,
@@ -2297,7 +2304,7 @@ impl ComposeOptions {
         context.glob_warnings = self.glob_warnings.clone();
         context.alias_resolutions = self.alias_resolutions.clone();
         context.current = self.current_authority();
-        context.caller_file_provenance = self.caller_file_provenance.clone();
+        context.file_values = self.file_values.clone();
         context.nested_compose = self.nested_compose.clone();
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
@@ -2349,7 +2356,7 @@ impl ComposeOptions {
         context.glob_warnings = self.glob_warnings.clone();
         context.alias_resolutions = self.alias_resolutions.clone();
         context.current = self.current_authority();
-        context.caller_file_provenance = self.caller_file_provenance.clone();
+        context.file_values = self.file_values.clone();
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
@@ -3792,6 +3799,41 @@ fn encode_inherited_frontmatter(
     }
 }
 
+/// Encodes each binding of `bindings` with its selected entry and the
+/// context and reference that selected it, under `field`.
+fn encode_file_values(
+    enc: &mut GraphIdentityEncoder,
+    field: &str,
+    bindings: &crate::markdown::compose::FileValueBindings,
+) {
+    enc.field(field);
+    enc.count(bindings.len());
+    for (pointer, file) in bindings.pointers() {
+        enc.str(&pointer);
+        enc.str(&super::super::file_values::pointer_of(file.property()));
+        enc.str(file.reference());
+        encode_file_resolution_context(enc, file.context());
+        enc.path(file.path());
+        enc.tag(match file.target().provenance() {
+            biscuit_file::RootProvenance::Repository => 0,
+            biscuit_file::RootProvenance::Source => 1,
+            biscuit_file::RootProvenance::PackageRoot => 2,
+            biscuit_file::RootProvenance::PackageArea => 7,
+            biscuit_file::RootProvenance::Home => 3,
+            biscuit_file::RootProvenance::Magic => 4,
+            biscuit_file::RootProvenance::Vault => 5,
+            biscuit_file::RootProvenance::Absolute => 6,
+            // Appended after the historical codes; never renumber them —
+            // the codes are persisted with graph identities.
+            biscuit_file::RootProvenance::LocalRoot => 8,
+        });
+        enc.tag(match file.mode() {
+            crate::markdown::compose::FileValueMode::Eager => 0,
+            crate::markdown::compose::FileValueMode::PlannedLazy => 1,
+        });
+    }
+}
+
 fn encode_file_resolution_context(
     enc: &mut GraphIdentityEncoder,
     context: &biscuit_file::FileResolutionContext,
@@ -3971,6 +4013,46 @@ fn shell_permissions_identity(snapshot: Option<&crate::config::load::ConfigSnaps
 }
 
 impl ComposeOptions {
+    /// Binds each file the including document passed down
+    /// ([`Self::inherited_file_values`]) where `markdown` holds the very value
+    /// it was bound to: the leaf's recorded source is the inherited tier, or
+    /// it is the invocation tier and a caller supplied the including
+    /// document's value (a request's `--set` and setters reach every child
+    /// alike, so both hold the same input there). A value the document wrote
+    /// itself, or that a setter or the including directive's `set` replaced,
+    /// keeps its own binding or none, even when its text is equal.
+    ///
+    /// Runs after the document's own file projection. An inherited leaf's
+    /// file was selected where the including document's value was resolved,
+    /// not beside this document, so it replaces any binding the projection
+    /// made for that leaf; an invocation input is bound the same way here as
+    /// there, so a binding the projection made stays.
+    pub(crate) fn adopt_inherited_file_values(&mut self, markdown: &crate::markdown::Markdown) {
+        use crate::markdown::compose::value_origin::SourceTier;
+        if self.inherited_file_values.is_empty() {
+            return;
+        }
+        let Some(sources) = markdown.value_sources() else {
+            return;
+        };
+        for (path, file) in self.inherited_file_values.iter() {
+            let Some(source) = sources.source_at(path) else {
+                continue;
+            };
+            match source.tier() {
+                SourceTier::Inherited => self.file_values.insert(path.to_vec(), file.clone()),
+                SourceTier::Invocation
+                    if file.supplier().is_some() && self.file_values.get(path).is_none() =>
+                {
+                    self.file_values.insert(path.to_vec(), file.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ComposeOptions {
     /// Exhaustively classifies every field into the two identity products.
     ///
     /// The no-`..` destructure is the compile-time maintenance guard: adding a
@@ -4004,7 +4086,8 @@ impl ComposeOptions {
             data_defaults,
             // Derived per document from `data_defaults`.
             data_default_winners: _,
-            caller_file_provenance,
+            file_values,
+            inherited_file_values,
             max_transclusion_depth,
             allow_remote_transclusion,
             allow_local_markdown,
@@ -4207,29 +4290,13 @@ impl ComposeOptions {
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
         }
-        enc.field("caller_file_provenance");
-        let mut projected: Vec<_> = caller_file_provenance.iter().collect();
-        projected.sort_by_key(|(occurrence, _)| *occurrence);
-        enc.count(projected.len());
-        for (occurrence, provenance) in projected {
-            enc.str(occurrence);
-            enc.str(&provenance.property);
-            enc.str(&provenance.reference);
-            encode_file_resolution_context(&mut enc, &provenance.origin);
-            enc.path(&provenance.candidate);
-            enc.tag(match provenance.candidate_provenance {
-                biscuit_file::RootProvenance::Repository => 0,
-                biscuit_file::RootProvenance::Source => 1,
-                biscuit_file::RootProvenance::PackageRoot => 2,
-                biscuit_file::RootProvenance::PackageArea => 7,
-                biscuit_file::RootProvenance::Home => 3,
-                biscuit_file::RootProvenance::Magic => 4,
-                biscuit_file::RootProvenance::Vault => 5,
-                biscuit_file::RootProvenance::Absolute => 6,
-                // Appended after the historical codes; never renumber them —
-                // the codes are persisted with graph identities.
-                biscuit_file::RootProvenance::LocalRoot => 8,
-            });
+        encode_file_values(&mut enc, "file_values", file_values);
+        // Two children whose inherited state has the same text can read
+        // different files, so the inherited bindings partition their reuse.
+        // Encoded only when present, so a request without them keeps the
+        // identity it had before they existed.
+        if !inherited_file_values.is_empty() {
+            encode_file_values(&mut enc, "inherited_file_values", inherited_file_values);
         }
 
         enc.field("max_transclusion_depth");
@@ -5624,39 +5691,64 @@ mod tests {
 
     #[test]
     fn caller_file_occurrences_each_participate_in_request_identity() {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
         let origin = biscuit_file::FileResolutionContext::from_snapshot(
             fixture_root("repo/launch"),
             Some(fixture_root("repo")),
             std::collections::HashMap::new(),
         );
-        let candidate = fixture_root("repo/launch/missing.md");
-        let provenance = |property: &str, reference: &str| {
-            crate::markdown::compose::expression::resolve_ctx::CallerFileProvenance {
-                property: property.to_string(),
-                reference: reference.to_string(),
-                origin: origin.clone(),
-                candidate: candidate.clone(),
-                candidate_provenance: biscuit_file::RootProvenance::Source,
-            }
+        let file = |property: &str, reference: &str| {
+            let target = biscuit_file::FileReference::new(reference).unwrap().plan_local_target(&origin).unwrap();
+            crate::markdown::compose::FileValue::new(
+                target,
+                origin.clone(),
+                vec![ValuePathSegment::Key(property.to_string())],
+                None,
+                crate::markdown::compose::FileValueMode::PlannedLazy,
+            )
         };
         let mut complete = fixed_opts();
-        complete.caller_file_provenance = [
-            ("/first".to_string(), provenance("first", "missing.md")),
-            ("/second".to_string(), provenance("second", "./missing.md")),
-        ]
-        .into_iter()
-        .collect();
+        complete.file_values.insert(vec![ValuePathSegment::Key("first".into())], file("first", "missing.md"));
+        complete.file_values.insert(vec![ValuePathSegment::Key("second".into())], file("second", "./missing.md"));
         let mut collapsed = complete.clone();
-        collapsed.caller_file_provenance.remove("/first");
+        collapsed.file_values.remove_subtree(&[ValuePathSegment::Key("first".into())]);
 
-        assert_eq!(complete.caller_file_provenance.len(), 2);
-        assert_eq!(complete.caller_file_provenance["/first"].property, "first");
-        assert_eq!(complete.caller_file_provenance["/second"].property, "second");
-        assert_eq!(
-            complete.caller_file_provenance["/first"].candidate,
-            complete.caller_file_provenance["/second"].candidate
-        );
+        let first = complete.file_values.get(&[ValuePathSegment::Key("first".into())]).unwrap();
+        let second = complete.file_values.get(&[ValuePathSegment::Key("second".into())]).unwrap();
+        assert_eq!(complete.file_values.len(), 2);
+        assert_eq!(first.path(), second.path());
         assert_ne!(id(&complete), id(&collapsed));
+    }
+
+    #[test]
+    fn inherited_file_values_partition_identity_by_selected_entry() {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
+        let bound = |cwd: &str| {
+            let origin = biscuit_file::FileResolutionContext::from_snapshot(
+                fixture_root(cwd),
+                Some(fixture_root("repo")),
+                std::collections::HashMap::new(),
+            );
+            let target = biscuit_file::FileReference::new("sub/mod.md").unwrap().plan_local_target(&origin).unwrap();
+            crate::markdown::compose::FileValue::new(
+                target,
+                origin,
+                vec![ValuePathSegment::Key("spec".into())],
+                None,
+                crate::markdown::compose::FileValueMode::PlannedLazy,
+            )
+        };
+        let spec = vec![ValuePathSegment::Key("spec".into())];
+        let plain = fixed_opts();
+        let mut at_root = fixed_opts();
+        at_root.inherited_file_values.insert(spec.clone(), bound("repo"));
+        let mut in_docs = fixed_opts();
+        in_docs.inherited_file_values.insert(spec, bound("repo/docs"));
+
+        // The same inherited text selecting another entry is another child.
+        assert_ne!(id(&at_root), id(&in_docs));
+        assert_ne!(id(&plain), id(&at_root));
+        assert_eq!(id(&at_root), id(&at_root.clone()));
     }
 
     #[test]

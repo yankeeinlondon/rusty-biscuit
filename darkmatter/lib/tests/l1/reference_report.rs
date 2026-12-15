@@ -996,3 +996,53 @@ fn classified_reference_entries_share_terminal_and_html_frames() {
     assert!(html.contains("status-block__body"), "{html}");
     assert!(html.contains("link/missing-file"), "{html}");
 }
+
+/// A target bound to a caller's file is reported at that file, for the same
+/// occurrence composition reads: in a checkout whose receiving document has
+/// a same-named neighbor, the bound `::file` and the bound item of a
+/// collection copy name the caller's file, while the copy whose item is a
+/// plain string with equal text names the neighbor.
+#[test]
+fn file_value_reference_report_names_the_bound_file_for_each_occurrence() {
+    use darkmatter::markdown::compose::{CallerInputRecord, ComposeContext};
+    use darkmatter::markdown::reference::ReferenceTarget;
+
+    let fixture = Fixture::new();
+    gix::init(&fixture.root).unwrap();
+    let bound = fixture.write("sub/mod.md", "# Bound\n");
+    let neighbor = fixture.write("docs/sub/mod.md", "# Neighbor\n");
+    let document = "---\n$schema:\n  spec: file(required; eager)\n  files: string[]\nfiles: \"{{ [spec, 'sub/mod.md'] }}\"\n---\n::file {{ spec }}\n\n::map files\n::file {{ i }}\n::end-map\n";
+    let path = fixture.write("docs/prompt.md", document);
+    let origin = crate::request_support::context_at(&fixture.root);
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(&fixture.root, document))
+        .with_source_file(&path)
+        .with_set_overrides(serde_json::json!({"spec": "sub/mod.md"}))
+        .with_caller_input_records(
+            [("spec".to_string(), CallerInputRecord::new(serde_json::json!("sub/mod.md"), origin))].into_iter().collect(),
+        );
+    let request = crate::request_support::request_at(&fixture.root, options);
+    let report = Markdown::try_from(path.as_path())
+        .unwrap()
+        .validate_references(ReferenceValidationOptions::with_graph(ReferenceGraphOptions::with_compose(&request)))
+        .unwrap();
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+
+    let included: Vec<&ComposeSource> = report.documents.iter().map(|document| &document.source).collect();
+    let bound_source = ComposeSource::File(bound.clone());
+    let neighbor_source = ComposeSource::File(neighbor);
+    assert_eq!(included.iter().filter(|source| ***source == bound_source).count(), 2, "{included:?}");
+    assert_eq!(included.iter().filter(|source| ***source == neighbor_source).count(), 1, "{included:?}");
+
+    let inclusions: Vec<PathBuf> = report
+        .references
+        .iter()
+        .filter(|record| record.kind == ReferenceKind::Transclusion)
+        .filter_map(|record| match &record.target {
+            ReferenceTarget::LocalPath { raw } => Some(raw.clone()),
+            _ => None,
+        })
+        .collect();
+    let bound_text = PathBuf::from(biscuit_file::faithful_path_text(&bound).unwrap());
+    assert_eq!(inclusions.iter().filter(|raw| **raw == bound_text).count(), 2, "{inclusions:?}");
+    assert!(inclusions.contains(&PathBuf::from("sub/mod.md")), "the plain item keeps its text: {inclusions:?}");
+}

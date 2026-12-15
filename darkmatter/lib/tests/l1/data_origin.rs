@@ -403,7 +403,7 @@ fn a_data_override_file_reference_resolves_from_the_caller_base() {
         .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(
             frontmatter_string(&composed, "spec"),
-            json!(expected.display().to_string()),
+            json!(biscuit_file::faithful_path_text(&expected).unwrap()),
             "{label}"
         );
     }
@@ -440,7 +440,7 @@ fn a_data_file_reference_holding_template_text_resolves() {
 
     assert_eq!(
         frontmatter_string(&composed, "spec"),
-        json!(area.join("$(x).md").display().to_string())
+        json!(biscuit_file::faithful_path_text(&area.join("$(x).md")).unwrap())
     );
     assert_eq!(frontmatter_string(&composed, "stored"), json!("$(x).md"));
 }

@@ -60,16 +60,17 @@ use crate::effects::fs_write::{canonicalize_with_missing_tail, ensure_within};
 use crate::effects::{EffectEngine, EffectError, effect_registration};
 use crate::markdown::compose::context::merge::json_type_name;
 use crate::markdown::compose::expression::{
-    BindingView, Expr, ExpressionError, ExpressionFinder, ResolutionContext, RuntimeBinding, evaluate, functions,
-    is_truthy, scalar_string, unknown_function_error,
+    BindingView, Expr, ExpressionError, ExpressionFinder, ResolutionContext, RuntimeBinding, evaluate_with_bindings,
+    functions, is_truthy, scalar_string, unknown_function_error,
 };
 use crate::markdown::compose::shell_expansion::template::{
     HoleEvaluator, LookupEvaluator, fill_template,
 };
 use crate::markdown::compose::subtree::{SubtreeCompose, layered_session};
 use crate::markdown::compose::{
-    ComposeContext, ContextBuildError, CurrentAuthority, EffectiveState, EffectiveStateBuilder,
-    ResolvedShellValue, SharedFrontmatter, ShellCommandOrigin, ShellExpansionError,
+    ComposeContext, ContextBuildError, CurrentAuthority, EffectiveState, EffectiveStateBuilder, EvaluatedValue,
+    FileValue, FileValueBindings, FileValueMode, ResolvedShellValue, SharedFrontmatter, ShellCommandOrigin,
+    ShellExpansionError, ValuePathSegment,
 };
 
 use super::action_shape::edit_file_value;
@@ -547,9 +548,23 @@ impl<'a> StackExecutor<'a> {
     ///
     /// The evaluation failure, or a resolution context that failed to build.
     pub fn eval_expr(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
+        self.eval_expr_tracked(expr, fm).map(EvaluatedValue::into_value)
+    }
+
+    /// [`Self::eval_expr`], keeping the files bound to the result: a property
+    /// of `fm` read whole (or a member of one) carries its selected file.
+    fn eval_expr_tracked(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<EvaluatedValue, LifecycleExprError> {
         let state = self.build_state(fm, &expr.to_string());
         let (view, globals) = self.inputs.host.bindings();
-        evaluate_expr_in(expr, &state, view, globals, Some(self.resolution_context()?))
+        evaluate_tracked_in(expr, &state, view, globals, Some(self.resolution_context_over(fm)?))
+    }
+
+    /// [`Self::resolution_context`] reading the files bound to `fm`, the
+    /// state an expression evaluates against, so a bound property used as a
+    /// file operand addresses its selected file rather than a lookup of its
+    /// spelling.
+    fn resolution_context_over(&self, fm: &SharedFrontmatter) -> Result<ResolutionContext, ContextBuildError> {
+        Ok(self.resolution_context()?.with_file_values(fm.bindings()))
     }
 
     /// Interpolate a string's `{{ … }}` spans at event time through subtree
@@ -568,9 +583,15 @@ impl<'a> StackExecutor<'a> {
     ///
     /// The compose failure, or a resolution context that failed to build.
     pub fn resolve_string_value(&self, s: &str, fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
+        self.resolve_string_tracked(s, fm).map(EvaluatedValue::into_value)
+    }
+
+    /// [`Self::resolve_string_value`], keeping the files a whole-value span
+    /// (`"{{ spec }}"`) copies; mixed text is bound to nothing.
+    fn resolve_string_tracked(&self, s: &str, fm: &SharedFrontmatter) -> Result<EvaluatedValue, LifecycleExprError> {
         let state = self.build_state(fm, s);
         let (view, globals) = self.inputs.host.bindings();
-        interpolate_text_in(s, &state, view, globals, Some(self.resolution_context()?))
+        interpolate_text_tracked_in(s, &state, view, globals, Some(self.resolution_context_over(fm)?))
     }
 
     /// Evaluate one action operand at event time.
@@ -581,9 +602,15 @@ impl<'a> StackExecutor<'a> {
     /// text it produced is never scanned again, so an agent-written `{{ … }}`
     /// or `$( … )` arrives exactly as written.
     fn evaluate_operand(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
+        self.evaluate_operand_tracked(expr, fm).map(EvaluatedValue::into_value)
+    }
+
+    /// [`Self::evaluate_operand`], keeping the files bound to the operand's
+    /// string leaves.
+    fn evaluate_operand_tracked(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<EvaluatedValue, LifecycleExprError> {
         match expr {
-            Expr::StringLiteral(text) if self.is_template(expr) => self.resolve_string_value(text, fm),
-            _ => self.eval_expr(expr, fm),
+            Expr::StringLiteral(text) if self.is_template(expr) => self.resolve_string_tracked(text, fm),
+            _ => self.eval_expr_tracked(expr, fm),
         }
     }
 
@@ -1080,22 +1107,32 @@ impl<'a> StackExecutor<'a> {
     /// engine receives the bound values (a number given for a `string`
     /// parameter arrives as its text), and the bound overload, not the
     /// argument count, picks the `ensure_file` form.
+    ///
+    /// A file operand bound to a selected file targets that file
+    /// ([`Self::resolve_effect_path`]). A structured payload (`set_`,
+    /// `merge_`, `append_`, `prepend_frontmatter`, `append_jsonl`) stores
+    /// each bound leaf as the reference that selects its file from the
+    /// destination ([`Self::store_file_references`]), checked before the
+    /// engine runs, so a leaf that cannot be stored faithfully writes nothing
+    /// and leaves `working` as it was. Free text (`ensure_file` content,
+    /// `append_line`, `http_post`) is written as it reads.
     fn dispatch_side_effect(&self, verb: &str, args: &[Expr], working: &mut SharedFrontmatter) -> Result<Value, ActionFailure> {
         // Argument evaluation/interpolation and binding are the expression
         // layer: a raise here is an evaluation error.
         let evaluation_err = |error: LifecycleExprError| ActionFailure::Evaluation(self.expr_error(verb, error));
         let evaluated = args
             .iter()
-            .map(|expr| self.evaluate_operand(expr, working))
+            .map(|expr| self.evaluate_operand_tracked(expr, working))
             .collect::<Result<Vec<_>, LifecycleExprError>>()
             .map_err(evaluation_err)?;
+        let plain: Vec<Value> = evaluated.iter().map(|value| value.value().clone()).collect();
         let (values, takes_content) = match effect_registration(verb) {
             Some(registration) => {
-                let call = registration.bind_call(&evaluated).map_err(|error| {
+                let call = registration.bind_call(&plain).map_err(|error| {
                     evaluation_err(LifecycleExprError::Evaluate(Box::new(ExpressionError::Call(Box::new(error)))))
                 })?;
                 let takes_content = registration.overloads()[call.overload()].parameter("content").is_some();
-                let bound: Vec<Value> = evaluated
+                let bound: Vec<Value> = plain
                     .iter()
                     .enumerate()
                     .map(|(index, value)| call.args().get(index).unwrap_or(value).clone())
@@ -1103,59 +1140,83 @@ impl<'a> StackExecutor<'a> {
                 (bound, takes_content)
             }
             None => {
-                let takes_content = evaluated.len() >= 2;
-                (evaluated, takes_content)
+                let takes_content = plain.len() >= 2;
+                (plain, takes_content)
             }
         };
+        // Each operand with the files bound to it. Binding that converted an
+        // operand (a number given for a `string` parameter) made new text,
+        // which no file is bound to.
+        let tracked: Vec<EvaluatedValue> = evaluated
+            .into_iter()
+            .zip(&values)
+            .map(|(evaluated, bound)| {
+                let (value, bindings) = evaluated.into_parts();
+                let bindings = if &value == bound { bindings } else { FileValueBindings::default() };
+                EvaluatedValue::new(bound.clone(), bindings)
+            })
+            .collect();
         // From here on, an error is a side-effect dispatch failure (an unknown
         // verb, or an effect-engine error). Binding already checked arity for
         // every typed verb; the missing-argument error stays as a guard should
         // the typed catalog and this dispatch table ever diverge.
         let dispatch_err = |msg: String, fault: ActionFault| ActionFailure::Dispatch(self.action_fault(verb, msg, fault));
         let engine = self.inputs.effect_engine;
-        let s = |idx: usize| -> Result<String, ActionFailure> {
-            values
-                .get(idx)
-                .map(scalar_string)
-                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument"), ActionFault::MissingArgument))
-        };
-        let path = |idx: usize| -> Result<String, ActionFailure> {
-            let raw = s(idx)?;
-            self.resolve_effect_path(verb, &raw)
-        };
-        let v = |idx: usize| -> Result<Value, ActionFailure> {
-            values
-                .get(idx)
-                .cloned()
-                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument"), ActionFault::MissingArgument))
-        };
+        let missing = || dispatch_err(format!("`{verb}` is missing a required argument"), ActionFault::MissingArgument);
+        let s = |idx: usize| -> Result<String, ActionFailure> { values.get(idx).map(scalar_string).ok_or_else(missing) };
+        let v = |idx: usize| -> Result<Value, ActionFailure> { values.get(idx).cloned().ok_or_else(missing) };
 
+        // The file operand is resolved once, before anything is written: the
+        // engine writes that target, a stored file reference is verified
+        // from it, and the live-state mirror compares that same target.
+        let target = match verb {
+            _ if FRONTMATTER_VERBS.contains(&verb) => Some(self.resolve_operand_path(verb, &values, &tracked)?),
+            "ensure_file" | "ensure_dir" | "append_line" | "append_jsonl" => {
+                Some(self.resolve_operand_path(verb, &values, &tracked)?)
+            }
+            _ => None,
+        };
+        let target = || target.as_deref().unwrap_or_else(|| Path::new(""));
+        // A structured payload stores each bound file as a reference that
+        // selects that file from the destination; a payload that cannot be
+        // written faithfully fails here, before the engine runs.
+        let projected = |idx: usize| -> Result<Value, ActionFailure> {
+            let value = v(idx)?;
+            match tracked.get(idx) {
+                Some(payload) => self.store_file_references(verb, target(), &value, payload.bindings()),
+                None => Ok(value),
+            }
+        };
         // Every written value is the product of one evaluation, so it is data:
         // the host stores it so the next preparation reads it back instead of
         // scanning it. `working` keeps it raw.
-        let stored = |idx: usize| v(idx).map(|value| self.inputs.host.persisted_data(&value));
-        // A frontmatter verb's file operand is resolved once; the engine writes
-        // that target and the live-state mirror compares that same target.
-        let frontmatter_target = if FRONTMATTER_VERBS.contains(&verb) { Some(path(0)?) } else { None };
-        let target = || frontmatter_target.as_deref().unwrap_or_default();
+        let stored = |idx: usize| projected(idx).map(|value| self.inputs.host.persisted_data(&value));
         let result = match verb {
-            "set_frontmatter" => engine.set_frontmatter(target(), &s(1)?, stored(2)?),
-            "merge_frontmatter" => engine.merge_frontmatter(target(), stored(1)?),
-            "delete_frontmatter" => engine.delete_frontmatter(target(), &s(1)?),
-            "increment_frontmatter" => engine.increment_frontmatter(target(), &s(1)?),
-            "decrement_frontmatter" => engine.decrement_frontmatter(target(), &s(1)?),
-            "append_frontmatter" => engine.append_frontmatter(target(), &s(1)?, stored(2)?),
-            "prepend_frontmatter" => engine.prepend_frontmatter(target(), &s(1)?, stored(2)?),
-            "ensure_file" => {
-                if takes_content {
-                    engine.ensure_file_with_content(&path(0)?, &s(1)?).map(Value::String)
-                } else {
-                    engine.ensure_file(&path(0)?).map(Value::String)
-                }
+            "set_frontmatter" => {
+                let (prop, value) = (s(1)?, stored(2)?);
+                engine.set_frontmatter_at(target(), &prop, value)
             }
-            "ensure_dir" => engine.ensure_dir(&path(0)?).map(Value::String),
-            "append_line" => engine.append_line(&path(0)?, &s(1)?).map(Value::String),
-            "append_jsonl" => engine.append_jsonl(&path(0)?, v(1)?).map(Value::String),
+            "merge_frontmatter" => {
+                let value = stored(1)?;
+                engine.merge_frontmatter_at(target(), value)
+            }
+            "delete_frontmatter" => engine.delete_frontmatter_at(target(), &s(1)?),
+            "increment_frontmatter" => engine.bump(target(), &s(1)?, 1),
+            "decrement_frontmatter" => engine.bump(target(), &s(1)?, -1),
+            "append_frontmatter" | "prepend_frontmatter" => {
+                let (prop, value) = (s(1)?, stored(2)?);
+                engine.array_mutate(target(), &prop, value, verb == "append_frontmatter")
+            }
+            "ensure_file" => {
+                let content = if takes_content { Some(s(1)?) } else { None };
+                engine.ensure_file_at(target(), content.as_deref()).map(Value::String)
+            }
+            "ensure_dir" => engine.ensure_dir_at(target()).map(Value::String),
+            "append_line" => engine.append_line_at(target(), &s(1)?).map(Value::String),
+            "append_jsonl" => {
+                let value = projected(1)?;
+                engine.append_jsonl_at(target(), value).map(Value::String)
+            }
             "http_post" => engine.http_post(&s(0)?, s(1)?.into_bytes()),
             other => return Err(dispatch_err(format!("unknown side effect `{other}`"), ActionFault::UnknownEffect { name: other.to_string() })),
         };
@@ -1165,10 +1226,87 @@ impl<'a> StackExecutor<'a> {
         // over typed so the projection reads it, rather than pre-flattening it
         // here and handing the snapshot prose.
         let out = result.map_err(|error| ActionFailure::Dispatch(self.error_or_action(verb, &error)))?;
-        if let Some(target) = &frontmatter_target {
-            self.mirror_frontmatter_mutation(verb, Path::new(target), &values, working);
+        if FRONTMATTER_VERBS.contains(&verb) {
+            self.mirror_frontmatter_mutation(verb, target(), &tracked, working);
         }
         Ok(out)
+    }
+
+    /// The mutation target named by a side effect's first operand: the file
+    /// bound to it, when it carries one, else the reference its text spells.
+    fn resolve_operand_path(&self, verb: &str, values: &[Value], tracked: &[EvaluatedValue]) -> Result<PathBuf, ActionFailure> {
+        let raw = values.first().map(scalar_string).ok_or_else(|| {
+            ActionFailure::Dispatch(self.action_fault(
+                verb,
+                format!("`{verb}` is missing a required argument"),
+                ActionFault::MissingArgument,
+            ))
+        })?;
+        let bound = tracked.first().and_then(EvaluatedValue::file_value);
+        self.resolve_effect_path(verb, &raw, bound)
+    }
+
+    /// `value` as `verb` stores it at `destination`: each string leaf bound to
+    /// a file (`bindings`, keyed from `value`) replaced by the reference that
+    /// selects the same file when the destination is read
+    /// ([`biscuit_file::reference_for_stored_file`]).
+    ///
+    /// ## Errors
+    ///
+    /// A dispatch failure carrying
+    /// [`EffectError::UnrepresentableFileReference`] when no reference read
+    /// from the destination selects a leaf's file, or the file-reference
+    /// refusal when the file fails its selection's containment check. Nothing
+    /// has been written either way.
+    fn store_file_references(
+        &self,
+        verb: &str,
+        destination: &Path,
+        value: &Value,
+        bindings: &FileValueBindings,
+    ) -> Result<Value, ActionFailure> {
+        if bindings.is_empty() {
+            return Ok(value.clone());
+        }
+        let context = self.destination_context(destination);
+        let mut stored = value.clone();
+        for (pointer, file) in bindings.pointers() {
+            let planned_missing = file.mode() == FileValueMode::PlannedLazy && std::fs::symlink_metadata(file.path()).is_err();
+            let text = match biscuit_file::reference_for_stored_file(file.target(), &context, planned_missing) {
+                Ok(text) => text,
+                Err(biscuit_file::StoredReferenceError::Resolution(error)) => {
+                    return Err(ActionFailure::Dispatch(self.action_fault(
+                        verb,
+                        error.to_string(),
+                        ActionFault::file_reference(file.reference(), &error),
+                    )));
+                }
+                Err(_) => {
+                    let error = EffectError::UnrepresentableFileReference {
+                        destination: destination.to_path_buf(),
+                        property: pointer,
+                        reference: file.reference().to_string(),
+                    };
+                    return Err(ActionFailure::Dispatch(self.error_or_action(verb, &error)));
+                }
+            };
+            if let Some(leaf @ Value::String(_)) = stored.pointer_mut(&pointer) {
+                *leaf = Value::String(text);
+            }
+        }
+        Ok(stored)
+    }
+
+    /// The context a later read of `destination` resolves its references in:
+    /// the one ordinary source admission derives for it, its own repository's
+    /// when it lies in a checkout nested in the request's.
+    fn destination_context(&self, destination: &Path) -> biscuit_file::FileResolutionContext {
+        use crate::markdown::compose::context::options::{source_derivation_for, source_file_context};
+        use crate::markdown::compose::context::request::SourceRepositories;
+        let snapshot = self.inputs.file_resolution_context;
+        let repositories = SourceRepositories::for_request(snapshot);
+        let derivation = source_derivation_for(snapshot, destination, None, &repositories);
+        source_file_context(snapshot, destination, &derivation, None)
     }
 
     /// Resolve against the pre-write snapshot; an absent destination is a
@@ -1220,9 +1358,13 @@ impl<'a> StackExecutor<'a> {
             resolved_values.insert(key.clone(), resolved);
         }
         if set.has_shell_values() {
-            resolved_values.extend(self.run_set_shell_values(set, property, &snapshot)?);
+            resolved_values.extend(
+                self.run_set_shell_values(set, property, &snapshot)?
+                    .into_iter()
+                    .map(|(key, value)| (key, EvaluatedValue::plain(value))),
+            );
         }
-        let updates: IndexMap<String, Value> = set
+        let tracked: IndexMap<String, EvaluatedValue> = set
             .iter()
             .map(|(key, _)| {
                 let value = resolved_values
@@ -1231,6 +1373,8 @@ impl<'a> StackExecutor<'a> {
                 (key.clone(), value)
             })
             .collect();
+        let updates: IndexMap<String, Value> =
+            tracked.iter().map(|(key, value)| (key.clone(), value.value().clone())).collect();
 
         let prior = self
             .inputs
@@ -1240,8 +1384,10 @@ impl<'a> StackExecutor<'a> {
                 let error: &(dyn StdError + 'static) = &*error;
                 ActionFailure::Dispatch(self.error_or_action("set", error))
             })?;
-        for (key, value) in updates {
-            working.insert(key, value);
+        // A whole-value copy writes its file with it; any other value, even
+        // one equal to a file's spelling, replaces the binding it overwrote.
+        for (key, value) in tracked {
+            working.insert_evaluated(key, value);
         }
         Ok(prior)
     }
@@ -1345,15 +1491,21 @@ impl<'a> StackExecutor<'a> {
         }
     }
 
-    /// Resolve a side effect's document-authored mutation target; see
-    /// [`Self::mutation_target`]. Every failure is a dispatch failure of `verb`.
-    fn resolve_effect_path(&self, verb: &str, raw: &str) -> Result<String, ActionFailure> {
+    /// Resolve a side effect's mutation target: the file `bound` to the
+    /// operand, else the document-authored reference `raw`; see
+    /// [`Self::mutation_target`]. Every failure is a dispatch failure of
+    /// `verb`.
+    fn resolve_effect_path(&self, verb: &str, raw: &str, bound: Option<&FileValue>) -> Result<PathBuf, ActionFailure> {
         let refused = |error: biscuit_file::FileReferenceError| {
-            ActionFailure::Dispatch(self.action_fault(verb, error.to_string(), ActionFault::file_reference(raw, &error)))
+            let reference = bound.map_or(raw, FileValue::reference);
+            ActionFailure::Dispatch(self.action_fault(verb, error.to_string(), ActionFault::file_reference(reference, &error)))
         };
-        let reference = FileReference::new(raw).map_err(refused)?;
-        match self.mutation_target(&reference) {
-            Ok(path) => Ok(path.to_string_lossy().into_owned()),
+        let target = match bound {
+            Some(file) => self.bound_mutation_target(file),
+            None => self.mutation_target(&FileReference::new(raw).map_err(refused)?),
+        };
+        match target {
+            Ok(path) => Ok(path),
             Err(MutationTargetError::Reference(error)) => Err(refused(error)),
             Err(MutationTargetError::NoLocalTarget) => Err(ActionFailure::Dispatch(
                 self.action_fault(
@@ -1377,12 +1529,21 @@ impl<'a> StackExecutor<'a> {
     /// ## Errors
     ///
     /// The [`EditError`] for a URL or a reference that does not resolve.
-    fn resolve_edit_target(&self, raw: &str) -> Result<PathBuf, EditError> {
-        let reference = FileReference::new(raw)?;
-        if reference.class().kind == FileReferenceKind::Url {
-            return Err(EditError::UrlRefused { reference: raw.to_string() });
-        }
-        match self.mutation_target(&reference) {
+    ///
+    /// A target `bound` to a selected file is that file, under the same
+    /// checks ([`Self::bound_mutation_target`]).
+    fn resolve_edit_target(&self, raw: &str, bound: Option<&FileValue>) -> Result<PathBuf, EditError> {
+        let target = match bound {
+            Some(file) => self.bound_mutation_target(file),
+            None => {
+                let reference = FileReference::new(raw)?;
+                if reference.class().kind == FileReferenceKind::Url {
+                    return Err(EditError::UrlRefused { reference: raw.to_string() });
+                }
+                self.mutation_target(&reference)
+            }
+        };
+        match target {
             Ok(path) => Ok(path),
             Err(MutationTargetError::Reference(error)) => Err(error.into()),
             Err(MutationTargetError::NoLocalTarget | MutationTargetError::UnmatchedRecursive) => {
@@ -1408,6 +1569,16 @@ impl<'a> StackExecutor<'a> {
         ensure_within(self.inputs.effect_engine.mutation_root(), &target).map_err(MutationTargetError::Outside)
     }
 
+    /// The mutation target of an operand bound to a selected file: that file,
+    /// never a lookup of the operand's spelling from this document. Holding
+    /// the selection grants nothing: the file must still pass its selecting
+    /// reference's containment check as the filesystem is now, and the
+    /// engine's mutation root, before anything is opened.
+    fn bound_mutation_target(&self, file: &FileValue) -> Result<PathBuf, MutationTargetError> {
+        file.target().check_containment().map_err(MutationTargetError::Reference)?;
+        ensure_within(self.inputs.effect_engine.mutation_root(), file.path()).map_err(MutationTargetError::Outside)
+    }
+
     /// Open an `edit` action's file in the host's editor and wait for it.
     ///
     /// The evaluated `file` value is converted as an authored target is
@@ -1427,9 +1598,12 @@ impl<'a> StackExecutor<'a> {
     /// on a healthy run but never after a cancellation.
     fn dispatch_edit(&self, edit: &EditAction, property: &str, working: &SharedFrontmatter) -> Result<(), ActionFailure> {
         let value = self
-            .evaluate_operand(&edit.file, working)
+            .evaluate_operand_tracked(&edit.file, working)
             .map_err(|error| ActionFailure::Evaluation(self.expr_error("edit", error)))?;
-        let raw = match edit_file_value(&value).into_owned() {
+        // Only a string operand can carry its file; a converted number or
+        // boolean names a file by its text.
+        let bound = value.file_value().filter(|_| value.value().is_string());
+        let raw = match edit_file_value(value.value()).into_owned() {
             Value::String(text) if !text.trim().is_empty() => text,
             Value::String(_) => {
                 return Err(ActionFailure::Evaluation(self.action_fault("edit", "`edit` needs a non-blank path", ActionFault::BlankPath)));
@@ -1443,7 +1617,7 @@ impl<'a> StackExecutor<'a> {
             }
         };
         let target = self
-            .resolve_edit_target(&raw)
+            .resolve_edit_target(&raw, bound)
             .map_err(|error| self.edit_failed(property, PathBuf::from(&raw), error))?;
         let cancelled = || cancellation::cause_with(|| self.inputs.host.interrupted()).is_some();
         if cancelled() {
@@ -1501,21 +1675,28 @@ impl<'a> StackExecutor<'a> {
     /// view consistent so a later action in the same stack resolves `{{ … }}`
     /// against the mutated value (just-in-time resolution). Mutations targeting
     /// any other file are not mirrored — they do not change this document.
-    fn mirror_frontmatter_mutation(&self, verb: &str, target: &Path, values: &[Value], working: &mut SharedFrontmatter) {
+    fn mirror_frontmatter_mutation(&self, verb: &str, target: &Path, values: &[EvaluatedValue], working: &mut SharedFrontmatter) {
         if !self.targets_document(target) {
             return;
         }
-        let prop = || values.get(1).and_then(Value::as_str);
+        // The live state keeps what the action evaluated, with its files: a
+        // stored reference is only the destination's spelling of the same
+        // file. Every write replaces the bindings of what it overwrote.
+        let prop = || values.get(1).and_then(|value| value.value().as_str());
         match verb {
             "set_frontmatter" => {
                 if let (Some(p), Some(val)) = (prop(), values.get(2)) {
-                    working.insert(p.to_string(), val.clone());
+                    working.insert_evaluated(p.to_string(), val.clone());
                 }
             }
             "merge_frontmatter" => {
-                if let Some(Value::Object(obj)) = values.get(1) {
-                    for (k, v) in obj {
-                        working.insert(k.clone(), v.clone());
+                if let Some(merged) = values.get(1) {
+                    if let Value::Object(obj) = merged.value() {
+                        for k in obj.keys() {
+                            if let Some(member) = merged.select(&[ValuePathSegment::Key(k.clone())]) {
+                                working.insert_evaluated(k.clone(), member);
+                            }
+                        }
                     }
                 }
             }
@@ -1533,13 +1714,17 @@ impl<'a> StackExecutor<'a> {
             }
             "append_frontmatter" | "prepend_frontmatter" => {
                 if let (Some(p), Some(val)) = (prop(), values.get(2)) {
-                    let entry = working.get_or_insert_with(p, || Value::Array(Vec::new()));
-                    if let Value::Array(arr) = entry {
-                        if verb == "append_frontmatter" {
-                            arr.push(val.clone());
-                        } else {
-                            arr.insert(0, val.clone());
-                        }
+                    let mut list = working
+                        .evaluated(p)
+                        .unwrap_or_else(|| EvaluatedValue::plain(Value::Array(Vec::new())));
+                    let item = EvaluatedValue::array(vec![val.clone()]);
+                    let spliced = if verb == "append_frontmatter" {
+                        list.append_items(&[], item)
+                    } else {
+                        list.prepend_items(&[], item)
+                    };
+                    if spliced {
+                        working.insert_evaluated(p.to_string(), list);
                     }
                 }
             }
@@ -1587,6 +1772,7 @@ impl<'a> StackExecutor<'a> {
 
     /// Call `function` with each operand evaluated by
     /// [`Self::evaluate_operand`], through the runtime registry and binder.
+    /// A file-operand function reads the file bound to its first operand.
     fn call_with_operand_values(&self, function: &str, args: &[Expr], fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
         let call_error = |error| LifecycleExprError::Evaluate(Box::new(ExpressionError::Call(Box::new(error))));
         if let Some((registration, kind)) = functions::lazy_function(function) {
@@ -1605,12 +1791,16 @@ impl<'a> StackExecutor<'a> {
             call.finish().map_err(call_error)?;
             return Ok(Value::Bool(!stop_on_truthy));
         }
-        let values = args
+        let tracked = args
             .iter()
-            .map(|arg| self.evaluate_operand(arg, fm))
+            .map(|arg| self.evaluate_operand_tracked(arg, fm))
             .collect::<Result<Vec<_>, _>>()?;
-        let context = self.resolution_context()?;
-        functions::call_function(function, &values, Some(&context))
+        // A file-operand function reads the file bound to its first operand,
+        // as the same call inside an expression would.
+        let operand = tracked.first().and_then(EvaluatedValue::file_value).cloned();
+        let values: Vec<Value> = tracked.into_iter().map(EvaluatedValue::into_value).collect();
+        let context = self.resolution_context_over(fm)?;
+        functions::call_function_with_operand(function, &values, operand, Some(&context))
             .unwrap_or_else(|| Err(unknown_function_error(function)))
             .map_err(|error| LifecycleExprError::Evaluate(Box::new(error)))
     }
@@ -1873,6 +2063,7 @@ impl<'a> StackExecutor<'a> {
         for (key, value) in with.iter() {
             let resolved = walker
                 .resolve_with_value(value, fm)
+                .map(EvaluatedValue::into_value)
                 .and_then(|resolved| reject_control_plane_template(self.inputs.host.registry(), key, resolved))
                 .map_err(|(suffix, error)| {
                     let cause = LifecycleCause::new(error);
@@ -1896,9 +2087,16 @@ impl<'a> StackExecutor<'a> {
     /// `.metadata.area`, `[2]`) alongside the reason, so the caller can root a
     /// diagnostic at the exact nested property without the value ever being
     /// echoed.
-    fn resolve_with_value(&self, value: &WithValue, fm: &SharedFrontmatter) -> Result<Value, (String, LifecycleExprError)> {
+    ///
+    /// A whole-value leaf keeps the files bound to what it read, at its
+    /// position in the tree.
+    fn resolve_with_value(
+        &self,
+        value: &WithValue,
+        fm: &SharedFrontmatter,
+    ) -> Result<EvaluatedValue, (String, LifecycleExprError)> {
         match value {
-            WithValue::Null => Ok(Value::Null),
+            WithValue::Null => Ok(EvaluatedValue::plain(Value::Null)),
             // Only a `set` mapping holds one, and `set` runs it separately.
             WithValue::Shell(shell) => Err((
                 String::new(),
@@ -1916,16 +2114,17 @@ impl<'a> StackExecutor<'a> {
                         .map_err(|(suffix, msg)| (format!("[{i}]{suffix}"), msg))
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map(Value::Array),
-            WithValue::Object(map) => map
-                .iter()
-                .map(|(k, v)| {
-                    self.resolve_with_value(v, fm)
-                        .map(|resolved| (k.clone(), resolved))
-                        .map_err(|(suffix, msg)| (format!(".{k}{suffix}"), msg))
-                })
-                .collect::<Result<Map<_, _>, _>>()
-                .map(Value::Object),
+                .map(EvaluatedValue::array),
+            WithValue::Object(map) => {
+                let mut object = EvaluatedValue::plain(Value::Object(Map::new()));
+                for (k, v) in map {
+                    let resolved = self
+                        .resolve_with_value(v, fm)
+                        .map_err(|(suffix, msg)| (format!(".{k}{suffix}"), msg))?;
+                    object.set_at(&[ValuePathSegment::Key(k.clone())], resolved);
+                }
+                Ok(object)
+            }
         }
     }
 
@@ -1940,8 +2139,8 @@ impl<'a> StackExecutor<'a> {
     /// An absent document property resolves to `null`. The resolved value is
     /// data: a `{{ … }}` inside it — at any depth of a container — reaches a
     /// `set:` or a `proxy.with:` target as text, never as a template.
-    fn resolve_typed_value(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<Value, LifecycleExprError> {
-        self.evaluate_operand(expr, fm)
+    fn resolve_typed_value(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<EvaluatedValue, LifecycleExprError> {
+        self.evaluate_operand_tracked(expr, fm)
     }
 
     /// Evaluate an optional expression to a display string.
@@ -2093,9 +2292,56 @@ fn evaluate_expr_in(
     globals: HashMap<String, RuntimeBinding<'static>>,
     resolution_context: Option<ResolutionContext>,
 ) -> Result<Value, LifecycleExprError> {
+    evaluate_tracked_in(expr, state, view, globals, resolution_context).map(EvaluatedValue::into_value)
+}
+
+/// [`evaluate_expr_in`], keeping the files bound to the result.
+fn evaluate_tracked_in(
+    expr: &Expr,
+    state: &EffectiveState,
+    view: Arc<BindingView>,
+    globals: HashMap<String, RuntimeBinding<'static>>,
+    resolution_context: Option<ResolutionContext>,
+) -> Result<EvaluatedValue, LifecycleExprError> {
     let lookup = layered_session(state, globals, Some(view), resolution_context)
         .map_err(|error| LifecycleExprError::Evaluate(Box::new(ExpressionError::Binding(Box::new(error)))))?;
-    evaluate(expr, &lookup).map_err(|error| LifecycleExprError::Evaluate(Box::new(error)))
+    evaluate_with_bindings(expr, &lookup).map_err(|error| LifecycleExprError::Evaluate(Box::new(error)))
+}
+
+/// [`interpolate_text_in`], keeping the files a whole-value span copies.
+///
+/// The same interpolation [`SubtreeCompose`] runs for one string, read
+/// through its trace so a whole-value `{{ … }}` keeps the files bound to its
+/// result; mixed text is new text and is bound to nothing.
+fn interpolate_text_tracked_in(
+    text: &str,
+    state: &EffectiveState,
+    view: Arc<BindingView>,
+    globals: HashMap<String, RuntimeBinding<'static>>,
+    resolution_context: Option<ResolutionContext>,
+) -> Result<EvaluatedValue, LifecycleExprError> {
+    use crate::markdown::compose::interpolation::rewrite::interpolate_value_traced;
+    use crate::markdown::compose::interpolation::{Evaluator, ExpressionFailurePolicy};
+    let session = layered_session(state, globals, Some(view), resolution_context)
+        .map_err(|error| LifecycleExprError::Compose(Box::new(association_error(error))))?;
+    let evaluator = Evaluator::new(&session);
+    let (value, _, _, trace) =
+        interpolate_value_traced(text, &evaluator, ExpressionFailurePolicy::Strict, "subtree-compose", None, None)
+            .map_err(|failure| LifecycleExprError::Compose(failure.error))?;
+    Ok(EvaluatedValue::new(value, trace.map(|trace| trace.files).unwrap_or_default()))
+}
+
+/// A failed association, on the typed interpolation channel subtree compose
+/// reports it on, so [`interpolate_text_tracked_in`] fails exactly as
+/// [`interpolate_text_in`] does.
+fn association_error(error: crate::markdown::compose::expression::BindingError) -> crate::markdown::MarkdownError {
+    let root = error.root().to_string();
+    crate::markdown::MarkdownError::Interpolation {
+        key: None,
+        expression: root.clone(),
+        source: Box::new(crate::markdown::SourceRef::Effective { rendered: root, origin_key: None }),
+        cause: Box::new(ExpressionError::Binding(Box::new(error))),
+    }
 }
 
 fn interpolate_text_in(

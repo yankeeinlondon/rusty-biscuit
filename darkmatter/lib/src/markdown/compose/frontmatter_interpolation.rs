@@ -258,6 +258,35 @@ impl EvaluationLookup for FrontmatterSeedState {
         NAMES.as_slice()
     }
 
+    /// A key this pass rewrote answers with the files its new value bound
+    /// (none for new text); any other with the document's.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        use super::expression::{FmPath, document_file_bindings, fm_namespace_path};
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(member)) => member,
+            Some(FmPath::Whole) => "",
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        let rewritten = self.data.owned().any(|(key, _)| key == root);
+        if rewritten {
+            return document_file_bindings(self.data.bindings(), path);
+        }
+        let mut files = self
+            .resolution_context
+            .as_ref()
+            .map(|context| context.file_values.clone())
+            .unwrap_or_default();
+        if member.is_empty() {
+            // A whole `fm` read: the rewritten keys' files replace the document's.
+            for (key, _) in self.data.owned() {
+                let at = [ValuePathSegment::Key(key.clone())];
+                files.replace(&at, self.data.bindings().select(&at));
+            }
+        }
+        document_file_bindings(&files, path)
+    }
+
     fn begin_expression_scope(&self) {
         self.current.begin_expression_scope();
     }
@@ -292,6 +321,10 @@ struct LeafScope<'a, 'g> {
     /// Checked before each expression, given its warnings as the pass
     /// reports them (scoped to their leaf and key).
     before_eval: BeforeEval<'g>,
+    /// The files bound to the rewritten leaves, keyed from the frontmatter
+    /// root: a whole-value expression keeps what it copied; mixed text
+    /// builds new text, bound to nothing.
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 /// The top-level key a leaf's `segments` start with.
@@ -359,6 +392,11 @@ fn rewrite_value<L: EvaluationLookup>(
             })?;
             let warnings =
                 warnings.into_iter().map(|warning| warning.in_scope(&scope.display)).collect();
+            if let Some(trace) = &trace
+                && !trace.files.is_empty()
+            {
+                scope.files.replace(&scope.segments, trace.files.clone());
+            }
             if scope.segments.len() == 1 {
                 scope.origin =
                     trace.map(|trace| ExpressionOrigin { scanned: s.clone(), span: trace.span, load: trace.load });
@@ -815,6 +853,10 @@ pub(crate) struct FrontmatterInterpolationReport {
     /// another templated key. Their value is provisional: a pass that runs
     /// shell expansion resolves them again from the command's output.
     pub provisional_keys: HashSet<String>,
+    /// The keys this pass rewrote, and the files bound to their new values,
+    /// keyed from the frontmatter root. A rewritten key's earlier bindings
+    /// are replaced by these, even where none is listed.
+    pub rewritten_files: Vec<(String, crate::markdown::compose::FileValueBindings)>,
 }
 
 /// Which frontmatter keys one interpolation pass scans.
@@ -1113,6 +1155,7 @@ fn interpolate_frontmatter_impl(
             missing_roots: Vec::new(),
             deferred_keys: Vec::new(),
             provisional_keys: HashSet::new(),
+            rewritten_files: Vec::new(),
         });
     }
 
@@ -1210,11 +1253,13 @@ fn interpolate_frontmatter_impl(
     // Rewrites one templated key's authored leaves; its data leaves pass
     // through untouched.
     let mut origins: Vec<(String, Option<ExpressionOrigin>)> = Vec::new();
+    let mut rewritten_files: Vec<(String, crate::markdown::compose::FileValueBindings)> = Vec::new();
     let rewrite_key = |key: &str,
                        original: &Value,
                        evaluator: &Evaluator<'_, FrontmatterSeedState>,
                        scanned_leaves: &mut Vec<Vec<ValuePathSegment>>,
                        origins: &mut Vec<(String, Option<ExpressionOrigin>)>,
+                       rewritten_files: &mut Vec<(String, crate::markdown::compose::FileValueBindings)>,
                        before_eval: BeforeEval<'_>| {
         let mut scope = LeafScope {
             segments: vec![ValuePathSegment::Key(key.to_string())],
@@ -1223,6 +1268,7 @@ fn interpolate_frontmatter_impl(
             scanned: Vec::new(),
             origin: None,
             before_eval,
+            files: Default::default(),
         };
         let session = evaluator.passive_session();
         // The key's own record: another key holding the same text records an
@@ -1240,6 +1286,7 @@ fn interpolate_frontmatter_impl(
         if outcome.is_ok() {
             scanned_leaves.extend(scope.scanned);
             origins.push((key.to_string(), scope.origin));
+            rewritten_files.push((key.to_string(), scope.files));
         }
         outcome
     };
@@ -1313,7 +1360,7 @@ fn interpolate_frontmatter_impl(
             // `state.data` below.
             let outcome = {
                 let evaluator = evaluator_for(&state, best_effort, members.as_ref());
-                let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, reborrow(&mut before_eval));
+                let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
                 missing_roots.extend(
                     evaluator.take_missing_roots().into_iter().map(|root| (key.clone(), root)),
                 );
@@ -1342,7 +1389,7 @@ fn interpolate_frontmatter_impl(
             frontmatter
                 .as_map_mut()
                 .insert(key.clone(), new_value.clone());
-            state.data.insert(key.clone(), new_value);
+            state.data.insert_evaluated(key.clone(), rewritten_value(key, new_value, &rewritten_files));
             total_replacements += count;
             all_warnings.extend(warnings);
             mark_resolved(key, &mut resolved, &mut dep_count, &dependents);
@@ -1396,7 +1443,7 @@ fn interpolate_frontmatter_impl(
 
         let outcome = {
             let evaluator = evaluator_for(&state, best_effort, members.as_ref());
-            let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, reborrow(&mut before_eval));
+            let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
             missing_roots.extend(
                 evaluator.take_missing_roots().into_iter().map(|root| (key.clone(), root)),
             );
@@ -1420,7 +1467,7 @@ fn interpolate_frontmatter_impl(
         frontmatter
             .as_map_mut()
             .insert(key.clone(), new_value.clone());
-        state.data.insert(key.clone(), new_value);
+        state.data.insert_evaluated(key.clone(), rewritten_value(key, new_value, &rewritten_files));
         total_replacements += count;
         all_warnings.extend(warnings);
     }
@@ -1450,7 +1497,24 @@ fn interpolate_frontmatter_impl(
         missing_roots,
         deferred_keys,
         provisional_keys,
+        rewritten_files,
     })
+}
+
+/// `key`'s rewritten `value` with the files its rewrite bound, the last
+/// rewrite of `key` recorded in `rewritten`.
+fn rewritten_value(
+    key: &str,
+    value: Value,
+    rewritten: &[(String, crate::markdown::compose::FileValueBindings)],
+) -> crate::markdown::compose::EvaluatedValue {
+    let files = rewritten
+        .iter()
+        .rev()
+        .find(|(rewritten, _)| rewritten == key)
+        .map(|(_, files)| files.select(&[ValuePathSegment::Key(key.to_string())]))
+        .unwrap_or_default();
+    crate::markdown::compose::EvaluatedValue::new(value, files)
 }
 
 /// `failure` of top-level `key`, after the `earlier` warnings of the keys

@@ -161,6 +161,32 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
         Ok(ResolvedBinding::classify(path, self.get(path)))
     }
 
+    /// The files bound to the invoking document's values; an item's field
+    /// replaces the document's value, and its file with it.
+    fn file_bindings(&self, path: &str) -> darkmatter::markdown::compose::FileValueBindings {
+        use darkmatter::markdown::compose::ValuePathSegment;
+        let Some(files) = self.frontmatter.file_values() else {
+            return Default::default();
+        };
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(rest)) => rest,
+            Some(FmPath::Whole) => "",
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        match self.item {
+            Some(item) if item.contains_key(root) => Default::default(),
+            Some(item) if member.is_empty() => {
+                let mut files = files.clone();
+                for key in item.keys() {
+                    files.remove_subtree(&[ValuePathSegment::Key(key.clone())]);
+                }
+                files
+            }
+            _ => darkmatter::markdown::compose::expression::document_file_bindings(files, path),
+        }
+    }
+
     fn resolution_context(&self) -> Option<ResolutionContext> {
         self.resolution_context_ref().cloned()
     }
@@ -178,8 +204,8 @@ impl EvaluationLookup for SourceExpressionLookup<'_> {
                 )
                 .inspect_err(|error| tracing::warn!(%error, "sequence expression context is invalid"))
                 .ok()
-                .map(|context| if let Some(origins) = self.frontmatter.caller_file_origins() {
-                    context.with_caller_file_origins(origins)
+                .map(|context| if let Some(files) = self.frontmatter.file_values() {
+                    context.with_file_values(files)
                 } else { context })
                 .map(|context| match &self.slot_session {
                     Some(session) => context.with_slot_session(Arc::clone(session)),
@@ -201,9 +227,9 @@ pub trait DocumentFrontmatter: std::fmt::Debug {
     fn top_level(&self, key: &str) -> Option<&Value>;
     fn to_object(&self) -> Map<String, Value>;
 
-    /// The caller file values the preparation of these values projected,
-    /// with each caller's spelling; `None` for values no preparation made.
-    fn caller_file_origins(&self) -> Option<&darkmatter::markdown::compose::expression::CallerFileOrigins> {
+    /// The files the preparation of these values bound to them; `None` for
+    /// values no preparation made.
+    fn file_values(&self) -> Option<&darkmatter::markdown::compose::FileValueBindings> {
         None
     }
 }

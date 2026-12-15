@@ -158,7 +158,7 @@ pub(crate) fn run(markdown: &mut Markdown, options: &crate::markdown::compose::C
     let mut prepared = prepare_schemas(markdown, options, &mut trigger_registry)?;
     let data = DataPaths::default();
     let projection = prepare_caller_projection(markdown, options, &prepared, &data)?;
-    projection.install(markdown);
+    projection.install(markdown, options);
     prepared.adopt_supplied_values(&projection);
     let consumer = source_path(markdown, options);
     let mut report = ComposeReport::new();
@@ -348,14 +348,24 @@ impl PreparedSchemas {
 /// Caller-file values projected from the captured launch context.
 #[derive(Default)]
 pub(crate) struct CallerProjection {
+    /// Each whole-key caller file value as the selected path's native text:
+    /// what validation judges, so a file check reads the entry the caller's
+    /// reference selected wherever the document lives.
     native: serde_json::Map<String, serde_json::Value>,
-    presentation: HashMap<String, serde_json::Value>,
+    /// The same values as the run shows them: each file's spelling.
+    spelled: serde_json::Map<String, serde_json::Value>,
     modes: HashMap<String, CallerFileMode>,
     classified: HashSet<String>,
-    provenance: HashMap<String, super::expression::resolve_ctx::CallerFileProvenance>,
+    /// The files bound to the projected leaves, keyed from the frontmatter root.
+    files: crate::markdown::compose::FileValueBindings,
+    /// Top-level keys a schema default filled before the first pass, so a
+    /// dependent expression reads the selected file.
+    defaulted: Vec<String>,
     /// File values supplied below a top-level property, as native paths. Each is
     /// written over the value at its own path, so what is authored beside it stays.
     nested_native: Vec<(Vec<ValuePathSegment>, serde_json::Value)>,
+    /// [`Self::nested_native`] as the run shows them.
+    nested_spelled: Vec<(Vec<ValuePathSegment>, serde_json::Value)>,
     /// Each projected path of `nested_native` and the context that authored it.
     supplied: Vec<(String, biscuit_file::FileResolutionContext)>,
     /// Why a caller's file value had no projection when no union arm applied. The
@@ -371,55 +381,71 @@ enum CallerFileMode {
 }
 
 impl CallerProjection {
-    pub(crate) fn install(&self, markdown: &mut Markdown) {
+    /// Writes each projected value's spelling into `markdown`.
+    pub(crate) fn install(&self, markdown: &mut Markdown, options: &crate::markdown::compose::ComposeRequest) {
         let frontmatter = markdown.frontmatter_mut().as_map_mut();
-        for (key, value) in &self.native {
+        for (key, value) in &self.spelled {
             frontmatter.insert(key.clone(), value.clone());
         }
         self.install_nested(markdown);
+        if !self.defaulted.is_empty() {
+            use crate::markdown::compose::value_origin::{SourceTier, Supplier, SupplySite, ValueSource};
+            let source = ValueSource::new(
+                SourceTier::SchemaDefault,
+                Supplier::new("a default of the document's schema").with_site(SupplySite::Default),
+                options.source_file_resolution_context(),
+            );
+            for key in &self.defaulted {
+                markdown.record_value_source(vec![ValuePathSegment::Key(key.clone())], source.clone());
+            }
+        }
     }
 
     fn install_nested(&self, markdown: &mut Markdown) {
-        for (path, value) in &self.nested_native {
-            let [ValuePathSegment::Key(key), below @ ..] = path.as_slice() else {
-                continue;
-            };
-            let parent = markdown.frontmatter_mut().as_map_mut().get_mut(key);
-            if let Some(slot) = parent.and_then(|parent| slot_below(parent, below)) {
-                *slot = value.clone();
-            }
-        }
+        install_below(markdown, &self.nested_spelled);
     }
 
-    /// Top-level values whose rendered text differs from `frontmatter`: a caller's
-    /// file in its portable spelling. A file below a top-level property brings the
-    /// whole property, since a read of it or of a sibling is answered from this value.
-    pub(crate) fn presentation_values(
-        &self,
-        frontmatter: &crate::markdown::types::FrontmatterMap,
-    ) -> HashMap<String, serde_json::Value> {
-        let mut values = self.presentation.clone();
-        for (path, native) in &self.nested_native {
-            let ([ValuePathSegment::Key(key), below @ ..], Some(text)) = (path.as_slice(), native.as_str()) else {
-                continue;
-            };
-            let portable = biscuit_file::to_forward_slash_string(Path::new(text));
-            if portable == text {
-                continue;
-            }
-            if !values.contains_key(key)
-                && let Some(authored) = frontmatter.get(key)
-            {
-                values.insert(key.clone(), authored.clone());
-            }
-            if let Some(slot) = values.get_mut(key).and_then(|value| slot_below(value, below))
-                && slot.as_str() == Some(text)
-            {
-                *slot = serde_json::Value::String(portable);
+    /// `markdown` with each projected value as its selected path's native
+    /// text, for a validator: a file check, a `match()`, and an origin keyed
+    /// by that text judge the entry the caller's reference selected. `None`
+    /// when nothing was projected.
+    fn operand_view(&self, markdown: &Markdown) -> Option<Markdown> {
+        if self.native == self.spelled && self.nested_native == self.nested_spelled {
+            return None;
+        }
+        let mut view = markdown.clone();
+        let frontmatter = view.frontmatter_mut().as_map_mut();
+        for (key, value) in &self.native {
+            if frontmatter.get(key) == self.spelled.get(key) {
+                frontmatter.insert(key.clone(), value.clone());
             }
         }
-        values
+        install_below(&mut view, &self.nested_native);
+        Some(view)
     }
+
+    /// `value`, converted from [`Self::operand_view`] for top-level `key`,
+    /// with each projected file shown in its spelling again.
+    fn respell(&self, key: &str, mut value: serde_json::Value) -> serde_json::Value {
+        if let (Some(native), Some(spelled)) = (self.native.get(key), self.spelled.get(key))
+            && *native == value
+        {
+            return spelled.clone();
+        }
+        for ((path, native), (_, spelled)) in self.nested_native.iter().zip(&self.nested_spelled) {
+            let [ValuePathSegment::Key(top), below @ ..] = path.as_slice() else {
+                continue;
+            };
+            if top == key
+                && let Some(slot) = slot_below(&mut value, below)
+                && *slot == *native
+            {
+                *slot = spelled.clone();
+            }
+        }
+        value
+    }
+
 
     /// The pointers of authored strings spelling a value supplied below a
     /// top-level property.
@@ -463,8 +489,63 @@ impl CallerProjection {
         }
     }
 
-    pub(crate) fn install_provenance(&self, options: &mut crate::markdown::compose::ComposeRequest) {
-        options.caller_file_provenance = self.provenance.clone();
+    /// Binds the projected files on `options`, for every lookup of the
+    /// document's values built from it.
+    pub(crate) fn install_files(&self, options: &mut crate::markdown::compose::ComposeRequest) {
+        options.file_values = self.files.clone();
+    }
+
+    /// Replaces every native value with the text the run shows for its file
+    /// (`spell`), and records the binding of each leaf. `supplier` names who
+    /// supplied the top-level property.
+    fn spell(
+        &mut self,
+        mut spell: impl FnMut(&crate::markdown::compose::FileValue) -> Result<String, CallerProjectionFailure>,
+        supplier: impl Fn(&str) -> Option<crate::markdown::compose::Supplier>,
+        resolved: Vec<(Vec<ValuePathSegment>, ResolvedCallerFileValue)>,
+    ) -> Result<(), CallerProjectionFailure> {
+        for (path, value) in resolved {
+            let mut spelled = value.native.clone();
+            let key = match path.first() {
+                Some(ValuePathSegment::Key(key)) => key.clone(),
+                _ => continue,
+            };
+            for (below, file) in value.files.iter() {
+                let file = crate::markdown::compose::FileValue::new(
+                    file.target().clone(),
+                    file.context().clone(),
+                    file.property().to_vec(),
+                    supplier(&key),
+                    file.mode(),
+                );
+                let text = spell(&file)?;
+                if let Some(slot) = slot_below(&mut spelled, below) {
+                    *slot = serde_json::Value::String(text);
+                }
+                self.files.insert(path.iter().cloned().chain(below.iter().cloned()).collect(), file);
+            }
+            if path.len() == 1 {
+                self.native.insert(key.clone(), value.native);
+                self.spelled.insert(key, spelled);
+            } else {
+                self.nested_native.push((path.clone(), value.native));
+                self.nested_spelled.push((path, spelled));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Writes each value over the one at its path below a top-level property.
+fn install_below(markdown: &mut Markdown, values: &[(Vec<ValuePathSegment>, serde_json::Value)]) {
+    for (path, value) in values {
+        let [ValuePathSegment::Key(key), below @ ..] = path.as_slice() else {
+            continue;
+        };
+        let parent = markdown.frontmatter_mut().as_map_mut().get_mut(key);
+        if let Some(slot) = parent.and_then(|parent| slot_below(parent, below)) {
+            *slot = value.clone();
+        }
     }
 }
 
@@ -840,7 +921,13 @@ pub(crate) fn run_with_registry(
         // Convert values to their declared types and write the converted
         // top-level properties back, so real types flow to every later stage
         // and into the composed output.
-        let (mut instance, mut composition_pending) = build_validation_instance(markdown, options, data);
+        // Conversion picks arms (a `match()`, a file check) by the entry a
+        // projected value selected, so it reads the operand view.
+        let instance_of = |markdown: &Markdown| {
+            let operands = projection.operand_view(markdown);
+            build_validation_instance(operands.as_ref().unwrap_or(markdown), options, data)
+        };
+        let (mut instance, mut composition_pending) = instance_of(markdown);
         composition_pending.extend(deferral.later_resolved_keys(markdown, data));
         // Defaults go in before conversion: conversion commits only a value
         // the whole schema accepts, which an absent required property would
@@ -849,7 +936,7 @@ pub(crate) fn run_with_registry(
         if let Ok(defaults) = effective.applied_defaults(&instance)
             && insert_defaults(markdown, &defaults, &composition_pending, options, &mut inserted, filled)
         {
-            instance = build_validation_instance(markdown, options, data).0;
+            instance = instance_of(markdown).0;
         }
         let outcome = if prompt_launch(options) {
             effective.coerce_prompt_launch(&instance, &document_keys(markdown), &composition_pending)
@@ -868,6 +955,7 @@ pub(crate) fn run_with_registry(
                 if composition_pending.contains(&key) {
                     continue;
                 }
+                let value = projection.respell(&key, value);
                 fm_map.insert(key, value);
             }
         }
@@ -885,6 +973,11 @@ pub(crate) fn run_with_registry(
     // keeps the unphased authoring verdict. An agent prompt's launch also
     // treats the document's own placeholders as absent.
     let judge = |schemas: &DarkmatterSchemas, markdown: &Markdown, filled: &[FilledDefault]| {
+        // A caller's file is judged as the entry its reference selected; the
+        // document shows its spelling, which names that entry only from the
+        // launch checkout.
+        let operands = projection.operand_view(markdown);
+        let markdown = operands.as_ref().unwrap_or(markdown);
         let authored = authored_view(markdown, options, filled);
         let judged = if prompt_launch(options) {
             schemas
@@ -1078,9 +1171,9 @@ pub(crate) fn run_with_registry(
     // validation problems is never rewritten"). We only reach here when the
     // composition-independent gate passed, so it is safe to rewrite present
     // document-authored eager-`file` values to resolved repo-relative paths.
-    // Caller-originated overrides are restored as absolute native paths so
-    // later consumers retain their launch-area provenance; one the projection
-    // left unclassified is never rewritten. The rewrite shares
+    // Caller-originated overrides are restored as their projected spelling,
+    // which the binding the projection recorded pairs with the selected
+    // entry; one the projection left unclassified is never rewritten. The rewrite shares
     // the same instance-construction loop as coercion, so `$schema` and
     // `options.exclude_keys` stay outside the write-back; pending keys are
     // skipped the same way.
@@ -1097,8 +1190,8 @@ pub(crate) fn run_with_registry(
                 if composition_pending.contains(&key) {
                     continue;
                 }
-                let value = match projection.native.get(&key) {
-                    Some(native) => native.clone(),
+                let value = match projection.spelled.get(&key) {
+                    Some(spelled) => spelled.clone(),
                     // A caller value the projection could not classify keeps its
                     // raw form: the rewrite would re-anchor it on the document.
                     None if records.contains_key(&key) => continue,
@@ -1596,11 +1689,13 @@ pub(crate) fn prepare_caller_projection(
         }
     };
     let (instance, composition_pending) = caller_classification_instance(markdown, options, data);
+    let document = document_keys(markdown);
     resolve_caller_file_overrides(
         effective.as_ref(),
         options,
         &instance,
         &composition_pending,
+        &document,
     )
     .map_err(|failure| {
         MarkdownError::SchemaValidationFailed {
@@ -1673,10 +1768,12 @@ fn resolve_caller_file_overrides(
     options: &crate::markdown::compose::ComposeRequest,
     instance: &serde_json::Value,
     composition_pending: &HashSet<String>,
+    document_keys: &std::collections::BTreeSet<String>,
 ) -> Result<CallerProjection, CallerProjectionFailure> {
     let records = caller_input_records(options);
     let input = CallerInput::new(options, &records);
     let mut resolved = CallerProjection::default();
+    let mut projected = Vec::new();
     resolved.classified.extend(
         records
             .keys()
@@ -1727,20 +1824,190 @@ fn resolve_caller_file_overrides(
                 root,
                 record.origin(),
                 key,
-                &caller_occurrence(key),
+                &[ValuePathSegment::Key(key.clone())],
                 mode,
             )? {
-                resolved.native.insert(key.clone(), value.native);
-                resolved.presentation.insert(key.clone(), value.presentation);
-                for provenance in value.provenance {
-                    resolved.provenance.insert(provenance.occurrence, provenance.value);
-                }
+                projected.push((vec![ValuePathSegment::Key(key.clone())], value));
                 break;
             }
         }
     }
-    resolve_supplied_leaves(&input, root, &fragments_by_property, &mut resolved)?;
+    resolve_supplied_leaves(&input, root, &fragments_by_property, &mut resolved, &mut projected)?;
+    let callers: HashSet<String> = projected.iter().filter_map(|(path, _)| match path.first() {
+        Some(ValuePathSegment::Key(key)) => Some(key.clone()),
+        _ => None,
+    }).collect();
+    let document_context = document_context.file_context();
+    for key in document_keys {
+        let Some(value) = instance.get(key) else {
+            continue;
+        };
+        if records.contains_key(key)
+            || callers.contains(key)
+            || options.exclude_keys.contains(key)
+            || composition_pending.contains(key)
+            || holds_template(value)
+        {
+            continue;
+        }
+        let Some(fragments) = fragments_by_property.get(key) else {
+            continue;
+        };
+        // Only an eager document value is bound before it is used: a lazy one
+        // keeps its authored text and resolves where it is used.
+        let modes: Vec<_> =
+            fragments.iter().filter_map(|fragment| select_file_mode(value, fragment, root, &document_context)).collect();
+        if modes != [CallerFileMode::Eager] {
+            continue;
+        }
+        for fragment in fragments {
+            if select_file_mode(value, fragment, root, &document_context) != Some(CallerFileMode::Eager) {
+                continue;
+            }
+            // A document value the run cannot resolve is the verdict's to report.
+            if let Ok(Some(resolved_value)) = resolve_caller_file_value(
+                value,
+                fragment,
+                root,
+                &document_context,
+                key,
+                &[ValuePathSegment::Key(key.clone())],
+                CallerFileMode::Eager,
+            ) {
+                projected.push((vec![ValuePathSegment::Key(key.clone())], resolved_value));
+                break;
+            }
+        }
+    }
+    bind_file_defaults(
+        effective,
+        options,
+        instance,
+        &fragments_by_property,
+        &document_context,
+        |key| records.contains_key(key) || callers.contains(key) || composition_pending.contains(key),
+        &mut resolved,
+        &mut projected,
+    );
+    let passive = options.is_dry_run();
+    resolved.spell(
+        |file| spell_file_value(options, file, passive),
+        |key| {
+            callers.contains(key).then(|| {
+                options.value_suppliers.get(key).cloned().unwrap_or_else(|| crate::markdown::compose::Supplier::new("the caller"))
+            })
+        },
+        projected,
+    )?;
     Ok(resolved)
+}
+
+/// Binds the eager file each absent top-level property's schema default
+/// selects, so the first interpolation pass reads it. A default resolves from
+/// the schema file that declares it, else from the document. A default the
+/// run cannot resolve is left to the verdict, which inserts and reports it.
+#[allow(clippy::too_many_arguments)]
+fn bind_file_defaults(
+    effective: &crate::markdown::schemas::EffectiveSchema,
+    options: &crate::markdown::compose::ComposeRequest,
+    instance: &serde_json::Value,
+    fragments_by_property: &HashMap<String, Vec<&serde_json::Value>>,
+    document_context: &biscuit_file::FileResolutionContext,
+    supplied: impl Fn(&str) -> bool,
+    resolved: &mut CallerProjection,
+    projected: &mut Vec<(Vec<ValuePathSegment>, ResolvedCallerFileValue)>,
+) {
+    let Ok(defaults) = effective.applied_defaults(instance) else {
+        return;
+    };
+    let root = effective.json_schema.as_ref();
+    for applied in defaults {
+        let [key] = applied.path.segments() else {
+            continue;
+        };
+        if key == "$schema"
+            || supplied(key)
+            || options.exclude_keys.contains(key)
+            || instance.get(key).is_some_and(|value| !value.is_null())
+            || holds_template(&applied.value)
+        {
+            continue;
+        }
+        let Some(fragments) = fragments_by_property.get(key) else {
+            continue;
+        };
+        let context = match applied.origin.as_ref().and_then(|origin| origin.source.as_ref()) {
+            Some(simplified_schema::SchemaSourceId::File(declared)) => document_context.for_source(declared),
+            _ => document_context.clone(),
+        };
+        let eager: Vec<&serde_json::Value> = fragments
+            .iter()
+            .copied()
+            .filter(|fragment| select_file_mode(&applied.value, fragment, root, &context) == Some(CallerFileMode::Eager))
+            .collect();
+        let [fragment] = eager.as_slice() else {
+            continue;
+        };
+        if let Ok(Some(value)) = resolve_caller_file_value(
+            &applied.value,
+            fragment,
+            root,
+            &context,
+            key,
+            &[ValuePathSegment::Key(key.clone())],
+            CallerFileMode::Eager,
+        ) {
+            resolved.defaulted.push(key.clone());
+            projected.push((vec![ValuePathSegment::Key(key.clone())], value));
+        }
+    }
+}
+
+/// Whether any string in `value` still holds a template or a shell
+/// substitution, which a later stage resolves.
+fn holds_template(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains("{{") || text.contains("$("),
+        serde_json::Value::Array(items) => items.iter().any(holds_template),
+        serde_json::Value::Object(members) => members.values().any(holds_template),
+        _ => false,
+    }
+}
+
+/// The text the run shows for `file`: its path in the launch checkout
+/// ([`ComposeRequest::spell_selected_path`]). Only an eager value outside a
+/// dry run may look the launch root's other spellings up; a lazy or passive
+/// one matches only those the request has seen.
+///
+/// [`ComposeRequest::spell_selected_path`]: crate::markdown::compose::ComposeRequest::spell_selected_path
+fn spell_file_value(
+    options: &crate::markdown::compose::ComposeRequest,
+    file: &crate::markdown::compose::FileValue,
+    passive: bool,
+) -> Result<String, CallerProjectionFailure> {
+    let aliases = if file.mode() == crate::markdown::compose::FileValueMode::Eager && !passive {
+        crate::markdown::compose::LaunchRootAliases::Discover
+    } else {
+        crate::markdown::compose::LaunchRootAliases::Known
+    };
+    options
+        .spell_selected_path(file.context().repository_root(), file.path(), aliases)
+        .map(crate::markdown::compose::SelectedSpelling::into_string)
+        .map_err(|unrepresentable| {
+            let raw = file.reference().to_string();
+            let key = file.top_level_property().unwrap_or_default().to_string();
+            caller_projection_failure(
+                &key,
+                unrepresentable.to_string(),
+                FileReferenceDiagnostic::ResolutionFailed {
+                    raw,
+                    failure: biscuit_file::ResolutionFailure::InvalidReference,
+                },
+                file.context(),
+                None,
+            )
+            .at(&nested_occurrence(file.property()))
+        })
 }
 
 /// The steps of a JSON pointer from the frontmatter root, each a mapping key.
@@ -1792,6 +2059,7 @@ fn resolve_supplied_leaves(
     root: &serde_json::Value,
     fragments_by_property: &HashMap<String, Vec<&serde_json::Value>>,
     resolved: &mut CallerProjection,
+    projected: &mut Vec<(Vec<ValuePathSegment>, ResolvedCallerFileValue)>,
 ) -> Result<(), CallerProjectionFailure> {
     for leaf in &input.leaves {
         let Some(key) = leaf.top_level_key() else {
@@ -1806,13 +2074,10 @@ fn resolve_supplied_leaves(
         let occurrence = nested_occurrence(&leaf.path);
         resolved.modes.insert(occurrence.clone(), mode);
         if let Some(value) = leaf.project(&fragments, root, mode)? {
-            resolved.nested_native.push((leaf.path.clone(), value.native.clone()));
             if let Some(text) = value.native.as_str() {
                 resolved.supplied.push((text.to_string(), leaf.origin.clone()));
             }
-            for provenance in value.provenance {
-                resolved.provenance.insert(provenance.occurrence, provenance.value);
-            }
+            projected.push((leaf.path.clone(), value));
         }
     }
     Ok(())
@@ -1998,7 +2263,7 @@ impl SuppliedLeaf {
     ) -> Result<Option<ResolvedCallerFileValue>, CallerProjectionFailure> {
         let occurrence = nested_occurrence(&self.path);
         for fragment in fragments {
-            let projected = resolve_caller_file_value(&self.raw, fragment, root, &self.origin, &self.label, &occurrence, mode)
+            let projected = resolve_caller_file_value(&self.raw, fragment, root, &self.origin, &self.label, &self.path, mode)
                 .map_err(|failure| failure.at(&occurrence))?;
             if projected.is_some() {
                 return Ok(projected);
@@ -2568,8 +2833,9 @@ fn project_root_arm_caller_values(
             if select_file_mode(record.raw(), fragment, root, record.origin()) != Some(mode) {
                 continue;
             }
-            let projected =
-                resolve_caller_file_value(record.raw(), fragment, root, record.origin(), key, &caller_occurrence(key), mode)?;
+            let projected = resolve_caller_file_value(
+                record.raw(), fragment, root, record.origin(), key, &[ValuePathSegment::Key(key.clone())], mode,
+            )?;
             if let Some(projected) = projected {
                 if let Some(object) = candidate.as_object_mut() {
                     object.insert(key.clone(), projected.native);
@@ -2610,31 +2876,30 @@ impl CallerProjectionFailure {
     }
 }
 
+/// A caller's value with each file leaf as its selected path's native text,
+/// and the files selected for those leaves, keyed from the value.
 struct ResolvedCallerFileValue {
     native: serde_json::Value,
-    presentation: serde_json::Value,
-    provenance: Vec<CallerFileOccurrenceProvenance>,
-}
-
-struct CallerFileOccurrenceProvenance {
-    occurrence: String,
-    value: super::expression::resolve_ctx::CallerFileProvenance,
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 fn caller_occurrence(property: &str) -> String {
     format!("/{}", property.replace('~', "~0").replace('/', "~1"))
 }
 
+/// `value` resolved from `context` where `schema` selects files in `mode`.
+/// `property` is the value's path from the frontmatter root, which each
+/// selected file records.
 fn resolve_caller_file_value(
     value: &serde_json::Value,
     schema: &serde_json::Value,
     root: &serde_json::Value,
     context: &biscuit_file::FileResolutionContext,
     key: &str,
-    occurrence: &str,
+    property: &[ValuePathSegment],
     mode: CallerFileMode,
 ) -> Result<Option<ResolvedCallerFileValue>, CallerProjectionFailure> {
-    resolve_caller_file_value_on_path(value, schema, root, context, key, occurrence, mode, &[])
+    resolve_caller_file_value_on_path(value, schema, root, context, key, property, mode, &[])
 }
 
 /// [`resolve_caller_file_value`] below the definitions `entered` since the
@@ -2646,7 +2911,7 @@ fn resolve_caller_file_value_on_path<'r>(
     root: &'r serde_json::Value,
     context: &biscuit_file::FileResolutionContext,
     key: &str,
-    occurrence: &str,
+    property: &[ValuePathSegment],
     mode: CallerFileMode,
     entered: &[&'r serde_json::Value],
 ) -> Result<Option<ResolvedCallerFileValue>, CallerProjectionFailure> {
@@ -2702,11 +2967,9 @@ fn resolve_caller_file_value_on_path<'r>(
                         None,
                     ));
                 };
-                let value = serde_json::Value::String(url.to_string());
                 return Ok(Some(ResolvedCallerFileValue {
-                    native: value.clone(),
-                    presentation: value,
-                    provenance: Vec::new(),
+                    native: serde_json::Value::String(url.to_string()),
+                    files: Default::default(),
                 }));
             }
             let candidates = reference
@@ -2770,22 +3033,16 @@ fn resolve_caller_file_value_on_path<'r>(
                         )
                     })?;
             }
-            let native = path.to_string_lossy().into_owned();
-            let presentation = biscuit_file::to_forward_slash_string(&path);
-            return Ok(Some(ResolvedCallerFileValue {
-                native: serde_json::Value::String(native),
-                presentation: serde_json::Value::String(presentation),
-                provenance: vec![CallerFileOccurrenceProvenance {
-                    occurrence: occurrence.to_string(),
-                    value: super::expression::resolve_ctx::CallerFileProvenance {
-                        property: key.to_string(),
-                        reference: raw.to_string(),
-                        origin: context.clone(),
-                        candidate: path,
-                        candidate_provenance: candidate.provenance(),
-                    },
-                }],
-            }));
+            // The checks above chose the same first candidate; this keeps the
+            // boundary it was planned under for the checks a later use repeats.
+            let target = reference.plan_local_target(context).map_err(|err| {
+                failure(
+                    format!("could not bind file reference `{raw}` from `{}`: {err}", context.cwd().display()),
+                    FileReferenceDiagnostic::ResolutionFailed { raw: raw.to_string(), failure: err.resolution_failure() },
+                    Some(candidate.clone()),
+                )
+            })?;
+            return Ok(Some(selected_file_value(target, context, property, crate::markdown::compose::FileValueMode::PlannedLazy)));
         }
         let detailed = reference.resolve_detailed(context);
         let resolved = detailed.matched_path().map(Path::to_path_buf).ok_or_else(|| {
@@ -2824,35 +3081,18 @@ fn resolve_caller_file_value_on_path<'r>(
                     .map(|candidate| candidate.candidate().clone()),
             )
         })?;
-        let candidate_provenance = detailed
-            .candidates()
-            .iter()
-            .find(|candidate| candidate.candidate().path() == resolved)
-            .map(|candidate| candidate.candidate().provenance())
-            .unwrap_or(biscuit_file::RootProvenance::Absolute);
-        let native = resolved.to_string_lossy().into_owned();
-        let presentation = biscuit_file::to_forward_slash_string(&resolved);
-        return Ok(Some(ResolvedCallerFileValue {
-            native: serde_json::Value::String(native),
-            presentation: serde_json::Value::String(presentation),
-            provenance: vec![CallerFileOccurrenceProvenance {
-                occurrence: occurrence.to_string(),
-                value: super::expression::resolve_ctx::CallerFileProvenance {
-                    property: key.to_string(),
-                    reference: raw.to_string(),
-                    origin: context.clone(),
-                    candidate: resolved,
-                    candidate_provenance,
-                },
-            }],
-        }));
+        let target = detailed
+            .selected_local_target()
+            .expect("a resolution that matched a path selected that path");
+        debug_assert_eq!(target.path(), resolved);
+        return Ok(Some(selected_file_value(target, context, property, crate::markdown::compose::FileValueMode::Eager)));
     }
     match caller_reference_target(schema, root, entered) {
         Err(()) => return Ok(None),
         Ok(Some(target)) => {
             let path = [entered, &[target]].concat();
             if let Some(resolved) = resolve_caller_file_value_on_path(
-                value, target, root, context, key, occurrence, mode, &path,
+                value, target, root, context, key, property, mode, &path,
             )? {
                 return Ok(Some(resolved));
             }
@@ -2864,41 +3104,36 @@ fn resolve_caller_file_value_on_path<'r>(
     {
         let mut changed = false;
         let mut native = Vec::with_capacity(values.len());
-        let mut presentation = Vec::with_capacity(values.len());
-        let mut provenance = Vec::new();
+        let mut files = crate::markdown::compose::FileValueBindings::default();
         for (index, value) in values.iter().enumerate() {
-            let item_occurrence = format!("{occurrence}/{index}");
+            let item_property: Vec<_> = property.iter().cloned().chain([ValuePathSegment::Index(index)]).collect();
             if let Some(resolved) = resolve_caller_file_value(
                 value,
                 items,
                 root,
                 context,
                 key,
-                &item_occurrence,
+                &item_property,
                 mode,
             )? {
                 changed = true;
                 native.push(resolved.native);
-                presentation.push(resolved.presentation);
-                provenance.extend(resolved.provenance);
+                for (below, file) in resolved.files.iter() {
+                    files.insert([ValuePathSegment::Index(index)].into_iter().chain(below.iter().cloned()).collect(), file.clone());
+                }
             } else {
                 native.push(value.clone());
-                presentation.push(value.clone());
             }
         }
         if changed {
-            return Ok(Some(ResolvedCallerFileValue {
-                native: serde_json::Value::Array(native),
-                presentation: serde_json::Value::Array(presentation),
-                provenance,
-            }));
+            return Ok(Some(ResolvedCallerFileValue { native: serde_json::Value::Array(native), files }));
         }
     }
     for combinator in ["allOf", "anyOf", "oneOf"] {
         if let Some(arms) = schema.get(combinator).and_then(serde_json::Value::as_array) {
             for arm in arms {
                 if let Some(resolved) = resolve_caller_file_value_on_path(
-                    value, arm, root, context, key, occurrence, mode, entered,
+                    value, arm, root, context, key, property, mode, entered,
                 )? {
                     return Ok(Some(resolved));
                 }
@@ -2906,6 +3141,19 @@ fn resolve_caller_file_value_on_path<'r>(
         }
     }
     Ok(None)
+}
+
+/// A file leaf: `target`'s native text, bound to the file it names.
+fn selected_file_value(
+    target: biscuit_file::SelectedLocalTarget,
+    context: &biscuit_file::FileResolutionContext,
+    property: &[ValuePathSegment],
+    mode: crate::markdown::compose::FileValueMode,
+) -> ResolvedCallerFileValue {
+    let native = serde_json::Value::String(target.path().to_string_lossy().into_owned());
+    let mut files = crate::markdown::compose::FileValueBindings::default();
+    files.insert(Vec::new(), crate::markdown::compose::FileValue::new(target, context.clone(), property.to_vec(), None, mode));
+    ResolvedCallerFileValue { native, files }
 }
 
 fn caller_projection_failure(
@@ -3122,11 +3370,16 @@ mod tests {
         super::run(markdown, &crate::markdown::compose::test_request(options.clone()))
     }
 
-    /// Native spelling of a fixture path (`join("a/b")` keeps `/` on Windows).
-    fn native(path: &std::path::Path) -> String {
-        std::path::PathBuf::from_iter(path.components())
-            .to_string_lossy()
-            .into_owned()
+    /// Runs the stage launched at the root of the checkout `repo`.
+    fn run_in_checkout(markdown: &mut Markdown, options: &ComposeOptions, repo: &std::path::Path) -> MarkdownResult<()> {
+        let launch = biscuit_file::FileResolutionContext::new(repo).with_repository_root(repo);
+        super::run(markdown, &crate::markdown::compose::test_request_in(options.clone(), launch))
+    }
+
+    /// The text a selected file outside the launch checkout shows: its
+    /// faithful absolute path.
+    fn spelling(path: &std::path::Path) -> String {
+        biscuit_file::faithful_path_text(path).expect("a Unicode fixture path")
     }
     use simplified_schema::{Constraint, PropertyAtom, PropertyDef, SchemaShape, SchemaRoot, SimplifiedType, TypeExpr};
     use indexmap::IndexMap;
@@ -4292,8 +4545,8 @@ mod tests {
 
     // ── Phase 3: eager-`file` value normalization write-back ──────────
 
-    /// The prompt lives in `area/` and references a file beside it; the rewrite
-    /// must store the document-relative form selected by the shared resolver.
+    /// The prompt lives in `area/` and references a file beside it; the
+    /// effective value shows the file's path in the launch checkout.
     #[test]
     fn eager_file_value_rewritten_to_repo_relative_after_run() {
         let repo = tempfile::tempdir().unwrap();
@@ -4306,18 +4559,18 @@ mod tests {
             &doc_path,
         );
         let options = ComposeOptions::new().with_source_file(&doc_path);
-        assert!(run(&mut md, &options).is_ok());
-        // The raw `./spec.md` is normalized to a document-relative value.
+        assert!(run_in_checkout(&mut md, &options, repo.path()).is_ok());
+        // The raw `./spec.md` shows its launch-checkout path.
         assert_eq!(
             md.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!("spec.md")),
+            Some(&serde_json::json!("area/spec.md")),
         );
     }
 
     /// Idempotence at the compose level (Decision #6): running the stage on
     /// an already-rewritten value is a fixpoint — the stored value does not
-    /// drift across runs. The document-relative rewritten value resolves to
-    /// the same neighboring file on the second pass.
+    /// drift across runs. The checkout-relative value resolves to the same
+    /// file on the second pass through the launch-area fallback.
     #[test]
     fn eager_file_rewrite_is_idempotent_across_runs() {
         let repo = tempfile::tempdir().unwrap();
@@ -4332,16 +4585,16 @@ mod tests {
         let options = ComposeOptions::new()
             .with_source_file(&doc_path)
             .with_file_ref_fallback_dir(repo.path().to_path_buf());
-        assert!(run(&mut md, &options).is_ok());
+        assert!(run_in_checkout(&mut md, &options, repo.path()).is_ok());
         assert_eq!(
             md.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!("spec.md")),
+            Some(&serde_json::json!("area/spec.md")),
         );
         // Re-run on the persisted (rewritten) value — it must not change.
-        assert!(run(&mut md, &options).is_ok());
+        assert!(run_in_checkout(&mut md, &options, repo.path()).is_ok());
         assert_eq!(
             md.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!("spec.md")),
+            Some(&serde_json::json!("area/spec.md")),
             "re-running the stage on a rewritten value must be a fixpoint",
         );
     }
@@ -4411,7 +4664,7 @@ mod tests {
         let (composed, _) = md.compose_with(&crate::markdown::compose::test_request(options)).unwrap();
         assert_eq!(
             composed.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(resolved.to_string_lossy())),
+            Some(&serde_json::json!(spelling(&resolved))),
         );
         assert_eq!(
             composed.content(),
@@ -4450,7 +4703,7 @@ mod tests {
             let (composed, _) = md.compose_with(&crate::markdown::compose::test_request_in(options, target_context)).unwrap();
             assert_eq!(
                 composed.frontmatter().as_map().get("spec"),
-                Some(&serde_json::json!(resolved.to_string_lossy())),
+                Some(&serde_json::json!(spelling(&resolved))),
                 "caller-originated `spec.md` must stay anchored to the launch area for {schema}",
             );
         }
@@ -4480,8 +4733,8 @@ mod tests {
         assert_eq!(
             composed.frontmatter().as_map().get("specs"),
             Some(&serde_json::json!([
-                first.to_string_lossy(),
-                second.to_string_lossy(),
+                spelling(&first),
+                spelling(&second),
             ])),
         );
         assert_eq!(
@@ -4535,7 +4788,7 @@ mod tests {
         let (composed, _) = md.compose_with(&crate::markdown::compose::test_request(options)).unwrap();
         assert_eq!(
             composed.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(launch_dir.join("spec.md").to_string_lossy())),
+            Some(&serde_json::json!(spelling(&launch_dir.join("spec.md")))),
             "lazy caller values choose the first launch-context plan candidate even when absent",
         );
     }
@@ -4559,10 +4812,7 @@ mod tests {
             .with_set_overrides(serde_json::json!({ "spec": "spec.md" }));
 
         let (composed, _) = md.compose_with(&crate::markdown::compose::test_request_in(options, context)).unwrap();
-        assert_eq!(
-            composed.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(repo.path().join("spec.md").to_string_lossy())),
-        );
+        assert_eq!(composed.frontmatter().as_map().get("spec"), Some(&serde_json::json!("spec.md")));
     }
 
     #[test]
@@ -4587,13 +4837,13 @@ mod tests {
         assert_eq!(
             composed.frontmatter().as_map().get("specs"),
             Some(&serde_json::json!([
-                launch_dir.join("one.md").to_string_lossy(),
-                launch_dir.join("two.md").to_string_lossy(),
+                spelling(&launch_dir.join("one.md")),
+                spelling(&launch_dir.join("two.md")),
             ])),
         );
         assert_eq!(
             composed.frontmatter().as_map().get("selected"),
-            Some(&serde_json::json!(launch_dir.join("union.md").to_string_lossy())),
+            Some(&serde_json::json!(spelling(&launch_dir.join("union.md")))),
         );
     }
 
@@ -4614,7 +4864,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             file_result.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(launch_dir.join("spec.md").to_string_lossy())),
+            Some(&serde_json::json!(spelling(&launch_dir.join("spec.md")))),
         );
 
         let label_options = ComposeOptions::new()
@@ -4659,7 +4909,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             composed.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(resolved.to_string_lossy())),
+            Some(&serde_json::json!(spelling(&resolved))),
         );
     }
 
@@ -4710,7 +4960,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 composed.frontmatter().as_map().get("spec"),
-                Some(&serde_json::json!(dir.path().join("spec.md").to_string_lossy())),
+                Some(&serde_json::json!(spelling(&dir.path().join("spec.md")))),
                 "declaration {declaration}",
             );
         }
@@ -4826,7 +5076,7 @@ mod tests {
             let (composed, _) = md.compose_with(&crate::markdown::compose::test_request(options)).unwrap();
             assert_eq!(
                 composed.frontmatter().as_map().get("spec"),
-                Some(&serde_json::json!(origin_dir.join("spec.md").to_string_lossy())),
+                Some(&serde_json::json!(spelling(&origin_dir.join("spec.md")))),
                 "origin {origin}",
             );
         }
@@ -4877,11 +5127,11 @@ mod tests {
 
         assert_eq!(
             effective.get("launch_spec"),
-            Some(&serde_json::json!(native(&launch_dir.join("launch.md")))),
+            Some(&serde_json::json!(spelling(&launch_dir.join("launch.md")))),
         );
         assert_eq!(
             effective.get("task_spec"),
-            Some(&serde_json::json!(native(&sequence_dir.join("task.md")))),
+            Some(&serde_json::json!(spelling(&sequence_dir.join("task.md")))),
         );
         assert_eq!(effective.get("label"), Some(&serde_json::json!("ordinary")));
         assert_eq!(
@@ -4905,7 +5155,7 @@ mod tests {
 
         let (first, _) = md.compose_with(&crate::markdown::compose::test_request(options.clone())).unwrap();
         let (second, _) = first.compose_with(&crate::markdown::compose::test_request(options.clone())).unwrap();
-        let expected = serde_json::json!(launch_dir.join("spec.md").to_string_lossy());
+        let expected = serde_json::json!(spelling(&launch_dir.join("spec.md")));
         assert_eq!(first.frontmatter().as_map().get("spec"), Some(&expected));
         assert_eq!(second.frontmatter().as_map().get("spec"), Some(&expected));
         assert_eq!(
@@ -4961,7 +5211,7 @@ mod tests {
         assert_eq!(composed.content(), "caller sibling");
         assert_eq!(
             composed.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!(launch_dir.join("spec.md").to_string_lossy())),
+            Some(&serde_json::json!(spelling(&launch_dir.join("spec.md")))),
         );
     }
 
@@ -4990,9 +5240,8 @@ mod tests {
     }
 
     /// With the process CWD mutated to an unrelated directory, compose's
-    /// eager-`file` rewrite still produces the document-relative value. The
-    /// rewrite resolves through the document base directory, never the ambient
-    /// CWD.
+    /// eager-`file` value is still spelled from the launch checkout. The file
+    /// resolves through the document base directory, never the ambient CWD.
     #[test]
     #[serial_test::serial(darkmatter_file_cwd)]
     fn eager_file_rewrite_is_independent_of_process_cwd() {
@@ -5008,18 +5257,16 @@ mod tests {
             "$schema:\n  spec: 'file(eager; required)'\nspec: ./spec.md\n",
             &doc_path,
         );
-        // The rewritten value (`spec.md`) re-resolves from the document on a
-        // second pass, proving the rewrite does not depend on ambient CWD.
         let options = ComposeOptions::new()
             .with_source_file(&doc_path)
             .with_file_ref_fallback_dir(repo.path().to_path_buf());
 
         let _cwd = CwdGuard::enter(unrelated.path());
-        assert!(run(&mut md, &options).is_ok(), "compose must succeed from an unrelated CWD");
+        assert!(run_in_checkout(&mut md, &options, repo.path()).is_ok(), "compose must succeed from an unrelated CWD");
         assert_eq!(
             md.frontmatter().as_map().get("spec"),
-            Some(&serde_json::json!("spec.md")),
-            "rewrite must produce the document-relative value regardless of process CWD",
+            Some(&serde_json::json!("area/spec.md")),
+            "the value is spelled from the launch checkout regardless of process CWD",
         );
     }
 
@@ -5096,7 +5343,7 @@ mod tests {
             &root,
             &context,
             "spec",
-            "/spec",
+            &[ValuePathSegment::Key("spec".to_string())],
             CallerFileMode::Eager,
         );
         assert!(matches!(resolved, Ok(None)));

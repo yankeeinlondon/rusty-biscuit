@@ -478,10 +478,9 @@ impl Markdown {
             &prepared_schemas,
             provenance.data(),
         )?;
-        caller_projection.install(self);
-        caller_projection.install_provenance(options);
-        report.caller_file_origins =
-            super::expression::CallerFileOrigins(options.caller_file_provenance.clone());
+        caller_projection.install(self, options);
+        caller_projection.install_files(options);
+        options.adopt_inherited_file_values(self);
         prepared_schemas.adopt_supplied_values(&caller_projection);
         options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
 
@@ -548,6 +547,7 @@ impl Markdown {
                 },
             )?;
             report.frontmatter_interpolations_applied = fm_report.replacements;
+            bind_rewritten_files(options, fm_report.rewritten_files);
             deferred_keys = fm_report.deferred_keys;
             provisional_keys = fm_report.provisional_keys;
             report.add_warnings(fm_report.warnings);
@@ -756,6 +756,7 @@ impl Markdown {
                     frontmatter_interpolation::FrontmatterPass::Deferred(&deferred_keys),
                 )?;
                 report.frontmatter_interpolations_applied += fm_report.replacements;
+                bind_rewritten_files(options, fm_report.rewritten_files);
                 report.add_warnings(fm_report.warnings);
                 add_frontmatter_candidates(report, "frontmatter-interpolation", fm_report.missing_roots);
                 if let Some(start) = fm_start {
@@ -835,16 +836,16 @@ impl Markdown {
         // Build effective state for replacement/interpolation and condition checks.
         let esb_start = perf.is_enabled().then(std::time::Instant::now);
         let effective_state = document_state_builder(self, options)
-            .with_presentation_values(caller_projection.presentation_values(self.frontmatter().as_map()))
             .with_current_authority(options.current_authority())
             .build()?;
+        report.file_values = options.file_values.clone();
         if let Some(start) = esb_start {
             perf.record(perf::PerfMetricKind::EffectiveStateBuild, start.elapsed());
         }
         // The body's `as_markdown` content inherits this state, as this
         // document's `::file` children do.
         if let Some(nested) = nested {
-            nested.align_state(effective_state.data(), prepared_schemas.isolated_keys_for(self));
+            nested.align_state(effective_state.data(), prepared_schemas.isolated_keys_for(self), &options.file_values);
         }
 
         // Convert ctx diagnostics to compose warnings
@@ -1133,6 +1134,18 @@ impl<'a> ReportWatch<'a> {
 /// Out of line, like `finish_document`: its guard and failure temporaries
 /// would otherwise sit in the pipeline frame that recurs once per nested
 /// composition.
+/// Replaces the files bound to each key an interpolation pass rewrote with
+/// those its new value bound.
+fn bind_rewritten_files(
+    options: &mut crate::markdown::compose::ComposeRequest,
+    rewritten: Vec<(String, crate::markdown::compose::FileValueBindings)>,
+) {
+    for (key, files) in rewritten {
+        let at = [super::value_origin::ValuePathSegment::Key(key)];
+        options.file_values.replace(&at, files.select(&at));
+    }
+}
+
 #[inline(never)]
 fn interpolate_frontmatter_pass(
     markdown: &mut Markdown,

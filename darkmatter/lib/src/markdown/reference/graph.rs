@@ -664,6 +664,7 @@ fn build_node(
         authored_body,
         unchecked,
         isolated_keys,
+        file_values,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
         failure.error
@@ -671,9 +672,12 @@ fn build_node(
     // The rest of a lenient check's warnings stand in for failures the
     // composition would raise (as in the shell-approval walk).
     runtime.earlier_warnings.extend(warnings.iter().take(passive_warnings).cloned());
-    let child_options = pending_shell_outputs.is_some().then(|| {
+    let child_options = (pending_shell_outputs.is_some() || !file_values.is_empty()).then(|| {
         let mut child_options = options.clone();
-        child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        if pending_shell_outputs.is_some() {
+            child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        }
+        child_options.compose.file_values = file_values;
         child_options
     });
     let options = child_options.as_ref().unwrap_or(options);
@@ -1634,6 +1638,9 @@ struct PreparedReferenceContent {
     unchecked: Vec<std::ops::Range<usize>>,
     /// The keys of the document's state its children never inherit.
     isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// The files the document's values bound, which its late targets read
+    /// and its children inherit as composition passes them.
+    file_values: crate::markdown::compose::FileValueBindings,
 }
 
 /// Prepare content by running only InlinePre operations.
@@ -1707,6 +1714,7 @@ fn prepare_content(
         isolated_keys: report
             .isolated_keys
             .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys())),
+        file_values: report.file_values,
     })
 }
 

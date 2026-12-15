@@ -370,6 +370,28 @@ found.findings();    // &[Finding] about the returned reference
   on any error. Darkmatter writes an `EnvRootedPath` result as `{{{VAR}}}/…`
   so recomposing its output is stable.
 
+## Stored references
+
+```rust
+use biscuit_file::{reference_for_stored_file, StoredReferenceError};
+
+// selected: SelectedLocalTarget, destination: FileResolutionContext of the written file
+let text: String = reference_for_stored_file(&selected, &destination, /* planned_missing */ false)?;
+```
+
+- Candidates: inside `destination.repository_root()` → repo-relative text,
+  then `&/` + it, then faithful absolute (`faithful_path_text`); otherwise
+  absolute only.
+- Accepted when, read from `destination`: existing (`false`) → lookup
+  matches the entry; planned (`true`) → lookup finds nothing and
+  `plan_local_target` selects it. Compared with `PathIdentity` (lexical; a
+  symlink keeps its name). `selected.check_containment()` runs first.
+- `StoredReferenceError::Unrepresentable { reference, path }` (non-UTF-8 path,
+  or a `{{X}}` name in every candidate); `Resolution(FileReferenceError)` for
+  a containment failure or a non-absence lookup failure.
+- Separate from `PortablePath`, whose strategy and `&path` output are
+  unchanged. Tests: `biscuit-file/lib/tests/l1/stored_reference.rs`.
+
 ## File Detection
 Source: `biscuit-file/lib/src/detect.rs`
 

@@ -350,6 +350,13 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             detail = json!({"invariant": "effect_json_serialization", "operation": "append"});
             "internal/bug"
         }
+        // The closed detail declares exactly these facts, so no `certain`.
+        EffectError::UnrepresentableFileReference { destination, property, reference } => {
+            let detail = json!({"destination": biscuit_file::to_forward_slash_string(destination),
+                "property": property, "reference": reference});
+            super::document::attach_facts(record, "system/file/unrepresentable-reference", detail, None, None);
+            return;
+        }
         EffectError::Markdown { .. } => return,
     };
     attach(record, code, detail);

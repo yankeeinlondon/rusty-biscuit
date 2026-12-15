@@ -95,6 +95,7 @@ mod compose_call_warnings;
 mod compose_member_warnings;
 mod compose_unknown_identifiers;
 mod compose_value_provenance;
+mod file_value_cli;
 mod context_construction_guard;
 mod delta;
 mod docs_style_examples;

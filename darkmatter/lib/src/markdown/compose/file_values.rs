@@ -93,6 +93,14 @@ impl FileValue {
         &self.0.property
     }
 
+    /// The top-level property [`Self::property`] starts at.
+    pub fn top_level_property(&self) -> Option<&str> {
+        match self.0.property.first() {
+            Some(ValuePathSegment::Key(key)) => Some(key),
+            _ => None,
+        }
+    }
+
     #[allow(missing_docs)]
     pub fn supplier(&self) -> Option<&Supplier> {
         self.0.supplier.as_ref()
@@ -258,6 +266,20 @@ impl EvaluatedValue {
     /// A value no file is bound to.
     pub fn plain(value: Value) -> Self {
         Self { value, bindings: FileValueBindings::default() }
+    }
+
+    /// The list of `items`, each keeping its files at its position.
+    pub fn array(items: Vec<Self>) -> Self {
+        let mut bindings = FileValueBindings::default();
+        let mut values = Vec::with_capacity(items.len());
+        for (index, item) in items.into_iter().enumerate() {
+            let (value, item_bindings) = item.into_parts();
+            if !item_bindings.is_empty() {
+                bindings.0.extend(item_bindings.prefixed(&[ValuePathSegment::Index(index)]).0);
+            }
+            values.push(value);
+        }
+        Self { value: Value::Array(values), bindings }
     }
 
     /// The string `spelling` bound to `file`.

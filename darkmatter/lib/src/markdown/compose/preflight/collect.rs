@@ -580,9 +580,17 @@ fn collect_document(
     // parse failure.
     let pending_sections = std::mem::take(&mut prepared_report.pending_sections);
     let mut excused_targets = std::mem::take(&mut prepared_report.excused_targets);
-    let child_options = prepared_report.pending_shell_outputs.take().map(|pending| {
+    // The files this document bound go to its children with the state that
+    // carries them, as the compose pass passes them
+    // (`transclusion::inherited_child_options`), so a child is walked with
+    // the values and bindings it executes with.
+    let files = std::mem::take(&mut prepared_report.file_values);
+    let child_options = (prepared_report.pending_shell_outputs.is_some() || !files.is_empty()).then(|| {
         let mut child_options = options.clone();
-        child_options.pending_shell_inputs = Some(pending);
+        if let Some(pending) = prepared_report.pending_shell_outputs.take() {
+            child_options.pending_shell_inputs = Some(pending);
+        }
+        child_options.file_values = files;
         child_options
     });
     let options = child_options.as_ref().unwrap_or(options);

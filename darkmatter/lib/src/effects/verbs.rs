@@ -9,7 +9,7 @@ use crate::markdown::Markdown;
 use crate::markdown::hash::{Change, MdHashOptions};
 use biscuit_file::file_reference::fetch::{FetchPolicy, HostPattern};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl EffectEngine {
     /// Resolves a (normalized) path argument against the mutation root.
@@ -24,18 +24,16 @@ impl EffectEngine {
         Ok(abs)
     }
 
-    /// Loads a Markdown file for mutation, refusing a target outside the
-    /// mutation root before it is read.
-    fn load(&self, raw: &str) -> Result<(PathBuf, Markdown), EffectError> {
-        let path = self.resolve(raw)?;
-        ensure_within(self.mutation_root(), &path)?;
-        let content = std::fs::read_to_string(&path).map_err(|source| EffectError::Read {
-            path: path.clone(),
+    /// Loads the Markdown file at `path` for mutation, refusing a target
+    /// outside the mutation root before it is read.
+    fn load(&self, path: &Path) -> Result<Markdown, EffectError> {
+        ensure_within(self.mutation_root(), path)?;
+        let content = std::fs::read_to_string(path).map_err(|source| EffectError::Read {
+            path: path.to_path_buf(),
             source,
         })?;
-        let md = Markdown::try_from_named_content(content, &path)
-            .map_err(|source| EffectError::Markdown { path: path.clone(), source: Box::new(source) })?;
-        Ok((path, md))
+        Markdown::try_from_named_content(content, path)
+            .map_err(|source| EffectError::Markdown { path: path.to_path_buf(), source: Box::new(source) })
     }
 
     /// Serializes, optionally re-hashes, and atomically writes the document.
@@ -44,21 +42,20 @@ impl EffectEngine {
     /// preference resolved for the target file (four spaces, with a warning,
     /// when it cannot be resolved). A verb whose edit changed no value returns
     /// before calling this, so the file keeps its authored bytes.
-    fn save(&self, raw_path: &str, md: &Markdown) -> Result<(), EffectError> {
-        let path = self.resolve(raw_path)?;
+    fn save(&self, path: &Path, md: &Markdown) -> Result<(), EffectError> {
         let opts = MdHashOptions::default();
-        let indentation = destination_indentation(&path);
+        let indentation = destination_indentation(path);
         let serialized = md.as_string_with_indentation(indentation);
         let has_hash = md.frontmatter().as_map().contains_key(&opts.property);
         let serialized = if self.auto_rehash() && has_hash {
             md.stamp_baseline_with_indentation(&serialized, &opts, chrono::Utc::now(), Change::Known, || indentation)
-                .map_err(|source| EffectError::Markdown { path: path.clone(), source: Box::new(source) })?
+                .map_err(|source| EffectError::Markdown { path: path.to_path_buf(), source: Box::new(source) })?
                 .text
                 .unwrap_or(serialized)
         } else {
             serialized
         };
-        atomic_write_guarded(self.mutation_root(), &path, serialized.as_bytes())
+        atomic_write_guarded(self.mutation_root(), path, serialized.as_bytes())
     }
 
     /// `set(key, value)` → prior value (or null).
@@ -100,7 +97,12 @@ impl EffectEngine {
         prop: &str,
         value: Value,
     ) -> Result<Value, EffectError> {
-        let (_, mut md) = self.load(file)?;
+        self.set_frontmatter_at(&self.resolve(file)?, prop, value)
+    }
+
+    /// [`Self::set_frontmatter`] on an already selected `path`.
+    pub(crate) fn set_frontmatter_at(&self, path: &Path, prop: &str, value: Value) -> Result<Value, EffectError> {
+        let mut md = self.load(path)?;
         let prior = md
             .frontmatter()
             .as_map()
@@ -112,17 +114,22 @@ impl EffectEngine {
         md.frontmatter_mut()
             .as_map_mut()
             .insert(prop.to_string(), value);
-        self.save(file, &md)?;
+        self.save(path, &md)?;
         Ok(prior.unwrap_or(Value::Null))
     }
 
     /// `merge_frontmatter(file, obj)` → merged object (shallow).
     pub fn merge_frontmatter(&self, file: &str, obj: Value) -> Result<Value, EffectError> {
+        self.merge_frontmatter_at(&self.resolve(file)?, obj)
+    }
+
+    /// [`Self::merge_frontmatter`] on an already selected `path`.
+    pub(crate) fn merge_frontmatter_at(&self, path: &Path, obj: Value) -> Result<Value, EffectError> {
         let incoming = obj.as_object().ok_or(EffectError::PropertyType {
             op: "merge_frontmatter",
             prop: "<obj>".to_string(),
         })?;
-        let (_, mut md) = self.load(file)?;
+        let mut md = self.load(path)?;
         let changed = incoming
             .iter()
             .any(|(k, v)| md.frontmatter().as_map().get(k) != Some(v));
@@ -131,7 +138,7 @@ impl EffectEngine {
             for (k, v) in incoming {
                 map.insert(k.clone(), v.clone());
             }
-            self.save(file, &md)?;
+            self.save(path, &md)?;
         }
         let merged: serde_json::Map<String, Value> = md
             .frontmatter()
@@ -144,26 +151,34 @@ impl EffectEngine {
 
     /// `delete_frontmatter(file, prop)` → removed value (or null).
     pub fn delete_frontmatter(&self, file: &str, prop: &str) -> Result<Value, EffectError> {
-        let (_, mut md) = self.load(file)?;
+        self.delete_frontmatter_at(&self.resolve(file)?, prop)
+    }
+
+    /// [`Self::delete_frontmatter`] on an already selected `path`.
+    pub(crate) fn delete_frontmatter_at(&self, path: &Path, prop: &str) -> Result<Value, EffectError> {
+        let mut md = self.load(path)?;
         let Some(removed) = md.frontmatter_mut().as_map_mut().shift_remove(prop) else {
             return Ok(Value::Null);
         };
-        self.save(file, &md)?;
+        self.save(path, &md)?;
         Ok(removed)
     }
 
     /// `increment_frontmatter(file, prop)` → new number (missing → 1).
     pub fn increment_frontmatter(&self, file: &str, prop: &str) -> Result<Value, EffectError> {
-        self.bump(file, prop, 1)
+        self.bump(&self.resolve(file)?, prop, 1)
     }
 
     /// `decrement_frontmatter(file, prop)` → new number (missing → -1).
     pub fn decrement_frontmatter(&self, file: &str, prop: &str) -> Result<Value, EffectError> {
-        self.bump(file, prop, -1)
+        self.bump(&self.resolve(file)?, prop, -1)
     }
 
-    fn bump(&self, file: &str, prop: &str, delta: i64) -> Result<Value, EffectError> {
-        let (_, mut md) = self.load(file)?;
+    /// [`Self::increment_frontmatter`] (`delta` 1) or
+    /// [`Self::decrement_frontmatter`] (`delta` -1) on an already selected
+    /// `path`.
+    pub(crate) fn bump(&self, path: &Path, prop: &str, delta: i64) -> Result<Value, EffectError> {
+        let mut md = self.load(path)?;
         let current = md.frontmatter().as_map().get(prop).cloned();
         let n: i64 = match current {
             None | Some(Value::Null) => 0,
@@ -190,7 +205,7 @@ impl EffectEngine {
         md.frontmatter_mut()
             .as_map_mut()
             .insert(prop.to_string(), next.clone());
-        self.save(file, &md)?;
+        self.save(path, &md)?;
         Ok(next)
     }
 
@@ -201,7 +216,7 @@ impl EffectEngine {
         prop: &str,
         value: Value,
     ) -> Result<Value, EffectError> {
-        self.array_mutate(file, prop, value, true)
+        self.array_mutate(&self.resolve(file)?, prop, value, true)
     }
 
     /// `prepend_frontmatter(file, prop, value)` → new array.
@@ -211,17 +226,19 @@ impl EffectEngine {
         prop: &str,
         value: Value,
     ) -> Result<Value, EffectError> {
-        self.array_mutate(file, prop, value, false)
+        self.array_mutate(&self.resolve(file)?, prop, value, false)
     }
 
-    fn array_mutate(
+    /// [`Self::append_frontmatter`] (`append`) or
+    /// [`Self::prepend_frontmatter`] on an already selected `path`.
+    pub(crate) fn array_mutate(
         &self,
-        file: &str,
+        path: &Path,
         prop: &str,
         value: Value,
         append: bool,
     ) -> Result<Value, EffectError> {
-        let (_, mut md) = self.load(file)?;
+        let mut md = self.load(path)?;
         let mut arr = match md.frontmatter().as_map().get(prop).cloned() {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(a)) => a,
@@ -245,13 +262,13 @@ impl EffectEngine {
         md.frontmatter_mut()
             .as_map_mut()
             .insert(prop.to_string(), new_value.clone());
-        self.save(file, &md)?;
+        self.save(path, &md)?;
         Ok(new_value)
     }
 
     /// `ensure_file(file)` → absolute path; creates an empty file if missing.
     pub fn ensure_file(&self, file: &str) -> Result<String, EffectError> {
-        self.ensure_file_inner(file, None)
+        self.ensure_file_at(&self.resolve(file)?, None)
     }
 
     /// `ensure_file(file, content)` → absolute path; writes `content` only when
@@ -261,13 +278,14 @@ impl EffectEngine {
         file: &str,
         content: &str,
     ) -> Result<String, EffectError> {
-        self.ensure_file_inner(file, Some(content))
+        self.ensure_file_at(&self.resolve(file)?, Some(content))
     }
 
-    fn ensure_file_inner(&self, file: &str, content: Option<&str>) -> Result<String, EffectError> {
-        let path = self.resolve(file)?;
+    /// [`Self::ensure_file`] (`content` `None`) or
+    /// [`Self::ensure_file_with_content`] on an already selected `path`.
+    pub(crate) fn ensure_file_at(&self, path: &Path, content: Option<&str>) -> Result<String, EffectError> {
         // Verify containment up front (covers both the create and no-op paths).
-        let cleaned = ensure_within(self.mutation_root(), &path)?;
+        let cleaned = ensure_within(self.mutation_root(), path)?;
         if !cleaned.exists() {
             atomic_write_guarded(
                 self.mutation_root(),
@@ -280,8 +298,12 @@ impl EffectEngine {
 
     /// `ensure_dir(dir)` → absolute path (`mkdir -p`).
     pub fn ensure_dir(&self, dir: &str) -> Result<String, EffectError> {
-        let path = self.resolve(dir)?;
-        let cleaned = ensure_within(self.mutation_root(), &path)?;
+        self.ensure_dir_at(&self.resolve(dir)?)
+    }
+
+    /// [`Self::ensure_dir`] on an already selected `path`.
+    pub(crate) fn ensure_dir_at(&self, path: &Path) -> Result<String, EffectError> {
+        let cleaned = ensure_within(self.mutation_root(), path)?;
         std::fs::create_dir_all(&cleaned).map_err(|source| EffectError::Write {
             path: cleaned.clone(),
             source,
@@ -293,16 +315,25 @@ impl EffectEngine {
     ///
     /// Safe under concurrent appenders; see [`append_guarded`].
     pub fn append_line(&self, file: &str, text: &str) -> Result<String, EffectError> {
-        let path = self.resolve(file)?;
-        let cleaned = ensure_within(self.mutation_root(), &path)?;
+        self.append_line_at(&self.resolve(file)?, text)
+    }
+
+    /// [`Self::append_line`] on an already selected `path`.
+    pub(crate) fn append_line_at(&self, path: &Path, text: &str) -> Result<String, EffectError> {
+        let cleaned = ensure_within(self.mutation_root(), path)?;
         append_guarded(self.mutation_root(), &cleaned, format!("{text}\n").as_bytes())?;
         Ok(cleaned.to_string_lossy().to_string())
     }
 
     /// `append_jsonl(file, obj)` → absolute path.
     pub fn append_jsonl(&self, file: &str, obj: Value) -> Result<String, EffectError> {
+        self.append_jsonl_at(&self.resolve(file)?, obj)
+    }
+
+    /// [`Self::append_jsonl`] on an already selected `path`.
+    pub(crate) fn append_jsonl_at(&self, path: &Path, obj: Value) -> Result<String, EffectError> {
         let line = serde_json::to_string(&obj).map_err(EffectError::SerializeJson)?;
-        self.append_line(file, &line)
+        self.append_line_at(path, &line)
     }
 
     /// `http_post(url, body)` -> object with `status` and `body`.

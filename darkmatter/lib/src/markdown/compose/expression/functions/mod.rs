@@ -863,6 +863,29 @@ pub(crate) fn canonical_function_name(name: &str) -> Option<&'static str> {
     find_binding(name).map(|entry| entry.binding.canonical)
 }
 
+/// Whether `name`'s first parameter is a file the call opens, probes, or
+/// links, so a bound value's selected entry, not its spelling, is the
+/// operand. Path-shape and string functions (`dirname`, `basename`, `join`)
+/// work on the spelling.
+pub(crate) fn takes_file_operand(name: &str) -> bool {
+    matches!(
+        canonical_function_name(name),
+        Some(
+            "absolute"
+                | "relative"
+                | "file_exists"
+                | "frontmatter"
+                | "try_frontmatter"
+                | "markdown_title"
+                | "markdown_body_empty"
+                | "validate_schema"
+                | "load_data"
+                | "link"
+                | "code_link"
+        )
+    )
+}
+
 /// Whether a call to `name` reads only through the editor observation's
 /// guarded paths (`editor_reads`), so the editor may run it: `load_data` and
 /// `file_exists`, whose local and remote reads ask the gate before probing
@@ -1085,6 +1108,27 @@ pub(crate) fn call_function_with_caller(
         &answer,
     );
     Some(answer)
+}
+
+/// [`call_function`] for a host that evaluated the arguments itself (a
+/// lifecycle action's operands): `operand` is the file bound to the first
+/// argument, which a file-operand function ([`takes_file_operand`]) reads
+/// through [`ResolutionContext::active_file_value`] instead of looking its
+/// text up again. Any other function ignores it.
+pub(crate) fn call_function_with_operand(
+    name: &str,
+    args: &[Value],
+    operand: Option<crate::markdown::compose::FileValue>,
+    ctx: Option<&ResolutionContext>,
+) -> Option<Result<Value, ExpressionError>> {
+    match (operand, ctx) {
+        (Some(file), Some(ctx)) if takes_file_operand(name) => {
+            let mut selected = ctx.clone();
+            selected.active_file_value = Some(file);
+            call_function_with_caller(name, args, Some(&selected), None)
+        }
+        _ => call_function_with_caller(name, args, ctx, None),
+    }
 }
 
 /// Why a dry run does not call `canonical`, whose slot class is `class`: a

@@ -34,6 +34,11 @@ use std::path::{Path, PathBuf};
 /// the preflight walk already resolved. Only the resolved path/URL is reused —
 /// never the preflight span — so the replacement range is always re-anchored
 /// against the current transclusion-phase content.
+///
+/// Keying by text is sound because every target of one document resolves
+/// from the same site, and a target bound to a selected file is rewritten to
+/// that file's entry (`directive_targets::bound_target_text`): equal
+/// spellings bound to different files never share a key.
 pub(crate) fn build_resolution_cache(
     graph: &crate::markdown::compose::preflight::PreflightGraphNode,
 ) -> HashMap<String, crate::markdown::compose::preflight::PreflightResolvedTarget> {
@@ -2386,6 +2391,11 @@ pub(crate) fn effective_prose_interpolation(
 /// `ctx` belongs to the document that wrote it. The filtered state is the
 /// child's `external_state`, which its cache identity already hashes.
 ///
+/// The files bound to the inherited values go with them, less the isolated
+/// keys' ([`ComposeOptions::adopt_inherited_file_values`](crate::markdown::compose::ComposeOptions::adopt_inherited_file_values)
+/// binds one where the child took the value), so a child reads the file its
+/// parent's value selected, not a same-named neighbor of its own.
+///
 /// A string the parent itself inherited from another file's context keeps
 /// that source in the child ([`carried_sources`]), so the first schema to
 /// read it as a file reference resolves it where it was written. The child's
@@ -2411,8 +2421,28 @@ pub(crate) fn inherited_child_options(
         });
     }
     child_options.external_state = Some(Value::Object(inherited));
+    child_options.inherited_file_values = passed_file_values(parent, parent_data, isolated_keys);
     child_options.inherited_origin = child_inherited_origin(directive_options);
     child_options
+}
+
+/// The files bound to the state `parent` passes to a child, less its
+/// isolated keys: the document's bindings, with those of each key its live
+/// state rewrote (`parent_data`'s own keys) replacing them, so a plain write
+/// passes no stale file.
+fn passed_file_values(
+    parent: &crate::markdown::compose::ComposeRequest,
+    parent_data: &crate::markdown::compose::SharedFrontmatter,
+    isolated_keys: &std::collections::BTreeSet<String>,
+) -> crate::markdown::compose::FileValueBindings {
+    use crate::markdown::compose::value_origin::ValuePathSegment;
+    let mut passed = parent.file_values.clone();
+    for (key, _) in parent_data.owned() {
+        let at = [ValuePathSegment::Key(key.clone())];
+        passed.replace(&at, parent_data.bindings().select(&at));
+    }
+    passed.retain(|path, _| !matches!(path.first(), Some(ValuePathSegment::Key(key)) if isolated_keys.contains(key)));
+    passed
 }
 
 /// The source of each string `parent` took from a caller's live state
@@ -2484,6 +2514,10 @@ fn directive_child_request(
         // the parent's isolated keys, from the parent's composed state.
         options.inherited_frontmatter = None;
         options.inherited_leaves = Default::default();
+        // Bindings are derived per document; a local child takes the ones
+        // its parent passes ([`passed_file_values`]).
+        options.file_values = Default::default();
+        options.inherited_file_values = Default::default();
         // A fragment is not the prompt being launched.
         options.prompt_launch_validation = false;
         options

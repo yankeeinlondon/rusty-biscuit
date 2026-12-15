@@ -108,7 +108,7 @@ pub fn is_reserved_namespace(root: &str) -> bool {
 }
 
 /// The first dotted segment of a variable path.
-fn root_of(path: &str) -> &str {
+pub(crate) fn root_of(path: &str) -> &str {
     path.split('.').next().unwrap_or(path)
 }
 
@@ -1069,6 +1069,8 @@ struct LocalSlot {
     name: String,
     value: Value,
     origin: OverrideOrigin,
+    /// The files bound to `value`, keyed from it.
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 /// One local found by [`LexicalScope::resolve`].
@@ -1119,15 +1121,44 @@ impl LexicalScope {
         Self::build(Some(Arc::clone(self)), bindings)
     }
 
+    /// An outermost frame of [`Data`](OverrideOrigin::Data) locals, each
+    /// keeping the files bound to its value.
+    pub fn new_tracked(bindings: Vec<(String, crate::markdown::compose::EvaluatedValue)>) -> Arc<Self> {
+        Self::build_slots(None, tracked_slots(bindings))
+    }
+
+    /// [`Self::child`] for locals keeping the files bound to their values.
+    pub fn child_tracked(self: &Arc<Self>, bindings: Vec<(String, crate::markdown::compose::EvaluatedValue)>) -> Arc<Self> {
+        Self::build_slots(Some(Arc::clone(self)), tracked_slots(bindings))
+    }
+
     fn build(parent: Option<Arc<Self>>, bindings: Vec<(String, Value, OverrideOrigin)>) -> Arc<Self> {
-        Arc::new(Self {
-            id: next_frame_id(),
-            slots: bindings
-                .into_iter()
-                .map(|(name, value, origin)| LocalSlot { name, value, origin })
-                .collect(),
+        Self::build_slots(
             parent,
-        })
+            bindings
+                .into_iter()
+                .map(|(name, value, origin)| LocalSlot { name, value, origin, files: Default::default() })
+                .collect(),
+        )
+    }
+
+    fn build_slots(parent: Option<Arc<Self>>, slots: Vec<LocalSlot>) -> Arc<Self> {
+        Arc::new(Self { id: next_frame_id(), slots, parent })
+    }
+
+    /// The files bound below the nearest local `name`, keyed from the value
+    /// `rest` (a dotted member path, possibly empty) reads in it.
+    fn files(&self, name: &str, rest: &str) -> crate::markdown::compose::FileValueBindings {
+        let mut frame = self;
+        loop {
+            if let Some(slot) = frame.slots.iter().find(|slot| slot.name == name) {
+                return slot.files.select(&super::dotted_path(rest));
+            }
+            match frame.parent.as_deref() {
+                Some(parent) => frame = parent,
+                None => return Default::default(),
+            }
+        }
     }
 
     /// This frame's process-unique identity.
@@ -1306,6 +1337,16 @@ impl<'a> ScopedLookup<'a> {
     }
 }
 
+fn tracked_slots(bindings: Vec<(String, crate::markdown::compose::EvaluatedValue)>) -> Vec<LocalSlot> {
+    bindings
+        .into_iter()
+        .map(|(name, value)| {
+            let (value, files) = value.into_parts();
+            LocalSlot { name, value, origin: OverrideOrigin::Data, files }
+        })
+        .collect()
+}
+
 /// The reserved root that names the innermost locals explicitly.
 pub const LOCAL_ROOT: &str = "local";
 
@@ -1388,6 +1429,31 @@ impl EvaluationLookup for ScopedLookup<'_> {
 
     fn function_dispatch(&self) -> super::FunctionDispatch {
         self.inner.function_dispatch()
+    }
+
+    /// A local's own files; a protected root or the document's through the
+    /// inner lookup. A local that shadows a document property never takes
+    /// the property's file.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        let root = root_of(path);
+        let (name, rest) = if root == LOCAL_ROOT {
+            let Some(tail) = path[root.len()..].strip_prefix('.') else {
+                return Default::default();
+            };
+            let name = root_of(tail);
+            (name, &tail[name.len()..])
+        } else if self.protected(root) {
+            return self.inner.file_bindings(path);
+        } else {
+            (root, &path[root.len()..])
+        };
+        if self.scope.resolve(name).is_some() {
+            self.scope.files(name, rest)
+        } else if root == LOCAL_ROOT {
+            Default::default()
+        } else {
+            self.inner.file_bindings(path)
+        }
     }
 }
 

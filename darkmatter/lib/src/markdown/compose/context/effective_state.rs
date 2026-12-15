@@ -10,7 +10,6 @@ use super::shared_frontmatter::SharedFrontmatter;
 use crate::markdown::compose::context::catalog::CONTEXT_VARIABLE_DESCRIPTORS;
 use crate::markdown::frontmatter::MergeStrategy;
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// Which side of a [`deep_merge`] supplies the value when both sides hold a
 /// non-object value for the same key.
@@ -193,7 +192,6 @@ pub struct EffectiveState {
 
     /// Alternate values used only when a side-effect-free variable/member/index
     /// path is rendered into Markdown body text.
-    presentation_values: HashMap<String, Value>,
 
     /// The lazy `current` root and its per-expression memo.
     current: super::CurrentScope,
@@ -238,7 +236,6 @@ impl EffectiveState {
             context,
             ctx_diagnostics: Vec::new(),
             name_coercion_keys: Vec::new(),
-            presentation_values: HashMap::new(),
             current: super::CurrentScope::default(),
         }
     }
@@ -399,10 +396,6 @@ impl EffectiveState {
     /// Returns the merged document data, `ctx` materialized.
     pub fn data(&self) -> &SharedFrontmatter {
         &self.data
-    }
-
-    pub(crate) fn presentation_values(&self) -> &HashMap<String, Value> {
-        &self.presentation_values
     }
 
     /// Returns the runtime context.
@@ -651,7 +644,6 @@ pub struct EffectiveStateBuilder {
     context: Option<ComposeContext>,
     allow_ctx_override: bool,
     name_coercion_keys: Vec<String>,
-    presentation_values: HashMap<String, Value>,
     current: super::CurrentAuthority,
 }
 
@@ -666,7 +658,6 @@ impl EffectiveStateBuilder {
             context: None,
             allow_ctx_override: false,
             name_coercion_keys: Vec::new(),
-            presentation_values: HashMap::new(),
             current: super::CurrentAuthority::default(),
         }
     }
@@ -733,13 +724,6 @@ impl EffectiveStateBuilder {
     #[must_use]
     pub fn with_name_coercion_keys(mut self, keys: Vec<String>) -> Self {
         self.name_coercion_keys = keys;
-        self
-    }
-
-    /// Sets alternate values used only for side-effect-free body path presentation.
-    #[must_use]
-    pub(crate) fn with_presentation_values(mut self, values: HashMap<String, Value>) -> Self {
-        self.presentation_values = values;
         self
     }
 
@@ -832,7 +816,6 @@ impl EffectiveStateBuilder {
             context,
             ctx_diagnostics,
             name_coercion_keys: self.name_coercion_keys,
-            presentation_values: self.presentation_values,
             current: super::CurrentScope::new(self.current),
             document_ctx,
         })

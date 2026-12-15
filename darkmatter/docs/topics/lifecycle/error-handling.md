@@ -299,6 +299,20 @@ finalize:
 The error is raised in `composed`, so under `md` only `finalize` runs after
 it (see [`composed` and the document write](#composed-and-the-document-write-finalize-without-failed)).
 
+A file value written into structured data is stored as a reference that
+selects the same file when read from the destination. When no such reference
+exists, for example because a folder on the file's path is literally named
+like an environment variable (`{{UNDECLARED_FILE_ROOT}}`), the action fails
+with `system/file/unrepresentable-reference` before anything is written:
+
+```yaml
+composed:
+    - set_frontmatter(index, 'spec', spec)
+finalize:
+    - when: "err.code == 'system/file/unrepresentable-reference'"
+      warn: "{{ err.detail.reference }} cannot be stored at {{ err.detail.property }} in {{ err.detail.destination }}."
+```
+
 ## Cancellation
 
 Ctrl-C stops the run wherever it is. No further normal actions run and no

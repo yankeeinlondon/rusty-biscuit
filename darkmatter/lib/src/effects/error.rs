@@ -54,6 +54,16 @@ pub enum EffectError {
 
     #[error("could not serialize the JSON Lines entry: {0}")]
     SerializeJson(#[source] serde_json::Error),
+
+    /// No reference stored in `destination` would select the file a value
+    /// bound, so nothing was written. `property` is a JSON Pointer into the
+    /// structured payload; `reference` is the file reference as authored.
+    #[error("no reference written to {} at {property:?} would select the file `{reference}`", destination.display())]
+    UnrepresentableFileReference {
+        destination: PathBuf,
+        property: String,
+        reference: String,
+    },
 }
 
 #[cfg(test)]
@@ -69,5 +79,18 @@ mod tests {
         let msg = e.to_string();
         assert!(msg.contains("/etc/passwd"));
         assert!(msg.contains("/repo"));
+    }
+
+    #[test]
+    fn unrepresentable_file_reference_names_destination_property_and_reference() {
+        let msg = EffectError::UnrepresentableFileReference {
+            destination: "/repo/docs/other.md".into(),
+            property: "/spec".into(),
+            reference: "%deep.md".into(),
+        }
+        .to_string();
+        assert!(msg.contains("/repo/docs/other.md"), "{msg}");
+        assert!(msg.contains("\"/spec\""), "{msg}");
+        assert!(msg.contains("%deep.md"), "{msg}");
     }
 }

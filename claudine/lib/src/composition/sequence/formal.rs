@@ -82,8 +82,8 @@ pub struct FormalOwner<'a> {
     pub list_property: &'a str,
     /// The owner's values, which `template:` expressions read below each
     /// row's own fields. The keys the owner's schema isolates never reach a
-    /// template, and a caller file value among them keeps its caller's
-    /// origin ([`DocumentFrontmatter::caller_file_origins`]).
+    /// template, and a file value among them keeps the file it selected
+    /// ([`DocumentFrontmatter::file_values`]).
     pub values: &'a dyn DocumentFrontmatter,
 }
 
@@ -324,8 +324,8 @@ fn resolution(
     if let Some(session) = render.slot_session {
         context = context.with_slot_session(Arc::clone(session));
     }
-    Ok(match values.caller_file_origins() {
-        Some(origins) => context.with_caller_file_origins(origins),
+    Ok(match values.file_values() {
+        Some(files) => context.with_file_values(files),
         None => context,
     })
 }

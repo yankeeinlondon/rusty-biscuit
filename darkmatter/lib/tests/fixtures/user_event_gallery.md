@@ -14849,6 +14849,93 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: system/file/unrepresentable-reference
+
+### Terminal
+
+````text
+■ Error: File Reference Cannot Be Stored: %deep.md
+  (system/file/unrepresentable-reference)
+  02:34:00 -07:00
+┃ The file selected by `%deep.md` cannot be written to `docs/other.md` at `/spec`: no
+┃ reference read from that file would select it, so nothing was written. A name on its
+┃ path is not valid text or would be read as reference syntax, such as a folder named
+┃ like an environment variable placeholder. Rename that folder or file, then run again.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Reference Cannot Be Stored: %deep.md (system/file/unrepresentable-reference) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The file selected by <code>%deep.md</code> cannot be written to <code>docs/other.md</code> at <code>/spec</code>: no reference read from that file would select it, so nothing was written. A name on its path is not valid text or would be read as reference syntax, such as a folder named like an environment variable placeholder. Rename that folder or file, then run again.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: File Reference Cannot Be Stored: %deep.md (system/file/unrepresentable-reference) 02:34:00 -07:00
+> The file selected by `%deep.md` cannot be written to `docs/other.md` at `/spec`: no reference read from that file would select it, so nothing was written. A name on its path is not valid text or would be read as reference syntax, such as a folder named like an environment variable placeholder. Rename that folder or file, then run again.
+````
+
+### Plain hover
+
+````text
+■ Error: File Reference Cannot Be Stored: %deep.md (system/file/unrepresentable-reference) 02:34:00 -07:00
+┃ The file selected by `%deep.md` cannot be written to `docs/other.md` at `/spec`: no reference read from that file would select it, so nothing was written. A name on its path is not valid text or would be read as reference syntax, such as a folder named like an environment variable placeholder. Rename that folder or file, then run again.
+````
+
+### JSON
+
+````json
+{
+  "code": "system/file/unrepresentable-reference",
+  "type": "system",
+  "subtype": "file",
+  "kind": "unrepresentable-reference",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "environment",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "destination": "docs/other.md",
+    "property": "/spec",
+    "reference": "%deep.md"
+  },
+  "title": "File Reference Cannot Be Stored: %deep.md",
+  "message": "The file selected by `%deep.md` cannot be written to `docs/other.md` at `/spec`: no reference read from that file would select it, so nothing was written. A name on its path is not valid text or would be read as reference syntax, such as a folder named like an environment variable placeholder. Rename that folder or file, then run again."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "system/file/unrepresentable-reference",
+    "type": "system",
+    "subtype": "file",
+    "kind": "unrepresentable-reference",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "environment",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "destination": "docs/other.md",
+      "property": "/spec",
+      "reference": "%deep.md"
+    },
+    "title": "File Reference Cannot Be Stored: %deep.md",
+    "message": "The file selected by `%deep.md` cannot be written to `docs/other.md` at `/spec`: no reference read from that file would select it, so nothing was written. A name on its path is not valid text or would be read as reference syntax, such as a folder named like an environment variable placeholder. Rename that folder or file, then run again."
+  }
+}
+````
+
 ## Catalog: system/network/error-response
 
 ### Terminal

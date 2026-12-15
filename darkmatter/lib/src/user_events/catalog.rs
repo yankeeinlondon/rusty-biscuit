@@ -170,6 +170,7 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
     "system/file/not-allowed",
     "system/file/not-readable",
     "system/file/not-writable",
+    "system/file/unrepresentable-reference",
     "system/network/error-response",
     "system/network/failed",
     "system/network/slow",

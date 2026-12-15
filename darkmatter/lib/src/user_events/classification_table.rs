@@ -422,6 +422,7 @@ macro_rules! classification_table {
                         NotAllowed => "not-allowed",
                         NotReadable => "not-readable",
                         NotWritable => "not-writable",
+                        UnrepresentableReference => "unrepresentable-reference",
                     }
                     Network(SystemNetwork) => "network" {
                         Failed => "failed",

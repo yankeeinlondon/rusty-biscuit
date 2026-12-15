@@ -15,6 +15,9 @@
 //! one-element array), then converted to the contract when there is one.
 //! Only a fully bound value is returned.
 //!
+//! An operand bound to a selected file reads that entry instead of resolving
+//! its spelling; it is gated, probed, and observed alone.
+//!
 //! A local file that resolves to nothing is judged by the same request checks
 //! ([`plan_read`]) before its miss is returned, against the extension of every
 //! file it could have been, so an invalid request fails alike whether or not
@@ -140,8 +143,27 @@ pub(crate) fn load_data_with_caller(
     let contract = contract.as_deref();
 
     let remote = is_remote_url(raw);
+    let bound = crate::markdown::compose::expression::functions::bound_operand(ctx);
     let identity = match url::Url::parse(raw) {
-        Ok(url) if remote => DataSourceIdentity::Remote(Box::new(url)),
+        Ok(url) if remote && bound.is_none() => DataSourceIdentity::Remote(Box::new(url)),
+        // A bound operand reads its selected entry alone; memo keys and the
+        // format follow that path, never the spelling's lookup here.
+        _ if let Some(file) = bound => {
+            let Some(path) = crate::markdown::compose::expression::functions::probe_bound(FUNCTION, raw, file, ctx)? else {
+                let absent = vec![AbsentCandidate { path: file.path().to_path_buf(), authored: None }];
+                judge_absent(absent, &options, contract).map_err(fail)?;
+                if ctx.editor.is_none()
+                    && let Some(unavailable) = crate::markdown::compose::expression::functions::bound_miss(file, ctx)
+                {
+                    return Err(unavailable);
+                }
+                return Err(file_reference_error(FUNCTION, raw, ctx, FileRefFailure::NotFound, None));
+            };
+            if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
+                return Err(ExpressionError::Unavailable(Box::new(reason)));
+            }
+            DataSourceIdentity::local(&path)
+        }
         _ => {
             let file_ref = parse_file_ref(FUNCTION, raw, ctx)?;
             // An editor observation asks its gate before each candidate is

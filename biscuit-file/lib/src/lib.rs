@@ -232,6 +232,7 @@ pub use self::file_reference::{
     Attempt, AttemptOutcome, ConfigurationProblem, EnvAnchorProblem, FilterProblem, Finding, FsShadowProbe,
     InvalidTarget, NotApplicable, PORTABLE_ENV_VARIABLES, PortablePath, PortablePathError,
     PortableReference, ProbeError, ResolutionProblem, ShadowCache, ShadowProbe, SpellingProblem,
+    StoredReferenceError, reference_for_stored_file,
 };
 
 #[cfg(feature = "fetch")]

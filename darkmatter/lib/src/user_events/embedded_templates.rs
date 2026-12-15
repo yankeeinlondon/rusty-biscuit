@@ -148,6 +148,7 @@ pub(super) const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
     ("system/file/not-allowed", include_str!("../../../user-events/system/file/not-allowed/event.md")),
     ("system/file/not-readable", include_str!("../../../user-events/system/file/not-readable/event.md")),
     ("system/file/not-writable", include_str!("../../../user-events/system/file/not-writable/event.md")),
+    ("system/file/unrepresentable-reference", include_str!("../../../user-events/system/file/unrepresentable-reference/event.md")),
     ("system/network/error-response", include_str!("../../../user-events/system/network/error-response/event.md")),
     ("system/network/failed", include_str!("../../../user-events/system/network/failed/event.md")),
     ("system/network/slow", include_str!("../../../user-events/system/network/slow/event.md")),

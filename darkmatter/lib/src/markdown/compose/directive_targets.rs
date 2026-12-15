@@ -357,7 +357,7 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
     });
     let evaluated = (|| match &whole {
         Some(_) => {
-            let (value, count, warnings, _) = interpolate_value_deferring(
+            let (value, count, warnings, trace) = interpolate_value_deferring(
                 decoded,
                 evaluator,
                 policy,
@@ -367,7 +367,7 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
                 Some(&on_unavailable),
             )
             .map_err(at_token)?;
-            Ok((value, count, warnings))
+            Ok((value, count, warnings, trace.and_then(|trace| trace.files.get(&[]).cloned())))
         }
         None => {
             let rewrite = interpolate_text_deferring(
@@ -383,14 +383,15 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
                 Some(&on_unavailable),
             )
             .map_err(at_token)?;
-            Ok((serde_json::Value::String(rewrite.output), rewrite.replacements, rewrite.warnings))
+            // A template builds new text, which is looked up as written.
+            Ok((serde_json::Value::String(rewrite.output), rewrite.replacements, rewrite.warnings, None))
         }
     })();
     evaluator.set_scan_site(ScanSite::Described);
     if whole.is_some() {
         evaluator.discard_missing_roots_since(mark);
     }
-    let (value, replacements, mut warnings) = evaluated?;
+    let (value, replacements, mut warnings, bound) = evaluated?;
     if let Some(reason) = deferred.into_inner() {
         return Ok(Some(InclusionTargetValue {
             target: EvaluatedDirectiveTarget::Deferred(reason),
@@ -414,6 +415,15 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
         serde_json::Value::String(ref value) if value.is_empty() && whole.is_some() => {
             EvaluatedDirectiveTarget::Absent { reason: AbsentTargetReason::EmptyString, root: root() }
         }
+        serde_json::Value::String(ref spelling) => match bound.filter(|_| target.kind != DirectiveKind::Url) {
+            Some(file) => EvaluatedDirectiveTarget::Concrete(bound_target_text(&file, spelling).map_err(|error| {
+                at_token(LocatedInterpolationError::new(
+                    crate::markdown::compose::transclusion::TransclusionError::from(error).into(),
+                    None,
+                ))
+            })?),
+            None => EvaluatedDirectiveTarget::Concrete(spelling.clone()),
+        },
         value => EvaluatedDirectiveTarget::Concrete(scalar_string(&value)),
     };
     match &evaluated {
@@ -427,6 +437,31 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
         EvaluatedDirectiveTarget::Deferred(_) => {}
     }
     Ok(Some(InclusionTargetValue { target: evaluated, replacements, warnings }))
+}
+
+/// The target text that names the entry `file` selected, for a whole-value
+/// target whose value is `file`'s `spelling`.
+///
+/// The spelling is relative to the launch checkout, so looked up again from
+/// the receiving document it can select a same-named neighbor. The selected
+/// entry's absolute path names only that entry, so every reader of the
+/// rewritten directive (composition, its pre-flight walk, and the reference
+/// graph) selects the same file through its ordinary lookup and admission
+/// checks, and two equal spellings bound to different files never share a
+/// text-keyed cache entry. An entry with no faithful text keeps the spelling.
+///
+/// ## Errors
+///
+/// The selecting reference's boundary failure
+/// ([`SelectedLocalTarget::check_containment`](biscuit_file::SelectedLocalTarget::check_containment)):
+/// an absolute path carries no boundary of its own, so a bound entry that
+/// now leads outside the tree that selected it is refused here.
+fn bound_target_text(
+    file: &crate::markdown::compose::FileValue,
+    spelling: &str,
+) -> Result<String, biscuit_file::FileReferenceError> {
+    file.target().check_containment()?;
+    Ok(biscuit_file::faithful_path_text(file.path()).unwrap_or_else(|| spelling.to_string()))
 }
 
 /// The `transclude/missing` warning for a target that evaluated to `reason`.
@@ -506,7 +541,8 @@ pub(crate) struct DirectiveTargetRewrite {
 /// Only authored directives are considered, and only a target that lies wholly
 /// in authored text is evaluated. A concrete value is written back as one
 /// token ([`encode_target_token`]) and is data, so it can add no option or
-/// directive.
+/// directive. A whole value bound to a selected file is written as that
+/// file's entry ([`bound_target_text`]), never as its spelling.
 ///
 /// `before_eval` is checked before each target is evaluated and after the
 /// last (see [`BeforeEval`]). `select`, given a target's span and expression,
@@ -1397,6 +1433,60 @@ mod tests {
             let value = evaluate_token(token, &LateLookup, ExpressionFailurePolicy::Strict).unwrap().unwrap();
             assert_eq!(value.target, EvaluatedDirectiveTarget::Deferred(reason.clone()), "{token}");
             assert!(value.warnings.is_empty(), "{token}");
+        }
+    }
+
+    /// A lookup whose `spec` is spelled `sub/mod.md` and bound to the file
+    /// that spelling planned from `root`; `label` has the same text, unbound.
+    struct BoundLookup {
+        file: crate::markdown::compose::FileValue,
+    }
+
+    impl BoundLookup {
+        fn new(root: &std::path::Path) -> Self {
+            let context = biscuit_file::FileResolutionContext::new(root.to_path_buf());
+            let target = biscuit_file::FileReference::new("sub/mod.md").unwrap().plan_local_target(&context).unwrap();
+            let file = crate::markdown::compose::FileValue::new(
+                target,
+                context,
+                vec![crate::markdown::compose::ValuePathSegment::Key("spec".into())],
+                None,
+                crate::markdown::compose::FileValueMode::PlannedLazy,
+            );
+            Self { file }
+        }
+    }
+
+    impl EvaluationLookup for BoundLookup {
+        fn get(&self, path: &str) -> Option<Value> {
+            matches!(path, "spec" | "label").then(|| json!("sub/mod.md"))
+        }
+
+        fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+            let mut files = crate::markdown::compose::FileValueBindings::default();
+            if path == "spec" {
+                files.insert(Vec::new(), self.file.clone());
+            }
+            files
+        }
+    }
+
+    #[test]
+    fn a_whole_value_bound_to_a_file_names_the_selected_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let lookup = BoundLookup::new(dir.path());
+        let entry = biscuit_file::faithful_path_text(lookup.file.path()).unwrap();
+        for token in ["{{ spec }}", "\"{{ spec }}\"", "{{ (spec) }}"] {
+            let value = evaluate_token(token, &lookup, ExpressionFailurePolicy::Strict).unwrap().unwrap();
+            assert_eq!(value.target, EvaluatedDirectiveTarget::Concrete(entry.clone()), "{token}");
+        }
+        // Equal text that is not the bound occurrence, and text a template
+        // builds, are looked up as written.
+        for token in ["{{ label }}", "{{ spec + '' }}", "\"{{ spec }}/x.md\"", "./{{ spec }}"] {
+            let value = evaluate_token(token, &lookup, ExpressionFailurePolicy::Strict).unwrap().unwrap();
+            let EvaluatedDirectiveTarget::Concrete(text) = value.target else { panic!("{token}: concrete") };
+            assert_ne!(text, entry, "{token}");
+            assert!(text.contains("sub/mod.md"), "{token}: {text}");
         }
     }
 

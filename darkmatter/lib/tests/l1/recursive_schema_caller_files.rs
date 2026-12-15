@@ -2,9 +2,10 @@
 //! property's file type is reached through a reference.
 //!
 //! Every case composes one prompt in `document/` from a request captured in
-//! `launch/`; both folders hold a different `spec.md`, so a value left
-//! relative would silently select the document's file. Each recursive or
-//! named spelling must project exactly what its direct control projects.
+//! `launch/`; both folders hold a different `spec.md`, so the value must
+//! show the launch file's checkout path, `launch/spec.md`, never the
+//! document's. Each recursive or named spelling must project exactly what its
+//! direct control projects.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,9 +38,9 @@ impl Layout {
         Self { _dir: dir, root, launch }
     }
 
-    /// The launch file's identity, as an eager file projects it.
+    /// The launch file as the run shows it: its path in the launch checkout.
     fn launch_spec(&self) -> Value {
-        json!(self.launch.join("spec.md").to_string_lossy())
+        json!("launch/spec.md")
     }
 
     /// The composed `spec` for a prompt whose `$schema` block is `schema`
@@ -67,13 +68,8 @@ impl Layout {
 
 fn assert_launch_candidate(value: &Value, launch: &Path) {
     let text = value.as_str().unwrap_or_else(|| panic!("a path, got {value}"));
-    let path = Path::new(text);
-    assert!(path.is_absolute(), "{text} is absolute");
-    assert_eq!(
-        biscuit_file::canonicalize_simplified(path).expect("candidate exists"),
-        launch.join("spec.md"),
-        "{text} names the launch file",
-    );
+    assert_eq!(text, "launch/spec.md", "the launch candidate's checkout spelling");
+    assert!(launch.join("spec.md").is_file(), "{text} names the launch file");
 }
 
 const DIRECT_EAGER: &str = "  spec: file(eager)\n";

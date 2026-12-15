@@ -760,8 +760,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     ProducerContract {
         id: "darkmatter.execution.system",
         owner: "darkmatter/lib/src/user_events/execution.rs::{attach_error,attach_file_io,effect_error,post_failure,request_failure,editor_facts,shell_error,config_problem,attach_warning}",
-        codes: &["system/file/not-allowed", "system/file/not-readable", "system/file/not-writable", "system/network/error-response", "system/network/failed", "system/network/slow", "system/network/unreachable", "system/program/launch-failed", "session/interrupted"],
-        supplies: &["reason", "operation", "path", "root", "stream", "io_kind", "os_error", "git_error", "directive", "url", "status_code", "redirect_location", "header", "revision", "property", "target", "reference", "step", "variable", "command", "editor", "requested", "exit_code", "certain"],
+        codes: &["system/file/not-allowed", "system/file/not-readable", "system/file/not-writable", "system/file/unrepresentable-reference", "system/network/error-response", "system/network/failed", "system/network/slow", "system/network/unreachable", "system/program/launch-failed", "session/interrupted"],
+        supplies: &["reason", "operation", "path", "root", "destination", "stream", "io_kind", "os_error", "git_error", "directive", "url", "status_code", "redirect_location", "header", "revision", "property", "target", "reference", "step", "variable", "command", "editor", "requested", "exit_code", "certain"],
     },
     ProducerContract {
         id: "darkmatter.cancellation",

@@ -248,6 +248,9 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     /// The frontmatter keys whose command a reference check left unrun (see
     /// [`Self::with_pending_outputs`]).
     pending_outputs: Option<std::collections::HashSet<String>>,
+    /// The files bound to the source the innermost expanding region reads,
+    /// keyed from that source, which its item locals keep.
+    source_files: crate::markdown::compose::FileValueBindings,
 }
 
 /// The expansion of a body.
@@ -297,6 +300,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             discover: !budget.is_charging(),
             guards: None,
             pending_outputs: None,
+            source_files: Default::default(),
         }
     }
 
@@ -658,9 +662,16 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             }
         };
 
+        let files = match scope {
+            Some(scope) => ScopedLookup::new(self.lookup, Arc::clone(scope)).file_bindings(reference),
+            None => self.lookup.file_bindings(reference),
+        };
+        // A nested region reads its own source; this one's comes back after.
+        let outer = std::mem::replace(&mut self.source_files, files);
         writer.open_expansion();
         let outcome = self.iterate(writer, region, node, plan, &source, scope, path);
         writer.close_expansion();
+        self.source_files = outer;
         outcome
     }
 
@@ -714,19 +725,34 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         span: &Range<usize>,
         path: &IterationPath,
     ) -> Result<Arc<LexicalScope>, Halt> {
-        let bindings = match pattern {
-            BindingPattern::Identifier(name) => vec![(name.clone(), entry.retained(), OverrideOrigin::Data)],
+        use crate::markdown::compose::{EvaluatedValue, ValuePathSegment};
+        // The item keeps the files bound to it in the source.
+        let item = match entry.key() {
+            Some(key) => ValuePathSegment::Key(key.to_string()),
+            None => ValuePathSegment::Index(entry.index()),
+        };
+        let files = self.source_files.select(std::slice::from_ref(&item));
+        let bindings: Vec<(String, EvaluatedValue)> = match pattern {
+            BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(entry.retained(), files))],
             BindingPattern::Fields(fields) => fields
                 .iter()
                 .map(|name| {
+                    let at = [ValuePathSegment::Key(name.clone())];
                     entry
                         .field(name)
-                        .map(|value| (name.clone(), value.into_owned(), OverrideOrigin::Data))
+                        .map(|value| (name.clone(), EvaluatedValue::new(value.into_owned(), files.select(&at))))
                         .ok_or_else(|| self.missing_field("item", name, span, path))
                 })
                 .collect::<Result<_, _>>()?,
         };
-        Ok(frame(parent, bindings))
+        if bindings.iter().all(|(_, value)| value.bindings().is_empty()) {
+            let plain = bindings.into_iter().map(|(name, value)| (name, value.into_value(), OverrideOrigin::Data)).collect();
+            return Ok(frame(parent, plain));
+        }
+        Ok(match parent {
+            Some(parent) => parent.child_tracked(bindings),
+            None => LexicalScope::new_tracked(bindings),
+        })
     }
 
     /// Binds `pattern` to a computed value (a map result).

@@ -717,6 +717,7 @@ handler never has to read the message.
 | `system/file/not-readable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `git_error`, `reference`, `construct`, `failure`, `consequence`, `stage`, `pointer`, `via`, `property`, `name`, `revision`, `target`, `directive`, `validation_problems[]` |
 | `system/file/not-writable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `save_failure`, `write_failure` |
 | `system/file/not-allowed` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path`, `root`, `io_kind`, `os_error` |
+| `system/file/unrepresentable-reference` | none: the code alone names the failure | `destination`, `property`, `reference` |
 | `system/network/error-response` | `http_status`, `redirect_blocked`, `invalid_header`; from a provider signal: `provider_overloaded`, `retries_exhausted` | `url`, `host`, `status_code`, `redirect_location`, `header`, `operation`, `construct`, `attempts` |
 | `system/network/slow` | `timeout` | `url`, `host`, `timeout_ms`, `operation`, `construct`, `attempts` |
 | `system/network/unreachable` | `connect_failed`, `remote_unreachable` | `url`, `host`, `operation`, `construct`, `via`, `attempts` |
@@ -725,10 +726,11 @@ handler never has to read the message.
 | `session/interrupted` | `user_interrupt`, `editor_cancelled`, `autocomplete_cancelled`; from a provider: `interrupted` (a signal or a run's error label), `provider_interrupted` (a restored snapshot) | `operation`, `path`, `signal`, `exit_code`, `line_shown` |
 | `internal/bug` | none: `detail.invariant` names the check that failed, as a snake_case token such as `shell_not_pre_approved` or `unclassified_error` | `operation`, `name`, `expression`, `command`, `property`, `group` |
 
-Every code above also declares `certain`, which says whether the failure is
-proven rather than inferred. Every code except `shell/allowlist/malformed`
-and `internal/bug` declares `provider` and `provider_message` for a failure
-that an agent provider reported. Every `shell/*` code always carries a
+Every code above except `system/file/unrepresentable-reference` also
+declares `certain`, which says whether the failure is proven rather than
+inferred. Every code except those two, `shell/allowlist/malformed`, and
+`internal/bug` declares `provider` and `provider_message` for a failure that
+an agent provider reported. Every `shell/*` code always carries a
 `reason`, and `internal/bug` always carries an `invariant`. On the
 `system/*` codes and `session/interrupted` the token can be absent, so name
 the code in the condition as well as the token.
@@ -799,6 +801,18 @@ declares the complete list.
 | a provider signal | `permission_denied_read` | `permission_denied_write` | |
 | a restored snapshot | `io_read_failed`, `io_permission_denied` | `io_write_failed`, `io_permission_denied` | `io_permission_denied` |
 
+`system/file/unrepresentable-reference` is raised before a lifecycle action
+writes a file value into structured data (`set_frontmatter`,
+`merge_frontmatter`, `append_frontmatter`, `prepend_frontmatter`,
+`append_jsonl`) when no reference stored in the destination would select the
+file the value names. For example, a value found by `%deep.md` under a folder
+literally named `{{UNDECLARED_FILE_ROOT}}` cannot be stored, because every
+spelling of its path reads that folder name as an environment variable.
+Nothing is written. `detail.destination` is the file the action would have
+written, `detail.property` is a JSON Pointer to the value inside the written
+data (`/spec`, `/files/0`), and `detail.reference` is the file reference as
+the author wrote it. `err.location` is the action.
+
 The handlers a document most often needs match `effect_read` and
 `effect_write` (a lifecycle file action), `edit_io` (an `edit` action),
 `file_load` (a document or transcluded file), and `outside_mutation_root`.
@@ -817,6 +831,9 @@ failure:
     # A write outside the folder the run may change.
     - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
       warn: "{{ err.detail.path }} is outside {{ err.detail.root }}"
+    # A file value no stored reference can name; nothing was written.
+    - when: "err.code == 'system/file/unrepresentable-reference'"
+      warn: "{{ err.detail.reference }} cannot be stored at {{ err.detail.property }} in {{ err.detail.destination }}"
     # A server that answered with an error status.
     - when: "err.code == 'system/network/error-response' && err.detail.status_code == 429"
       warn: "{{ err.detail.url }} is rate limiting requests"

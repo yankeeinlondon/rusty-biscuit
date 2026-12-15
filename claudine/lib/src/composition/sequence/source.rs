@@ -631,10 +631,10 @@ fn plan_list_document(
         if let Some(session) = options.slot_session() {
             resolution = resolution.with_slot_session(std::sync::Arc::clone(session));
         }
-        // A caller file value the invoking document prepared keeps its caller's
-        // origin, as the document's own composition reads it.
-        if let Some(origins) = caller.caller_file_origins() {
-            resolution = resolution.with_caller_file_origins(origins);
+        // A file value the invoking document prepared keeps the file it
+        // selected, as the document's own composition reads it.
+        if let Some(files) = caller.file_values() {
+            resolution = resolution.with_file_values(files);
         }
         let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
         let caller = ListCaller::new(&lookup, &resolution)

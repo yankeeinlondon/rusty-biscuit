@@ -140,6 +140,11 @@ impl EvaluationLookup for SiteLookup<'_> {
     fn iteration_budget(&self) -> Option<&IterationBudget> {
         self.budget.or_else(|| self.inner.iteration_budget())
     }
+
+    /// The copy's frame answers, so a local bound to an item's file keeps it.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        self.active().file_bindings(path)
+    }
 }
 
 /// `error`, raised by the site at `span` of a body, with the provenance a

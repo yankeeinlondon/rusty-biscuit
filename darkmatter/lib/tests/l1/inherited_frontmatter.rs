@@ -78,8 +78,9 @@ fn inherited(values: Value) -> Arc<serde_json::Map<String, Value>> {
     Arc::new(values.as_object().expect("an object").clone())
 }
 
+/// A selected file outside the launch checkout shows its faithful absolute path.
 fn native(path: PathBuf) -> Value {
-    json!(path.components().collect::<PathBuf>().to_string_lossy())
+    json!(biscuit_file::faithful_path_text(&path).expect("a Unicode fixture path"))
 }
 
 fn tier(report: &ComposeReport, path: &[&str]) -> Option<SourceTier> {

@@ -353,6 +353,17 @@ fn effect_file_failures_send_the_path_the_kind_and_the_os_message() {
     assert_eq!((detail["path"].as_str(), detail["root"].as_str()), (Some("/etc/hosts"), Some("/work/project")));
     assert!(text(&event).contains("outside the folder this run may change (`/work/project`)"), "{}", event.message());
 
+    let unrepresentable = EffectError::UnrepresentableFileReference {
+        destination: PathBuf::from("docs/other.md"), property: "/files/0".into(), reference: "%deep.md".into(),
+    };
+    let records = error_diagnostics(&unrepresentable);
+    let occurrence = records.iter().find_map(|record| record.event.occurrence().cloned()).unwrap();
+    let detail = occurrence.facts().detail().clone();
+    assert_eq!(detail, json!({"destination": "docs/other.md", "property": "/files/0", "reference": "%deep.md"}));
+    let event = rendered(SYSTEM, &occurrence, "system/file/unrepresentable-reference", &unrepresentable.to_string());
+    assert_eq!(event.title(), "File Reference Cannot Be Stored: %deep.md");
+    assert!(text(&event).contains("The file selected by `%deep.md` cannot be written to `docs/other.md` at `/files/0`"), "{}", event.message());
+
     let load = MarkdownError::FileLoad(io(std::io::ErrorKind::NotFound));
     let (detail, _) = proven(SYSTEM, &load, "system/file/not-readable", "file_load");
     assert_eq!((detail["io_kind"].as_str(), detail["os_error"].as_str()), (Some("not_found"), Some("fixture os message")));

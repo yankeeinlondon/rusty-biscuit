@@ -185,14 +185,17 @@ impl NestedCompose {
         context.set_model_identity(source.model_identity().map(str::to_owned));
     }
 
-    /// Makes `state`, the calling document's effective state, the state
-    /// content composed through this handle inherits from now on, without
-    /// the keys in `isolated_keys`.
+    /// Makes `state`, the calling document's effective state, and `files`,
+    /// the files its values bound, what content composed through this handle
+    /// inherits from now on, without the keys in `isolated_keys`.
     pub(crate) fn align_state(
         &self,
         state: &super::SharedFrontmatter,
         isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
+        files: &super::FileValueBindings,
     ) {
+        // The snapshot was taken before the document bound its files.
+        lock(&self.scope.options).file_values = files.clone();
         *lock(&self.scope.caller_state) = Some(CallerState { data: state.clone(), isolated_keys });
     }
 

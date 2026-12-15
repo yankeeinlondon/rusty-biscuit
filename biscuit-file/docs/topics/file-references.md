@@ -2014,6 +2014,63 @@ match PortablePath::from_path("/Users/me/notes/x.md").with_ctx(&ctx).file_refere
 }
 ```
 
+## Stored References: `reference_for_stored_file`
+
+When a program writes a file value into another document's data (for
+example, a frontmatter property that names a spec), the stored text must
+select the same file when that document is read later.
+`reference_for_stored_file` returns that text. Give it the entry a reference
+already selected (a `SelectedLocalTarget`), the context a read of the
+destination uses, and whether the entry is a planned file that does not exist
+yet.
+
+```rust,no_run
+use biscuit_file::{FileReference, FileResolutionContext, reference_for_stored_file};
+
+let launch = FileResolutionContext::new("/work/repo").with_repository_root("/work/repo");
+let selected = FileReference::new("sub/mod.md")?
+    .resolve_detailed(&launch)
+    .selected_local_target()
+    .expect("sub/mod.md exists");
+
+// The value is written to /work/repo/docs/other.md.
+let destination = FileResolutionContext::new("/work/repo/docs").with_repository_root("/work/repo");
+let stored = reference_for_stored_file(&selected, &destination, false)?;
+// `sub/mod.md`, or `&/sub/mod.md` when docs/sub/mod.md shadows it.
+# let _ = stored;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The candidates, in order:
+
+| Destination | Candidates |
+| --- | --- |
+| The entry is inside the destination's repository root | its repository-relative text (`sub/mod.md`), then `&/sub/mod.md`, then its absolute text |
+| The entry is in another repository, or the destination has none | its absolute text |
+
+A candidate is kept only when, parsed as a `FileReference` and read from the
+destination context, it selects the same entry:
+
+- an existing file (`planned_missing == false`): ordinary lookup matches it;
+- a planned file (`planned_missing == true`): ordinary lookup finds no file
+  and `plan_local_target` selects the entry.
+
+Entries are compared with `PathIdentity` on their lexical paths, so an entry
+reached through a symbolic link keeps the link's name. The selection's own
+containment check (`SelectedLocalTarget::check_containment`) runs first.
+
+Errors (`StoredReferenceError`):
+
+- `Unrepresentable { reference, path }`: no candidate selects the entry. The
+  path is not valid Unicode, or every spelling of it is read as something
+  else, such as a folder literally named `{{UNDECLARED}}`, which a reference
+  reads as an environment variable.
+- `Resolution(FileReferenceError)`: the containment check failed, or a lookup
+  failed for a reason other than absence.
+
+Unlike `PortablePath`, no `@`, `^`, `./`, or `{{VAR}}` spelling is tried:
+the stored text names the entry from the repository or absolutely.
+
 ## Feature Flags
 
 File-reference support comes in two layers. The default `file-reference`

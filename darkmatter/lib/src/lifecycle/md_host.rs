@@ -282,6 +282,33 @@ pub fn stamp_lifecycle_shells(
     request: &ComposeRequest,
     source_path: &Path,
 ) -> Result<(), PreflightError> {
+    stamp_bound_lifecycle_shells(
+        config,
+        effective_frontmatter,
+        &crate::markdown::compose::FileValueBindings::default(),
+        document,
+        request,
+        source_path,
+    )
+}
+
+/// [`stamp_lifecycle_shells`] over effective frontmatter whose leaves `files`
+/// binds to selected files (keyed from the frontmatter root, as
+/// [`ComposeReport::file_values`](crate::markdown::compose::ComposeReport::file_values)
+/// holds them), so a placeholder reading a bound property through a file
+/// operand (`{{ absolute(spec) }}`) addresses the file execution will.
+///
+/// ## Errors
+///
+/// [`PreflightError`] for a late, missing, or malformed placeholder.
+pub fn stamp_bound_lifecycle_shells(
+    config: &mut LifecycleConfig,
+    effective_frontmatter: &Value,
+    files: &crate::markdown::compose::FileValueBindings,
+    document: &Markdown,
+    request: &ComposeRequest,
+    source_path: &Path,
+) -> Result<(), PreflightError> {
     let owner_schema = super::shell_template::lifecycle_shell_has_placeholders(config)
         .then(|| document_schema(document, request))
         .flatten();
@@ -294,7 +321,7 @@ pub fn stamp_lifecycle_shells(
         bindings: &MdShellAuditBindings,
         options: None,
     };
-    sites.stamp(config, || Ok(request.local_expression_resolution_context()))
+    sites.stamp(config, || Ok(request.local_expression_resolution_context().with_file_values(files)))
 }
 
 /// `document`'s effective schema under `request`, or `None` when it has none

@@ -397,7 +397,7 @@ impl PreparedList {
         context.package_area = source_context.package_area().map(Path::to_path_buf);
         context.file_resolution_context = source_context;
         // The outer call's file argument is not this list's file.
-        context.active_caller_file_provenance = None;
+        context.active_file_value = None;
         context.lists = lists;
 
         let mut template = Vec::new();
@@ -1029,6 +1029,29 @@ impl EvaluationLookup for RowLookup<'_> {
 
     fn lexical_scope(&self) -> Option<&Arc<LexicalScope>> {
         self.caller.lexical_scope()
+    }
+
+    /// A row field, and a key the row hides, is bound to no file of the
+    /// caller's; every other read takes the caller's.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(rest)) => rest,
+            Some(FmPath::Whole) => {
+                let mut files = self.caller.file_bindings(path);
+                for key in self.row.keys().chain(self.isolated.iter()).chain(self.template_keys.iter()) {
+                    files.remove_subtree(&[ValuePathSegment::Key(key.clone())]);
+                }
+                return files;
+            }
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        let hidden = self.row.contains_key(root) || self.isolated.contains(root) || self.template_keys.contains(root);
+        if hidden && !is_reserved_namespace(root) {
+            return Default::default();
+        }
+        self.caller.file_bindings(path)
     }
 }
 

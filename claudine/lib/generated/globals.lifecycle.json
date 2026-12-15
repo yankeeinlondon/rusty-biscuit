@@ -2864,6 +2864,14 @@
       ]
     },
     {
+      "code": "system/file/unrepresentable-reference",
+      "detail": [
+        "destination",
+        "property",
+        "reference"
+      ]
+    },
+    {
       "code": "system/network/error-response",
       "detail": [
         "reason",
