@@ -8,7 +8,7 @@ reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-05"
 review-iterations: 0
-implemented: false
+implemented: true
 needs-rulings: false
 $schema:
     status: |-
@@ -30,6 +30,8 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+os-failing: macos
+implemented-by: "claude/opus"
 ---
 
 # Repository-relative spelling for resolved file values

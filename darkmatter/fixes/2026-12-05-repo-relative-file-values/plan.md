@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: 'true'
 source_files_during_phase_1:
@@ -134,6 +134,442 @@ packages:
     - biscuit-file
     - darkmatter
     - claudine
+    - simplified-schema
+source_files_during_phase_4:
+    - biscuit-file/lib/src/file_reference/context.rs
+    - biscuit-file/lib/tests/l1/file_tree.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling/tests.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/fixtures/frozen_prompts/prompts/implement.md
+    - claudine/cli/tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/composition_seams.rs
+    - claudine/cli/tests/l1/ctx_launch_anchor.rs
+    - claudine/cli/tests/l1/file_value_contract.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/with_file_provenance.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/coordinator/commit.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/looping/container.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/task/group.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/harness/mod.rs
+    - claudine/lib/src/harness/resolve.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/cli/tests/common/fixture.rs
+    - darkmatter/cli/tests/l1/file_value_cli.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/context/shared_frontmatter.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/subtree.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - prompts/_fix/cycle.yaml
+    - prompts/_fix/fix-review.yaml
+    - prompts/_fix/handler.md
+    - prompts/_implement/implement-plan.md
+    - prompts/_implement/implement-review-findings-plan.md
+    - prompts/_implement/implement-review.md
+    - prompts/_implement/implement-suggestions.md
+    - prompts/_implement/review-findings-plan.md
+    - prompts/_implement/summarize.md
+    - prompts/_reviews/feature-review.md
+    - prompts/_reviews/human-rulings.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/review-plan.md
+    - prompts/_reviews/review-spec-inline.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/complete.yaml
+    - prompts/implement.md
+    - prompts/plan.md
+    - prompts/pr.md
+    - prompts/review.md
+    - prompts/slow.md
+docs_updated_during_phase_4:
+    - biscuit-file/docs/topics/file-references.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/macos.md
+source_files_during_phase_5:
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/generated/shipped.json
+    - claudine/lib/generated/shipped.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+docs_updated_during_phase_5:
+    - biscuit-file/docs/topics/file-references.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/looping.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/inline/fm-interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/side-effects.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/biscuit-file/SKILL.md
+    - .claude/skills/biscuit-file/references/api.md
+    - .claude/skills/biscuit-file/references/file-references.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/os/SKILL.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+source-code:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/src/file_reference/resolve.rs
+    - biscuit-file/lib/src/path_text.rs
+    - biscuit-file/lib/src/lib.rs
+    - biscuit-file/lib/tests/l1/main.rs
+    - biscuit-file/lib/tests/l1/selected_target.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/file_values/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/compose/context/shared_frontmatter.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/capture/changes.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/expr.rs
+    - claudine/lib/src/composition/sequence/formal.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/types.rs
+    - darkmatter/cli/tests/l1/compose_schema_file_rewrite.rs
+    - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/binding.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/fs.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/tracked_tests.rs
+    - darkmatter/lib/src/markdown/compose/frontmatter_interpolation.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/evaluator.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/src/markdown/compose/tests/schema.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/tests/l1/data_defaults.rs
+    - darkmatter/lib/tests/l1/file_value_composition.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/raw_root_union_assertions.rs
+    - darkmatter/lib/tests/l1/recursive_schema_caller_files.rs
+    - darkmatter/lib/tests/l1/schemas_rewrite_arm_validators.rs
+    - biscuit-file/lib/src/file_reference/portable/evaluate.rs
+    - biscuit-file/lib/src/file_reference/portable/mod.rs
+    - biscuit-file/lib/tests/l1/stored_reference.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/tests/l1/file_value_cli.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/effects/error.rs
+    - darkmatter/lib/src/effects/verbs.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/file_values.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/compose/nested.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/compose/site_scope.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/compose_setters.rs
+    - darkmatter/lib/tests/l1/data_origin.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/file_value_effects.rs
+    - darkmatter/lib/tests/l1/file_value_reads.rs
+    - darkmatter/lib/tests/l1/file_value_transclusion.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/user-events/system/file/unrepresentable-reference/event.md
+    - biscuit-file/lib/src/file_reference/context.rs
+    - biscuit-file/lib/tests/l1/file_tree.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/fixtures/frozen_prompts/prompts/implement.md
+    - claudine/cli/tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/composition_seams.rs
+    - claudine/cli/tests/l1/ctx_launch_anchor.rs
+    - claudine/cli/tests/l1/file_value_contract.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/with_file_provenance.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/coordinator/commit.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/looping/container.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/task/group.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/harness/mod.rs
+    - claudine/lib/src/harness/resolve.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/cli/tests/common/fixture.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/markdown/compose/subtree.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - prompts/_fix/cycle.yaml
+    - prompts/_fix/fix-review.yaml
+    - prompts/_fix/handler.md
+    - prompts/_implement/implement-plan.md
+    - prompts/_implement/implement-review-findings-plan.md
+    - prompts/_implement/implement-review.md
+    - prompts/_implement/implement-suggestions.md
+    - prompts/_implement/review-findings-plan.md
+    - prompts/_implement/summarize.md
+    - prompts/_reviews/feature-review.md
+    - prompts/_reviews/human-rulings.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/review-plan.md
+    - prompts/_reviews/review-spec-inline.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/complete.yaml
+    - prompts/implement.md
+    - prompts/plan.md
+    - prompts/pr.md
+    - prompts/review.md
+    - prompts/slow.md
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+documentation:
+    - biscuit-file/docs/topics/file-references.md
+    - biscuit-file/docs/dependencies.md
+    - .claude/skills/biscuit-file/SKILL.md
+    - .claude/skills/biscuit-file/references/api.md
+    - .claude/skills/biscuit-file/references/architecture.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - .claude/skills/os/macos.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/looping.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/inline/fm-interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/side-effects.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/docs/topics/language/types.md
+    - .claude/skills/biscuit-file/references/file-references.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/os/SKILL.md
+completed-phase: 5
+implemented: true
 ---
 
 # Repository-relative spelling for resolved file values
@@ -210,7 +646,7 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
   - Implement Rule 7 in `expression/mod.rs`, `expression/binding.rs`, `expression/iterable.rs`, the collection-block scopes, and the frontmatter and body lookups. Remove `evaluate_caller_file_argument`'s AST-based provenance extraction after the lookup and argument evaluation carry the selected occurrence. Keep the existing absence behavior, lazy evaluation, expression effects, and iteration budget.
   - Exercise nested members, computed indices, shadowing lexical locals, constructor spreads, `map` and `filter` with equal strings at different indices, selected expression branches, and concatenation through the tracked result. Check that ordinary `evaluate` still returns JSON strings with the expected spelling.
 
-- [ ] **Schema Binding**
+- [x] **Schema Binding**
   - Implement Rules 5 and 6 across `schema_validation.rs`, `schemas/rewrite.rs`, `pipeline/mod.rs`, `frontmatter_interpolation.rs`, `util.rs`, `setters.rs`, and the Simplified Schema validation path. Apply bindings as inputs win through merges, defaults, and setters, and return the final occurrence map in `ComposeReport`. Apply the report and accessor rename mechanically at every Claudine caller listed in Rule 1, including the three `PreparedComposition` construction paths in `prepare.rs`. Leave the new host inter-document propagation to Phase 4 so this phase can build independently.
   - Test the public `Markdown::compose_with` path with the dirty expression consuming caller, document, and default values before body rendering, and frontmatter dependencies consuming eager values that become concrete before and after shell. Check a root union with `match(...)`, file-or-string ambiguity, no Git, remote values, a nested default or setter, `isolated` metadata, and missing/invalid values per Rule 14. In `composition_defaults.rs`, give the receiving document and an imported schema colliding schema-default targets and assert that the declaration's file wins. Update native-path assertions and add identity assertions in `data_defaults.rs`, `compose_setters.rs`, and the CLI provenance fixtures. Confirm raw caller text is reused against a fresh schema and a stale projection is rejected by the existing verdict route. Keep `EffectiveSchema::normalize_frontmatter`'s explicit API tests intact.
   - Checkpoint `just test-slice` in `darkmatter/` for the evaluator and binding cases and in `simplified-schema/` for file validation. Check passive validation and completion cases against existing observation counters. This phase must show that effective frontmatter contains the new spelling before file-operand integration.
@@ -239,23 +675,23 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
 
 ## Phase 4 — Carry Bindings Across Claudine Calls
 
-- [ ] **Runtime State**
+- [x] **Runtime State**
   - Implement the common handoff in `claudine/lib/src/composition/{runtime_state.rs,prepare.rs,lifecycle/mod.rs,types.rs}`. Extend `CallerInputRecord` and `LayeredOverrides` to hold occurrence bindings where their values won. Carry bindings through `RuntimeSnapshot`, lifecycle `commit_set`, temporary overlays and `apply_to`. Keep runtime values out of the serialized session/report data except for their JSON spelling.
   - Feed passive launch, initialization, and post-initialize checks the tracked scope in `composition/preflight.rs`, `composition/initializer_writes.rs`, `claudine/cli/src/commands/{compose/prep.rs,document_check/}`, and the wrap preparation seams. Reuse ordinary write inference for literal targets and the tracked operand for values the passive scope can establish. Preserve deferrals for unavailable inputs.
 
 ### Wave 3
 
-- [ ] **Sequence Calls**
+- [x] **Sequence Calls**
   - Own `claudine/lib/src/composition/sequence/`. Implement Rule 10 at `caller_values.rs::called_layers`, `document.rs`, `formal.rs`, `source.rs`, `preflight/{mod,inputs}.rs`, `expr.rs`, and `task/{mod,sequence,group,templates}.rs`. Carry tracked values through computed rows/lexical inputs, `PromptCallInputs`, planned task arguments, and `call_layers_with_writes`. Pass the declaring scope's origin for relative values authored inside referenced sequences. Keep parallel leg write isolation and existing branch merge ordering.
   - Use the same typed overlay construction for preflight and execution. Assert inline/referenced parity, receiving shadow behavior, default versus explicit input precedence, explicit supply of an isolated value, and same-text replacement after a group state merge. Extend `claudine/cli/tests/l1/{sequence_dry_run_parity,sequence_containers,with_file_provenance}.rs` and use the existing fake provider fixtures.
 
-- [ ] **Control Calls**
+- [x] **Control Calls**
   - Own Claudine's remaining runtime and CLI adapters in `composition/{looping/engine,lifecycle/runtime}.rs`, `cli/src/commands/compose/{prep,loop_run}.rs`, and `cli/src/commands/wrap/{composition/pipeline,harness_orch/{loop_control/{proxy,control_dispatch},prompt,types}}.rs`. Consume the shared handoff from Runtime State for `proxy` and `prep`. Carry live binding metadata in `pending_retry_overlay` and the active attempt/iteration snapshot. Preserve resume's lack of a `with:` overlay, replace retry overlays per attempt, and keep the live binding through re-entry until a real write displaces it. Feed `StackControl` the typed target and checked opening context from Darkmatter.
   - Extend `claudine/cli/tests/l1/{lifecycle_prep,loop_cli,retry_unknown_agent,preflight_execution_parity}.rs` using hermetic fake providers. Cover inherited proxy and prep with a shadow, a fresh retry or loop preparation retaining a bound file with a shadow, resume retaining the active binding, and an equal-text plain write clearing identity. Assert passive and runtime selection and keep existing approval and no-launch checks.
 
 ### Claudine integration
 
-- [ ] **CLI Contract**
+- [x] **CLI Contract**
   - After Wave 3, share a fixture shape across both compose CLIs using their own `CliProcessFixture` and isolated Git directories. From the launch root and a subdirectory, supply implicit, explicit, and absolute references to the same dirty file, and assert a clean control, the staged/untracked/dirty-source lists, and identical effective/printed frontmatter. Use fake argv capture for a launch-root shell receiving `sub/mod.md` and a below-root shell receiving `absolute(spec)`. Check authorization and the actual execution arguments through the L1 shell template/preflight fixture path. Run `just test-slice` in both areas for these entry-point tests.
   - Add a native Windows drive-letter membership test that creates its own checkout and compares Git's forward-slash path to the displayed value. Reuse the existing Git fixture and L1 gating. Use a Unix symlink escape and positive selected-entry test alongside this platform-specific Windows acceptance case. No test opens a terminal or browser window.
 
@@ -263,17 +699,17 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
 
 ### Wave 4
 
-- [ ] **Author Documentation**
+- [x] **Author Documentation**
   - Update `darkmatter/docs/topics/{schemas/definition,frontmatter,darkmatter-expressions,side-effects,transclusion}.md`, `darkmatter/docs/topics/lifecycle/error-handling.md`, and `darkmatter/docs/cli/{compose,data-contracts}.md`. Show a dirty comparison, a typed read, a below-root shell using `absolute(spec)`, a shadow-safe structured write and `err.code` handler, and the printed-copy limit. Include a brief diagram in the lifecycle or transclusion topic showing selection, inheritance, and the consumer path check.
   - Update `simplified-schema/docs/topics/language/types.md` to describe parsing and validation and point to Darkmatter for effective text. Update `claudine/docs/topics/{composition,flow-control/{flow-control-reference,sequences,looping}}.md` and `claudine/docs/cli/sequence.md` with the receiving-shadow example and inline/referenced parity. Update the Darkmatter, Claudine, and Simplified Schema area READMEs as overviews. Update the repo skill topics `.claude/skills/{darkmatter/compose,claudine/SKILL,os/SKILL}.md` and the affected caller sources under `darkmatter/docs/use-skills/{use-darkmatter,use-dmls}/` and `claudine/docs/use-skills/use-claudine/`. Include the biscuit-file resolver API in its reference and repo skill since the new API is public.
 
-- [ ] **Catalog Artifacts**
+- [x] **Catalog Artifacts**
   - Update the four descriptions in `darkmatter/schemas/partials/context-variables.yaml` (under `darkmatter/registration/partials/` once `2026-12-05-built-in-schema-registration` has moved it). In `darkmatter/` run `just user-event-catalog --write`, which regenerates the embedded template inventory, the classification partial, and the gallery fixture for Rule 12's new event. Then from the root run `just shipped-schemas`, which builds in dependency order and writes the shipped schema artifacts and Claudine's lifecycle artifact, and finish with `just user-event-catalog --check` in `darkmatter/`. Use the freshly built `md schema about --verbose --output markdown` context catalog to replace the marked block in `darkmatter/docs/topics/state-management/context-variables.md`. The `darkmatter/cli/src/commands/schema/about.rs` equality test is the byte-level check for the block.
   - Add the DMLS assertions specified in Rule 12 to `registered_error_codes.rs`, covering completion and validation of the code and all detail fields as well as a misspelling. Use the regenerated registry and the same guarded `err` view an author uses. Run the DMLS registered-code and generated catalog slices after the artifacts are present.
 
 ### Completion checks
 
-- [ ] **Final Evidence**
+- [x] **Final Evidence**
   - After Wave 4, run `just publish-skills` in `darkmatter/` and `claudine/` and verify that the composed caller skills render the examples as literal examples. Keep source changes in this worktree. In `biscuit-file/`, `simplified-schema/`, `darkmatter/`, and `claudine/`, run `just build`, `just test`, and `just lint` with their canonical area features. Run `cargo check --all-targets -p biscuit-file -p simplified-schema -p darkmatter -p darkmatter-cli -p darkmatter-lsp -p claudine -p claudine-cli -p claudine-gen`, including the existing normalization benches. Compile the unchanged direct consumers of the touched Darkmatter API using `cargo check -p messenger -p messenger-cli -p playa-cli -p sniff-detection-cli -p biscuit-terminal-cli -p biscuit-icon-cli -p research -p biscuit-speaks-cli` with package IDs from the manifests. No workspace-wide build or test gate.
   - Use the configured Windows rig for the native drive-letter fixture with `./scripts/cross-check.sh --os windows darkmatter -E 'test(/(^|::)file_value_/)'` and `./scripts/cross-check.sh --os windows claudine -E 'test(/(^|::)file_value_/)'`. Run the same commands with `--os wsl` for WSL2. Invoke the script directly so the shell preserves the filter as one argument. The root Just alias expands its variadic arguments into unquoted shell text. Run the rigs sequentially per the OS skill. Follow the current normal CI schedule for the remaining cross-platform coverage. A rig failure gets the repository's matching-host diagnosis and a retry of the failed slice for a transient runner failure. Record an unavailable rig as missing evidence after using the documented non-interactive recovery, and continue independent verification. Keep test tier and CI configuration intact.
   - Review the eight spec acceptance criteria against concrete tests, including public results for same-text operands, missing lazy behavior, isolated values, round-trip writes, and the data report. Check the diff for unmanaged generated changes, stale native-effective-path promises, stale binding accessors, and any new work outside the owned paths. Record contract/API decisions and actual verification in `implementation-log.md`. Mark all completed tasks in the plan. The final outcome is implementation complete and ready for review.

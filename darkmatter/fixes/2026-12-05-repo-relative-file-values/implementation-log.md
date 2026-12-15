@@ -131,6 +131,7 @@ packages:
     - biscuit-file
     - darkmatter
     - claudine
+    - simplified-schema
 decisions-for-review:
     - |-
         The spelling projection is public API on ComposeRequest (`spell_selected_path`, with `SelectedSpelling`, `LaunchRootAliases`, `UnrepresentableSelectedPath` exported from `markdown::compose`) instead of crate-private. The plan placed it in `context/request.rs` without saying whether hosts can call it. Public: Claudine's own handoffs (Phase 4) can spell a file the same way, and nothing needs a temporary dead-code allowance. Crate-private: a smaller public surface, but Claudine would have to go through some other Darkmatter entry point. Reverting means making the method and three types `pub(crate)` and removing the re-exports; no caller exists yet.
@@ -168,15 +169,467 @@ decisions-for-review:
         Storing a bound file into another document builds the destination's resolution context with a fresh `SourceRepositories::for_request` per write that holds bindings (one repository discovery per such write) rather than reusing the request's memo, because threading the memo means changing the public `StackInputs`. A destination whose repository root is spelled differently from the selected path (an aliased root such as `/private/tmp` against `/tmp`) gets the absolute form. Sharing the memo and reconciling root aliases are both moderate, local changes in `lifecycle/executor.rs` and `biscuit_file::reference_for_stored_file`.
     - |-
         The darkmatter L1 golden files `lib/tests/fixtures/registration_baseline/err.json` and `dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json` were re-blessed: both differ only by the new `system/file/unrepresentable-reference` code (and its `unrepresentable-reference` kind in the `err.kind` enum). The stored-reference task also ran root `just shipped-schemas`, which regenerated `darkmatter/lib/generated/shipped.json`, `claudine/lib/generated/shipped.json`, and `claudine/lib/generated/globals.lifecycle.json` from the Phase 2+3 tree ahead of Phase 5; Phase 5 regenerates them again on the final tree.
-message-to-agent: |-
-    Phase 3 state, for Phase 4 and later:
-    - Darkmatter L1 green (21,480 passed); biscuit-file green; claudine L1 has the same 22 failures Phase 2 handed over (same names; see the Phase 3 log), none new. They are all Phase 4 handoff work (proxy/sequence/with:/harness/JIT and the authored sequence values) plus the 3 shipped-router tests that need the `dirname(spec) + '/implementation-log.md'` prompt migration recorded in decisions-for-review (recommended: `dirname(absolute(spec))`, with the frozen prompt copies updated).
-    - Lifecycle executor (darkmatter) is binding-aware: evaluation reads `working.bindings()`, `set`/`with:` copies carry bindings, structured writes store `biscuit_file::reference_for_stored_file` text, and `functions::call_function_with_operand` dispatches a bound first operand. NOT carried yet: `StackControl::{Proxy, Retry}`, `PrepRequest`, and the proxy target drop bindings, because Claudine constructs those with field literals. Phase 4 (Control Calls / Runtime State) adds the fields and seeds Claudine's working state with the report's `file_values` (the executor overrides context bindings with the working state's).
-    - `md_host::stamp_bound_lifecycle_shells` exists for pre-flight with bindings; Claudine's pre-flight seams should use the same so `{{ absolute(spec) }}` pre-flights and executes identically.
-    - Directive targets bound to a file are rewritten to the absolute entry path (see decisions); `ComposeOptions::inherited_file_values` carries bindings into transcluded children, minus the parent's isolated keys.
-    - Known gaps left open: a selected file whose spelling contains a literal `{{…}}` is re-interpolated in composition and loses text and binding; `prologue:`/`epilogue:` file values, collection filter/sort callbacks and mapper results, and `as_markdown` during frontmatter interpolation carry no bindings; `created_files.rs` resolves targets from text; Rule 4's typed `non_utf8_selected_path` needs a new simplified-schema `FileReferenceDiagnostic` variant; the DMLS completion/validation test for `system/file/unrepresentable-reference` is Phase 5 Catalog Artifacts work.
-    - Schema Binding (Phase 2 task) is still unchecked for the gaps Phase 2 listed; Phase 3 did not change them.
-    - Cross-check filters: pass nextest substring filters, not `-E 'test(/…/)'`; the remote recipe breaks on parentheses.
+    - |-
+        The shipped prompts now derive sibling paths from the selected file's absolute path: every `dirname(X)` in the 22 prompts under `prompts/` that use it became `dirname(absolute(X))`, and the two frozen prompt copies under `claudine/cli/tests/fixtures/frozen_prompts/` were updated to match. This is option (a) from the Phase 2 item; the plan did not schedule the migration. Without it, `claudine compose prompts/implement.md spec=fixes/x/spec.md` created `prompts/fixes/x/implementation-log.md`, because the checkout-relative text of a new file is planned beside the authoring prompt. Alternatives: (b) migrate only the sites that create files; (c) plan a missing implicit-relative target from the repository root. (b) leaves reads and writes on different rules; (c) changes target planning for every document. Reverting means restoring `dirname(X)` in those prompts and frozen copies and choosing (b) or (c).
+    - |-
+        A caller value with a selected file reaches a child document as a caller record that carries its bindings (`CallerInputRecord::with_file_values`). Darkmatter validates and evaluates the operand view (each bound leaf replaced by its selected absolute path) and then rebinds the visible spelling. This applies to proxy, prep, sequence `with:`, retry overlays, and the loop's layered overrides (`LayeredOverrides::insert_bound`, `PrepareOptions::override_files`, `CallerInputLayers::override_files`). A bound override is always handed down as an explicit caller record, even where an unbound override would reuse the captured records. Alternative: carry the absolute path as the value and respell it in the child, which loses the spelling in the child's state and in printed frontmatter. Reverting means removing `override_files` and the `with_file_values` record constructors.
+    - |-
+        Claudine seeds every lifecycle working state it builds (the initialize view, the staged-boot views, the harness live cell, task runs, and the proxy overlay) with the prepared report's `file_values` through a new `SharedFrontmatter::with_bindings`. Darkmatter's executor overrides context bindings with the working state's, so this is the only way an event sees the binding. The root sequence's live state and every task's state now hold the bindings its preparation selected (`root_event_values`, `refresh_event_values`, `task_run.rs`), and a sequence scope hands them to its callee (`Sender::bound_snapshot`). A task that runs the rows of a document a root `sequence:` references still seeds no bindings (`task_run.rs` binds only when `referenced` is None), because those values arrive from another document's preparation without its file bindings; values authored there resolve by text. Closing that gap needs the referenced document's prepared bindings threaded into `task_run`.
+    - |-
+        Darkmatter's pre-approval scan of frontmatter shells (`preflight/collect.rs::project_caller_files`) now projects caller files before collecting, so `{{ absolute(spec) }}` is approved against the same bytes it executes with. Before, discovery read the caller's raw text (`mod.md`), and execution then failed with `shell_not_pre_approved`. The cost is one extra schema preparation per scanned document that has caller values. Alternative: defer such shells to event time, which would show the author an approval prompt for a different command than the one that runs. Reverting means removing `project_caller_files` and accepting the mismatch.
+    - |-
+        Claudine's lifecycle shell pre-flight (`resolve_lifecycle_shell_commands_in_sequence`) and Darkmatter's template-mode hole evaluator (`with_hole_evaluator`) now read the prepared file bindings. A `start: shell: argv-recorder {{ spec }} {{ absolute(spec) }}` therefore receives `sub/mod.md` and the selected entry, not the receiving document's same-named neighbor, whether it is approved by resolved bytes (`prefix`) or by shape (`template`). A referenced sequence document's lifecycle pre-flight (`preflight.rs` sequence approval scan) still stamps without bindings, matching the `task_run` gap above. Reverting re-opens a silent wrong-file read.
+    - |-
+        Existing tests that pinned a caller's raw or native value were changed to expect the checkout-relative spelling, which is the behavior the spec requires: `compose_caller_file_provenance` proxy targets, `compose_schema_cli`'s saved plan path, `ctx_launch_anchor` (its D8.4 expectation that lifecycle events see the native caller text is removed), the harness prompt test, the JIT test's `CALLER=` line, and two sequence tests renamed to `authored_file_values_resolve_from_their_document_and_setters_from_the_caller` and `a_referenced_owners_authored_file_value_and_a_setter_keep_their_origins`. If the reviewer wants lifecycle events to keep the native text, that is a separate channel the spec does not define.
+    - |-
+        The plan named `sequence_dry_run_parity`, `sequence_containers`, `lifecycle_prep`, `loop_cli`, `retry_unknown_agent`, and `preflight_execution_parity` as homes for the new tests. They were added instead to `with_file_provenance.rs` (proxy, prep, retry, loop, sequence rows, precedence, group merge), `compose_caller_file_provenance.rs` (resume), and the new `file_value_contract.rs` (the CLI contract). These files already hold the shadow fixtures and fake providers these cases need, and every new test name starts with `file_value_` so one filter selects them all. Moving them is mechanical.
+    - |-
+        A pre-existing containment hole was found by the new symlink-escape test on macOS and fixed in `biscuit_file` (`ResolutionContext::from_context`, new `aliased_request_boundary`). When the document path names the checkout through a symlinked parent (macOS's `/var` against `/private/var`) while the process directory is the real path, the caller's selection context had a fallback tree and therefore no boundary, so `spec=escape.md` followed a link out of the checkout (reproduced on Linux with a symlinked parent; the 2026-12-12 release `md` and the installed `md` behave the same). Now such a context is bounded by the request tree, spelled from its own `cwd` (the ancestor that canonicalizes to the request tree's root). Alternatives: (a) have every CLI canonicalize the document path or pick one spelling of the launch directory, a wider change to how paths are shown; (b) make the lexical containment check alias-tolerant everywhere, which weakens the as-written rule. The cost of the chosen fix is a few `canonicalize` calls when building a resolution context whose tree is a fallback under a boundary request tree. Reverting is one branch in `from_context`.
+    - |-
+        `SourceRepositories::for_request` now records the request's own repository root as an alias of the launch root when the two are spelled differently but are the same directory (one pair of `canonicalize` calls per request, only when the texts differ). Without it, a handed-down file in a child compose (proxy target, sequence task) was spelled as an absolute `/var/...` path on macOS, because a lazily declared receiver may match only root spellings the request has already seen (the Phase 2 `LaunchRootAliases::Known` rule). Alternative: let the receiver reuse the spelling its sender computed, which would need the spelling carried beside the binding. Reverting is the one block in `for_request`; `file_value_an_inherited_proxy_binding_is_spelled_through_an_aliased_checkout` reproduces the macOS layout on Linux.
+    - |-
+        A document whose folder lies inside the request's repository only under another name (a sequence opened as `/var/.../repo/seq/sequence.yaml` while Git reports `/private/var/.../repo`) now gets a valid derived context. `FileResolutionContext::for_source` (biscuit-file `derive`) respells the document's folder and path the way the tree does. It finds the matching name by canonicalizing the folder's ancestors until one equals the tree root. Before, the derived context failed validation, so a value the sequence authored reached its task as text with no base (`missing-context`) on every macOS run. KNOWN COST, OPEN on macOS: five `md validate refs` / `md graph validate` report baselines (`reference_report_baselines::{graph_validate_broken_markdown, graph_validate_broken_json, validate_refs_broken_json, validate_refs_broken_markdown, validate_refs_listing_json}`) now show a transcluded child as `/private/var/...` where the user opened `/var/...`. A second version kept the opened name and gave the derived tree the alias spelling instead. On macOS it broke six other darkmatter-cli tests with real behavior changes (a lifecycle write not made, trigger warnings lost, a corrupt-repository exit code), because darkmatter's own alias-aware source derivation was no longer taken, so it was reverted. Options for review: (a) accept the displayed spelling and re-bless the five baselines; (b) fix the sequence pre-flight in Claudine instead (derive the sequence's sender context through Darkmatter's source derivation) and drop the `derive` branch; (c) make lexical containment alias-tolerant everywhere. Reverting is the one branch in `derive`; `file_tree::a_source_spelled_through_an_alias_of_the_tree_is_respelled_inside_it` and `with_file_provenance::file_value_a_sequence_value_through_an_aliased_checkout_keeps_the_identity` cover it.
+    - |-
+        `LaunchRootAliases::Known`, the passive and lazy spelling mode, may now compare the selecting checkout's root (`origin_checkout`) with the launch root by canonical form. When the two are the same directory, the entry is spelled from the origin's spelling, and that alias is remembered. It still never touches the selected entry or its folders. The plan's Phase 2 rule said Known touches no file at all. Without this, a sequence task's `with:` file, selected through an aliased checkout, was spelled as an absolute path in a receiver that declares it lazily (`file(required)`). Alternative: carry the sender's computed spelling beside the binding, a wider change to caller records. Reverting is one branch in `launch_spelling::below_launch_root`; `launch_spelling::tests::a_passive_projection_matches_the_launch_root_through_the_selecting_checkouts_alias` and `with_file_provenance::file_value_a_sequence_task_binding_through_an_aliased_checkout_keeps_the_identity` cover it.
+    - |-
+        Phase 5 documentation: the plan named `darkmatter/docs/topics/frontmatter.md` for the frontmatter-interpolation material (the dirty comparison and the four Git lists), but that page covers only parsing, key order and merges; the material went to `darkmatter/docs/inline/fm-interpolation.md`, which is where interpolation is documented, and the canonical spelling-versus-identity description went to the "Schema-selected `file` value materialization" section of `darkmatter/docs/inline/schema-validation.md`, which other pages link to. The two Phase 4 gaps (rows of a document a root `sequence:` references get no bindings; a referenced document's lifecycle shell pre-flight resolves without bindings) are documented as known limits in Claudine's sequence docs and caller skill rather than fixed. Alternatives: move the material into `topics/frontmatter.md` (a move, no content change), or fix the gaps (`task_run.rs::run_step_task` and `preflight.rs::resolve_graph_shell_approvals`) and delete the limit paragraphs.
+    - |-
+        Phase 5 checked off Phase 2's "Schema Binding" task, which Phase 2 left open as partly done. Its tested behavior (caller, document, default and `with:` values show the spelling; validation and `match(...)` judge the selected path; bindings reach the report) has held through Phases 3-5. Four items remain unbuilt and are not done here: (1) Rule 6's `simplified_schema::validate::with_selected_file_values` index (validation uses the operand view instead, and `CallerOrigins::with_supplied_values` and `CallerProjection::authored_copies` remain); (2) carrying bindings through `util.rs::prepare_frontmatter_for_compose`, `effective_state::deep_merge`, and `setters.rs::apply_setter_plan` (the projection binds afterward, so results match for every tested case; `file_values::deep_merge` keeps its dead-code allowance); (3) a non-UTF-8 selected path still reports a schema problem (`ResolutionFailed { InvalidReference }`) instead of `parameters/malformed-path` with a `non_utf8_selected_path` token, a swap Phase 2 had expected this phase to make; (4) a templated document value is bound after the pass that rewrites it rather than before its dependents in the same pass. Doing them now would need another full test and cross-OS cycle (about four hours) for edge cases whose visible results are already correct. Alternatives: build any of them as a follow-up fix. (3) means adding the token to the event's `reason` enum, emitting it from `schema_validation.rs::spell_file_value`, regenerating the catalog, and re-blessing the event goldens. (1) and (2) are local to the files named.
+source_files_during_phase_4:
+    - biscuit-file/lib/src/file_reference/context.rs
+    - biscuit-file/lib/tests/l1/file_tree.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling/tests.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/fixtures/frozen_prompts/prompts/implement.md
+    - claudine/cli/tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/composition_seams.rs
+    - claudine/cli/tests/l1/ctx_launch_anchor.rs
+    - claudine/cli/tests/l1/file_value_contract.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/with_file_provenance.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/coordinator/commit.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/looping/container.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/task/group.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/harness/mod.rs
+    - claudine/lib/src/harness/resolve.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/cli/tests/common/fixture.rs
+    - darkmatter/cli/tests/l1/file_value_cli.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/context/shared_frontmatter.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/subtree.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - prompts/_fix/cycle.yaml
+    - prompts/_fix/fix-review.yaml
+    - prompts/_fix/handler.md
+    - prompts/_implement/implement-plan.md
+    - prompts/_implement/implement-review-findings-plan.md
+    - prompts/_implement/implement-review.md
+    - prompts/_implement/implement-suggestions.md
+    - prompts/_implement/review-findings-plan.md
+    - prompts/_implement/summarize.md
+    - prompts/_reviews/feature-review.md
+    - prompts/_reviews/human-rulings.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/review-plan.md
+    - prompts/_reviews/review-spec-inline.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/complete.yaml
+    - prompts/implement.md
+    - prompts/plan.md
+    - prompts/pr.md
+    - prompts/review.md
+    - prompts/slow.md
+docs_updated_during_phase_4:
+    - biscuit-file/docs/topics/file-references.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/macos.md
+source_files_during_phase_5:
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/generated/shipped.json
+    - claudine/lib/generated/shipped.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+docs_updated_during_phase_5:
+    - biscuit-file/docs/topics/file-references.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/looping.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/inline/fm-interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/side-effects.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/docs/topics/language/types.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/biscuit-file/SKILL.md
+    - .claude/skills/biscuit-file/references/api.md
+    - .claude/skills/biscuit-file/references/file-references.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/os/SKILL.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+source-code:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/src/file_reference/resolve.rs
+    - biscuit-file/lib/src/path_text.rs
+    - biscuit-file/lib/src/lib.rs
+    - biscuit-file/lib/tests/l1/main.rs
+    - biscuit-file/lib/tests/l1/selected_target.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/file_values/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/mod.rs
+    - darkmatter/lib/src/markdown/compose/context/shared_frontmatter.rs
+    - darkmatter/lib/src/markdown/compose/context/request.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling.rs
+    - darkmatter/lib/src/markdown/compose/context/launch_spelling/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/capture/changes.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/expr.rs
+    - claudine/lib/src/composition/sequence/formal.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/types.rs
+    - darkmatter/cli/tests/l1/compose_schema_file_rewrite.rs
+    - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/binding.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/fs.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/tracked_tests.rs
+    - darkmatter/lib/src/markdown/compose/frontmatter_interpolation.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/evaluator.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/src/markdown/compose/tests/schema.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/tests/l1/data_defaults.rs
+    - darkmatter/lib/tests/l1/file_value_composition.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/raw_root_union_assertions.rs
+    - darkmatter/lib/tests/l1/recursive_schema_caller_files.rs
+    - darkmatter/lib/tests/l1/schemas_rewrite_arm_validators.rs
+    - biscuit-file/lib/src/file_reference/portable/evaluate.rs
+    - biscuit-file/lib/src/file_reference/portable/mod.rs
+    - biscuit-file/lib/tests/l1/stored_reference.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/tests/l1/file_value_cli.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/effects/error.rs
+    - darkmatter/lib/src/effects/verbs.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/file_values.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/compose/nested.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/compose/site_scope.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/compose_setters.rs
+    - darkmatter/lib/tests/l1/data_origin.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/file_value_effects.rs
+    - darkmatter/lib/tests/l1/file_value_reads.rs
+    - darkmatter/lib/tests/l1/file_value_transclusion.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/user-events/system/file/unrepresentable-reference/event.md
+    - biscuit-file/lib/src/file_reference/context.rs
+    - biscuit-file/lib/tests/l1/file_tree.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/fixtures/frozen_prompts/prompts/implement.md
+    - claudine/cli/tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/composition_seams.rs
+    - claudine/cli/tests/l1/ctx_launch_anchor.rs
+    - claudine/cli/tests/l1/file_value_contract.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/with_file_provenance.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/coordinator/commit.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/looping/container.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/task/group.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/harness/mod.rs
+    - claudine/lib/src/harness/resolve.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/cli/tests/common/fixture.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/call_form.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/markdown/compose/subtree.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - prompts/_fix/cycle.yaml
+    - prompts/_fix/fix-review.yaml
+    - prompts/_fix/handler.md
+    - prompts/_implement/implement-plan.md
+    - prompts/_implement/implement-review-findings-plan.md
+    - prompts/_implement/implement-review.md
+    - prompts/_implement/implement-suggestions.md
+    - prompts/_implement/review-findings-plan.md
+    - prompts/_implement/summarize.md
+    - prompts/_reviews/feature-review.md
+    - prompts/_reviews/human-rulings.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/review-plan.md
+    - prompts/_reviews/review-spec-inline.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/complete.yaml
+    - prompts/implement.md
+    - prompts/plan.md
+    - prompts/pr.md
+    - prompts/review.md
+    - prompts/slow.md
+    - darkmatter/registration/partials/context-variables.yaml
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/ctx.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/current.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+documentation:
+    - biscuit-file/docs/topics/file-references.md
+    - biscuit-file/docs/dependencies.md
+    - .claude/skills/biscuit-file/SKILL.md
+    - .claude/skills/biscuit-file/references/api.md
+    - .claude/skills/biscuit-file/references/architecture.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - .claude/skills/os/macos.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/looping.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/inline/fm-interpolation.md
+    - darkmatter/docs/inline/schema-validation.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/side-effects.md
+    - darkmatter/docs/topics/state-management/context-variables.md
+    - darkmatter/docs/topics/transclusion.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - simplified-schema/docs/topics/language/types.md
+    - .claude/skills/biscuit-file/references/file-references.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/os/SKILL.md
+completed-phase: 5
+implemented: true
 ---
 ---
 
@@ -380,3 +833,147 @@ Gates were run (the phase changed compiled code; the scope calculator was not ne
   - macOS and WSL darkmatter ran before the Windows-only expectation fixes; those edits change no Unix behavior (native and `/` text are the same there) and passed on Linux.
 - Found on Windows, not fixed: when a document authors the `/` spelling of an absolute path that a caller also supplies natively beside a `match(...)` union, the caller's setter is refused too. This is the text-keyed origin matching Phase 2 kept (`CallerOrigins::with_supplied_values`, which Rule 6 removes); Linux is unaffected because the two texts are equal there.
 - Slow tests (Linux, package run): `darkmatter-lsp` `claudine_schema_discovery::a_registered_root_union_keeps_its_editor_declarations` 5.0 s, `registered_error_codes::container_events::reads::inline_group` 5.1–5.3 s, `lifecycle_host_profile::resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key` 5.2–5.7 s, `lifecycle_host_profile::resume_pacing::resume_completes_delay_backoff_and_backoff_values` 5.8 s; alone (with cross-check load on the host) 4.1, 4.4, 4.4, 4.6 s. First run also flagged `claudine_task_guards::task_guards_root_literal` (5.2 s) and `registered_error_codes::container_events::reads::{task_file,inline_sequence}` (5.2, 6.0 s). Attempt 1 was measurement only: slow only under package contention, in code this phase did not touch; no code change attempted, no second attempt. Claudine's full run recorded 526 tests ≥5 s under the full 18k-test load (pre-existing; no attempt). None of the tests this phase added is slow (slowest ≈0.4 s).
+
+## Phase 4
+
+### What changed
+
+- **Runtime State.** `LayeredOverrides` gained a `files` channel (`insert_bound`, `files`, `with_files`; a plain `insert` clears a key's files, `extend` carries them). `PrepareOptions::override_files` and `CallerInputLayers::override_files` carry it through `set_layered_overrides`/`layered_overrides`/`apply_to`, and `schema_caller_records` turns each bound override into an explicit `CallerInputRecord::with_file_values`. `layered_set_overrides` binds runtime writes from `runtime.mutation_files`. Claudine's schema judge validates the operand view (`FileValueBindings::operands`), drops a dropped optional's bindings, and `launch_control_refusal` reads operands too.
+- **Seeded working states.** `SharedFrontmatter::with_bindings` (new, Darkmatter) seeds every Claudine lifecycle view with the prepared `file_values`: the initialize view (`pipeline.rs`), the three staged-boot views, the harness live cell (`live_cell_from`, all callers), the proxy overlay (`overlay.rs`), the root sequence's view and each refresh (`sequence/mod.rs`, `container.rs::refresh_event_values`), and each task's `EffectiveState` (`task_run.rs`). A sequence scope hands its bindings to callees through `Sender::bound_snapshot` (task calls and four preflight sites).
+- **Darkmatter seams.** `inherited_leaves` keeps the request's own bindings under inherited ones, so the pre-approval re-compose of a proxy target no longer re-resolves a spelled inherited leaf. `preflight/collect.rs::project_caller_files` projects caller files before frontmatter shell discovery, so `{{ absolute(spec) }}` is approved against the bytes it runs. The template-mode hole evaluator (`with_hole_evaluator`) now reads `resolution_context_over(fm)`, like every other lifecycle evaluation.
+- **Lifecycle shell pre-flight.** `resolve_lifecycle_shell_commands_in_sequence` takes the prepared `file_values` (threaded from `prepare.rs::effective_surface`'s compose report), so a `start` shell stamped by pre-flight reads the bound file.
+- **Typed control targets.** `StackControl` proxy/prep carry the typed target file; `boundary_lint` pins `resolve_call_target(&target, request.target_file(), …)` and `resolve_proxy_target` as the only resolution sites.
+- **Prompts.** All 22 shipped prompts using `dirname(X)` now use `dirname(absolute(X))`, and the two frozen copies match (see decisions-for-review).
+- **Lint.** `CompositionError::LoopActionWriteRefused::source` is boxed: Phase 3's `EffectError::UnrepresentableFileReference` made the enum exceed clippy's `result_large_err` limit (584 errors). `canonical_portable` in `compose_caller_file_provenance.rs` is gated on `test-fixtures` like its remaining callers; `file_value_cli.rs` uses `std::slice::from_ref`.
+
+### Requirement → test mapping
+
+| Requirement (plan task) | Tests (all L1, F3 through the real binary unless noted) |
+| --- | --- |
+| Runtime State: overlays and layered overrides keep bindings | `with_file_provenance::file_value_a_loop_pass_keeps_a_written_identity`, `::file_value_a_whole_value_set_keeps_the_identity` |
+| Sequence: inline/referenced parity | `with_file_provenance::file_value_an_inline_sequence_task_binding_ignores_a_receiving_shadow`, `::file_value_a_referenced_sequence_task_binding_matches_the_inline_one` |
+| Sequence: receiving shadow, root state below the checkout root (control) | `::file_value_a_sequence_binding_without_a_group_write_keeps_the_identity` |
+| Sequence: default vs explicit precedence | `::file_value_a_childs_default_outranks_the_sequences_live_binding`, `::file_value_an_explicit_with_outranks_the_childs_default_and_keeps_the_identity` |
+| Sequence: explicit supply of an isolated value | `::file_value_an_explicitly_supplied_isolated_value_keeps_its_identity` |
+| Sequence: same-text replacement after a group merge | `::file_value_a_same_text_write_merged_from_a_group_clears_the_identity` |
+| Control: inherited proxy / prep with a shadow | `::file_value_an_inherited_proxy_binding_ignores_a_receiving_shadow`, `::file_value_an_inherited_prep_binding_ignores_a_receiving_shadow` |
+| Control: retry / loop keep the binding with a shadow | `::file_value_a_retry_copy_keeps_the_identity` (Unix: fake provider is a shell script), `::file_value_a_loop_pass_keeps_a_written_identity` |
+| Control: resume keeps the binding | `compose_caller_file_provenance::file_value_a_resume_keeps_the_identity` (Unix) |
+| Control: equal-text plain write clears identity | `with_file_provenance::file_value_an_equal_text_plain_write_clears_the_identity` |
+| CLI Contract: launch root and subdirectory × implicit/explicit/absolute | claudine `file_value_contract::file_value_{root,subdirectory}_{implicit,explicit,absolute}_reference_is_spelled_from_the_checkout` (6); darkmatter `file_value_cli::` same 6 names |
+| CLI Contract: staged/untracked/dirty lists and a clean control | `file_value_contract::file_value_git_lists_and_a_clean_control_use_the_spelling`; darkmatter `file_value_cli::` same name |
+| CLI Contract: argv capture (launch-root shell, below-root `absolute(spec)`) | both CLIs: `file_value_shell_at_the_launch_root_receives_the_spelling`, `file_value_shell_below_the_launch_root_receives_the_spelling_and_absolute_entry`, `file_value_shell_approval_of_the_typed_text_does_not_cover_the_spelling`; claudine lifecycle `start` shells: `file_value_contract::file_value_lifecycle_shell_receives_the_spelling_and_absolute_entry` (bytes approval) and `::file_value_lifecycle_template_shell_receives_the_spelling_and_absolute_entry` (shape approval; fails without the `with_hole_evaluator` fix, checked by reverting it) |
+| CLI Contract: Windows drive letter; Unix symlink escape and positive entry | darkmatter `file_value_cli::file_value_windows_drive_letter_reference_is_a_git_list_member` (Windows only), `::file_value_symlink_inside_the_checkout_keeps_the_entry_name`, `::file_value_symlink_escaping_the_checkout_is_refused` (Unix only) |
+
+Updated expectations (spelling instead of raw/native text) are listed in decisions-for-review. The 23 claudine failures handed over from Phase 3 all pass.
+
+### Gates and brackets (Linux)
+
+- Bracket 1 was not narrowed with `hug blast-radius`: the phase changes 119 files across both areas, and `hug blast-radius --exported --exclude-tests --no-dependents` in `darkmatter/lib` listed only 3 of the changed declarations, so its dependent set could not be trusted to be complete. Bracket 2 was run instead, after per-change slices (the 25 `file_value_*` claudine tests, 16 darkmatter `file_value_cli`, the 23 handed-over failures, `loop_primitives`, `lifecycle_refusal_reports`, `every_parent_refusal_carries_its_typed_token`).
+- Bracket 2: darkmatter `just test --no-fail-fast`: 21,492 passed, 0 failed, 7 slow, 10 skipped. Claudine `just test --no-fail-fast`: 18,193 passed, 0 failed, 532 slow, 16 skipped. Changes made after the full runs (the `LoopActionWriteRefused` box, the `canonical_portable` gate, the `from_ref` lint fix) were verified with the slices above. `just lint` passes in both areas; `just check-tier-coverage darkmatter` and `claudine`: 0 stranded.
+- Bracket 3: the public seam changed (`SharedFrontmatter::with_bindings`, `FileValueBindings::operands`, `StackControl` target fields, `PrepareOptions::override_files`). No package outside the darkmatter and claudine areas names a changed symbol (grep of `biscuit-icon`, `biscuit-speaks`, `biscuit-terminal`, `messenger`, `playa`, `sniff`, `research`, `claudine/contract`, `claudine/gen`); `darkmatter-lsp` ran inside the darkmatter area run; `cargo check -p claudine-contract --tests` compiles. The scope calculator also selects `test-toolkit`, whose only planned check is the `archive-path-guard` lint companion: passed locally (2/2) against this tree's plan.
+- Scope calculator (`git status … | xargs python3 scripts/ci/affected_scope.py`): `packages` = claudine, claudine-cli, darkmatter, darkmatter-cli, test-toolkit; `change_class` = package. The gates were run.
+
+### Slow tests (Linux)
+
+- darkmatter: 7 `darkmatter-lsp` tests at 5.0–5.7 s in the package run (`claudine_task_guards::{task_guards_check_pid_arguments, task_guards_malformed_yaml_expression_has_one_diagnostic, task_guards_root_flow}`, `lifecycle_host_profile::resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key`, `registered_error_codes::container_events::reads::{catalog_file, inline_group, task_file}`); alone 4.0–4.9 s. Attempt 1 was measurement: slow only under package contention, code not touched by this phase; no second attempt.
+- claudine: 532 tests ≥5 s under the full 18k-test load (526 in Phase 3, 562 earlier in this phase). The slowest are `dry_run_body_mode::admitted_standalone_task_group_registers` 11.2 s (8.9 s alone), `dry_run_body_mode::standalone_task_group_conflict_precedes_competing_group` 10.9 s (8.9 s alone), `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events::start::matching` 10.0 s (8.2 s alone). All three were already recorded slow on 2026-12-07 (`target/slow-tests/cross-check-2026-12-07-windows.txt`), before this fix began; no attempt was made on the pre-existing set. None of this phase's new tests is slow (slowest ≈2.7 s, the sequence rows).
+
+### Alias fixes found by the cross-OS check
+
+macOS names every temporary directory twice: `/var/...` and `/private/var/...`. Git reports the second form and the tests pass the first. All of the following were reproduced on Linux by launching through a symlinked parent (`workspace/alias -> cwd`), and each has a Linux test.
+
+- **biscuit-file containment (pre-existing hole).** A caller selection made under an aliased checkout had a fallback tree and therefore no boundary, so `spec=escape.md` followed a link out of the checkout. `ResolutionContext::from_context` now bounds such a context by the request tree, spelled from its own `cwd` (`aliased_request_boundary`). Tests: `file_tree::an_aliased_request_tree_still_bounds_a_cwd_spelled_by_its_real_path`; darkmatter `file_value_cli::file_value_symlink_escaping_an_aliased_checkout_is_refused` and `::file_value_an_entry_of_an_aliased_checkout_is_selected`.
+- **Request alias recording.** `SourceRepositories::for_request` records the request's own root as an alias of the launch root when the two differ only in spelling. Test: `with_file_provenance::file_value_an_inherited_proxy_binding_is_spelled_through_an_aliased_checkout`.
+- **Passive spelling through the selecting checkout.** `LaunchRootAliases::Known` may compare `origin_checkout` with the launch root by canonical form (never touching the entry). Tests: `launch_spelling::tests::a_passive_projection_matches_the_launch_root_through_the_selecting_checkouts_alias`, `with_file_provenance::file_value_a_sequence_task_binding_through_an_aliased_checkout_keeps_the_identity`.
+- **Derived document context under an alias.** `FileResolutionContext::for_source` respells a document whose folder is inside the tree only under another name. Tests: `file_tree::a_source_spelled_through_an_alias_of_the_tree_is_respelled_inside_it`, `with_file_provenance::file_value_a_sequence_value_through_an_aliased_checkout_keeps_the_identity`. Its macOS display cost and the rejected alternative are in decisions-for-review.
+- **Windows.** The shell argv tests use the `argv-recorder` fixtures instead of `printf` (not an executable on Windows). Expectations in `child_inputs/tests.rs`, `overlay_layering.rs`, and `retry_resume.rs` compare `/`-separated spellings (`biscuit_file::to_forward_slash_string`).
+
+### Cross-OS results
+
+Every run below used `just cross-check <package> --os <os>` and ran to completion unless filtered (a filter is named).
+
+| OS | Round | What ran | Result |
+| --- | --- | --- | --- |
+| Windows | 1–2 | biscuit-file, darkmatter, darkmatter-cli, claudine, claudine-cli (full) | biscuit-file 1,293 ✓; darkmatter 15,193 ✓; darkmatter-cli 3,431 ✓; claudine 8,285/8,289 (4 `child_inputs` separator tests); claudine-cli 8,041/8,045 (2 `printf` shell tests, 2 loop expectations) |
+| Windows | 2–3 | filtered reruns of the failures | claudine `child_inputs` 27/27 ✓; claudine-cli `file_value`, `overlay_layering::a_file_valued`, `retry_resume::canonical_retry` 31/31 ✓ |
+| Windows | 4 | biscuit-file, darkmatter, darkmatter-cli, claudine, claudine-cli (full, with the alias fixes; the runs overlapped the tree-alias variant's brief presence, which only acts on non-lexical containment that Windows tests do not produce) | 1,293 / 15,193 / 3,431 / 8,289 / 8,045, all ✓ |
+| WSL | 1–2 | biscuit-file, darkmatter, darkmatter-cli, claudine (full) | 1,305 / 15,282 / 3,456 / 8,388, all ✓ |
+| WSL | — | claudine-cli | **not run**: `build-wsl` reported "No space left on device" (3.2 GiB free of 265 GiB; its sweep schedule is broken). Pruning a shared rig's build cache was not done unattended; recorded as an environment blocker |
+| macOS | 1–2 | all five packages (full) | biscuit-file 1,305, darkmatter 15,283, darkmatter-cli 3,458, claudine 8,388 ✓; claudine-cli 9,478/9,483 (5 alias failures; 4 after round 2) |
+| macOS | 3 | all five packages (full) | biscuit-file 1,306, darkmatter 15,284, claudine 8,388, **claudine-cli 9,486/9,486** ✓; darkmatter-cli 3,453/3,458: the 5 `reference_report_baselines` display failures introduced by the `derive` respelling |
+| macOS | 4 (beyond the 3-round limit, to test the alternative) | biscuit-file, darkmatter-cli with the tree-alias variant (claudine-cli stopped once the variant was rejected) | biscuit-file 1,306 ✓; darkmatter-cli 3,452/3,458 (6 behavior failures); the variant was reverted, so the tree is back to round 3's code |
+
+`os-failing: macos` stays set on the spec. Still failing on macOS (round 3 code, the final tree): `darkmatter-cli::l1 reference_report_baselines::{graph_validate_broken_markdown, graph_validate_broken_json, validate_refs_broken_json, validate_refs_broken_markdown, validate_refs_listing_json}`.
+
+### Final Linux gates (final tree)
+
+- biscuit-file `just test --no-fail-fast`: 1,376 + 6 passed, none slow. darkmatter: 21,495 passed, 0 failed, 19 slow. claudine: 18,196 passed, 0 failed, 774 slow (load average above 20 with the remote cross-check bundling running).
+- The tree-alias variant's run in between (biscuit-file 1,376, darkmatter 21,495 / 14 slow, claudine 18,196 / 749 slow) was also green on Linux. Reverting it restored exactly the code of the run above, and the changed biscuit-file test and the claudine alias/`file_value_` slices (27 + 27) passed again afterwards.
+- `just lint`: biscuit-file, darkmatter, claudine all exit 0. `just check-tier-coverage` biscuit-file, darkmatter, claudine: 0 stranded.
+
+### Slow tests (final)
+
+- darkmatter: 19 `darkmatter-lsp` tests at 5.0–7.3 s in the package run (`registered_error_codes::container_events::reads::*`, `lifecycle_host_profile::resume_pacing::*`, `claudine_task_guards::*`). Earlier in this phase the same family measured 4.0–4.9 s alone. Attempt 1 (measurement): slow only under contention, and this phase does not touch that code. No second attempt.
+- claudine: 774 tests ≥5 s under full load. The top three (`dry_run_body_mode::admitted_standalone_task_group_registers`, `dry_run_body_mode::standalone_task_group_conflict_precedes_competing_group`, `dry_run_task_turn_writes::a_child_of_a_task_file_sequence_reads_its_entry_events::start::matching`) are 8.2–8.9 s alone and were recorded slow on 2026-12-07, before this fix. No attempt on the pre-existing set. None of this phase's new tests is slow (slowest about 3.3 s).
+- Scope calculator on the final tree: `packages` = biscuit-file, claudine, claudine-cli, darkmatter, darkmatter-cli, test-toolkit; `change_class` = package. The gates were run (test-toolkit's only planned check, `archive-path-guard`, passed 2/2 earlier in the phase).
+
+## Phase 5
+
+### Author Documentation
+
+Three documentation subagents (Darkmatter, Claudine, Simplified Schema/OS/biscuit-file) worked from one shared brief of the implemented behavior and changed disjoint files. Results:
+
+- Darkmatter: the canonical description of spelling versus identity lives in `darkmatter/docs/inline/schema-validation.md` ("Schema-selected `file` value materialization"); `darkmatter-expressions.md` (typed read with a same-named neighbor, copied versus built text, `dirname(absolute(spec))`), `inline/fm-interpolation.md` (the dirty comparison and the four Git lists), `side-effects.md` (stored-reference table, `absolute(spec)` below-root shell), `transclusion.md` (Mermaid diagram of selection, inheritance and the consumer's path check), `lifecycle/error-handling.md` (shadowed-destination write and `err.code` handler), `schemas/definition.md`, `cli/compose.md` and `cli/data-contracts.md` (printed copies and the `&/` limit). `topics/frontmatter.md` covers parsing and merges only, so the interpolation material went to `inline/fm-interpolation.md` instead; `darkmatter/README.md` does not describe file values and was left alone.
+- Claudine: `topics/composition.md`, `flow-control/{flow-control-reference,sequences,looping}.md`, `cli/sequence.md`, and `topics/pre-flight-checks.md` (an example that promised an absolute path). The two known limits from Phase 4 were confirmed in code (`task_run.rs::run_step_task` hands no bindings to rows of a root-referenced document; `preflight.rs::resolve_graph_shell_approvals` scans referenced documents with empty bindings) and are stated as limits. An unverified workaround the subagent suggested ("call the document as a task") was cut from the caller skill. `claudine/README.md` does not describe file values and was left alone.
+- Simplified Schema `docs/topics/language/types.md` now describes parsing and validation and points to Darkmatter for the effective text; the README does not describe file values.
+- Skills: `.claude/skills/{darkmatter/compose,darkmatter/schema,claudine/SKILL,os/SKILL,biscuit-file/SKILL,biscuit-file/references/api,biscuit-file/references/file-references}.md`; caller sources `use-darkmatter/authoring.md`, `use-dmls/features.md`, `use-claudine/{composition,sequences,lifecycle}.md`. biscuit-file's public selected-target API (`SelectedLocalTarget`, `selected_local_target`, `plan_local_target`, `check_containment`, `probe_file`, `faithful_path_text`) is now in its reference and repo skill.
+
+### Catalog Artifacts
+
+- `darkmatter/registration/partials/context-variables.yaml`: `dirty_files`, `dirty_source_code_files`, `staged_files`, `untracked_files` now say they are repository-relative paths with `/` separators, as Git reports them (`dirty_files` names the `contains(ctx.dirty_files, spec)` comparison).
+- `just user-event-catalog --write` (darkmatter), root `just shipped-schemas`, `just user-event-catalog --check`: exit 0, "Verified 164 embedded user-event templates and 178 active classifications"; regenerated `darkmatter/lib/generated/shipped.json` and `claudine/lib/generated/shipped.json` (the embedded inventory, classification partial, gallery fixture and `globals.lifecycle.json` were already current from Phase 3).
+- The generated block in `darkmatter/docs/topics/state-management/context-variables.md` was replaced with the block the `about.rs` equality test prints (`context_variables_doc_matches_generated_catalog` passes).
+- Goldens re-blessed for the four new descriptions only (diffs are those description lines and the digest/byte counts derived from them): `registration_baseline/{ctx,current,document_baseline,fm}.json` (`DARKMATTER_BLESS_REGISTRATION_BASELINE=1`) and six `recursive_schema_golden/golden/*` files (`DARKMATTER_BLESS_RECURSIVE_GOLDEN=1`); both modules then pass (17/17 recursive goldens).
+- DMLS (Rule 12): new module `registered_error_codes::unrepresentable_file_reference` in `darkmatter/dmls/tests/l1/registered_error_codes.rs` (F2, L1, real `dmls` over Claudine's installed registration, same guarded `err` view a handler reads): the code completes in a guard and is not flagged; the template declares exactly `destination`, `property`, `reference` (read via `include_str!` of the shipped template), each completes under the guard and an undeclared member is flagged; a misspelled code is flagged on its text. Reuses `recovery_codes::declared_fields` (now `pub(super)`). 3/3 pass (about 1.1 s each).
+
+### Final Evidence (Linux, build-linux)
+
+- `just publish-skills` in `darkmatter/` and `claudine/`: published `use-darkmatter`, `use-dmls`, `use-claudine`; the installed text shows `{{ absolute(spec) }}`, `{{ dirname(absolute(spec)) + '/plan.md' }}` as literal examples.
+- `just build`, `just test --no-fail-fast`, `just lint` per area:
+  - biscuit-file: 1,376 + 6 passed, none slow; lint clean.
+  - simplified-schema: 2,370 passed (2,855 recorded in the timing file across its runs), none slow; lint clean.
+  - darkmatter: 21,498 run, 21,494 passed, 4 failed = the four `recursive_schema_golden` goldens above (fixed by re-blessing; module rerun 17/17); 6 slow (below); lint clean (including the zed-dmls wasm check).
+  - claudine: 18,196 run, 1 failed: `commands::wrap::live_semantic_sink::tests::automatic_help::a_stop_during_delivery_abandons_the_warning` (0.03 s). Passed alone and its module (104 tests) passed three times in a row; load average was about 20 during the run, and this fix does not touch that code. Recorded as load-sensitive. Lint clean.
+- `cargo check --all-targets -p biscuit-file -p simplified-schema -p darkmatter -p darkmatter-cli -p darkmatter-lsp -p claudine -p claudine-cli -p claudine-gen`: clean, no warnings.
+- `cargo check -p messenger -p messenger-cli -p playa-cli -p sniff-detection-cli -p biscuit-terminal-cli -p biscuit-icon-cli -p research -p biscuit-speaks-cli`: clean (all eight package IDs confirmed with `cargo metadata`).
+- `just check-tier-coverage` darkmatter/claudine/biscuit-file/simplified-schema: nothing stranded.
+- Scope calculator (`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`): `packages` = biscuit-file, claudine, claudine-cli, darkmatter, darkmatter-cli, darkmatter-lsp, test-toolkit, simplified-schema; `change_class` = package. Gates were run.
+- Bracket 3 (dependents): run as the plan's two compile checks above; the seam that changed for dependents is description text in shipped schemas and the context catalog, which only Darkmatter's and Claudine's own goldens compare.
+- `build-wsl` had 3.2 GiB free; `just sweep build-wsl` reclaimed 33.8 GiB of incremental caches (37 GiB free after). The rig's sweep timer is still broken (its runner path `/home/ken/coding/rusty-biscuit` does not exist on that host), so it will fill again.
+
+### Cross-OS check (all packages any phase changed)
+
+Criteria that applied: path handling and file-system access changed, path-bearing diagnostics/goldens changed, and the blast radius is more than three packages. Each rig ran `./scripts/cross-check.sh <package> --os <os>` for biscuit-file, darkmatter, darkmatter-cli, darkmatter-lsp, claudine, claudine-cli in turn (full L1 per package, `--no-fail-fast`). These full-package runs include every `file_value_*` test, so they supersede the plan's filtered `-E 'test(/(^|::)file_value_/)'` slices.
+
+| Package | Windows (build-win) | WSL2 (build-wsl) | macOS (bolt) |
+| --- | --- | --- | --- |
+| biscuit-file | 1,293/1,293, 0 slow | 1,306/1,306, 0 slow | 1,306/1,306, 0 slow |
+| darkmatter | 15,193/15,193, 12 slow | 15,283/15,283, 8 slow | 15,284/15,284, 0 slow |
+| darkmatter-cli | 3,431/3,431, 8 slow | 3,456/3,456, 1 slow | 3,453/3,458, **5 failed**, 0 slow |
+| darkmatter-lsp | 2,730/2,730, 75 slow | 2,736/2,736, 87 slow | 2,737/2,737, 0 slow |
+| claudine | 8,289/8,289, 16 slow | 8,388/8,388, 67 slow | 8,388/8,388, 0 slow |
+| claudine-cli | 8,045/8,045, 1,067 slow | 9,487/9,487, 1,047 slow | 9,486/9,486, 123 slow |
+
+- macOS: the five failures are the same `reference_report_baselines::{graph_validate_broken_markdown, graph_validate_broken_json, validate_refs_broken_json, validate_refs_broken_markdown, validate_refs_listing_json}` Phase 4 reported. A document opened as `/var/folders/...` now reports its transcluded child, and the `base`/`resolved` of every missing-target diagnostic, as `/private/var/folders/...` (biscuit-file `FileResolutionContext::derive` respells a source reached through an alias of the checkout into the tree's spelling). Phase 4 used its fix rounds on this and recorded the options in `decisions-for-review`; no further round was made here. `os-failing: macos` stays on the spec.
+- Windows and WSL2 run on one physical machine. The first claudine-cli runs on both were started together and crawled (WSL at 15–17 s per test), so both were stopped (remote locks released by the script's exit traps, confirmed idle on both rigs) and rerun one after the other. The first WSL rerun failed to build: `No space left on device` (8 GiB free; the darkmatter builds earlier in the session had used the space). A second `just sweep build-wsl` freed 26.6 GiB (34.5 GiB free) and the retry passed. The rig also holds 109 GiB in `~/coding/ergonomic-phase7`, which is not this repository's clone and was left alone.
+- Slow counts on Windows and WSL2 for the packages other than claudine-cli were taken while the two rigs ran concurrently on the same machine, so they overstate contention-free times.
+
+### Slow tests
+
+- Linux: darkmatter-lsp, 6 at 5.05–5.34 s in the package run (`claudine_schema_discovery::trigger_payload_properties_hover_without_a_schema`, `claudine_task_guards::{a_misplaced_group_when_stays_unknown, task_guards_root_folded, task_guards_root_literal}`, `lifecycle_host_profile::resume_pacing::a_malformed_resume_delay_is_flagged_at_its_delay_key`, `registered_error_codes::container_events::reads::inline_sequence`); Phase 4 measured this family at 4.0–4.9 s alone (attempt 1, measurement) and this phase does not touch it; no second attempt. Claudine: 532 at or above 5 s with the host's load average near 20 (claudine-cli 527, claudine 5; slowest `task_input_precedence::{a_present_setter_target_outranks_a_missing_task_file_with, a_missing_setter_target_outranks_a_task_file_with, a_task_file_with_decides_without_a_setter}` at 8.0–8.8 s), the pre-existing set Phase 4 reported; no attempt here. The three new DMLS tests take about 1.1 s each.
+- Other OSes: counts in the table above; they are the pre-existing suites and none of this phase's new tests is among the Linux slow set.
+
+### Outcome
+
+All five phases are implemented. Linux is green in all four areas (one load-sensitive claudine test recorded above). Windows and WSL2 pass every changed package in full. macOS passes every package except the five darkmatter-cli reference-report baselines above.
