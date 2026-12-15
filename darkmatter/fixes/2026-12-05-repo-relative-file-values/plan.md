@@ -3,7 +3,7 @@ kind: plan
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: 'true'
 source_files_during_phase_1:
@@ -30,9 +30,110 @@ skills_files_updated_during_phase_1:
     - .claude/skills/biscuit-file/SKILL.md
     - .claude/skills/biscuit-file/references/api.md
     - .claude/skills/biscuit-file/references/architecture.md
+source_files_during_phase_2:
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/expr.rs
+    - claudine/lib/src/composition/sequence/formal.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/types.rs
+    - darkmatter/cli/tests/l1/compose_schema_file_rewrite.rs
+    - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/binding.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/fs.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/tracked_tests.rs
+    - darkmatter/lib/src/markdown/compose/file_values.rs
+    - darkmatter/lib/src/markdown/compose/frontmatter_interpolation.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/evaluator.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/src/markdown/compose/tests/schema.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/tests/l1/data_defaults.rs
+    - darkmatter/lib/tests/l1/file_value_composition.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/raw_root_union_assertions.rs
+    - darkmatter/lib/tests/l1/recursive_schema_caller_files.rs
+    - darkmatter/lib/tests/l1/schemas_rewrite_arm_validators.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - biscuit-file/lib/src/file_reference/mod.rs
+    - biscuit-file/lib/src/file_reference/portable/evaluate.rs
+    - biscuit-file/lib/src/file_reference/portable/mod.rs
+    - biscuit-file/lib/src/lib.rs
+    - biscuit-file/lib/tests/l1/main.rs
+    - biscuit-file/lib/tests/l1/stored_reference.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/tests/l1/file_value_cli.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_fault_item_hovers.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/effects/error.rs
+    - darkmatter/lib/src/effects/verbs.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/lifecycle/executor/tests/file_values.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/directive_targets.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/fs.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/inline/interpolation.rs
+    - darkmatter/lib/src/markdown/compose/nested.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/preflight/collect.rs
+    - darkmatter/lib/src/markdown/compose/site_scope.rs
+    - darkmatter/lib/src/markdown/compose/tests/lookup_parity.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/compose_setters.rs
+    - darkmatter/lib/tests/l1/data_origin.rs
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/file_value_effects.rs
+    - darkmatter/lib/tests/l1/file_value_reads.rs
+    - darkmatter/lib/tests/l1/file_value_transclusion.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/user-events/system/file/unrepresentable-reference/event.md
+docs_updated_during_phase_3:
+    - biscuit-file/docs/topics/file-references.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/biscuit-file/references/api.md
 packages:
     - biscuit-file
     - darkmatter
+    - claudine
 ---
 
 # Repository-relative spelling for resolved file values
@@ -105,7 +206,7 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
 
 ## Phase 2 — Bind Values During Composition
 
-- [ ] **Tracked Evaluation**
+- [x] **Tracked Evaluation**
   - Implement Rule 7 in `expression/mod.rs`, `expression/binding.rs`, `expression/iterable.rs`, the collection-block scopes, and the frontmatter and body lookups. Remove `evaluate_caller_file_argument`'s AST-based provenance extraction after the lookup and argument evaluation carry the selected occurrence. Keep the existing absence behavior, lazy evaluation, expression effects, and iteration budget.
   - Exercise nested members, computed indices, shadowing lexical locals, constructor spreads, `map` and `filter` with equal strings at different indices, selected expression branches, and concatenation through the tracked result. Check that ordinary `evaluate` still returns JSON strings with the expected spelling.
 
@@ -118,21 +219,21 @@ is implemented first, Catalog Artifacts edits `context-variables.yaml` there.
 
 ### Wave 2
 
-- [ ] **Expression Reads**
+- [x] **Expression Reads**
   - Own `expression/functions/fs.rs`, `expression/data/load.rs` and the context-dependent dispatch in `expression/mod.rs`. Route checked selected targets through Rule 8 and use the original reference for diagnostics. Keep `load_data` memo keys and file format detection on the path read. Preserve the `try`/missing behavior, remote arm, `absolute` and link destination contracts, and file read observation order.
   - Add public compose controls with a shadowed `spec`, a same-text plain string, and a missing planned candidate. Assert body text, `contains`, `absolute`, `relative`, `file_exists`, `frontmatter`, `load_data`, `link`, and `code_link`. Ensure missing lazy and guarded/denied paths never probe the shadow. Verify target and error contracts with a virtual editor buffer and the existing slot-grant tests.
 
-- [ ] **Directive Targets**
+- [x] **Directive Targets**
   - Own `directive_targets.rs`, `transclusion/{resolver,code,engine}.rs`, `preflight/collect.rs`, `reference/{graph,validate}.rs`, and graph-key encoding. Implement Rules 8 and 9. Use the same retained target in checked and live paths for `::file`, `::code`, and the existing file-bearing frontmatter directives. At `inherited_child_options` and the nested compose builder, pass the winning state and matching bindings through the existing layer merge. Apply the child schema's isolation using the same composition state rule as other children.
   - Extend `darkmatter/lib/tests/l1/reference_report.rs` and the existing `compose/tests/transclusion.rs` fixture coverage. Assert the graph edge, executed body/code, inherited child `absolute(spec)`, isolated/explicit replacements, source spans, and typed boundary failures. Use two equal text values at distinct iteration occurrences to catch cached target cross-talk and a constructed string to prove old lookup still runs.
 
-- [ ] **Lifecycle Effects**
+- [x] **Lifecycle Effects**
   - Own `lifecycle/executor.rs`, `lifecycle/executor/outcome.rs`, `lifecycle/preflight/shell_walk.rs`, and `effects/`. Carry whole-value `set`, `WithValue`, control targets, and action operands as tracked values through evaluation and binding. In `resolve_effect_path`, `resolve_edit_target`, and `mutation_target`, run the original boundary and mutation-root checks for the selected path. At `dispatch_side_effect`, apply Rule 11 before any writer or live-state change. Emit the event from Rule 12, register its code, template, and facts as that rule lists, and update the located-diagnostic guard table for its site. Update `commit_set` and `mirror_frontmatter_mutation` so write/delete/append/prepend semantics are reflected atomically in the tracked in-memory value.
   - Extend existing `darkmatter/lib/tests/l1/effects_integration.rs` and executor tests. Persist and reread unshadowed relative text, `&/` for an existing shadow, `&/` for lazy planning from a different directory, and an absolute reference for a destination in a nested checkout inside the mutation root. Assert stored text and selected path on reread. Include nested values and JSONL, a write to the active document, an outside-root target, and an unrepresentable structured leaf that leaves the disk bytes and live state untouched. Bind that leaf through an eager recursive basename search under a directory whose literal name is `{{UNDECLARED_FILE_ROOT}}`, with that environment variable absent from the captured context. Each storage candidate contains the literal directory component, which `FileReference` would interpret as an environment expansion. Assert typed failure details from the real lifecycle path.
 
 ### Darkmatter integration
 
-- [ ] **Read Write Parity**
+- [x] **Read Write Parity**
   - After Wave 2, run the Darkmatter slices for the modified readers, guarded references, effects, and lifecycle. In `darkmatter/cli/src/commands/compose/{combined,lifecycle,initialized}.rs` and `darkmatter/lib/src/lifecycle/{md_host,runtime}.rs`, pair bootstrap and resolved frontmatter with the report bindings through both passive and live execution. Keep plain serialization at the existing `md compose --frontmatter` output seam, including the Markdown carried in a data report.
   - Run L1 CLI coverage through `darkmatter/cli/tests/l1/{compose_value_provenance,compose_transclusion,compose_lifecycle,compose_data_output}.rs`. Assert dry-run/reference-check target parity and the structured write event. Add a proper L1 fixture registration only for a new consolidated module. Leave passive deferrals and shell approval outcomes intact.
 
