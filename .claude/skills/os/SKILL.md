@@ -68,7 +68,7 @@ environment's cell and how to record an execution ban.
 | `wt remove` exits 3 on Windows naming `SearchProtocolHost.exe` | Windows Search held a file through the usage check's one 500 ms recheck (holds measured at ≤ 17 ms), or the first check also found another holder | [windows.md](windows.md#transient-system-holders-and-wt-remove) |
 | A shell test red only on native Windows, a recorded argument is `''` where `""` (empty) was expected | exact-approved bytes run under `cmd.exe` on native Windows, which has no single quotes; author the empty word as `""` there | [windows.md](windows.md#environment-and-processes) |
 | `clippy -D warnings` red only on Windows (`result_large_err`, `set_readonly(false)`, dead test helpers) | `PathBuf` is 8 bytes wider; `#[cfg(unix)]`-only callers; CI lints on Linux only | [windows.md](windows.md#clippy-findings-only-windows-produces) |
-| Red only on native Windows, a schema `file` value expected with `/` but stored with `\` | caller-supplied `file`/`file(eager)` values are stored as absolute **native** paths by contract; only Markdown presentation is portable. Compare against the native spelling (normalize a fixture's `join("a/b")` through `components()`) | `darkmatter/docs/inline/schema-validation.md` |
+| Red only on native Windows, a schema `file` value shown with `\` or as a native absolute path where `/` or a checkout-relative path was expected (or the reverse) | a resolved `file`/`file(eager)` value's visible text is its repository-relative, `/`-separated spelling inside the launch checkout and an absolute path outside it, with `/` wherever that preserves the name (drive-letter paths too); only a name that `/` would change keeps a native spelling. `absolute(spec)` and other file operands still return the **native** absolute path. Expect `sub/mod.md` or `C:/…/mod.md` for the value, and the native path (normalize a fixture's `join("a/b")` through `components()`) only for `absolute()` | `darkmatter/docs/inline/schema-validation.md` |
 | Red only on native Windows, a test looks for a path in a user-event message and the output shows it with `/` | template-written messages and their `detail` path facts spell paths with forward slashes on every OS; build the expected text with `biscuit_file::to_forward_slash_string(path)`, never `path.display()` | this row |
 | Red only on `windows-latest`, elapsed time equals some child's timeout | handle inheritance keeps pipes open | [windows.md](windows.md#environment-and-processes) |
 | Windows cell red although every test passed, `UnicodeEncodeError` in the last step | Python's piped stdout is cp1252; workflows must set `PYTHONUTF8=1` | [windows.md](windows.md#environment-and-processes) |
@@ -136,8 +136,9 @@ environment's cell and how to record an execution ban.
   identities, with three consecutive green runs as the evidence standard.
   WSL2 follows Linux code paths and is never evidence for native Windows
   ([ci-runners.md](ci-runners.md)).
-- `ctx.*` path values and Markdown presentation are portable (`/`); an eager
-  `file()`'s effective frontmatter value keeps native spelling. Tests compare
+- `ctx.*` path values, Markdown presentation, and a resolved `file` value's
+  effective frontmatter text are portable (`/`); `absolute()` keeps the native
+  spelling. Tests compare
   against the spelling the surface actually emits (`biscuit_file`'s
   `to_forward_slash_string` for portable surfaces).
 - `#[cfg(unix)]` and `#[cfg(windows)]` test the **target**, not the build

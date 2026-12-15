@@ -2291,6 +2291,30 @@ invocation setters and runtime writes (`PrepareOptions::overrides_with_retry`),
 and `CallSender::without_attempt_values` keeps it out of the state a handoff
 from the retried attempt passes.
 
+**File bindings.** A selected `file` value shows its repository-relative
+spelling as plain JSON, and its identity (selected absolute path plus
+selecting context) travels beside it as Darkmatter's `FileValueBindings`,
+keyed by value path; never re-derive an identity from the text. Claudine
+seeds every lifecycle working state with the prepared report's
+`file_values` (`PreparedComposition::file_values`,
+`SequenceDocumentPreparation::file_values`, `OwnerValues::file_values`)
+through `SharedFrontmatter::with_bindings`, so a file operand in an event
+(`absolute(spec)`, a file action, a `proxy`/`prep` target) opens the
+selected file. Bindings cross a call through
+`DocumentInputSnapshot::with_file_values` (the sender's live values),
+`CallInputs::with_file_values` (a whole-value `with:` copy),
+`CallerInputRecord::with_file_values` (`RetryOverlay::input_record`, so a
+fresh read keeps the entry), and `LayeredOverrides::insert_bound` for a
+runtime write that copied a file whole, surfaced to preparation as
+`PrepareOptions::override_files`. A plain write replaces the binding, so a
+string that merely equals a spelling has none. Two known gaps:
+`cli/src/commands/wrap/sequence/task_run.rs::run_step_task` binds nothing for
+the rows of a root `sequence:` reference (the `referenced` values arrive
+without files), and `preflight.rs::resolve_graph_shell_approvals` stamps a
+referenced document's lifecycle shell commands with empty bindings. User
+docs: [Composition → Spelling and identity](claudine/docs/topics/composition.md#spelling-and-identity).
+Tests: `cli/tests/l1/{file_value_contract,with_file_provenance,compose_caller_file_provenance}.rs`.
+
 A preparation's sender isolation is `child_inputs::sender_authority`: the
 report's keys joined with `schema::document_isolated_keys`, because a
 document with no assembled schema reports only Darkmatter's baseline and

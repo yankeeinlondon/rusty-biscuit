@@ -57,7 +57,7 @@ For a practical introduction with worked examples, see
 | `boolean`    | Any JSON boolean; a boolean word converts to one ([Type Coercion](../conversion.md#conversion-rules)). | Constraints: `default`, `required`.                                                                                                                                             |
 | `boolish`    | What `boolean` accepts: a JSON boolean **or** a boolean word (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`, any case). | Compiles to `{ "type": ["boolean", "string"], "format": "darkmatter-boolish" }`. The value is validated and kept **exactly as written** (see [Type Coercion](../conversion.md#numberlike-and-boolish-keep-what-was-written)). |
 | `object`     | Any YAML/JSON object.                                                                                  | No nested-schema authoring in v1 — `object` accepts any shape. Reference an external file for deeper typing.                                                                    |
-| `file`       | A file reference parsed via `biscuit-file::FileReference`. Single or array form.                       | Constraints: `eager`, `match(glob, ...)` (each glob a prefixed glob reference such as `^**/*spec*.md`), `required`. **Lazy by default**; `file(eager)` resolves and checks existence (implicit paths from the document directory first, then the repository root; explicit `./`/`../` from the document directory only). Schema-selected file values materialize as absolute native paths at the request boundary; lazy values use the first unprobed candidate. See [Files](#files).        |
+| `file`       | A file reference parsed via `biscuit-file::FileReference`. Single or array form.                       | Constraints: `eager`, `match(glob, ...)` (each glob a prefixed glob reference such as `^**/*spec*.md`), `required`. **Lazy by default**; `file(eager)` resolves and checks existence (implicit paths from the document directory first, then the repository root; explicit `./`/`../` from the document directory only). A composition shows a selected file by its repository-relative spelling. See [Files](#files).        |
 | `enum`       | A value from an explicit set.                                                                          | Constraints required — the members are the constraint. See [Enumerations](#enumerations).                                                                                       |
 | `literal`    | Exactly one scalar value, of any scalar type.form                                                      | Compiles to JSON Schema `const`. Bare `true`/`2` are typed; quoting forces string. Constraints: `required`, an equal `default`. See [Literals](#literals).                       |
 | `url`        | A string parseable as an absolute URL.                                                                 | Constraints: `scheme(...)`, `default`, `required`.                                                                                                                              |
@@ -1291,22 +1291,24 @@ The rules:
   `./`, `&`, `^`, or `@` pattern cannot steer how a sibling value is coerced.
 
 When a schema arm selects `file(eager)`, validation probes the candidate plan and
-materializes the winning **absolute native path**. A lazy `file` value materializes
-the plan's first lexically normalized absolute candidate without probing it; recursive
-lazy references are rejected because they have no single path shape without I/O.
-String-typed properties, remote URLs, absent/`null` optionals, and values still
-holding `$(...)` or unresolved `{{ ... }}` are not materialized. Markdown
-presentation uses the portable sidecar while expressions and lifecycle state retain
-the native identity.
-See [Schema Validation — Eager-`file` value normalization](../../../../darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization)
-for the full contract.
+selects the first existing regular file. A lazy `file` value a caller supplies selects
+the plan's first lexically normalized candidate without probing it; recursive lazy
+references are rejected because they have no single path shape without I/O. A
+document's own lazy value (`out: ./out/new.md`) keeps its authored text and resolves
+when something uses it. String-typed
+properties, remote URLs, absent/`null` optionals, and values still holding `$(...)`
+or unresolved `{{ ... }}` are never selected.
 
-Caller-originated eager-file overrides retain a resolved absolute native path in
-effective frontmatter because their identity belongs to the caller's captured
-launch area, not the document. Markdown body interpolation uses a separate
-portable presentation value for direct variables and static member/index
-selections. Path operations, comparisons, and lifecycle state continue to read
-the native effective value.
+SimplifiedSchema decides only whether a value parses, exists (for `eager`), and
+matches its globs. The text a selected value then shows is chosen by the host. In a
+Darkmatter or Claudine composition it is the Git-style repository-relative path with
+`/` separators (`spec=mod.md` supplied from `/work/repo/sub` shows `sub/mod.md`),
+and an absolute path outside the launch checkout, while file operations such as
+`absolute(spec)` keep addressing the selected file. See
+[Schema Definition](darkmatter/docs/topics/schemas/definition.md) and
+[Frontmatter](darkmatter/docs/topics/frontmatter.md) for that effective text, and
+[Schema Validation](darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization)
+for the full contract.
 
 ```yaml
 $schema:

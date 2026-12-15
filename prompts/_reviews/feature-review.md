@@ -28,7 +28,7 @@ description: |-
 agent: codex
 model: gpt-6.1-sol
 yolo: true
-dir: "{{dirname(spec)}}"
+dir: "{{dirname(absolute(spec))}}"
 design: |-
     {{ file_exists(dir + '/design.md') ? dir + '/design.md' : null }}
 focus: |-

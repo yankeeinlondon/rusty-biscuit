@@ -41,7 +41,7 @@ initialize:
     - when: "spec"
       then:
           - proxy: "./_reviews/review-spec-inline.md"
-    - when: "plan && file_exists(dirname(plan) + '/' + replace(basename(plan),'plan','spec'))"
+    - when: "plan && file_exists(dirname(absolute(plan)) + '/' + replace(basename(plan),'plan','spec'))"
       then:
           - proxy: "./_reviews/feature-review.md"
     - when: "plan"

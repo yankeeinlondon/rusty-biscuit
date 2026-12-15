@@ -13,7 +13,7 @@ usage: |-
         - **Note:** use this _only_ when the implementation addressed just a subset of the baseline review's suggestions
 # `review-1.md` -> `review-2.md`; an unindexed `review.md` -> `review-1.md`
 iteration: "{{ is_indexed_file(review) ? file_index(review) + 1 : 1 }}"
-output: "{{ dirname(review) + '/' + replace(basename_without_index(review), '.md', '') + '-' + iteration + '.md' }}"
+output: "{{ dirname(absolute(review)) + '/' + replace(basename_without_index(review), '.md', '') + '-' + iteration + '.md' }}"
 yolo: false
 ---
 # Review of the Implementation of Suggestions
@@ -86,7 +86,7 @@ The subset of the suggestions which are relevant to this review are:
         - `created` as "{{ctx.now}}"
         - `agent` as "{{ctx.agent}}/{{ctx.model}}"
         - `description` as "reviewed the _implementation success_ of addressing the concerns raised in the '{{parent_dir(review)}}/{{basename(review)}}' review"
-        - `parent-scope` as "{{ parent_dir(dirname(review)) }}"
+        - `parent-scope` as "{{ parent_dir(dirname(absolute(review))) }}"
         - `scope` as "{{ parent_dir(review) }}"
         - `baseline` as "{{parent_dir(review)}}/{{basename(review)}}"
         - `ready` as `true` when the review has no recommendations, otherwise `false`

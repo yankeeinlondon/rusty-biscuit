@@ -31,7 +31,7 @@ initialize:
           - success: "🐢 no slow tests in the {{ frontmatter(summary, 'tiers') }} runs of this working tree ({{ frontmatter(summary, 'tests') }} tests); nothing to fix"
           - message: "🐢 no slow tests in the recorded runs of {{ ctx.area_description || ctx.repo }}; nothing to fix"
           - skip
-    - ensure_dir: "{{ dirname(report) }}"
+    - ensure_dir: "{{ dirname(absolute(report)) }}"
     - ensure_file: "{{ report }}"
     - set_frontmatter: ["{{ report }}", "status", "pending"]
     - set_frontmatter: ["{{ report }}", "baseline-state", "{{ baseline-state }}"]

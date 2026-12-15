@@ -1758,6 +1758,53 @@ whether a local path exists; they operate on the resolved path shape.
 - `absolute` and `relative` are local-only path transforms; they never perform
   remote egress.
 
+#### File values in expressions
+
+A property whose schema selects a local `file` carries two things: the
+**spelling** you see, which is the file's repository-relative path in the
+launch checkout (`sub/mod.md`), and the **identity** of the file that was
+selected. The spelling rules are in
+[Schema-selected `file` value materialization](darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization).
+Which one an expression uses depends on what it does with the value:
+
+| Use | What it gets | Example with `spec` spelled `sub/mod.md` |
+|---|---|---|
+| Prose, effective frontmatter, lifecycle messages, comparisons, string and path-shape functions (`dirname`, `basename`, `join`, `+`, …) | the spelling | `{{ spec }}` ⇒ `sub/mod.md`; `contains(ctx.dirty_files, spec)` compares `sub/mod.md` |
+| The file operand of `absolute`, `relative`, `file_exists`, `frontmatter`, `try_frontmatter`, `markdown_title`, `markdown_body_empty`, `validate_schema`, `load_data`, `link`, and `code_link` | the identity | `absolute(spec)` ⇒ `/work/repo/sub/mod.md` |
+
+The identity matters when the document reading the value has a same-named
+neighbor. A caller in `/work/repo` composes `docs/receiver.md` with
+`spec=sub/mod.md`, and `docs/sub/mod.md` also exists. Looked up again from
+`docs/`, the text `sub/mod.md` would select the neighbor; the bound value
+does not:
+
+| Expression in `docs/receiver.md` | Result |
+|---|---|
+| `{{ spec }}` | `sub/mod.md` |
+| `{{ absolute(spec) }}` | `/work/repo/sub/mod.md` |
+| `{{ frontmatter(spec, 'title') }}` | the title of `/work/repo/sub/mod.md` |
+| `{{ absolute('sub/mod.md') }}` | `/work/repo/docs/sub/mod.md`: a plain string follows ordinary lookup |
+
+Each function keeps its usual return value and errors. For a caller's lazy
+value whose file does not exist yet, `file_exists(spec)` is `false` even when
+the neighbor exists, because the bound file is the one asked about.
+
+The identity travels with a **copy** of the value: a nested member or list
+item, a lifecycle `set`, and a whole-value `with:` expression all carry it.
+Text that an operation **builds** is new text and has no identity:
+`dirname(spec) + '/plan.md'` is `sub/plan.md`, and a later read resolves it
+by ordinary lookup from the document that wrote it, which may select
+`docs/sub/plan.md`. To build a path beside the bound file, start from its
+absolute path:
+
+```yaml
+initialize:
+    - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
+```
+
+Overwriting a value with a plain string, even one with the same text, drops
+its identity.
+
 #### Building Paths That Stay Anchored
 
 `absolute(file)` builds a path; it does not prove the file exists. With the
@@ -1786,8 +1833,8 @@ review: "{{ dirname(absolute(spec)) + '/review-1.md' }}"
 ---
 ```
 
-With `spec` = `/r/claudine/features/x/spec.md` and the document in
-`/r/prompts`, `review` is `/r/claudine/features/x/review-1.md` whether or not
+With `spec` bound to `/r/claudine/features/x/spec.md` (spelled
+`claudine/features/x/spec.md`) and the document in `/r/prompts`, `review` is `/r/claudine/features/x/review-1.md` whether or not
 that file exists yet, and `increment_file_index(review)` is
 `/r/claudine/features/x/review-2.md`. A relative input keeps the relative
 display form: `dirname("sub/x.md")` is `sub`.

@@ -599,6 +599,8 @@ claudine compose loop_example.md iteration=1 --claude
 
 A setter is authored text, so a template in it fills in on every iteration: `--set '{"label":"{{ title }}"}'` renders the current `title` each time. Once an action overwrites that key, the key holds the action's result, which is data.
 
+A file setter keeps the file it selected on every pass. `claudine compose docs/loop.md spec=sub/mod.md`, run from the repository root, binds `spec` to the repository's `sub/mod.md` once, and each pass reads `{{ spec }}` as `sub/mod.md` and opens that file through `absolute(spec)` or `::file {{ spec }}`, even if `docs/sub/mod.md` exists. A `retry` or `resume` of a pass keeps the binding too. An action or `set` that copies the value whole (`spec: "{{ spec }}"`) keeps it; one that writes new text replaces it, and the new text is found by ordinary lookup from the document that wrote it. See [Composition — Spelling and identity](../composition.md#spelling-and-identity).
+
 ## Common errors
 
 | Error                                                               | Cause                                                                                                                 |

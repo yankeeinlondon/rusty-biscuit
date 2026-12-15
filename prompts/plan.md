@@ -16,7 +16,7 @@ ground-truth: |-
             ? 'specification document'
             : 'review document' 
     }}
-plan: "{{ dirname(spec || review) + '/plan.md' }}"
+plan: "{{ dirname(absolute(spec || review)) + '/plan.md' }}"
 yolo: true
 agent: codex
 model: gpt-6.2-sol

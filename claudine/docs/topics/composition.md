@@ -1939,19 +1939,114 @@ references remain remote identities and are never sent through a local
 candidate plan or filesystem probe. Recursive lazy references have no single
 unprobed identity and fail with guidance to declare `file(eager)`.
 
-The raw caller value remains unchanged for identity and fresh preparation. The
-materialized semantic value is the native absolute path or typed remote
-identity consumed by frontmatter expressions, path functions, validation, and
-lifecycle state. Markdown body interpolation uses a separate portable
-presentation value, so Windows can render `/` separators without changing the
-native identity. Absent and explicit-null properties, ordinary strings, and
-document-owned file references are not caller-materialized.
+The raw caller value remains unchanged for fresh preparation. Absent and
+explicit-null properties, ordinary strings, and values a `[file, string]`
+union leaves ambiguous are not materialized.
+
+#### Spelling and identity
+
+A materialized local file has two faces:
+
+- its **spelling**, the text the document reads: the Git-style path from the
+  root of the launch checkout, with `/` separators. A caller in
+  `/work/repo/sub` who passes `spec=mod.md` reads `spec` as `sub/mod.md`;
+- its **identity**, the absolute path that was selected plus the context that
+  selected it. File operations use the identity, so moving the text into
+  another document cannot make it name another file.
+
+| Where the value is used | What it uses |
+|---|---|
+| Body prose, effective frontmatter, lifecycle messages, comparisons, string functions, shell placeholders | The spelling |
+| File operands of `absolute()`, `relative()`, `file_exists()`, `frontmatter()`, `load_data()`, `link()`, and `code_link()`; lifecycle file actions; `proxy` and `prep` targets; `::file {{ spec }}` and `::code {{ spec }}` | The identity, with the checks a file selected at that site gets |
+| A direct copy: a nested member or list item, a lifecycle `set`, a whole-value `with:` expression such as `spec: "{{ spec }}"` | Both: the copy keeps the identity |
+| Text a string operation builds, such as `dirname(spec) + '/plan.md'` | Neither: it is new text, found by ordinary lookup from the file that wrote it |
+
+Caller values, document values and defaults, and `with:` values that select
+the same file show the same spelling. Because the spelling comes from the
+launch checkout, the one that also supplies `ctx.repo_root` and the Git file
+lists, a document can ask whether its input has uncommitted changes:
+
+```yaml
+$schema:
+    spec: file(required;eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"
+```
+
+A linked worktree uses its own root. A file outside the launch checkout, in
+a nested or separate checkout, or in a run with no checkout is spelled as an
+absolute path. A caller's lazy value binds to its first planned candidate
+without checking that it exists, while a document's own lazy value, such as
+`out: ./out/new.md`, keeps the text it was written with and is found when
+something uses it. [File References](biscuit-file/docs/topics/file-references.md)
+describes how the file is selected, and Darkmatter's
+[Schema Validation](darkmatter/docs/inline/schema-validation.md) gives the
+complete spelling rules.
+
+A shell placeholder receives the spelling. A command that may run below the
+launch root, or anywhere else, should pass the identity instead:
+
+```yaml
+start:
+    - shell: 'wc -l -- "{{ absolute(spec) }}"'
+```
+
+Pre-flight approves the same arguments the command runs with, so a command
+approved by its exact text needs approving again when its rendered arguments
+change. To build the path of a sibling file, start from the identity too:
+`ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"`.
+A lifecycle action that stores the file in another document's frontmatter
+writes a reference that selects the same file from there (`sub/mod.md`,
+`&/sub/mod.md`, or an absolute path), and fails before writing, with
+`system/file/unrepresentable-reference`, when no such reference exists; see
+Darkmatter's [lifecycle error handling](darkmatter/docs/topics/lifecycle/error-handling.md).
+
+#### A receiving document with a same-named neighbor
+
+The identity is what lets a document use a file it was handed even when a
+file of the same name sits beside it. Run from `/work/repo`, where both
+`sub/mod.md` and `docs/sub/mod.md` exist:
+
+```bash
+claudine compose docs/receiver.md spec=sub/mod.md
+```
+
+```markdown
+---
+$schema:
+    spec: file(required;eager)
+success:
+    - proxy: ./child.md
+---
+Review {{ spec }} at {{ absolute(spec) }}.
+
+::file {{ spec }}
+```
+
+| In `docs/receiver.md` | Addresses |
+|---|---|
+| `{{ spec }}` | the text `sub/mod.md` |
+| `{{ absolute(spec) }}` | `/work/repo/sub/mod.md` |
+| `::file {{ spec }}` | `/work/repo/sub/mod.md` |
+| `spec` as `docs/child.md` inherits it through the `proxy` | `/work/repo/sub/mod.md`, still shown as `sub/mod.md` |
+| a plain string `'sub/mod.md'` written in the document | `docs/sub/mod.md`, by ordinary lookup from `docs/` |
+
+#### Children, retries, and loops
 
 Proxy, retry, resume, inline-compose, and sequence/task entry preserve the same
 raw value and per-property origin, for caller and `with` records alike. Fresh reads rematerialize them against the
-new active schema; a reused loop plan keeps its installed semantic identity.
+new active schema; a reused loop plan keeps its installed binding, and a
+retry or resume keeps the binding while it is live.
 Neither route recaptures process CWD, and a proxy target cannot re-anchor a
 caller-owned value merely because it declares a different file mode.
+
+A property a child inherits carries its identity. An explicit input (`with:`)
+replaces it, along with its own origin, and outranks the child's own default
+for the property under the usual
+[precedence](flow-control/flow-control-reference.md#precedence); a default
+the child does use resolves from the child. Writing the same text as a plain
+string, such as `set: {spec: "sub/mod.md"}`, clears the identity: the value
+is found again by ordinary lookup from the document that wrote it. An
+`isolated` property stays with the sender unless it is supplied explicitly.
 
 ## Lifecycle Integration
 
@@ -2470,7 +2565,7 @@ Plain `ctx.*` in a composed document describes the caller's **launch context** �
 
 - **One owner.** The launch anchor and the launch repository/topology/host evidence are paired as a single operation on `InvocationContext` (`capture_launch_context` for a fresh document epoch, `extend_launch_context` for a same-epoch reread), together with the environment of the document that context is a view of (see [One Environment per Document](#one-environment-per-document)). A caller cannot combine a launch directory with prompt-derived evidence, so moving a prompt, task, group, overlay, or system-prompt file cannot change launch-facing `ctx.*` values (`ctx.area`, `ctx.repo_root`, `ctx.current_packages`, …). A source stored in another repository never substitutes that repository for the launch repository.
 - **`ctx.cwd` is invocation state.** Darkmatter exposes the absolute, portable launch directory through its no-I/O `Invocation` context group. Supplied invocation evidence never rediscovers the process CWD; ambient compatibility capture reports `null` with a partial-capture diagnostic if its one boundary read fails.
-- **Caller file parameters retain their authoring anchor.** Darkmatter materializes only overrides whose selected effective schema arm is `file` or `file(eager)`. Lazy local values retain the first unprobed candidate, eager values select the first existing file, recursive lazy values are rejected, and remote lazy values remain URLs. The raw override stays in the input layer while effective frontmatter and expressions receive the anchored absolute value, so later document handoffs cannot reinterpret the caller's relative text.
+- **Caller file parameters retain their authoring anchor.** Darkmatter materializes only overrides whose selected effective schema arm is `file` or `file(eager)`. Lazy local values retain the first unprobed candidate, eager values select the first existing file, recursive lazy values are rejected, and remote lazy values remain URLs. The raw override stays in the input layer while effective frontmatter and expressions receive the selected file: spelled from the launch checkout's root (`sub/mod.md`) and bound to the absolute path it selected, so later document handoffs cannot reinterpret the caller's relative text. See [Spelling and identity](#spelling-and-identity).
 - **`ctx` is evaluated once for each composition run.** A composition run is one document being composed and executed: a document invoked directly or adopted through `proxy`, each sequence step (a concurrent group shares one capture until a sibling re-enters), each loop iteration, and each retry or resume attempt. Transclusion does not start a run: a document and every file it includes share one `ctx`. `current` is observed once per lifecycle event. Each run prepares one target-adjusted early-binding snapshot after provider/model resolution — a new document epoch — and reuses that exact snapshot through shell preflight, body and effective-frontmatter composition, schema evaluation, loop conditions, and every lifecycle event of the run. Only the groups the run's composed tree names are captured, so a run that names no Git fact observes no Git state.
 - **Git working state belongs to the run; everything else to the invocation.** Git working state — `branch`, `worktree`, `merge_conflicts`, the staged, dirty, and untracked file keys, and `recent_commits` — can change between runs, including by another process, so each run observes it once, on the run's first request for it, and holds it for the rest of the run. Which run first mentioned a property has no effect on what a later run sees. The launch directory, repository identity, package topology, area, host facts, languages, and documents are observed once per invocation and never rediscovered, so a hop cannot move `ctx.cwd` or `ctx.repo_root`. The environment sits between the two: each document captures it once and every run of that document reuses it (see [One Environment per Document](#one-environment-per-document)).
 

@@ -9,7 +9,7 @@ $schema:
 yolo: true
 agent: codex
 model: gpt-6.1-sol
-dir: "{{ dirname(spec) }}"
+dir: "{{ dirname(absolute(spec)) }}"
 last-review: "{{ file_exists(dir + '/review-1.md') ? find_last_index(dir + '/review-1.md') : null }}"
 initialize:
     - when: "!last-review"

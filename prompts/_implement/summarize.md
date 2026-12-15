@@ -9,7 +9,7 @@ $schema:
 yolo: true
 agent: claude
 model: opus
-dir: "{{ dirname(spec) }}"
+dir: "{{ dirname(absolute(spec)) }}"
 summary: "{{ dir + '/summary.md' }}"
 last-review: "{{ file_exists(dir + '/review-1.md') ? find_last_index(dir + '/review-1.md') : null }}"
 feature-or-fix: "{{ contains(spec, 'fixes') ? 'fix' : 'feature' }}"

@@ -205,6 +205,17 @@ A child receives the sender's values as already-evaluated data. It never evaluat
 
 An inherited value keeps the file context of whoever supplied it, through any number of calls, so a relative file it names resolves beside its supplier, not beside the child. [Relative files resolve from the file that wrote them](#relative-files-resolve-from-the-file-that-wrote-them) has the details, and [Lifecycle — Hand a router's state to its target](lifecycle.md#hand-a-routers-state-to-its-target) has a worked example.
 
+A file a schema has already selected travels as a binding: the child reads its repository-relative spelling and every file operation in the child (`absolute(spec)`, `::file {{ spec }}`, a lifecycle file action, a further `proxy` or `prep`) opens the file the sender selected. Run from `/work/repo`, `claudine compose docs/router.md spec=sub/mod.md` binds `spec` to `/work/repo/sub/mod.md`, and a `proxy` or `prep` from `docs/router.md` hands that file on even when `docs/sub/mod.md` also exists:
+
+| In the child | Reads |
+| --- | --- |
+| `{{ spec }}` | `sub/mod.md` |
+| `{{ absolute(spec) }}`, `::file {{ spec }}` | `/work/repo/sub/mod.md` |
+| `with: { spec: "{{ spec }}" }` passed further on | the same binding |
+| `set: { spec: "sub/mod.md" }`, the same text written as a plain string | a new value, found by ordinary lookup from the document that wrote it |
+
+An explicit input replaces the binding with its own: a `with:` value resolves from the document whose `with:` names it and outranks a default the child declares for the property, while a default the child does use resolves from the child. An `isolated` property never travels as a binding unless it is supplied explicitly. [Composition — Spelling and identity](../composition.md#spelling-and-identity) has the full rules.
+
 ### Chains
 
 A value passes down a chain of calls as long as no sender isolates it and no document on the way writes its own:
@@ -290,7 +301,7 @@ flowchart TD
 Both directives replace only the **provider attempt**. The active document stays the same. On re-entry:
 
 - The document is re-read from disk and fully validated again.
-- The inputs captured when the document was called (its `proxy` `with:` overlay and the state its sender passed down), the proxy history, and the remaining attempt budgets are kept.
+- The inputs captured when the document was called (its `proxy` `with:` overlay and the state its sender passed down), the proxy history, and the remaining attempt budgets are kept. A file those inputs or a caller setter bound keeps the file it selected, so the next attempt opens the same file.
 - A `retry` that carries its own `with:` layers it over that fresh read, for that one attempt only (see [Retry overlays](#retry-overlays)). A `resume` never carries one.
 - The document's environment is kept: `env.*`, env-expanded file references, and shell commands read the map the document captured when it started, not a new one.
 - `initialize` does **not** fire again. It fires once per active document, not once per attempt.
@@ -396,7 +407,7 @@ success:
 
 - **Only file values move.** A value is resolved only when the target's schema types it as `file`; any other string stays the string you wrote. When the schema allows both a file and a string (`[file, string]`), the value stays as written.
 - **The schema decides how.** An eager `file` must exist, from the authoring document's directory, before the target runs. A lazy `file` that does not exist binds to the path it would have there. A remote URL stays a URL.
-- **Forwarding keeps identity.** `{{ plan }}` that copies a value the router's own schema already resolved passes that resolved path on. A relative string a document passes on without having resolved it (its schema typed it as a string) resolves from that document, the one whose `with:` names it.
+- **Forwarding keeps identity.** `{{ plan }}` that copies a value the router's own schema already resolved passes the file it selected on: the target reads the same repository-relative text, `prompts/plans/today.md` in the example above, and opens the same file, even if a file with that name sits beside the target. Text built from it, such as `{{ dirname(plan) + '/next.md' }}`, is new text that resolves from the router; build it from `absolute(plan)` to keep pointing at the same folder. A relative string a document passes on without having resolved it (its schema typed it as a string) resolves from that document, the one whose `with:` names it.
 - **`retry` resolves from the same document**, since the document retrying is the one that wrote it. **`prep`** resolves from the calling document.
 - **Caller values keep their own origin.** A `key=value` or `--set` value still resolves from the directory the command was launched in, and still outranks `with:`.
 - **Inherited values keep their supplier.** A value the target inherits from its source, rather than receiving in `with:`, resolves beside the file that supplied it, through any number of calls. A value the source wrote with `set` resolves beside the source, the writer. Where the target and its source both contribute leaves to one mapping, each leaf resolves beside its own supplier: a source in `router/` passing `inputs.spec: ./spec.md` and a target in `tasks/` authoring `inputs.notes: ./notes.md` read `router/spec.md` and `tasks/notes.md`. The same holds when a sequence passes its state on: a root, a referenced or nested sequence, and a group leg each keep every leaf's supplier. A value a document writes itself, in its frontmatter, with `set`, or with a loop `action`, resolves beside that document even when its text equals the value it received: a root and a child sequence that both write `brief: ./spec.md` hand the child's `spec.md` to the prompt the child calls. A missing inherited file is reported naming that supplier.
@@ -523,7 +534,7 @@ These guarantees hold regardless:
 | Return | Exit `0` returns, including a target whose `initialize` skipped or whose own root loop ended by `break` with code `0`. Any other status fails the call. |
 | Failure | An action failure of the caller's current event, `LifecyclePrepFailed` ("`prep` of `<target>` failed: <cause>"). It takes the event's ordinary error route; `no_error: true` on the `prep` tolerates it. `err.code` and `err.detail` are the target failure's own when it has a code (`agent/missing`, …), else the typed cause classification. In `failure` or `finalize` the event is not re-entered and the original error stays primary. |
 | Cycles | Calls and `proxy` handoffs share one cycle domain and the 16-hop limit (`MAX_PROXY_HOPS`) over the active chain: `LifecyclePrepCycle` ("would re-enter an active call or exceed the hop limit"). A returned call is released, so calling the same helper again is legal. Concurrent legs keep separate chains. |
-| Inputs | The target starts with its own frontmatter and inherits the caller's live state beneath it, by [What a called document receives](#what-a-called-document-receives). The invocation's setters apply to it, and the call's `with:` outranks its own values. The caller's `loop`, `seq`, and `group` roots do not reach it. |
+| Inputs | The target starts with its own frontmatter and inherits the caller's live state beneath it, by [What a called document receives](#what-a-called-document-receives). The invocation's setters apply to it, and the call's `with:` outranks its own values. A file the caller already selected reaches it as the same file (see [Inherited values are resolved data](#inherited-values-are-resolved-data)). The caller's `loop`, `seq`, and `group` roots do not reach it. |
 | Output | Reported under the target. Nothing is appended to the caller's `seq.outputs`, and the target's frontmatter, loop frames, and `set` writes never merge back. |
 | Resolution | Relative to the document that authored the directive, by the [`proxy` rules](#how-a-proxy-target-is-found). |
 

@@ -227,7 +227,11 @@ that state, a `with:` entry wins over the target's, and a command-line
 setter wins over everything
 ([composition.md](composition.md#what-a-called-document-receives)). The
 values are handed in memory: neither file changes, and a `prep` target's
-own writes stay with it. A target's `agent` wins over the source's, but
+own writes stay with it. A file the source already selected reaches the
+target as that file: run from `/work/repo` as `spec=sub/mod.md`, a target in
+`docs/` reads `{{{ spec }}}` as `sub/mod.md`, and `{{{ absolute(spec) }}}`
+and `::file {{{ spec }}}` there open `/work/repo/sub/mod.md` even when
+`docs/sub/mod.md` exists. A target's `agent` wins over the source's, but
 the source's `model` still fills a target that writes none, so a failover
 target on another provider should write its own `model`, or the router
 clears it:

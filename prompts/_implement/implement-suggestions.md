@@ -9,11 +9,11 @@ description: |-
     Implements the findings in a review which was conducted to determine the drift between
     what was actually implemented versus the specification that was being targetted in that
     implementation.
-review: "{{ file_exists(dirname(spec) + '/review-1.md') ? find_last_index(dirname(spec) + '/review-1.md') : null }}"
+review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
 iteration: "{{ review ? file_index(review) : 1 }}"
 # is the review "production ready"?
 ready: "{{ review && file_exists(review) ? frontmatter(review, 'ready') : null }}"
-design: "{{ file_exists(dirname(review) + '/design.md') ? dirname(review) + '/design.md' : null }}"
+design: "{{ file_exists(dirname(absolute(review)) + '/design.md') ? dirname(absolute(review)) + '/design.md' : null }}"
 yolo: true
 feature-or-fix: "{{ contains(spec, 'fixes') ? 'fix' : 'feature' }}"
 
@@ -354,7 +354,7 @@ Now your task is to:
 
     - if host load prevents a legitimate required performance measurement,
       record the deferral, set `deferred-perf-measurement` to `true` on the
-      review, and create or append to `{{ dirname(spec) + '/deferred-performance.md' }}`
+      review, and create or append to `{{ dirname(absolute(spec)) + '/deferred-performance.md' }}`
       with the measurement details, finding ID, and review file ({{review}})
 
 5. Write completion metadata to the review's frontmatter ({{review}}) before

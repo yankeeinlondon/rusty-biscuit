@@ -112,7 +112,9 @@ flowchart LR
 `document` is always Markdown, even though `md render` defaults to terminal text.
 It is the Markdown the same command's `--output markdown` would print, with
 `--frontmatter` and `--width` honored, and without the final newline that printing
-to stdout adds.
+to stdout adds. Its frontmatter shows each `file` value with the spelling the run
+used (`spec: sub/mod.md`), with the same limits as a printed copy; see
+[Output Behavior](./compose.md#output-behavior).
 
 `summary` counts what the reference check saw. `md compose` runs the check on a
 file argument; stdin has no base directory to resolve against, and `md render`

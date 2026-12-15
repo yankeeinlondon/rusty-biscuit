@@ -146,6 +146,16 @@ folder of the file that wrote the task, never the launch folder. A shared
 `sub/child.yaml` finds its own neighbors whether it runs directly, is named
 by a root (`sequence: sub/child.yaml`), or is nested as a task.
 
+A file a schema already selected (a setter, or a document value typed
+`file`) reads as its path from the repository root and passes to a task as
+that file: `with: {spec: "{{{ spec }}}"}` or plain inheritance opens the
+same file even when a same-named file sits beside the task's prompt, in an
+inline list and the same list moved into its own file alike. Known limits:
+the rows of a document a root `sequence:` names read its values as text
+without that binding, and
+pre-flight approval of a referenced document's lifecycle shell commands
+resolves `{{{ absolute(spec) }}}` without it.
+
 A task can use an expression such as `sequence: "{{{ fm.next }}}"` for its
 target. A path known only at the task’s turn is reported as unchecked in a
 dry run. Direct data roots support YAML, JSON, JSON5, JSONL, and NDJSON.

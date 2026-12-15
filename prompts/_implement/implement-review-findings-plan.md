@@ -18,8 +18,8 @@ iteration: |-
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || 1 : null }}"
 total-phases: "{{ file_exists(plan) ? frontmatter(plan, 'total-phases') || frontmatter(plan, 'phases') || 1 : 0 }}"
 design: "{{ file_exists(replace(spec, 'spec', 'design')) ? file_exists(replace(spec, 'spec', 'design')) : null"
-review: {{ dirname(spec) + '/' + 'review-' + iteration + '.md' }}
-plan: {{ dirname(spec) + '/' + 'review-plan-' + iteration + '.md' }}
+review: {{ dirname(absolute(spec)) + '/' + 'review-' + iteration + '.md' }}
+plan: {{ dirname(absolute(spec)) + '/' + 'review-plan-' + iteration + '.md' }}
 log: "{{ replace(spec, 'review', 'log') }}"
 start:
     message: "👓  implementing phase **{{phase}}** `{{review}}`"

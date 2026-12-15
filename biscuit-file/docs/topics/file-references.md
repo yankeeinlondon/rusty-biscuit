@@ -829,6 +829,33 @@ docs/shared → /opt/team-docs (out-of-tree link)  ./shared/x.md   RelativeTreeE
   `OutsideRepository` even when `with_base_dir` is set.
 - A **fallback** tree root is not a boundary; `../x.md` resolves as it always
   did.
+- One exception: a derived context whose `cwd` names a directory inside the
+  request's boundary tree through another path is still bounded by that tree,
+  spelled from its `cwd`. This happens when a symlinked parent gives one
+  checkout two names, as macOS does for every temporary directory:
+
+  ```text
+  request tree: /var/folders/x/repo     cwd: /private/var/folders/x/repo/sub
+  (/var → /private/var)
+
+  ./mod.md                     → /private/var/folders/x/repo/sub/mod.md   allowed
+  ./escape.md → /var/folders/x/outside.md (link out of the checkout)  RelativeTreeEscape
+  ```
+
+- The same two names can reach a document. When `for_source` derives a
+  document whose folder lies inside the boundary tree only under another
+  name, the derived context spells that folder, and the document's path, the
+  way the tree does. It keeps the tree and validates. A document that is
+  really outside the tree still fails validation:
+
+  ```text
+  tree: /private/var/folders/x/repo
+  for_source(/var/folders/x/repo/seq/sequence.yaml)
+    → cwd /private/var/folders/x/repo/seq                  valid
+      ../../elsewhere/doc.md                               RelativeTreeEscape
+  for_source(/var/folders/x/elsewhere/doc.md)
+    → cwd /var/folders/x/elsewhere                         RepositoryRootNotContainingSource
+  ```
 
 **The reader opt-in.** `allow_external_relative()` lets relative references
 reach targets outside the tree, as written or through a symlink. It is off by
@@ -1056,7 +1083,12 @@ retains:
   search, so the cache notices what would let it succeed;
 - `error()` — the underlying `FileReferenceError` (present for failures other
   than `NoMatch`; absent on success);
-- `matched_path()` — the winning path.
+- `matched_path()` — the winning path;
+- `selected_local_target()` — the winning entry as a `SelectedLocalTarget`
+  that keeps the containment rule this resolution applied (see
+  [Keep the selected entry](#keep-the-selected-entry-not-just-its-text));
+  `None` when nothing matched. For a `%` search its provenance is that of
+  the search root holding the match.
 
 Note that `candidate_plan()` and `candidates()` differ: the plan is the full
 ordered, *unprobed* list; a detailed result contains only the candidates
@@ -2070,6 +2102,16 @@ Errors (`StoredReferenceError`):
 
 Unlike `PortablePath`, no `@`, `^`, `./`, or `{{VAR}}` spelling is tried:
 the stored text names the entry from the repository or absolutely.
+
+Every candidate is written with `faithful_path_text`, an unfeatured helper
+that returns text naming exactly the same path when read back. Unlike
+`to_forward_slash_string`, it never renames anything: on Unix it returns the
+native text verbatim (so `my\report.md` stays one name), and on Windows it uses
+`/` only for a disk path, or a verbatim disk path `dunce` reduces faithfully
+(`C:/repo/docs/x.md`); a UNC or device path keeps its native text. It returns
+`None` only for a path that is not valid Unicode. Use it for any value that
+must select the same entry when it is read again, such as a selected file's
+visible spelling or a Git file list entry.
 
 ## Feature Flags
 

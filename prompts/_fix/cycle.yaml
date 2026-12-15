@@ -22,7 +22,7 @@ $schema:
 # runtime state. It is not `isolated`: the inline `rulings` sequence reads it.
 start:
     - set:
-          latest-review: "{{ file_exists(dirname(spec) + '/review-1.md') ? find_last_index(dirname(spec) + '/review-1.md') : null }}"
+          latest-review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
     - info: "review/fix pass **{{ loop.count }}** of 5 for `{{ parent_dir(spec) }}`"
 
 sequence:
@@ -62,7 +62,7 @@ loop:
     max: 5
     gate:
         - set:
-              latest-review: "{{ file_exists(dirname(spec) + '/review-1.md') ? find_last_index(dirname(spec) + '/review-1.md') : null }}"
+              latest-review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
         # Every finding waits on the author, yet the review asks for no
         # ruling: another pass would change nothing.
         - when: "latest-review && frontmatter(latest-review, 'ready') != true && frontmatter(latest-review, 'blocked') == true && (is_empty(frontmatter(latest-review, 'human-in-the-loop')) || frontmatter(latest-review, 'human-resolved') == true)"

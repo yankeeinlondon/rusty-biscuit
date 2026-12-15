@@ -30,13 +30,13 @@ initialize:
       then:
         - info: |-
             found the specification review that needs implementation: {{link(pending-review)}}. Will route to the **implement-suggestions** prompt for completion
-        - ensure_file: "{{ dirname(spec) + '/implementation-log.md' }}"
+        - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
         - proxy:
               target: ./_implement/implement-suggestions.md
               with:
                   review: "{{ pending-review }}"
                   iteration: "{{ file_index(pending-review) }}"
-                  log: "{{ dirname(spec) + '/implementation-log.md' }}"
+                  log: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
     # - when: "spec && frontmatter(spec, 'implemented')"
     #   then: 
     #     - info: |-
@@ -46,11 +46,11 @@ initialize:
       then:
           - info: |-
                 a _specification file_ was passed in that has not been implemented yet; it will be routed to **implement-plan** so that the spec get's implemented
-          - ensure_file: "{{ dirname(spec) + '/implementation-log.md' }}"
+          - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
           - proxy:
                 target: ./_implement/implement-plan.md
                 with:
-                    log: "{{ dirname(spec) + '/implementation-log.md' }}"
+                    log: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
     - when: "review"
       then:
           - info: "a _review_ was passed into the implementation router and will be routed to **implement-review**"

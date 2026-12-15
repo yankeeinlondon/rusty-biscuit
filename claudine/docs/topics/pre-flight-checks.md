@@ -980,7 +980,9 @@ permissions:
 The broad `string` rule does not loosen the check. Under either rule the run
 records the command's own shape, `echo inner {{ file }}`, and the value is
 validated as a file when `inner` runs: it reaches `echo` as one argument, the
-absolute path of `notes.md`.
+path of `notes.md` from the repository root (`notes.md` when you run the
+command there). Write `{{ absolute(input) }}` for a command that needs the
+absolute path.
 
 The document that owns a command is decided by where the command's text is
 written:

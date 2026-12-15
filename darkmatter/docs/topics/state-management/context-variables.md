@@ -240,11 +240,11 @@ but a document that reads only `ctx.branch` never collects recent commits.
 
 ### File Changes
 
-- **ctx.dirty\_files** — `string[]` — Dirty file paths.
+- **ctx.dirty\_files** — `string[]` — Repository-relative paths (`/` separators, as Git reports them) of files with uncommitted changes; compare a resolved `file` value with `contains(ctx.dirty_files, spec)`.
 - **ctx.merge\_conflicts** — `string[]` — Repository-relative paths currently in an unresolved Git index state.
-- **ctx.dirty\_source\_code\_files** — `string[]` — Dirty source-code file paths.
-- **ctx.staged\_files** — `string[]` — Staged file paths.
-- **ctx.untracked\_files** — `string[]` — Untracked file paths.
+- **ctx.dirty\_source\_code\_files** — `string[]` — Repository-relative paths (`/` separators, as Git reports them) of dirty source-code files.
+- **ctx.staged\_files** — `string[]` — Repository-relative paths (`/` separators, as Git reports them) of staged files.
+- **ctx.untracked\_files** — `string[]` — Repository-relative paths (`/` separators, as Git reports them) of untracked files.
 - **ctx.dirty\_packages** — `string[]` — Dirty package names.
 - **ctx.dirty\_package\_areas** — `string[]` — Dirty package area names.
 - **ctx.staged\_packages** — `string[]` — Staged package names.

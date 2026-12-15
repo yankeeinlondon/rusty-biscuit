@@ -300,10 +300,18 @@ The error is raised in `composed`, so under `md` only `finalize` runs after
 it (see [`composed` and the document write](#composed-and-the-document-write-finalize-without-failed)).
 
 A file value written into structured data is stored as a reference that
-selects the same file when read from the destination. When no such reference
-exists, for example because a folder on the file's path is literally named
-like an environment variable (`{{UNDECLARED_FILE_ROOT}}`), the action fails
-with `system/file/unrepresentable-reference` before anything is written:
+selects the same file when read from the destination. With `spec` bound to
+`/work/repo/sub/mod.md` and `index` naming `docs/index.md`, the call below
+stores `spec: sub/mod.md`, or `spec: &/sub/mod.md` when `docs/sub/mod.md`
+exists and a plain `sub/mod.md` would select that file instead (the full rule
+is in [Resolved `file` values in actions](../side-effects.md#resolved-file-values-in-actions)).
+When no such reference exists, for example because a folder on the file's
+path is literally named like an environment variable
+(`{{UNDECLARED_FILE_ROOT}}`), the action fails with
+`system/file/unrepresentable-reference` before anything is written. Its
+`detail` names the file the action would have written (`destination`), a JSON
+Pointer to the value inside the written data (`property`, such as `/spec`),
+and the file reference as the author wrote it (`reference`):
 
 ```yaml
 composed:

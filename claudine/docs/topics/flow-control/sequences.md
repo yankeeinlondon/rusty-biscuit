@@ -257,6 +257,16 @@ If `nested/child.yaml` declares `spec: file(required;eager)` and writes
 root that references it lives. A setter such as `spec=notes/spec.md` is
 resolved from the directory the caller supplied it in.
 
+Once a schema has selected the file, the value is bound to it. The child
+reads the file's path from the repository root (`nested/work/spec.md`), and
+its file operations, such as `absolute(spec)`, `::file {{ spec }}`, or a
+task `with: { spec: "{{ spec }}" }`, open the selected file even when a file
+of the same name sits beside the child. An inline `sequence: [ … ]` and the
+same list moved into its own file and called as a task receive the binding
+the same way. See
+[Composition — Spelling and identity](../composition.md#spelling-and-identity)
+for an example with a same-named neighbor.
+
 The references its steps make follow the same rule. Given `sub/child.yaml`
 beside `sub/draft.md` and `sub/brief.md`:
 
@@ -298,6 +308,24 @@ sequence:
 
 The command a row is approved with, the command it runs, and its `when:`
 guard all read these values.
+
+Two known limits apply to a file that has already been selected:
+
+- The rows of a document a root `sequence:` names read that document's
+  values, the files it selected and those it inherits from the root
+  included, as text without their bindings. A file operation in such a row,
+  or a task `with: { spec: "{{ spec }}" }` that copies one, finds the text by
+  ordinary lookup, so a same-named file can be chosen instead. A relative
+  path the row writes itself, such as `with: { spec: ./spec.md }`, still
+  resolves beside the referenced document as usual, and calling the
+  document as a task (`- { name: child, sequence: ./sub/child.yaml }`)
+  passes the bindings.
+- Pre-flight approval of the lifecycle shell commands of a document a task
+  references is computed without the bindings. A placeholder that reads a
+  passed file through a file operand, such as `{{ absolute(spec) }}`, is
+  approved as ordinary lookup from that document resolves it, which can
+  differ from the command its event runs when that document has a
+  same-named neighbor.
 
 This applies when the reference names a whole sequence document: a Markdown
 file with `sequence:`, or a `kind: sequence` YAML, JSON, or JSON5 file,
@@ -570,6 +598,14 @@ sequence:
   types `spec` as `file` reads `tasks/spec.md`. Defaults and `with:` inputs
   also resolve from the file that supplies them. CLI setters resolve from
   the launch directory. Values typed as ordinary strings stay strings.
+- **A selected file passes as that file.** `spec: "{{ spec }}"` copies a
+  file the sequence's schema already selected, so the target reads the same
+  repository-relative text and opens the same file, even when a file of
+  that name sits beside the target. An explicit `with:` value outranks a
+  default the target declares for the property; a default the target does
+  use resolves from the target. Writing the same text as a plain string
+  (`set: {spec: "sub/mod.md"}`) drops the binding, and the value is found
+  again by ordinary lookup from the file that wrote it.
 - **Where to write it.** Use it beside `compose:`, `inline-compose:`,
   `prompt:`, or `sequence:`. A child sequence’s own defaults take
   precedence over incoming defaults for the tasks it calls. On `shell:`,
@@ -1329,7 +1365,8 @@ default never overwrites a value the step already carries. A string template
 reads, lowest precedence first:
 
 1. the owning document's **prepared** values: its own properties, after its
-   `$schema` has converted them (a `file(eager)` value is the resolved path)
+   `$schema` has converted them (a `file(eager)` value is the selected file,
+   spelled from the repository root and bound to that file)
    and its derived properties have been computed. A document a root
    `sequence:` reference names also holds what it inherits from the root,
    the root's `initialize` writes included, for each key it leaves unset;
@@ -1351,7 +1388,7 @@ row and the template key.
 kind: sequence
 $schema:
     spec: file(required;eager) -> the specification to complete
-plan: "{{ dirname(spec) + '/plan.md' }}"
+plan: "{{ dirname(absolute(spec)) + '/plan.md' }}"
 template:
     plan_file: "{{ plan }}"          # the derived value, computed from the converted `spec`
 sequence:
@@ -2903,7 +2940,7 @@ the caller for them. That includes the sequence document itself: its root
 kind: sequence
 $schema:
     spec: file(required;eager) -> the specification to complete
-plan: "{{ dirname(spec) + '/plan.md' }}"
+plan: "{{ dirname(absolute(spec)) + '/plan.md' }}"
 sequence:
     - name: planning
       sequence:
@@ -2916,7 +2953,10 @@ sequence:
 `claudine sequence complete.yaml spec=work/spec.md` (or with the setter
 before the file; argument order does not matter) resolves `spec` from the
 directory you ran it in, converts it, derives `plan` from it, and the
-`planning` step reads both.
+`planning` step reads both. Run from the repository root, `spec` reads
+`work/spec.md`. `plan` starts from `absolute(spec)` because text built from
+`spec` itself would be new text, looked up again from `complete.yaml`'s
+folder rather than beside the selected file.
 
 Well-designed sequences front-load that interaction, and Claudine helps two
 ways:

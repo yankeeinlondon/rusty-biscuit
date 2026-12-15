@@ -56,6 +56,17 @@ repository defects.
   context and the path judged against it in one spelling
   (`SourceRepositories::own_repository_derivation`, `schemas::base_dir_for`).
   Linux CI never sees this; reproduce on `BUILD_MACOS`.
+- **A selected file crosses requests in either spelling.** A sequence opened
+  as `/var/…` hands its task a file below `/var/…` while Git, and so the
+  task's launch root, reports `/private/var/…`. The task then spells the file
+  absolute instead of checkout-relative, or (when the sequence's own
+  `for_source` context fails containment) reports `missing-context`. Launching
+  `claudine sequence` through a symlinked parent on Linux
+  (`workspace/alias -> cwd`, `ambient_context(&alias)`) reproduces both; see
+  `with_file_provenance::file_value_a_sequence_*_through_an_aliased_checkout_*`.
+  Fixing it by respelling a document's path changes what reports print for it
+  (`reference_report_baselines` on macOS), so check those baselines whenever
+  path spelling changes.
 - **macOS sweeps old files under `/tmp` but leaves populated directories.** A
   git worktree there loses its small `.git` pointer file first, and
   `git worktree list` then shows it as `prunable`. That is not corruption: run

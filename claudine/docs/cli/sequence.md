@@ -49,6 +49,16 @@ a setter and needs a document argument.
   `tags='["a","b"]'` is an array.
 - `--set '{"key": "value"}'` sets several values at once. An inline setter
   wins over `--set` for the same key.
+- A setter for a property the document types `file` is resolved from the
+  directory you run the command in, and its value reads as the file's path
+  from the repository root. Run from `sub/`, `spec=mod.md` reads as
+  `sub/mod.md` in every step, and each task that receives `spec` opens that
+  file, even when a file of the same name sits beside the task's document
+  (rows a root `sequence:` reference names are the
+  [known exception](../topics/flow-control/sequences.md#what-a-referenced-sequence-reads)).
+  Shell commands receive that text, so a command that runs outside the
+  repository root should use `{{ absolute(spec) }}`. See
+  [Composition — Spelling and identity](../topics/composition.md#spelling-and-identity).
 - Setters sit above the document's frontmatter and below runtime mutations.
   The read-only `seq` root carries the current row, neighbors, outputs, and
   run ID separately from frontmatter. See

@@ -40,11 +40,12 @@ the selected fallback roots participate in the compose fingerprint.
 Before the numbered stages, a schema-aware input prelude applies the effective
 schema to immutable caller records containing each property's raw value and
 captured file-resolution origin. An exactly selected eager or non-recursive
-lazy `file` arm installs a native semantic identity; eager requires an existing
-file, while lazy binds the first ordered candidate without probing it. Portable
-Markdown presentation is retained separately and the raw record remains
-available for fresh preparation. Ordinary strings and document-authored file
-references keep their existing source-relative and repository-aware rules.
+lazy `file` arm binds a `FileValue` (the selected file's identity) and writes
+its launch-checkout spelling into the frontmatter; eager requires an existing
+file, while lazy binds the first ordered candidate without probing it. The raw
+record remains available for fresh preparation. Ordinary strings and
+document-authored file references keep their existing source-relative and
+repository-aware rules. See [File values](#file-values-spelling-and-identity).
 
 Command-line setters (`md compose doc.md author.name=Alice`) apply here too, per
 document, in `compose/setters.rs`. `classify_token` is the one setter grammar;
@@ -69,7 +70,7 @@ that fails schema validation reports the parameter classification, with
 The receiving document supplies the file when known. The displaced value
 supplies no coordinates.
 
-1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their origin-resolved native values, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
+1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their spelling and bound identity, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
 2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
 3. **Frontmatter Shell Expansion** - top-level frontmatter values whose *authored source* is a whole-value `$(cmd)` execute after interpolation and write trimmed `stdout` back into frontmatter. Tokens in executed position follow the `$()` token-resolution ladder (literal → `name(...)` safe function → executable → frontmatter property → null); an all-expression `$()` is rejected with a `{{ }}` suggestion
 4. **Frontmatter Interpolation (pass 2)** - resolves the keys deferred in pass 1 against the now-concrete shell-expanded values
@@ -80,8 +81,9 @@ supplies no coordinates.
 9. **Link Resolve** - Resolve all local link targets (Markdown hyperlinks/images and supported HTML embeds) to absolute paths
 
 Schema-selected `file` caller overrides are materialized during this stage.
-Lazy local values become the first unprobed absolute candidate; eager values
-become the first existing regular file. `ComposeOptions` retains the raw
+Lazy local values bind the first unprobed candidate; eager values bind the
+first existing regular file. Either way the frontmatter holds the spelling and
+`ComposeReport::file_values` the identity. `ComposeOptions` retains the raw
 override and accepts per-property file-reference origins so independently
 authored layers—CLI setters, proxy inputs, and sequence task parameters—can be
 folded without re-anchoring. `materialize_caller_overrides` exposes that same
@@ -609,6 +611,68 @@ Document in `/r/prompts`, repository `/r`:
 So `dirname(absolute(spec)) + '/review-1.md'` stays beside the caller's spec
 whether the prompt lives in the repository or outside it.
 `darkmatter/lib/tests/l1/path_function_contracts.rs` is the contract table.
+
+### File values: spelling and identity
+
+A resolved local `file` value has two channels (`compose/file_values.rs`):
+
+- **Spelling**: the string in the ordinary `serde_json::Value`. Text,
+  comparisons, string functions, serialization, `--frontmatter`, and shell
+  placeholders read it. It is the launch checkout's Git-style relative path
+  (`sub/mod.md`), else faithful absolute text, computed in one place:
+  `ComposeRequest::spell_selected_path` → `context/launch_spelling.rs`
+  (`SelectedSpelling::{CheckoutRelative, Absolute}`;
+  `LaunchRootAliases::Discover` only for an eager value outside a dry run, so a
+  lazy or passive projection never touches the entry). Called from
+  `schema_validation.rs::spell_file_value`.
+- **Identity**: a `FileValue` (`SelectedLocalTarget`, the selecting
+  `FileResolutionContext`, the property it was selected at, the supplier,
+  `FileValueMode::{Eager, PlannedLazy}`), bound to the leaf's position by
+  `FileValueBindings` (sparse map keyed by `ValuePathSegment` path; JSON
+  Pointer through `pointers()`). `EvaluatedValue` pairs the two.
+
+Where bindings live: `ComposeReport::file_values` (the document's effective
+frontmatter; never merged from a child), `ComposeOptions::file_values` /
+`inherited_file_values` (`adopt_caller_file_values`,
+`adopt_inherited_file_values`; the transclusion engine's `passed_file_values`
+drops `isolated` keys and swaps in the bindings of keys the parent's live state
+rewrote, and `adopt_inherited_file_values` binds only where the child took the
+inherited value, so a `set=` overlay leaves it unbound),
+`SharedFrontmatter`'s bindings for lifecycle state (only `insert_evaluated`
+binds; every other write drops the bindings under the key), and
+`ResolutionContext::{file_values, active_file_value}` for expressions.
+Claudine reads `prepared.file_values` and passes them on with
+`with_bindings(...)`.
+
+**Invariant.** Identity belongs to one occurrence, never to a string. Every
+move of a value moves its bindings (`select`, `prefixed`, `replace`,
+`reindex`); every write replaces or drops the bindings it overwrote, even with
+equal text. A plain string equal to a spelling is still plain.
+
+**File operands.** `functions::takes_file_operand` (`absolute`, `relative`,
+`file_exists`, `frontmatter`, `try_frontmatter`, `markdown_title`,
+`markdown_body_empty`, `validate_schema`, `load_data`, `link`, `code_link`)
+reads `bound_operand(ctx)` instead of resolving the text; `dirname`,
+`basename`, `join` and `+` work on the spelling. Lifecycle hosts pass the
+first operand's binding through `call_function_with_operand`;
+`FileValueBindings::operands` substitutes absolute paths for a check that must
+address the selected file (transclusion targets, the reference graph,
+`md_host::stamp_bound_lifecycle_shells` for pre-flight). A bound target still
+goes through the consumer's admission checks and
+`SelectedLocalTarget::check_containment`.
+
+**Store rule.** A lifecycle writer of structured data
+(`executor.rs::store_file_references`) replaces each bound leaf with
+`biscuit_file::reference_for_stored_file(target, destination_context,
+planned_missing)`: `sub/mod.md`, else `&/sub/mod.md`, else faithful absolute,
+each verified by reading it back from the destination. No candidate →
+`EffectError::UnrepresentableFileReference` →
+`system/file/unrepresentable-reference` (`destination`, `property` as JSON
+Pointer, `reference`), before anything is written. Tests:
+`darkmatter/lib/tests/l1/file_value_{effects,reads,transclusion}.rs`,
+`darkmatter/cli/tests/l1/file_value_cli.rs`. User docs:
+`darkmatter/docs/inline/schema-validation.md` (§ "Schema-selected `file` value
+materialization") and `darkmatter/docs/topics/side-effects.md`.
 
 How text becomes an AST — scanning, lexing (including the `-` identifier
 rule), the grammar ladder, the failure table (every full-document surface is

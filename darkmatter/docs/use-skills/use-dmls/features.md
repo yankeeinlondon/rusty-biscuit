@@ -154,6 +154,12 @@ DMLS checks everything in this layer without running any of it.
     the parent alone; `err.type == 'lifecycle' && err.subtype ==
     'not-allowed'` offers the fields the parent and its children share, such
     as `reason`.
+  - `system/file/unrepresentable-reference`, raised when a file action
+    cannot store a `file` value in frontmatter or JSON Lines, completes and
+    is validated like any code. Under
+    `when: "err.code == 'system/file/unrepresentable-reference'"`,
+    `err.detail.` offers `destination`, `property` (a JSON Pointer such as
+    `/spec`), and `reference`; the code has no `reason`.
   - `err.detail.reason` is a token: where the code declares its tokens,
     completion offers them, and a sentence is never a valid value. No code
     has `err.detail.hint` or `err.detail.notes`; reading one under a code

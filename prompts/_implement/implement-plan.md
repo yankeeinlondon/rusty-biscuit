@@ -15,7 +15,7 @@ yolo: true
 agent: claude
 model: opus
 commit-message: ""
-plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
+plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start-phase') || 1 : null }}"
 area: "{{ ctx.area ? '**area:** ' + ctx.area + ', ' : '' }}"
 total-phases: |-
@@ -27,18 +27,18 @@ total-phases: |-
 spec: |-
     {{
         file_exists(plan)
-            ? file_exists(dirname(plan) + '/spec.md')
-                ? dirname(plan) + '/spec.md'
+            ? file_exists(dirname(absolute(plan)) + '/spec.md')
+                ? dirname(absolute(plan)) + '/spec.md'
                 :  null
             : null
     }}
 stop-before-phase: "{{ file_exists(plan) ? frontmatter(plan, 'stop-before-phase') : null }}"
 # The implementation's log file
-log: "{{ dirname(spec || plan) + '/implementation-log.md' }}"
+log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
 # `depends-on` entries are `{date}-{name}` directories beside the spec or under
 # its `_completed/` folder. The expression language has no list iteration, so
 # the first three are checked explicitly; a longer list only warns.
-dependency-dir: "{{ spec ? dirname(dirname(spec)) : null }}"
+dependency-dir: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
 dependencies: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
 dependency-0: "{{ length(dependencies) > 0 ? (file_exists(dependency-dir + '/' + dependencies[0] + '/spec.md') ? dependency-dir + '/' + dependencies[0] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[0] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[0] + '/spec.md' : null) : null }}"
 dependency-1: "{{ length(dependencies) > 1 ? (file_exists(dependency-dir + '/' + dependencies[1] + '/spec.md') ? dependency-dir + '/' + dependencies[1] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[1] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[1] + '/spec.md' : null) : null }}"

@@ -119,6 +119,44 @@ flowchart LR
   mapping. The old `non-null` marker is a schema error now; for an optional
   value that must not be blank, write `string(not-empty)`.
 
+### `file` values: what you see and what is read
+
+A property typed `file` that resolves to a local file reads as the file's
+path in the Git checkout you launched in, relative to its root with `/`
+separators, exactly as Git lists it. Run from `sub/` with `spec=mod.md`,
+`{{{ spec }}}` is `sub/mod.md`. A file outside that checkout, in a nested
+checkout, or in a run with no checkout reads as an absolute path. A
+document's own lazy `file` value keeps the text it was written with.
+
+```yaml
+$schema:
+    spec: file(required; eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"   # true when Git lists sub/mod.md as changed
+```
+
+- Prose, comparisons, string functions, and shell placeholders get that text.
+- The file operand of `absolute`, `relative`, `file_exists`, `frontmatter`,
+  `load_data`, `link`, `code_link`, a file action, and `::file {{{ spec }}}` /
+  `::code {{{ spec }}}` use the file that was selected, so a document with its
+  own `sub/mod.md` beside it still reads the caller's file. A plain string
+  with the same text follows ordinary lookup.
+- A copy (`set`, `with:`, a nested member, a child that inherits the value)
+  keeps the selected file. Text you build is new: write
+  `{{{ dirname(absolute(spec)) + '/log.md' }}}`, not
+  `{{{ dirname(spec) + '/log.md' }}}`, to stay beside the selected file.
+- A shell command that may run below the checkout root takes
+  `"{{{ absolute(spec) }}}"`.
+- A file action storing the value in frontmatter or JSON Lines writes
+  `sub/mod.md`, or `&/sub/mod.md` when a same-named file beside the
+  destination would win, or an absolute path. If nothing can name the file,
+  it fails before writing with `system/file/unrepresentable-reference`
+  (`err.detail.destination`, `property`, `reference`).
+- `md compose --fm` prints `spec: sub/mod.md`. A copy saved elsewhere reads
+  that beside itself first; write `&/sub/mod.md` to keep naming the root file.
+
+Details: `docs/inline/schema-validation.md`, section "Schema-selected `file`
+value materialization", and `docs/topics/side-effects.md`.
+
 ## Expressions: `{{{ … }}}`
 
 ```md

@@ -4,7 +4,7 @@ $schema:
 description: Reviews a draft specification inline and updates the spec file
 
 basename: "{{ basename(spec) }}"
-dir: "{{ dirname(spec) }}"
+dir: "{{ dirname(absolute(spec)) }}"
 agent: codex
 model: gpt-6.2-sol
 yolo: true

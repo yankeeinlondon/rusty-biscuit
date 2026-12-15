@@ -7,7 +7,7 @@ description: |-
 $schema:
     review: file(required; match(**/review-*.md); eager) -> the review whose `human-in-the-loop` items need rulings
     spec: file(required; match(**/*spec*.md); eager) -> the specification the review is based on
-dir: "{{dirname(review)}}"
+dir: "{{dirname(absolute(review))}}"
 interactive: true
 initialize:
     - when: "is_empty(frontmatter(review, 'human-in-the-loop'))"

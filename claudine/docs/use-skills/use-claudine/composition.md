@@ -222,7 +222,16 @@ claudine compose @review.md --set '{target: "lib"}' depth=3     # setters beat -
 ```
 
 Values are parsed as JSON5 and fall back to a string. A relative file value
-resolves from the launch folder. Setters reach transcluded children, as in
+resolves from the launch folder. Once the schema selects the file, the
+document reads its Git-style path from the launch checkout's root (run from
+`sub/`, `spec=mod.md` reads `sub/mod.md`; a file outside the checkout reads
+as an absolute path), so `contains(ctx.dirty_files, spec)` works. File
+operations (`absolute(spec)`, `file_exists(spec)`, `::file {{{ spec }}}`,
+lifecycle file actions, `proxy`/`prep` targets) open the selected file, even
+when a same-named file sits beside the document. Shell placeholders receive
+the text, so a command that may run outside the repository root passes
+`{{{ absolute(spec) }}}`, and a sibling path is built as
+`{{{ dirname(absolute(spec)) + '/plan.md' }}}`. Setters reach transcluded children, as in
 `md compose`. If `prompt_for_missing` is `true` in config, Claudine asks for
 missing values it collects at launch on a terminal.
 
@@ -270,6 +279,13 @@ malformed declaration should match either code.
   resolves from the file that wrote it, however many calls it crosses; a
   `set` value from the document that wrote it; a `with:` value from the
   file that holds the call; a setter from the launch folder.
+- **A selected file passes as that file.** An inherited file, or a
+  whole-value copy such as `with: {spec: "{{{ spec }}}"}`, keeps the file
+  the caller selected through `proxy`, `prep`, sequence tasks, retries,
+  resumes, and loop passes. An explicit `with:` value brings its own file
+  and outranks the called document's default. Writing the same text as a
+  plain string (`set: {spec: "sub/mod.md"}`) drops the binding, and the
+  text is looked up again from the document that wrote it.
 - **`with:` lasts one hop.** When the target calls on without a `with:`
   of its own, the value passes as ordinary state, and the next document's
   own value wins over it.

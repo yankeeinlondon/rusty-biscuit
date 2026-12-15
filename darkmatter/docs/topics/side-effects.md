@@ -100,6 +100,55 @@ path. The full rules, with examples, are in
 A program that drives `EffectEngine` itself keeps the root-relative API:
 `ensure_file("notes.md")` writes `<root>/notes.md`.
 
+## Resolved `file` values in actions
+
+A property whose schema selects a file has a repository-relative
+**spelling** (`sub/mod.md`) and the **identity** of the file it selected (see
+[File values in expressions](./darkmatter-expressions.md#file-values-in-expressions)).
+An action uses each where it fits, so a receiving document can act on a
+caller's file even when it has a same-named neighbor of its own.
+
+**As the file an action works on,** a bound value uses its identity.
+`set_frontmatter(spec, 'status', 'ready')` writes the file the caller
+selected, never `docs/sub/mod.md` beside the receiver. The mutation root still
+applies: a bound file outside the working tree, such as one in a sibling
+checkout, is refused before anything is written.
+
+**As a value written into structured data,** the action stores a reference
+that selects the same file when it is later read from the destination. With
+the bound file `/work/repo/sub/mod.md` and the action
+`set_frontmatter(other, 'spec', spec)`:
+
+| When a read from the destination would… | Stored value |
+|---|---|
+| select the bound file through `sub/mod.md` | `sub/mod.md` |
+| select another file through `sub/mod.md` (for example `docs/other.md` beside its own `docs/sub/mod.md`), or plan a different location for a file that does not exist yet | `&/sub/mod.md`, rooted at the destination's repository |
+| not reach the file by either form (the destination is in another repository) | the file's absolute path |
+
+The same rule applies to every file leaf of the written value, including list
+items and nested mappings, and to the frontmatter writers (`set_frontmatter`, `merge_frontmatter`,
+`append_frontmatter`, `prepend_frontmatter`) and `append_jsonl`.
+The check runs when the value is written; a file created later can still make
+a plain relative reference select something else, so write `&/sub/mod.md`
+yourself when a stored reference must keep naming the root file. When no
+reference can name the file, the action fails before writing with
+`system/file/unrepresentable-reference` (see
+[Errors in actions written as calls](./lifecycle/error-handling.md#errors-in-actions-written-as-calls)).
+Free text that an action writes, such as an `append_line` message, is ordinary
+interpolation and shows the spelling.
+
+**In a shell command,** a placeholder passes the spelling. That is right for a
+command that runs at the launch checkout's root. For a command that may run
+below the root, or anywhere else, pass the absolute path:
+
+```yaml
+composed:
+    - shell: 'wc -l -- "{{ absolute(spec) }}"'
+```
+
+Approval sees the same arguments the command runs with. A command approved by
+its exact text needs approving again when the rendered arguments change.
+
 ## v1 Catalog (summary)
 
 - **Frontmatter (shipped):** `set_frontmatter`, `merge_frontmatter`,

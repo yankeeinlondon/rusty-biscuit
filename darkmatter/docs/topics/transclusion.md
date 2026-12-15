@@ -27,6 +27,36 @@ Each transcluded child gets a context derived for its own folder: its `./`,
 keep the request's search order. A target that cannot be resolved reports a
 [`failure` class](../errors/file-reference-failures.md).
 
+A target written as a `file` value, such as `::file {{ spec }}` or
+`::code {{ spec }}`, includes the file that value selected, not whatever its
+text would find beside the including document. A caller in `/work/repo` who
+composes `docs/receiver.md` with `spec=sub/mod.md` gets
+`/work/repo/sub/mod.md` included even when `docs/sub/mod.md` exists, while
+`{{ spec }}` in the prose still reads `sub/mod.md` (see
+[File values in expressions](./darkmatter-expressions.md#file-values-in-expressions)).
+The pre-flight reference check includes the same file, and its diagnostics name
+it by its absolute path. A bound target passes the same admission and
+containment checks as a target written at the directive, so a link that leads
+out of the repository is still refused. Text the target builds, such as
+`::file {{ dirname(spec) + '/x.md' }}`, is new text and resolves by ordinary
+lookup from the including document.
+
+The value also passes down: a transcluded child that inherits `spec` reads the
+same file through its own `::file {{ spec }}` or `absolute(spec)`. An explicit
+`set=` value replaces it, even with the same text, and is looked up as a new
+value rather than reusing the parent's file. An `isolated` property stays with
+the parent unless `set=` supplies it.
+
+```mermaid
+flowchart LR
+    S["caller, document, or with: value<br/>spec=sub/mod.md"] --> B["selected file<br/>spelling: sub/mod.md<br/>identity: /work/repo/sub/mod.md"]
+    B -->|"passed to a child or transclusion<br/>(unless set= replaces it or it is isolated)"| C["child's spec<br/>same spelling and identity"]
+    B --> K{"consumer's path check<br/>admission and containment"}
+    C --> K
+    K -->|allowed| R["read /work/repo/sub/mod.md"]
+    K -->|refused| E["error at the directive;<br/>nothing is read"]
+```
+
 The `::file-links` directive discovers document files and renders them as a
 linked file tree. See [File Links](../inline/file-links.md) for syntax and
 options.

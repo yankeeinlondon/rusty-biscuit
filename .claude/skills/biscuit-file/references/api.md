@@ -370,6 +370,31 @@ found.findings();    // &[Finding] about the returned reference
   on any error. Darkmatter writes an `EnvRootedPath` result as `{{{VAR}}}/…`
   so recomposing its output is stable.
 
+## Selected targets
+
+```rust
+use biscuit_file::{FileReference, ProbeDisposition, SelectedLocalTarget};
+
+let found: Option<SelectedLocalTarget> = FileReference::new("sub/mod.md")?.resolve_detailed(&ctx).selected_local_target();
+let planned: SelectedLocalTarget = FileReference::new("out/new.md")?.plan_local_target(&ctx)?; // no probe
+planned.check_containment()?;                                  // selecting context's rule, as the disk is now
+let kind: ProbeDisposition = planned.probe_file()?;            // Matched | Missing | NonFile
+```
+
+- Holds `path()` (absolute, lexically normalized, never canonicalized; a
+  symlink keeps its name), `provenance()`, `reference()` (as written), and the
+  selecting context's containment rule (private). Holding one grants no access.
+- `selected_local_target()`: `None` without a match; for `%` the provenance is
+  the search root holding the match.
+- `plan_local_target`: first `RootProvenance::Source` candidate, else the
+  first; lexical containment only. Errors: `InvalidSyntax` for `%`,
+  `RemoteNotLocal` for a URL, else `candidate_plan`'s errors.
+- `check_containment()` passes for a selection with no rule (absolute);
+  otherwise `RelativeTreeEscape` / `RepositoryEscape` / `Io`. `probe_file()`
+  runs it first.
+- Docs: `biscuit-file/docs/topics/file-references.md`
+  ("Keep the selected entry, not just its text").
+
 ## Stored references
 
 ```rust

@@ -128,7 +128,7 @@ A few behaviours worth knowing:
 - Defaults are applied **before** the verdict, as a separate step: a missing or `null` value with a `default(...)` is filled, then the completed value is converted and judged. Validation itself never sets a value; see [Properties with a default](#properties-with-a-default).
 - Unrecognized constraints are a **hard error at compile time**, so typos surface immediately rather than being silently ignored.
 - Conversion collects **every** independent per-property failure into one aggregate rather than stopping at the first, so a schema with two bad definitions reports two problems (and DMLS anchors one diagnostic per property). A structural failure that makes further traversal meaningless is still a single error.
-- `file` is **lazy by default**: it builds the reference's candidate plan and materializes the first absolute candidate without probing the filesystem. Add `eager` (`file(eager)`) to require an existing regular file and materialize the first matching candidate. For document-backed validation, an implicit reference such as `spec.md` checks the prompt document's directory before the repository root; an explicit `./spec.md` or `../spec.md` is source-relative only. Caller-supplied values, at any depth, use the captured launch context, while the captured launch area is retained only as diagnostics for document-authored values. `match(...)` shapes path *suggestions* in a single schema; in a root union an existing file outside an arm's declared globs rules that arm out (see [Root unions](#root-unions-and-file-match)).
+- `file` is **lazy by default**: it builds the reference's candidate plan and selects the first candidate without probing the filesystem. Add `eager` (`file(eager)`) to require an existing regular file and select the first matching candidate. Composition shows a selected file by its [repository-relative spelling](#schema-selected-file-value-materialization). For document-backed validation, an implicit reference such as `spec.md` checks the prompt document's directory before the repository root; an explicit `./spec.md` or `../spec.md` is source-relative only. Caller-supplied values, at any depth, use the captured launch context, while the captured launch area is retained only as diagnostics for document-authored values. `match(...)` shapes path *suggestions* in a single schema; in a root union an existing file outside an arm's declared globs rules that arm out (see [Root unions](#root-unions-and-file-match)).
 
 ## Validation Phases
 
@@ -756,13 +756,56 @@ including for root unions.
 
 File materialization is a sibling of coercion. It runs only when the effective
 schema selects a `file` or `file(eager)` arm; an ordinary string is never parsed
-or probed merely because it looks path-shaped. The stored effective value is an
-**absolute native path**, while Markdown presentation keeps a separate portable
-spelling. Expressions, comparisons, lifecycle state, proxy handoffs, retries,
-and sequence tasks therefore retain one stable filesystem identity.
+or probed merely because it looks path-shaped.
+
+A resolved local `file` value has two parts:
+
+- its **spelling**, the text every reader sees: effective frontmatter, body
+  prose, lifecycle messages, comparisons, string functions, and shell
+  arguments;
+- its **identity**, the file the schema selected plus the context that
+  selected it, which every consumer that opens, probes, or links the file
+  uses instead of looking the spelling up again.
+
+The spelling is the file's path inside the **launch checkout** (the Git
+repository or worktree the command was run in, the same one that supplies
+`ctx.repo_root` and the Git file lists), written the way Git writes it: relative
+to the checkout's root, with `/` separators. A linked worktree uses its own
+root. Launched in the checkout `/work/repo`:
+
+| Value | Selected file | Spelling |
+|---|---|---|
+| a caller in `/work/repo/sub` passes `spec=mod.md` | `/work/repo/sub/mod.md` | `sub/mod.md` |
+| a caller in `/work/repo` passes `spec=sub/mod.md` | `/work/repo/sub/mod.md` | `sub/mod.md` |
+| `docs/prompt.md` writes `spec: ../sub/mod.md` under `file(eager)` | `/work/repo/sub/mod.md` | `sub/mod.md` |
+| a caller passes `spec=/tmp/notes.md` | `/tmp/notes.md` | `/tmp/notes.md` |
+
+A file outside the launch checkout, a file in another checkout the request
+knows of (a nested repository or a submodule), and every file of a run with no
+checkout keep an absolute spelling. Windows drive-letter paths use `/` too
+(`C:/work/notes.md`) wherever that keeps the name unchanged. A checkout
+reached through another spelling of its path, such as macOS's `/var` for
+`/private/var` or a symlinked parent folder, still gives the repository-relative
+spelling, and a symlink inside the checkout keeps its own name. The spelling
+grants no access: a consumer still checks where the file leads before it
+reads. How a reference selects its file is described in
+[Keep the selected entry, not just its text](biscuit-file/docs/topics/file-references.md#keep-the-selected-entry-not-just-its-text).
+
+Because the spelling is the text Git reports, asking whether an input file has
+uncommitted changes is a plain comparison, whichever way and from whichever
+folder the caller named the file:
+
+```yaml
+$schema:
+    spec: file(required; eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"
+```
+
+Which consumers use the spelling and which use the identity is listed in
+[File values in expressions](darkmatter/docs/topics/darkmatter-expressions.md#file-values-in-expressions).
 
 The materialization pass is idempotent: re-validating an already-materialized
-absolute value is a fixpoint, so compose → re-compose never drifts.
+value is a fixpoint, so compose → re-compose never drifts.
 
 **Triggered on:**
 
@@ -775,16 +818,18 @@ absolute value is a fixpoint, so compose → re-compose never drifts.
   an object arm. With `asset: [file(eager), number]`, the item list
   `["./a.md", 3]` normalizes to `["a.md", 3]`;
 - eager values probe the ordered plan and require the first existing regular
-  file; lazy values materialize the first lexically normalized candidate
-  without probing;
-- caller-originated values use the captured launch context, document defaults
-  use that document's source context, proxy overlays use the proxying source,
-  and sequence parameters use the sequence document.
+  file; a caller's lazy value binds the first planned candidate without
+  checking that it exists;
+- caller-originated values use the captured launch context, document values
+  and defaults use that document's source context, `with:` values and proxy
+  overlays use the document that wrote them, and sequence parameters use the
+  sequence document. Values that reach the same file in the launch checkout
+  show the same spelling, whoever supplied them.
 
 **Left verbatim (never rewritten):**
 
 - `string`-typed properties, even when their value looks path-shaped — `string` is the literal-text contract.
-- document-owned bare (lazy) `file` properties — `format: darkmatter-file-reference` is syntax-only and may legitimately name a file that does not exist yet (e.g. a `review_file` this run is about to produce). Caller records selected by a lazy file arm are materialized in the pre-interpolation input prelude without adding an existence check.
+- document-owned bare (lazy) `file` properties — `format: darkmatter-file-reference` is syntax-only and may legitimately name a file that does not exist yet (e.g. a `review_file` this run is about to produce). The value keeps its authored text (`out: ./out/new.md`) and resolves, from the document, when a consumer uses it. A comparison against a Git list therefore sees that authored text: `out: ./notes.md` in `docs/` never equals the Git entry `docs/notes.md`. Declare `file(eager)` for a file that must exist, or write the path from the repository root, when the comparison matters. Caller records selected by a lazy file arm are materialized in the pre-interpolation input prelude without adding an existence check.
 - recursive lazy `file` values — they fail with a typed binding error because a
   recursive plan has no single path shape without I/O; use `file(eager)`;
 - a value that resolves to a remote URL — there is no local path to project.
@@ -804,15 +849,12 @@ Stored values use `/` path separators on every OS, so a committed eager-`file` r
 Caller records are the exception to the document-authored rewrite. Each record
 retains its raw value and captured file-resolution origin. Before frontmatter
 interpolation pass 1, an exactly selected eager or non-recursive lazy file arm
-materializes the semantic identity from that origin. Eager local files must
-exist; lazy local files bind the first ordered candidate without probing,
-HTTP(S) values remain typed remote identities, and recursive lazy references
-fail because no single unprobed identity exists. Path functions, comparisons,
-lifecycle state, and frontmatter expressions consume the native semantic
-identity. Markdown body text uses a separate portable presentation value;
-direct variables and static member/index selections share this presentation
-behavior without changing effective frontmatter, for a file at any depth below a
-top-level property too. The raw record remains
+selects the file from that origin and binds its spelling and identity. Eager
+local files must exist; lazy local files bind the first ordered candidate
+without probing, HTTP(S) values remain typed remote identities, and recursive
+lazy references fail because no single unprobed file exists. Frontmatter
+expressions, the body, and lifecycle state all read the same spelling, for a
+file at any depth below a top-level property too. The raw record remains
 unchanged so fresh preparation can apply another active document's schema
 without recapturing ambient state.
 
@@ -927,9 +969,10 @@ md compose doc.md --set '{spec: "design.md"}'
 
 - `--state` fills missing or null values before validation.
 - `--set` overrides values before validation.
-- A caller `--set` value selected as an eager or non-recursive lazy file keeps
-  its materialized native identity in effective frontmatter while body
-  interpolation renders its separate portable presentation value.
+- A caller `--set` value selected as an eager or non-recursive lazy file shows
+  its repository-relative [spelling](#schema-selected-file-value-materialization)
+  in effective frontmatter and the body alike: from `sub/`,
+  `--set '{spec: "mod.md"}'` reads as `sub/mod.md`.
 
 So `spec: ""` + `--set spec=design.md` validates, while `spec: "design.md"` + `--set spec=""` fails. The same applies to transcluded children: a parent's `::file set=` overlay is applied before the child's schema stage, so the parent can satisfy a child's required property.
 

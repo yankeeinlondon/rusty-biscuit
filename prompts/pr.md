@@ -35,7 +35,7 @@ initialize:
     - when: "remote_vendor() != 'github'"
       then:
           - error: "the PR flow opens pull requests with `gh`, but this repository's remote is hosted on `{{ remote_vendor() || 'an unrecognized provider' }}`"
-    - ensure_dir: "{{ dirname(report) }}"
+    - ensure_dir: "{{ dirname(absolute(report)) }}"
     - ensure_file: "{{ report }}"
     - set_frontmatter: ["{{ report }}", "status", "pending"]
     - set_frontmatter: ["{{ report }}", "base", "{{ base }}"]
