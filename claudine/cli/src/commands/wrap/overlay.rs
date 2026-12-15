@@ -57,11 +57,11 @@ pub(crate) fn materialize_passthrough_harness_seed(
     document_epoch.record_prepared_context_consumer(
         claudine::invocation_context::PreparedContextConsumer::EffectiveFrontmatter,
     );
-    let (composed, _report) = source_markdown.compose_with(&request)?;
+    let (composed, report) = source_markdown.compose_with(&request)?;
 
     let frontmatter = frontmatter_map_to_value(composed.frontmatter());
     let live_frontmatter =
-        super::harness_orch::MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+        super::harness_orch::MaterializedHarnessPrompt::live_cell_from(&frontmatter, &report.file_values);
     Ok(super::harness_orch::MaterializedHarnessPrompt {
         frontmatter,
         prompt,

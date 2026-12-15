@@ -477,3 +477,348 @@ with_routes! {
     a_sequence_task_with_file_prefers_its_authors_folder_over_the_launch_folder:
         "with-provenance-sequence-both", Notes::Relative("./notes.md"), "sub/notes.md";
 }
+
+// ── A selected file keeps its identity across Claudine's calls ──────────────
+//
+// A selected file renders as its repository-relative spelling
+// (`prompts/router/notes.md`). Looked up again as text from another
+// document's folder, that spelling names a different entry: each test below
+// puts a decoy there (`<folder>/prompts/router/notes.md`), so a route that
+// lost the identity reads the decoy's marker instead of `authoring`.
+
+/// The router whose own `notes` is selected beside it, then handed on by
+/// `call` (a `proxy` or `prep` directive) without a `with:`.
+fn write_bound_router(fixture: &CliProcessFixture, call: &str, before: &str) -> std::path::PathBuf {
+    let router = fixture.cwd().join("prompts/router/router.md");
+    write(
+        &router,
+        &format!(
+            "---\n$schema:\n  notes: 'file(eager)'\nnotes: ./notes.md\ninitialize:\n{before}    - {{{call}: '../target/bound.md'}}\n---\nRouter.\n"
+        ),
+    );
+    write(
+        &fixture.cwd().join("prompts/target/bound.md"),
+        "---\n$schema:\n  notes: 'file(required)'\nmarker: \"{{ frontmatter(notes, 'marker') }}\"\n---\nROUTE={{ marker }} NOTES={{ notes }}\n",
+    );
+    write(&fixture.cwd().join("prompts/target/prompts/router/notes.md"), "---\nmarker: receiving-shadow\n---\n");
+    write(&fixture.cwd().join("prompts/router/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    router
+}
+
+#[test]
+fn file_value_an_inherited_proxy_binding_ignores_a_receiving_shadow() {
+    let fixture = fixture("file-value-proxy-shadow");
+    let router = write_bound_router(&fixture, "proxy", "");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(output.contains("ROUTE=authoring"), "stderr:\n{output}");
+    assert_eq!(launched_notes(&fixture, &output), "prompts/router/notes.md");
+}
+
+/// The same handoff with the checkout named through a symlinked parent, as
+/// every macOS temp directory is (`/var` against `/private/var`): the launch
+/// directory is the real path, the documents keep the alias, and the value is
+/// still spelled from the checkout.
+#[cfg(unix)]
+#[test]
+fn file_value_an_inherited_proxy_binding_is_spelled_through_an_aliased_checkout() {
+    let fixture = fixture("file-value-proxy-alias");
+    write_bound_router(&fixture, "proxy", "");
+    let alias = fixture.workspace_path().join("alias");
+    std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+
+    let output = run_compose(&fixture, &alias, &alias.join("prompts/router/router.md"), &[]);
+
+    assert!(output.contains("ROUTE=authoring"), "stderr:\n{output}");
+    assert_eq!(launched_notes(&fixture, &output), "prompts/router/notes.md");
+}
+
+#[test]
+fn file_value_an_inherited_prep_binding_ignores_a_receiving_shadow() {
+    let fixture = fixture("file-value-prep-shadow");
+    let router = write_bound_router(&fixture, "prep", "");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(output.contains("ROUTE=authoring"), "stderr:\n{output}");
+}
+
+/// A plain `set` of the same text replaces the value and drops its identity:
+/// the target looks the text up from the document that wrote it.
+#[test]
+fn file_value_an_equal_text_plain_write_clears_the_identity() {
+    let fixture = fixture("file-value-plain-write");
+    let router = write_bound_router(&fixture, "proxy", "    - {set: {notes: 'prompts/router/notes.md'}}\n");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(output.contains("ROUTE=writer-lookup"), "stderr:\n{output}");
+}
+
+/// The control for the plain write: copying the bound value whole keeps the
+/// identity.
+#[test]
+fn file_value_a_whole_value_set_keeps_the_identity() {
+    let fixture = fixture("file-value-whole-copy");
+    let router = write_bound_router(&fixture, "proxy", "    - {set: {notes: '{{ notes }}'}}\n");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(output.contains("ROUTE=authoring"), "stderr:\n{output}");
+}
+
+/// A `retry.with` that copies a bound file whole hands the retried attempt
+/// the entry, not a lookup of its spelling from the retried document.
+#[cfg(unix)]
+#[test]
+fn file_value_a_retry_copy_keeps_the_identity() {
+    let fixture = fixture("file-value-retry");
+    write_executable(
+        &fixture.bin_dir().join("goose"),
+        "#!/bin/sh\nif [ ! -f \"$HOME/provider-attempted\" ]; then\n  : > \"$HOME/provider-attempted\"\n  exit 1\nfi\nprintf 'provider reached\\n'\n",
+    );
+    write(&fixture.cwd().join("prompts/router/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    let document = fixture.cwd().join("prompts/router/retry.md");
+    write(
+        &document,
+        "---\n$schema:\n  notes: 'file(eager)'\n  other: file\nnotes: ./notes.md\nmarker: \"{{ other ? frontmatter(other, 'marker') : 'none' }}\"\nstart:\n    - {append_line: ['events.log', 'attempt={{ marker }}']}\nfailure:\n    - {retry: {max_attempts: 1, with: {other: '{{ notes }}'}}}\n---\nRETRY={{ marker }}\n",
+    );
+
+    let output = run_compose(&fixture, fixture.cwd(), &document, &[]);
+
+    let events = std::fs::read_to_string(fixture.cwd().join("prompts/router/events.log")).unwrap_or_default();
+    assert!(
+        events.contains("attempt=none") && events.contains("attempt=authoring"),
+        "events:\n{events}\nstderr:\n{output}"
+    );
+}
+
+/// A file a `success` event copies whole into the state is still the same
+/// entry when the loop prepares its next pass.
+#[test]
+fn file_value_a_loop_pass_keeps_a_written_identity() {
+    let fixture = fixture("file-value-loop");
+    write(&fixture.cwd().join("prompts/router/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    let document = fixture.cwd().join("prompts/router/loop.md");
+    write(
+        &document,
+        "---\n$schema:\n  notes: 'file(eager)'\n  other: file\nnotes: ./notes.md\ncounter: 0\nmarker: \"{{ other ? frontmatter(other, 'marker') : 'none' }}\"\nloop:\n  while: 'counter < 1'\n  actions:\n    - 'increment(counter)'\nstart:\n    - {append_line: ['events.log', 'pass={{ marker }}']}\nsuccess:\n    - {set: {other: '{{ notes }}'}}\n---\nLOOP={{ marker }}\n",
+    );
+
+    let output = run_compose(&fixture, fixture.cwd(), &document, &[]);
+
+    let events = std::fs::read_to_string(fixture.cwd().join("prompts/router/events.log")).unwrap_or_default();
+    assert!(
+        events.contains("pass=none") && events.contains("pass=authoring"),
+        "events:\n{events}\nstderr:\n{output}"
+    );
+}
+
+/// The receiving prompt for a sequence task, with a decoy where a lookup of
+/// the spelling `prompts/router/notes.md` from its folder would land.
+fn write_bound_receiver(fixture: &CliProcessFixture) {
+    write(
+        &fixture.cwd().join("prompts/target/bound.md"),
+        "---\n$schema:\n  notes: 'file(required)'\nmarker: \"{{ frontmatter(notes, 'marker') }}\"\n---\nROUTE={{ marker }} NOTES={{ notes }}\n",
+    );
+    write(&fixture.cwd().join("prompts/target/prompts/router/notes.md"), "---\nmarker: receiving-shadow\n---\n");
+}
+
+/// Run `claudine sequence --goose document` from the fixture root; returns
+/// the prompt the provider received.
+fn run_sequence_prompt(fixture: &CliProcessFixture, document: &std::path::Path) -> String {
+    let assertion = fixture
+        .command()
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .args(["sequence", "--goose", document.to_str().unwrap()])
+        .assert();
+    let output = assertion.get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    std::fs::read_to_string(fixture.home().join("provider-prompt"))
+        .unwrap_or_else(|error| panic!("the provider did not launch ({error}); stderr:\n{stderr}"))
+}
+
+const BOUND_TASKS: &str = "  - name: one\n    prompt: prompts/target/bound.md\n    with:\n      notes: prompts/router/notes.md\n";
+
+/// A task's `with:` file, selected from the sequence's folder, reaches the
+/// prompt as that entry, so the prompt's same-named neighbor is never read.
+#[test]
+fn file_value_an_inline_sequence_task_binding_ignores_a_receiving_shadow() {
+    let fixture = fixture("file-value-sequence-inline");
+    write_bound_receiver(&fixture);
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, &format!("kind: sequence\nsequence:\n{BOUND_TASKS}"));
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The inline task binding with the checkout named through a symlinked
+/// parent, as every macOS temp directory is (`/var` against `/private/var`):
+/// the launch directory and the documents keep the alias while Git reports
+/// the real root, and the value is still spelled from the checkout.
+#[cfg(unix)]
+#[test]
+fn file_value_a_sequence_task_binding_through_an_aliased_checkout_keeps_the_identity() {
+    let fixture = fixture("file-value-sequence-alias");
+    write_bound_receiver(&fixture);
+    write(&fixture.cwd().join("sequence.yaml"), &format!("kind: sequence\nsequence:\n{BOUND_TASKS}"));
+    let alias = fixture.workspace_path().join("alias");
+    std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+
+    let assertion = fixture
+        .command_builder()
+        .ambient_context(&alias)
+        .build()
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .args(["sequence", "--goose", alias.join("sequence.yaml").to_str().unwrap()])
+        .assert();
+    let output = assertion.get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let prompt = std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A sequence's own eager file value, read through an aliased checkout,
+/// still reaches the task as the entry the sequence selected.
+#[cfg(unix)]
+#[test]
+fn file_value_a_sequence_value_through_an_aliased_checkout_keeps_the_identity() {
+    let fixture = fixture("file-value-sequence-value-alias");
+    write_bound_receiver(&fixture);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(
+        &fixture.cwd().join("seq/sequence.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: one\n    prompt: ../prompts/target/bound.md\n",
+    );
+    let alias = fixture.workspace_path().join("alias");
+    std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+
+    let assertion = fixture
+        .command_builder()
+        .ambient_context(&alias)
+        .build()
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .args(["sequence", "--goose", alias.join("seq/sequence.yaml").to_str().unwrap()])
+        .assert();
+    let output = assertion.get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let prompt = std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The same rows moved into a referenced file run exactly as they did inline.
+#[test]
+fn file_value_a_referenced_sequence_task_binding_matches_the_inline_one() {
+    let fixture = fixture("file-value-sequence-referenced");
+    write_bound_receiver(&fixture);
+    write(&fixture.cwd().join("tasks.yaml"), &format!("kind: sequence\nsequence:\n{BOUND_TASKS}"));
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, "kind: sequence\nsequence: tasks.yaml\n");
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// An `isolated` sequence value never passes down on its own, but a task
+/// that supplies it explicitly with a whole-value copy hands on the entry.
+#[test]
+fn file_value_an_explicitly_supplied_isolated_value_keeps_its_identity() {
+    let fixture = fixture("file-value-sequence-isolated");
+    write_bound_receiver(&fixture);
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(
+        &sequence,
+        "kind: sequence\n$schema:\n  notes: 'file(eager; isolated)'\nnotes: prompts/router/notes.md\nsequence:\n  - name: one\n    prompt: prompts/target/bound.md\n    with:\n      notes: '{{ notes }}'\n",
+    );
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A receiving prompt with its own `notes` default, beside the file it names.
+fn write_defaulted_receiver(fixture: &CliProcessFixture) {
+    write(
+        &fixture.cwd().join("prompts/target/own.md"),
+        "---\n$schema:\n  notes: 'file(eager)'\nnotes: ./own-notes.md\nmarker: \"{{ frontmatter(notes, 'marker') }}\"\n---\nROUTE={{ marker }} NOTES={{ notes }}\n",
+    );
+    write(&fixture.cwd().join("prompts/target/own-notes.md"), "---\nmarker: child-own\n---\n");
+    write(&fixture.cwd().join("prompts/target/prompts/router/notes.md"), "---\nmarker: receiving-shadow\n---\n");
+}
+
+const DEFAULTED_SEQUENCE: &str = "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: prompts/router/notes.md\nsequence:\n  - name: one\n    prompt: prompts/target/own.md\n";
+
+/// The child's own frontmatter outranks the sequence's live value, so its
+/// default file is read, not the one the sequence holds.
+#[test]
+fn file_value_a_childs_default_outranks_the_sequences_live_binding() {
+    let fixture = fixture("file-value-sequence-default");
+    write_defaulted_receiver(&fixture);
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, DEFAULTED_SEQUENCE);
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=child-own NOTES=prompts/target/own-notes.md"), "prompt:\n{prompt}");
+}
+
+/// An explicit `with:` copy outranks the child's default and hands on the
+/// sequence's selected entry, never a lookup of its spelling.
+#[test]
+fn file_value_an_explicit_with_outranks_the_childs_default_and_keeps_the_identity() {
+    let fixture = fixture("file-value-sequence-explicit");
+    write_defaulted_receiver(&fixture);
+    let sequence = fixture.cwd().join("sequence.yaml");
+    write(&sequence, &format!("{DEFAULTED_SEQUENCE}    with:\n      notes: '{{{{ notes }}}}'\n"));
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A group leg's plain write of the same text, merged into the sequence's
+/// state, replaces the bound value: the next task reads a lookup of the text
+/// from the sequence that wrote it, not the entry the sequence first held.
+#[test]
+fn file_value_a_same_text_write_merged_from_a_group_clears_the_identity() {
+    let fixture = fixture("file-value-group-merge");
+    write_bound_receiver(&fixture);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    let sequence = fixture.cwd().join("seq/sequence.yaml");
+    let tasks = "  - name: legs\n    group:\n      name: legs\n      tasks:\n        - { name: a, side_effect: { set: { notes: prompts/router/notes.md } } }\n  - name: one\n    prompt: ../prompts/target/bound.md\n";
+    let header = "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n";
+    write(&sequence, &format!("{header}{tasks}"));
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    // The text now names the sequence's neighbor, and the value is spelled
+    // from that entry.
+    assert!(prompt.contains("ROUTE=writer-lookup NOTES=seq/prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The control for the merge case: without the group's write, the task
+/// reads the entry the sequence selected.
+#[test]
+fn file_value_a_sequence_binding_without_a_group_write_keeps_the_identity() {
+    let fixture = fixture("file-value-group-control");
+    write_bound_receiver(&fixture);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    let sequence = fixture.cwd().join("seq/sequence.yaml");
+    write(
+        &sequence,
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: one\n    prompt: ../prompts/target/bound.md\n",
+    );
+
+    let prompt = run_sequence_prompt(&fixture, &sequence);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}

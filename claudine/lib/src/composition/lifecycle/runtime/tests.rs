@@ -493,7 +493,7 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
                 max_attempts: 1,
                 backoff: RetryBackoff::Fixed,
                 delay: std::time::Duration::ZERO,
-                overlay: indexmap::IndexMap::new(),
+                overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
             },
             false,
             false,
@@ -512,7 +512,7 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
                 max_attempts: 1,
                 backoff: RetryBackoff::Fixed,
                 delay: std::time::Duration::ZERO,
-                overlay: indexmap::IndexMap::new(),
+                overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
             },
             true,
             false,
@@ -558,7 +558,9 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             "proxy handoff",
             StackControl::Proxy {
                 target: "next.md".to_string(),
+                target_file: None,
                 overlay: indexmap::IndexMap::new(),
+                overlay_files: Default::default(),
                 location: crate::composition::ActionLocation::new(
                     LifecycleSignal::Failure,
                     crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
@@ -578,7 +580,9 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             "proxy budget exhausted",
             StackControl::Proxy {
                 target: "next.md".to_string(),
+                target_file: None,
                 overlay: indexmap::IndexMap::new(),
+                overlay_files: Default::default(),
                 location: crate::composition::ActionLocation::new(
                     LifecycleSignal::Failure,
                     crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),

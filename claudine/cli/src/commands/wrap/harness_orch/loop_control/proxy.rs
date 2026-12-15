@@ -120,12 +120,15 @@ pub(super) fn run_target_initialize(
             }
             StackControl::Proxy {
                 target,
+                target_file,
                 overlay,
+                overlay_files,
                 location,
             } => TargetInitializeAction::Reproxy(materialized.proxy_request(
                 source_path,
-                target.clone(),
+                claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() },
                 overlay,
+                overlay_files,
                 location.clone(),
                 chain.to_vec(),
             )),

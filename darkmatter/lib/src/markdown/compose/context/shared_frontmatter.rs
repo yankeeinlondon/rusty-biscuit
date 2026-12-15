@@ -50,6 +50,16 @@ impl SharedFrontmatter {
         }
     }
 
+    /// This view with `bindings` bound to its values: the files a
+    /// preparation selected for them. A binding under a key the view does not
+    /// hold is dropped.
+    #[must_use]
+    pub fn with_bindings(mut self, mut bindings: FileValueBindings) -> Self {
+        bindings.retain(|path, _| matches!(path.first(), Some(ValuePathSegment::Key(key)) if self.contains_key(key)));
+        self.bindings = bindings;
+        self
+    }
+
     /// The value of a top-level key, overlay first.
     pub fn get(&self, key: &str) -> Option<&Value> {
         match self.overlay.get(key) {

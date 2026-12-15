@@ -124,6 +124,7 @@ pub fn decide_control(
             // The overlay is not a dispatch decision; the host reads it from
             // the control when it applies the re-entry.
             overlay: _,
+            overlay_files: _,
         } => {
             // `control_budget` carries the absolute attempt ceiling derived
             // from `max_attempts` when the control first fired. When this is

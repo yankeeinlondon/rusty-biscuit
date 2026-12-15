@@ -386,7 +386,7 @@ fn retry_count_shorthand_resolves_max_attempts() {
             max_attempts: 3,
             backoff: RetryBackoff::Fixed,
             delay: std::time::Duration::ZERO,
-            overlay: indexmap::IndexMap::new(),
+            overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
         })
     );
 }

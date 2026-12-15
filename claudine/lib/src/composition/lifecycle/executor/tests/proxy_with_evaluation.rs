@@ -38,6 +38,7 @@ fn proxy_of(outcome: &LifecycleEventOutcome) -> (&str, &IndexMap<String, Value>,
             target,
             overlay,
             location,
+            ..
         }) => (target, overlay, location.clone()),
         other => panic!("expected a proxy handoff, got: {other:?}\n{outcome:?}"),
     }

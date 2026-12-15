@@ -82,7 +82,7 @@ fn evaluation_error(code: &str) -> LifecycleEventOutcome {
 }
 
 fn retry() -> StackControl {
-    StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new() }
+    StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new(), overlay_files: Default::default() }
 }
 
 fn resume() -> StackControl {
@@ -92,7 +92,9 @@ fn resume() -> StackControl {
 fn proxy(from: LifecycleSignal, target: &str) -> StackControl {
     StackControl::Proxy {
         target: target.to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(from, LifecyclePath::root(from.property_name())),
     }
 }

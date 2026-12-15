@@ -733,7 +733,7 @@ mod recovery_codes {
     const SEQUENCE_HANDLER: &str = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\nfailure:\n  - when: \"{GUARD}\"\n    then:\n      - append_line: [events.log, \"{{ {READ} }}\"]\n";
 
     /// Every detail field `template` declares under `$schema.detail`.
-    fn declared_fields(template: &str) -> Vec<String> {
+    pub(super) fn declared_fields(template: &str) -> Vec<String> {
         let frontmatter = template.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).unwrap().0;
         let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(frontmatter).unwrap();
         let detail = parsed["$schema"]["detail"].as_mapping().unwrap();
@@ -1627,5 +1627,58 @@ mod required_property {
         for field in FIELDS {
             assert!(items.iter().any(|item| item["label"] == format!("err.detail.{field}")), "{field}: {items:#?}");
         }
+    }
+}
+
+/// The write refusal for a bound file that no reference read from the
+/// destination would select, under the same guarded `err` view a handler
+/// reads.
+mod unrepresentable_file_reference {
+    use super::*;
+
+    const CODE: &str = "system/file/unrepresentable-reference";
+
+    #[test]
+    fn the_code_completes_in_a_guard_and_is_not_flagged() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let text = handler(&format!("err.code == '{CODE}'"), "err.detail.reference");
+        let labels = session.labels("unrepresentable-code.md", &text, "'system/file/unrepr");
+        let (_, diagnostics) = session.open("unrepresentable-clean.md", &text);
+        session.lsp.shutdown();
+        assert!(labels.iter().any(|label| label == CODE), "{labels:?}");
+        assert!(ranges(&diagnostics, UNKNOWN_CODE).is_empty(), "{diagnostics:#?}");
+        assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
+    }
+
+    /// The template declares exactly the three facts the producer sends;
+    /// each completes under the guard and an undeclared one is flagged.
+    #[test]
+    fn every_declared_detail_field_completes_and_an_undeclared_one_is_flagged() {
+        let template = include_str!("../../../user-events/system/file/unrepresentable-reference/event.md");
+        let mut fields = super::recovery_codes::declared_fields(template);
+        fields.sort_unstable();
+        assert_eq!(fields, ["destination", "property", "reference"]);
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let members: Vec<&str> = fields.iter().map(String::as_str).collect();
+        super::nested_event_fields::check_fields(
+            &mut session, "unrepresentable-fields.md", &format!("err.code == '{CODE}'"), "err.detail", &members,
+        );
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn a_misspelled_code_is_flagged_on_its_text() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let text = handler("err.code == 'system/file/unrepresentable-referense'", "err.message");
+        let (_, diagnostics) = session.open("unrepresentable-misspelled.md", &text);
+        session.lsp.shutdown();
+        assert_eq!(
+            ranges(&diagnostics, UNKNOWN_CODE),
+            [range_of(&text, "system/file/unrepresentable-referense")],
+            "{diagnostics:#?}"
+        );
     }
 }

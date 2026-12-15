@@ -25,7 +25,7 @@ fn resume(delay: Duration, backoff: RetryBackoff, max_attempts: u32) -> StackCon
 }
 
 fn retry(delay: Duration, max_attempts: u32) -> StackControl {
-    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay, overlay: indexmap::IndexMap::new() }
+    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay, overlay: indexmap::IndexMap::new(), overlay_files: Default::default() }
 }
 
 fn kind(action: &TerminalControlAction) -> &'static str {

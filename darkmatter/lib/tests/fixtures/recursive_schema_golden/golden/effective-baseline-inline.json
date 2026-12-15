@@ -5820,7 +5820,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Dirty file paths.",
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of files with uncommitted changes; compare a resolved `file` value with `contains(ctx.dirty_files, spec)`.",
           "x-darkmatter-generated": true,
           "x-darkmatter-category": "File Changes"
         },
@@ -5838,7 +5838,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Dirty source-code file paths.",
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of dirty source-code files.",
           "x-darkmatter-generated": true,
           "x-darkmatter-category": "File Changes"
         },
@@ -5847,7 +5847,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Staged file paths.",
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of staged files.",
           "x-darkmatter-generated": true,
           "x-darkmatter-category": "File Changes"
         },
@@ -5856,7 +5856,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Untracked file paths.",
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of untracked files.",
           "x-darkmatter-generated": true,
           "x-darkmatter-category": "File Changes"
         },

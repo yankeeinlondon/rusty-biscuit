@@ -383,10 +383,11 @@ fn discover_invoked(path: &Path, caller_dir: &Path, setters: Value) -> Result<Se
 }
 
 /// A referenced owner's authored `file(eager)` value resolves from its own
-/// document's folder, never the caller's, and keeps its authored text; a
-/// setter for the same input is converted from the caller's folder.
+/// document's folder, never the caller's; a setter for the same input is
+/// converted from the caller's folder. Without a launch checkout, both
+/// spellings are absolute.
 #[test]
-fn a_referenced_owners_authored_file_value_keeps_its_text_and_a_setter_its_origin() {
+fn a_referenced_owners_authored_file_value_and_a_setter_keep_their_origins() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "nested/child.yaml", "kind: sequence\n$schema:\n  spec: file(required;eager)\nspec: work/spec.md\nsequence: []\n");
     let root = write(dir.path(), "root/root.yaml", "kind: sequence\nsequence:\n  - name: nested\n    sequence: ../nested/child.yaml\n");
@@ -395,7 +396,12 @@ fn a_referenced_owners_authored_file_value_keeps_its_text_and_a_setter_its_origi
 
     let inventory = discover_invoked(&root, &caller, json!({})).unwrap();
     assert!(inventory.missing_error().is_none());
-    assert_eq!(inventory.owners[1].values.values["spec"], json!("work/spec.md"), "the authored text is kept");
+    let authored = Path::new(inventory.owners[1].values.values["spec"].as_str().unwrap()).to_path_buf();
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(&authored).unwrap(),
+        biscuit_file::canonicalize_simplified(&dir.path().join("nested/work/spec.md")).unwrap(),
+        "the authored value is selected beside its document"
+    );
 
     write(&caller, "elsewhere/spec.md", "# supplied by the caller\n");
     let inventory = discover_invoked(&root, &caller, json!({ "spec": "elsewhere/spec.md" })).unwrap();

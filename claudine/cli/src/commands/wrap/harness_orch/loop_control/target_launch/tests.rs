@@ -289,7 +289,7 @@ fn document_with_tags(
     MaterializedHarnessPrompt {
         sender: None,
         frontmatter_view: frontmatter.as_object().cloned().unwrap_or_default().into(),
-        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter),
+        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default()),
         frontmatter,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),

@@ -444,11 +444,12 @@ fn absent_and_null_document_inputs_follow_the_canonical_rules() {
     }
 }
 
-/// An owner's template reads an authored `file(eager)` value as its
-/// document-relative text, and the same input supplied by a setter as the
+/// An owner's template reads an authored `file(eager)` value selected from
+/// its document's folder, and the same input supplied by a setter as the
 /// value converted from the caller's folder: each keeps its own origin.
+/// Without a launch checkout, both spellings are absolute.
 #[test]
-fn authored_file_values_keep_their_text_and_setters_are_converted_from_the_caller() {
+fn authored_file_values_resolve_from_their_document_and_setters_from_the_caller() {
     let dir = TempDir::new().unwrap();
     let caller = dir.path().join("caller");
     write(&caller, "elsewhere/spec.md", "# supplied by the caller\n");
@@ -460,7 +461,12 @@ fn authored_file_values_keep_their_text_and_setters_are_converted_from_the_calle
     );
     let referrer = write(dir.path(), "run/run.yaml", "kind: sequence\nsequence: ../lists/child.yaml\n");
     let plan = plan_with(&referrer, &caller, json!({})).unwrap();
-    assert_eq!(plan.steps[0].state.extra["where"], json!("work/spec.md"));
+    let authored = plan.steps[0].state.extra["where"].as_str().unwrap().to_string();
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(Path::new(&authored)).unwrap(),
+        biscuit_file::canonicalize_simplified(&dir.path().join("lists/work/spec.md")).unwrap(),
+        "an authored value is selected beside its document"
+    );
     let plan = plan_with(&referrer, &caller, json!({ "spec": "elsewhere/spec.md" })).unwrap();
     let filled = plan.steps[0].state.extra["where"].as_str().unwrap().to_string();
     assert_eq!(

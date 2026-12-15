@@ -369,7 +369,9 @@ fn distributed_step_keeps_launch_identity_and_source_schema_and_files() {
     assert!(body.contains(&biscuit_file::to_forward_slash_string(&launch_repo)));
     assert!(body.contains("SOURCE-BODY"));
     assert!(!body.contains("LAUNCH-FRAGMENT"));
-    assert!(body.contains(biscuit_file::to_forward_slash_string(&launch_dir.join("caller.md")).as_str()));
+    // The caller's file is spelled from the launch repository's root.
+    let caller_spelling = biscuit_file::to_forward_slash_string(launch_dir.join("caller.md").strip_prefix(&launch_repo).unwrap());
+    assert!(body.contains(&format!("CALLER={caller_spelling}")), "{body}");
     assert!(!body.contains("SOURCE-CALLER"));
     assert_eq!(context.get("area").and_then(serde_json::Value::as_str), Some("alpha"));
     assert_eq!(
@@ -410,6 +412,7 @@ mod layering {
             seq: None,
             proxy_chain: Vec::new(),
             mutation_sources: Default::default(),
+            mutation_files: Default::default(),
             mutations: mutations
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone()))

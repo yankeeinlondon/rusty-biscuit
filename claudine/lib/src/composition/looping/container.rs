@@ -105,7 +105,7 @@ pub fn finish_container_pass(
                         source_path: gate.source_path.to_path_buf(),
                         property: frame.action_property(),
                         iteration: frame.count(),
-                        source,
+                        source: Box::new(source),
                     })?;
             }
             frame.advance();
@@ -123,14 +123,15 @@ pub fn finish_container_pass(
 pub struct PassCheckpoint {
     mutations: darkmatter::markdown::FrontmatterMap,
     sources: std::collections::BTreeMap<String, std::path::PathBuf>,
+    files: darkmatter::markdown::compose::FileValueBindings,
     outputs: usize,
 }
 
 impl PassCheckpoint {
     /// Record the pass entry state of `runtime`.
     pub fn take(runtime: &RuntimeState) -> Self {
-        let (mutations, sources, outputs) = runtime.checkpoint();
-        Self { mutations, sources, outputs }
+        let (mutations, sources, files, outputs) = runtime.checkpoint();
+        Self { mutations, sources, files, outputs }
     }
 
     /// How many output entries earlier passes committed.
@@ -140,13 +141,18 @@ impl PassCheckpoint {
 
     /// Return `runtime` to this pass's entry state.
     pub fn restore(&self, runtime: &RuntimeState) {
-        runtime.restore_pass_with_sources(self.mutations.clone(), self.sources.clone(), self.outputs);
+        runtime.restore_pass_with_sources(self.mutations.clone(), self.sources.clone(), self.files.clone(), self.outputs);
     }
 }
 
-/// The current state of a container: `base` under the runtime mutations.
+/// The current state of a container: `base` under the runtime mutations,
+/// each with the files it copied.
 pub fn container_state(base: &SharedFrontmatter, runtime: &RuntimeState) -> SharedFrontmatter {
     let mut state = base.clone();
-    state.extend(runtime.mutations());
+    let files = runtime.mutation_files();
+    for (key, value) in runtime.mutations() {
+        let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+        state.insert_evaluated(key, darkmatter::markdown::compose::EvaluatedValue::new(value, bound));
+    }
     state
 }

@@ -515,6 +515,16 @@ impl SourceRepositories {
             .nearest
             .entry(launch.request_dir().to_path_buf())
             .or_insert_with(|| launch.repository_root().map(Path::to_path_buf));
+        // A request whose documents name the launch checkout through another
+        // path (macOS `/var` for `/private/var`) projects its files against
+        // the launch root: record that spelling once, so a projection that may
+        // not touch the filesystem still matches it.
+        if let (Some(own), Some(launch_root)) = (context.repository_root(), launch.repository_root())
+            && own != launch_root
+            && !names_another_repository(own, Some(launch_root))
+        {
+            KnownRepositories::record_alias(&mut known, own, launch_root);
+        }
         Self { known: std::sync::Mutex::new(known) }
     }
 
@@ -1098,8 +1108,9 @@ impl ComposeRequest {
     /// `origin_checkout` is the repository root of the context that selected
     /// the entry; it counts only when it contains the entry. No checkout is looked up. With
     /// [`LaunchRootAliases::Known`] only root spellings the request has
-    /// already seen are matched, so a passive or lazy projection touches no
-    /// file; [`LaunchRootAliases::Discover`] may also canonicalize the launch
+    /// already seen are matched, and `origin_checkout` when it is the launch
+    /// checkout under another spelling, so a passive or lazy projection never
+    /// touches the entry; [`LaunchRootAliases::Discover`] may also canonicalize the launch
     /// root and the entry's ancestors once, for an eager value whose path
     /// spells the root another way.
     ///

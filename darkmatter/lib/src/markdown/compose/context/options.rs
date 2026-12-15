@@ -28,6 +28,7 @@ pub struct CallerInputRecord {
     raw: serde_json::Value,
     origin: biscuit_file::FileResolutionContext,
     explicit: bool,
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 impl CallerInputRecord {
@@ -36,7 +37,32 @@ impl CallerInputRecord {
         raw: serde_json::Value,
         origin: biscuit_file::FileResolutionContext,
     ) -> Self {
-        Self { raw, origin, explicit: false }
+        Self { raw, origin, explicit: false, files: Default::default() }
+    }
+
+    /// This record with `files`, keyed from [`Self::raw`]'s root, as the
+    /// files its leaves are already bound to: a value the caller copied from
+    /// one its own schema selected. A bound leaf keeps that selected entry in
+    /// the receiving document instead of being looked up again from
+    /// [`Self::origin`], and the receiving schema still applies its own
+    /// checks to it (an eager file must still be a regular file).
+    #[must_use]
+    pub fn with_file_values(mut self, files: crate::markdown::compose::FileValueBindings) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// The files [`Self::with_file_values`] bound, keyed from the raw value's
+    /// root; empty for a value no schema selected.
+    pub fn file_values(&self) -> &crate::markdown::compose::FileValueBindings {
+        &self.files
+    }
+
+    /// The raw value as a file operand: each bound string leaf replaced by its
+    /// selected entry's absolute path, which every context resolves to that
+    /// entry. Borrowed when nothing is bound.
+    pub(crate) fn operand(&self) -> std::borrow::Cow<'_, serde_json::Value> {
+        operand_of(&self.raw, &self.files)
     }
 
     /// Marks a value supplied explicitly for this call, independent of the
@@ -60,6 +86,35 @@ impl CallerInputRecord {
     pub fn origin(&self) -> &biscuit_file::FileResolutionContext {
         &self.origin
     }
+}
+
+/// `raw` with each string leaf `files` binds replaced by its selected entry's
+/// absolute path; see [`CallerInputRecord::operand`].
+pub(crate) fn operand_of<'a>(
+    raw: &'a serde_json::Value,
+    files: &crate::markdown::compose::FileValueBindings,
+) -> std::borrow::Cow<'a, serde_json::Value> {
+    if files.is_empty() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut operand = raw.clone();
+    for (path, file) in files.iter() {
+        let mut slot = Some(&mut operand);
+        for segment in path {
+            slot = match (slot, segment) {
+                (Some(serde_json::Value::Object(map)), crate::markdown::compose::ValuePathSegment::Key(key)) => map.get_mut(key),
+                (Some(serde_json::Value::Array(items)), crate::markdown::compose::ValuePathSegment::Index(index)) => items.get_mut(*index),
+                _ => None,
+            };
+        }
+        if let Some(slot @ serde_json::Value::String(_)) = slot {
+            *slot = serde_json::Value::String(
+                biscuit_file::faithful_path_text(file.path())
+                    .unwrap_or_else(|| file.path().to_string_lossy().into_owned()),
+            );
+        }
+    }
+    std::borrow::Cow::Owned(operand)
 }
 
 /// Immutable caller overrides keyed by the winning top-level property.
@@ -1728,6 +1783,16 @@ impl ComposeOptions {
         sources: Arc<crate::markdown::compose::ValueSources>,
     ) -> Self {
         self.inherited_frontmatter = Some(super::super::value_origin::InheritedFrontmatter { values, sources });
+        self
+    }
+
+    /// The files the sender's state ([`Self::with_inherited_frontmatter`]) is
+    /// bound to, keyed from the frontmatter root, less the keys the sender
+    /// isolates. An inherited leaf the document takes keeps its sender's
+    /// selected entry rather than being looked up again beside this document.
+    #[must_use]
+    pub fn with_inherited_file_values(mut self, files: crate::markdown::compose::FileValueBindings) -> Self {
+        self.inherited_file_values = files;
         self
     }
 
@@ -4053,6 +4118,47 @@ impl ComposeOptions {
 }
 
 impl ComposeOptions {
+    /// Binds each file a caller record carries ([`CallerInputRecord::with_file_values`])
+    /// that the document's schema did not select there, where `markdown` still
+    /// holds the record's value: a file passed to a document that treats it as
+    /// plain data keeps the entry its supplier selected, so a file operand of it
+    /// reads that entry. A leaf the schema selected keeps the projection's
+    /// binding, which already started from the record's.
+    pub(crate) fn adopt_caller_file_values(&mut self, markdown: &crate::markdown::Markdown) {
+        fn value_at<'v>(value: &'v serde_json::Value, path: &[crate::markdown::compose::ValuePathSegment]) -> Option<&'v serde_json::Value> {
+            path.iter().try_fold(value, |value, segment| match (value, segment) {
+                (serde_json::Value::Object(map), crate::markdown::compose::ValuePathSegment::Key(key)) => map.get(key),
+                (serde_json::Value::Array(items), crate::markdown::compose::ValuePathSegment::Index(index)) => items.get(*index),
+                _ => None,
+            })
+        }
+        let frontmatter = markdown.frontmatter().as_map();
+        let mut adopted = Vec::new();
+        for (key, record) in &self.caller_input_records {
+            if self.exclude_keys.contains(key) {
+                continue;
+            }
+            let Some(value) = frontmatter.get(key) else {
+                continue;
+            };
+            for (path, file) in record.file_values().iter() {
+                let full: Vec<_> = std::iter::once(crate::markdown::compose::ValuePathSegment::Key(key.clone()))
+                    .chain(path.iter().cloned())
+                    .collect();
+                let held = value_at(value, path);
+                if self.file_values.get(&full).is_none()
+                    && held.is_some_and(serde_json::Value::is_string)
+                    && held == value_at(record.raw(), path)
+                {
+                    adopted.push((full, file.clone()));
+                }
+            }
+        }
+        for (path, file) in adopted {
+            self.file_values.insert(path, file);
+        }
+    }
+
     /// Exhaustively classifies every field into the two identity products.
     ///
     /// The no-`..` destructure is the compile-time maintenance guard: adding a
@@ -4282,6 +4388,11 @@ impl ComposeOptions {
             enc.str(property);
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
+            // Encoded only when present, so an unbound record keeps the
+            // identity it had before records carried files.
+            if !record.file_values().is_empty() {
+                encode_file_values(&mut enc, "record_file_values", record.file_values());
+            }
         }
         enc.field("data_defaults");
         enc.count(data_defaults.len());
@@ -4848,6 +4959,9 @@ impl ComposeOptions {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
+            if !record.file_values().is_empty() {
+                encode_file_values(&mut cenc, "record_file_values", record.file_values());
+            }
         }
         cenc.field("data_defaults");
         cenc.count(data_defaults.len());

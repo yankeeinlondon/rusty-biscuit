@@ -101,6 +101,35 @@ pub fn resolve_harness_path(
 }
 
 /// Wrap a typed [`FileReferenceError`] in the harness diagnostic.
+/// Resolve a reference already bound to a selected file (`proxy: "{{ spec }}"`
+/// where `spec` is a file value): the entry its supplier selected, after the
+/// containment check of the reference that selected it, when it is a regular
+/// file. The spelling is never looked up again beside `source_path`, so a
+/// same-named neighbor of the calling document is not opened instead.
+///
+/// ## Errors
+///
+/// [`PathResolutionFailure::TargetMissing`] when the entry is not a regular
+/// file, and [`HarnessError::FileReferenceUnresolvable`] when the entry
+/// escapes its selecting boundary or cannot be probed.
+pub fn resolve_bound_harness_path(
+    raw: &str,
+    file: &darkmatter::markdown::compose::FileValue,
+    source_path: &Path,
+) -> Result<PathBuf, HarnessError> {
+    match file.target().probe_file() {
+        Ok(biscuit_file::ProbeDisposition::Matched) => Ok(file.path().to_path_buf()),
+        Ok(_) => Err(HarnessError::PathResolutionFailed {
+            raw: raw.to_string(),
+            failure: PathResolutionFailure::TargetMissing,
+            source_path: Some(source_path.to_path_buf()),
+            resolved: Some(file.path().to_path_buf()),
+            resolution: None,
+        }),
+        Err(error) => Err(unresolvable(raw, source_path, error, None)),
+    }
+}
+
 fn unresolvable(
     reference: &str,
     source_path: &Path,

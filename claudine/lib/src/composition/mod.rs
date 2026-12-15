@@ -122,7 +122,7 @@ pub use lifecycle_actions::{
 pub use lifecycle_context::{LifecycleErrorInfo, LifecycleErrorInfoExt, LifecycleTiming};
 pub use lifecycle_control::{
     ControlDispatch, MAX_PROXY_HOPS, compute_backoff_delay, control_budget_for, decide_control,
-    proxy_handoff_allowed, proxy_path_identity, resolve_proxy_target,
+    proxy_handoff_allowed, proxy_path_identity, resolve_call_target, resolve_proxy_target,
 };
 pub use lifecycle_executor::{
     DocumentShellRunner, LifecycleEventOutcome, LifecycleExprError, ShellRunError, ShellRunner,

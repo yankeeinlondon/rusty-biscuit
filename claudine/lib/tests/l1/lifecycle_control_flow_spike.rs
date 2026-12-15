@@ -24,7 +24,7 @@ fn info(code: u8) -> LifecycleErrorInfo {
 }
 fn control(value: Control) -> StackControl {
     match value {
-        Control::Retry => StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: indexmap::IndexMap::new() },
+        Control::Retry => StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: indexmap::IndexMap::new(), overlay_files: Default::default() },
         Control::Resume => StackControl::Resume { message: "continue".into(), max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed },
         Control::Error => StackControl::Error { reason: Some("99".into()) },
         Control::Stop => StackControl::Stop,

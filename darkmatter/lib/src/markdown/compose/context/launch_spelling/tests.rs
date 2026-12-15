@@ -152,6 +152,37 @@ fn another_spelling_of_the_launch_root_is_matched_once_discovered() {
     assert_eq!(spell(&request, &base.join("aliased/x.md")), absolute(&base.join("aliased/x.md")));
 }
 
+/// A value another request selected names its checkout through an alias
+/// this request never admitted. A passive projection matches it through the
+/// selecting checkout's root alone; an origin that is another checkout, or
+/// that does not contain the entry, does not count.
+#[cfg(unix)]
+#[test]
+fn a_passive_projection_matches_the_launch_root_through_the_selecting_checkouts_alias() {
+    let (_temp, base) = base();
+    let repo = checkout(&base.join("repo"));
+    let other = checkout(&base.join("other"));
+    std::os::unix::fs::symlink(&repo, base.join("alias")).unwrap();
+    let request = request_at(&repo, &base);
+    let alias = base.join("alias");
+    let through_alias = alias.join("sub/mod.md");
+
+    assert_eq!(
+        request.spell_selected_path(Some(&other), &through_alias, LaunchRootAliases::Known),
+        Ok(absolute(&through_alias)),
+        "another checkout is not an alias"
+    );
+    assert_eq!(
+        request.spell_selected_path(Some(&alias.join("elsewhere")), &through_alias, LaunchRootAliases::Known),
+        Ok(absolute(&through_alias)),
+        "an origin must contain the entry"
+    );
+    assert_eq!(
+        request.spell_selected_path(Some(&alias), &through_alias, LaunchRootAliases::Known),
+        Ok(relative("sub/mod.md"))
+    );
+}
+
 /// Launched through an alias, the launch root keeps that spelling; a path
 /// spelled canonically matches once the canonical root is computed.
 #[cfg(unix)]

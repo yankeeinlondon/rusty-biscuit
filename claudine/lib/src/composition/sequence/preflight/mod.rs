@@ -1845,8 +1845,8 @@ impl<'a> Loader<'a> {
         let sender_context = resolution.for_source(&self.owner);
         let owner_authored = self.owner_authored();
         let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref() };
-        let snapshot = sender.snapshot(state.data().iter());
-        Ok(sender.call(&snapshot, &Map::new(), &defaults, &resolution))
+        let snapshot = sender.bound_snapshot(state.data());
+        Ok(sender.call(&snapshot, &Map::new(), &Default::default(), &defaults, &resolution))
     }
 
     /// Load the root list's steps, authored in `rows_origin`.
@@ -2140,10 +2140,10 @@ impl<'a> Loader<'a> {
                     let sender = super::caller_values::Sender {
                         isolation: &owner_isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref(),
                     };
-                    let snapshot = sender.snapshot(state.data().iter());
-                    let layers = sender.call(&snapshot, &Map::new(), &defaults, &resolution);
+                    let snapshot = sender.bound_snapshot(state.data());
+                    let layers = sender.call(&snapshot, &Map::new(), &Default::default(), &defaults, &resolution);
                     provider = Some(self.predict_provider(&document, &with, &prepared, origin, property, &layers)?);
-                    let effective = sender.call(&snapshot, &prepared.evaluated, &defaults, &resolution);
+                    let effective = sender.call(&snapshot, &prepared.evaluated, &Default::default(), &defaults, &resolution);
                     prewarm_prompt_call = self.record_call_inputs(&document, placement, &effective);
                     PreflightAction::Prompt { path: document, reference }
                 }
@@ -2355,7 +2355,7 @@ impl<'a> Loader<'a> {
         let sender_context = resolution.for_source(&self.owner);
         let owner_authored = self.owner_authored();
         let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref() };
-        let snapshot = sender.snapshot(state.data().iter());
+        let snapshot = sender.bound_snapshot(state.data());
         let mut resolved_reference = None;
         let isolated_call_keys = owner_isolation.as_ref().clone();
         let called;
@@ -2381,7 +2381,7 @@ impl<'a> Loader<'a> {
                 } else {
                     self.record_prompt_reference(origin, &with, origin, state, placement, None).evaluated
                 };
-                called = Some(sender.call(&snapshot, &explicit, &defaults, &resolution));
+                called = Some(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution));
                 let mut plan = match refresh {
                     // The reread rows as authored, for discovering their
                     // commands only: no template fill, no `$state`.
@@ -2473,7 +2473,7 @@ impl<'a> Loader<'a> {
                     super::caller_values::inline_isolation(None)
                 };
                 let explicit = self.record_prompt_reference(&path, &with, origin, state, placement, None).evaluated;
-                called = Some(sender.call(&snapshot, &explicit, &defaults, &resolution));
+                called = Some(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution));
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 // A list document is data its rows are read from, never a
                 // whole document with events and values of its own.
@@ -2714,8 +2714,8 @@ impl<'a> Loader<'a> {
         let sender_context = parent.for_source(&self.owner);
         let owner_authored = self.owner_authored();
         let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: supplied.as_ref(), authored: owner_authored.as_deref() };
-        let snapshot = sender.snapshot(state.data().iter());
-        let layers = sender.call(&snapshot, explicit, &defaults, &parent);
+        let snapshot = sender.bound_snapshot(state.data());
+        let layers = sender.call(&snapshot, explicit, &Default::default(), &defaults, &parent);
 
         self.enter(path)?;
         self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(source.original_text.as_bytes().to_vec()));

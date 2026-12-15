@@ -406,6 +406,17 @@ impl CliProcessFixture {
         })
     }
 
+    /// Stages `path` (relative to `dir`) in the repository at `dir`, with no
+    /// host configuration; whether `git add` succeeded.
+    pub fn stage(&self, dir: &Path, path: &str) -> bool {
+        git(&self.git_global_config)
+            .args(["add", "--", path])
+            .current_dir(dir)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
     /// Commits everything in the repository at `repo` and adds a detached
     /// linked worktree of that commit at `worktree`, with no host
     /// configuration (see [`Self::commit_all`]).

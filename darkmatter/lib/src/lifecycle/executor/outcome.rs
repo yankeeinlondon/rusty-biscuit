@@ -40,10 +40,17 @@ pub enum StackControl {
     Proxy {
         /// Evaluated target prompt reference (e.g. `@prompts/foo.md`).
         target: String,
+        /// The file the target expression copied whole (`proxy: "{{ spec }}"`),
+        /// whose selected entry the handoff opens; `None` for a target that is
+        /// only text, which resolves beside the calling document.
+        target_file: Option<crate::markdown::compose::FileValue>,
         /// The evaluated `with:` overlay, empty when `with:` was omitted or
         /// authored as `{}`. Values are resolved data, never templates: no
         /// `{{ … }}` span survives here into target-time evaluation.
         overlay: IndexMap<String, Value>,
+        /// The files [`overlay`](Self::Proxy::overlay)'s values copied whole,
+        /// keyed from the overlay's root (`[spec]` for `with: { spec: … }`).
+        overlay_files: crate::markdown::compose::FileValueBindings,
         /// Which authored action requested the handoff.
         location: ActionLocation,
     },
@@ -62,6 +69,8 @@ pub enum StackControl {
         /// fresh read of this one transition only; the runtime never retains
         /// it for a later retry or resume.
         overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
     },
 
     /// Resume the agent session with a follow-up message.

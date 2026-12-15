@@ -94,7 +94,7 @@ fn an_omitted_or_empty_retry_overlay_is_empty_and_the_other_parameters_are_uncha
                 max_attempts: 2,
                 backoff: RetryBackoff::Exponential,
                 delay: std::time::Duration::from_secs(1),
-                overlay: IndexMap::new(),
+                overlay: IndexMap::new(), overlay_files: Default::default(),
             }),
             "{config}"
         );

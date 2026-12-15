@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::composition::error::CompositionError;
-use crate::composition::resolve_proxy_target;
+
 use super::handoff::{EvaluatedProxyRequest, ProxyHandoff, ResolvedProxyTarget};
 use super::invocation::RunLedger;
 
@@ -90,7 +90,7 @@ pub fn commit_proxy(
     let source_path = request.provenance().source_path().to_path_buf();
     let event = request.provenance().signal().property_name();
     let target = request.target().to_string();
-    let resolved = resolve_proxy_target(&target, &source_path, request_context)
+    let resolved = crate::composition::resolve_call_target(&target, request.target_file(), &source_path, request_context)
         .map_err(|source| proxy_resolution_error(&target, &source_path, event, source))?;
     commit_resolved_proxy(ledger, request, source_path, resolved)
 }

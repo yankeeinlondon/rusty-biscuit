@@ -90,7 +90,7 @@ pub(crate) struct HarnessPromptState {
     /// attempt's canonical materialization. Set by the retry dispatch (`None`
     /// for a retry without `with`) and cleared by a resume and by proxy
     /// adoption, so a later retry or resume never sees it.
-    pub(crate) pending_retry_overlay: Option<indexmap::IndexMap<String, serde_json::Value>>,
+    pub(crate) pending_retry_overlay: Option<claudine::composition::RetryOverlay>,
     pub(crate) prompt_tail: Vec<String>,
     /// The caller's input layers, reapplied at every canonical preparation of
     /// this document. Sourced from
@@ -283,8 +283,9 @@ impl MaterializedHarnessPrompt {
     pub(crate) fn proxy_request(
         &self,
         source_path: &std::path::Path,
-        target: String,
+        target: claudine::composition::lifecycle::executor::ProxyTarget,
         with: &indexmap::IndexMap<String, serde_json::Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
         location: claudine::composition::ActionLocation,
         chain: Vec<PathBuf>,
     ) -> claudine::composition::EvaluatedProxyRequest {
@@ -296,7 +297,7 @@ impl MaterializedHarnessPrompt {
             file_resolution_context: &self.file_resolution_context,
             source_path,
         }
-        .proxy_request(target, with, location, chain)
+        .proxy_request(target, with, with_files, location, chain)
     }
 
     /// The sorted, deduped MCP tag set of a composed body.
@@ -325,8 +326,10 @@ impl MaterializedHarnessPrompt {
 
     pub(crate) fn live_cell_from(
         frontmatter: &serde_json::Value,
+        files: &darkmatter::markdown::compose::FileValueBindings,
     ) -> std::sync::Mutex<darkmatter::markdown::compose::SharedFrontmatter> {
-        std::sync::Mutex::new(frontmatter.as_object().cloned().unwrap_or_default().into())
+        let view: darkmatter::markdown::compose::SharedFrontmatter = frontmatter.as_object().cloned().unwrap_or_default().into();
+        std::sync::Mutex::new(view.with_bindings(files.clone()))
     }
 }
 

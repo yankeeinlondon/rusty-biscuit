@@ -1471,7 +1471,7 @@ pub(super) fn route_initialize(
                 return Err(error.into());
             }
             Some(RecoveryVerdict::Admit) => {
-                let StackControl::Proxy { target, overlay, location } = control else {
+                let StackControl::Proxy { target, target_file, overlay, overlay_files, location } = control else {
                     unreachable!("initialize admits only a hand-off");
                 };
                 // Hand off to the target document. The harness loop's
@@ -1482,8 +1482,9 @@ pub(super) fn route_initialize(
                 // pre-checks, and its own `initialize` before
                 // start/terminal/finalize.
                 transition = DocumentTransition::Proxy(init_ctx.proxy_request(
-                    target.clone(),
+                    claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() },
                     overlay,
+                    overlay_files,
                     location.clone(),
                     vec![source_path.to_path_buf()],
                 ));
@@ -1682,8 +1683,10 @@ fn provider_run_handoff(
     // a live `initialize`-declaring compose document ran the coordinator's
     // staged boot and enters through the external-guard path above.
     let mut guard = LifecycleRunGuard::new(lifecycle, &lifecycle_ctx, emitter);
-    let frontmatter: darkmatter::markdown::compose::SharedFrontmatter =
-        request.prepared.effective_frontmatter.as_object().cloned().unwrap_or_default().into();
+    let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(
+        request.prepared.effective_frontmatter.as_object().cloned().unwrap_or_default(),
+    )
+    .with_bindings(request.prepared.file_values.clone());
     let base_dir = request
         .prepared
         .resolved_path

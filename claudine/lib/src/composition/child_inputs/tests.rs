@@ -89,8 +89,10 @@ fn folder_of(prepared: &PreparedComposition, path: &[&str]) -> PathBuf {
     prepared.value_winners.source_at(&keys(path)).expect("a recorded winner").context().cwd().to_path_buf()
 }
 
-fn native(path: &Path) -> Value {
-    json!(path.components().collect::<PathBuf>().to_string_lossy())
+/// The spelling of a selected file outside any checkout: its absolute path,
+/// with `/` separators on every platform.
+fn spelled(path: &Path) -> Value {
+    json!(biscuit_file::to_forward_slash_string(&path.components().collect::<PathBuf>()))
 }
 
 fn no_with(context: &FileResolutionContext) -> CallInputs<'_> {
@@ -141,7 +143,7 @@ fn a_mixed_mapping_keeps_child_order_and_resolves_each_leaf_beside_its_writer() 
 
     let inputs = prepared.effective_frontmatter["inputs"].as_object().expect("a mapping");
     assert_eq!(inputs.keys().collect::<Vec<_>>(), ["notes", "spec"], "the child's key first, then the inherited one");
-    assert_eq!(inputs["spec"], native(&fixture.root.join("router/spec.md")), "the required leaf is the router's file");
+    assert_eq!(inputs["spec"], spelled(&fixture.root.join("router/spec.md")), "the required leaf is the router's file");
     let notes = fixture.root.join("tasks").join(inputs["notes"].as_str().expect("a path"));
     assert_eq!(biscuit_file::canonicalize_simplified(&notes).unwrap(), fixture.root.join("tasks/notes.md"));
     let order: Vec<&str> = prepared.effective_frontmatter.as_object().unwrap().keys().map(String::as_str).collect();
@@ -173,7 +175,7 @@ fn a_forwarded_value_keeps_its_first_supplier_after_two_calls() {
     let layers = build_child_inputs(&DocumentInputSnapshot::from_prepared(&middle), no_with(&call_b), &fixture.invocation(None));
     let last = fixture.prepare(&last_source, &layers);
 
-    assert_eq!(last.effective_frontmatter["spec"], native(&fixture.root.join("a/spec.md")));
+    assert_eq!(last.effective_frontmatter["spec"], spelled(&fixture.root.join("a/spec.md")));
     assert_eq!(folder_of(&last, &["spec"]), fixture.root.join("a"));
     assert_eq!(last.prompt.trim(), "billing", "the middle document sends the topic it authored");
     assert_eq!(folder_of(&last, &["topic"]), fixture.root.join("b"));
@@ -375,7 +377,7 @@ fn a_runtime_write_is_live_state_from_its_writer_even_at_the_same_value() {
     );
     let prepared = fixture.prepare(&target, &build_child_inputs(&sender, no_with(&call), &fixture.invocation(None)));
 
-    assert_eq!(prepared.effective_frontmatter["spec"], native(&fixture.root.join("writer/spec.md")));
+    assert_eq!(prepared.effective_frontmatter["spec"], spelled(&fixture.root.join("writer/spec.md")));
     assert_eq!(tier(&prepared, &["spec"]), Some(SourceTier::Inherited));
     assert_eq!(
         prepared.value_winners.source_of("spec").unwrap().supplier(),
@@ -469,7 +471,7 @@ fn equal_values_from_two_senders_resolve_beside_each_sender() {
         let call = fixture.written_in(folder);
         let sender = fixture.sender(folder, json!({ "spec": "./spec.md" }));
         let prepared = fixture.prepare(&target, &build_child_inputs(&sender, no_with(&call), &fixture.invocation(None)));
-        assert_eq!(prepared.effective_frontmatter["spec"], native(&fixture.root.join(folder).join("spec.md")), "{folder}");
+        assert_eq!(prepared.effective_frontmatter["spec"], spelled(&fixture.root.join(folder).join("spec.md")), "{folder}");
         assert_eq!(folder_of(&prepared, &["spec"]), fixture.root.join(folder), "{folder}");
     }
 }

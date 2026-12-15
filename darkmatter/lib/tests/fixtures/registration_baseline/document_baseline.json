@@ -6205,7 +6205,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Dirty file paths.",
+            "description": "Repository-relative paths (`/` separators, as Git reports them) of files with uncommitted changes; compare a resolved `file` value with `contains(ctx.dirty_files, spec)`.",
             "x-darkmatter-generated": true,
             "x-darkmatter-category": "File Changes"
           },
@@ -6223,7 +6223,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Dirty source-code file paths.",
+            "description": "Repository-relative paths (`/` separators, as Git reports them) of dirty source-code files.",
             "x-darkmatter-generated": true,
             "x-darkmatter-category": "File Changes"
           },
@@ -6232,7 +6232,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Staged file paths.",
+            "description": "Repository-relative paths (`/` separators, as Git reports them) of staged files.",
             "x-darkmatter-generated": true,
             "x-darkmatter-category": "File Changes"
           },
@@ -6241,7 +6241,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Untracked file paths.",
+            "description": "Repository-relative paths (`/` separators, as Git reports them) of untracked files.",
             "x-darkmatter-generated": true,
             "x-darkmatter-category": "File Changes"
           },
@@ -8509,7 +8509,7 @@
     }
   },
   "definition-free": {
-    "compact-bytes": 440652,
-    "compact-blake3": "0bbb17f5e6ef7a0d8b2322318be87c964fba2d51986c4da09f1385ed9e0b34a7"
+    "compact-bytes": 440991,
+    "compact-blake3": "3c13619086186ddd756f4e5ce4892b1561b64fcca8254ccfc189f69e452ff8b8"
   }
 }

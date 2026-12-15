@@ -373,7 +373,8 @@ pub(crate) fn execute_sequence(
         launch_area: Some(file_resolution_context.request_cwd()), compose_context: &context,
         file_resolution_context: &file_resolution_context,
     });
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(event_values.unwrap_or_else(|| frontmatter.clone()));
+    let (event_values, event_files) = event_values.unwrap_or_else(|| (frontmatter.clone(), Default::default()));
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(event_values).with_bindings(event_files);
     let live = Mutex::new(frontmatter_view.clone());
     let lifecycle_context = LifecycleRuntimeContext { settings: &settings, messaging: &messaging, term: &term,
         source_path: &source.resolved_path, repo_root: source_context.repository_root(), launch_area: Some(file_resolution_context.request_cwd()), context: Some(&context) };
@@ -487,7 +488,7 @@ pub(crate) fn execute_sequence(
         }
         let decision = root.pending.take().map(Ok).unwrap_or_else(|| root.event(signal, error));
         match decision? {
-            ContainerEventDecision::Retry { delay, overlay } => root.retry(delay, &overlay)?,
+            ContainerEventDecision::Retry { delay, overlay, overlay_files } => root.retry(delay, &overlay, &overlay_files)?,
             ContainerEventDecision::Proxy { .. } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, &runtime, root.proxy_request.take().expect("a proxy decision carries its request"), verbose, root.approved.as_ref()),
             ContainerEventDecision::Finished { failed } => return if root.runner.is_cancelled() { Ok(130) } else if failed { outcome.and(Ok(1)) }
                 else { Ok(root.broken_exit_code().unwrap_or(0)) },
@@ -554,7 +555,9 @@ struct RootEventInputs<'a> {
 /// may still supply one. Nothing runs (frontmatter `$( … )` is not
 /// expanded). `None` when the values do not prepare; the step that composes
 /// the root reports why, and the events read the authored values meanwhile.
-fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<String, serde_json::Value>> {
+fn root_event_values(
+    inputs: &RootEventInputs<'_>,
+) -> Option<(serde_json::Map<String, serde_json::Value>, darkmatter::markdown::compose::FileValueBindings)> {
     let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone()).called_with(inputs.handed);
     layers.caller_input_records.extend(inputs.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
     layers.file_ref_fallback_dir = inputs.launch_area.map(std::path::Path::to_path_buf);
@@ -568,7 +571,7 @@ fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<Str
     options.defer_schema_verdict = true;
     composition::sequence::document::prepare_sequence_document_values(
         inputs.source, options, composition::CompositionMode::ChainedDocument,
-    ).ok().map(|prepared| prepared.values)
+    ).ok().map(|prepared| (prepared.values, prepared.file_values))
 }
 
 /// The root sequence's loop frame, when its frontmatter declares `loop:`.
@@ -1152,7 +1155,7 @@ fn execute_sequence_inner(
             launch_area: Some(prep_context.launch_workspace.launch_cwd.as_path()), compose_context: &graph_context,
             file_resolution_context: &file_resolution_context,
         }) {
-            root.refresh_event_values(values);
+            root.refresh_event_values(values.0, &values.1);
         }
         let decision = root.event(claudine::composition::LifecycleSignal::Start, None)?;
         if !matches!(decision, claudine::composition::lifecycle::runtime::ContainerEventDecision::Continue) {

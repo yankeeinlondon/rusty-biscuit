@@ -14,7 +14,7 @@ $schema:
     in_loop: boolean -> set by the `review-loop` sequence; when true this step opts out once the spec is marked `implemented`
 yolo: true
 commit_message: ""
-plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
+plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'start_phase') || frontmatter(plan, 'phase') || 1 : null }}"
 area: "{{ ctx.area ? ctx.area : ctx.is_monorepo ? 'monorepo-root' : 'repo-root' }}"
 pass_icon: "{{ loop.is_last ? '✅' : '🧑‍💻' }}"
@@ -27,13 +27,13 @@ total_phases: |-
 spec: |-
     {{
         file_exists(plan)
-            ? file_exists(dirname(plan) + '/spec.md')
-                ? dirname(plan) + '/spec.md'
+            ? file_exists(dirname(absolute(plan)) + '/spec.md')
+                ? dirname(absolute(plan)) + '/spec.md'
                 :  null
             : null
     }}
 # The implementation's log file
-log: "{{ dirname(spec || plan) + '/implementation-log.md' }}"
+log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
 initialize:
     # Inside the review-loop sequence the step list is static; a plan whose
     # spec is already implemented opts out here and launches nothing.

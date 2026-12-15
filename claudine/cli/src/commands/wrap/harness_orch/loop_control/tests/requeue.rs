@@ -37,7 +37,7 @@ fn requeue_prompt_state(source: &Path) -> HarnessPromptState {
 /// action is supposed to persist.
 fn requeue_materialized(prompt: &str) -> MaterializedHarnessPrompt {
     let frontmatter = serde_json::json!({"title": "deferred"});
-    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default());
     MaterializedHarnessPrompt {
         sender: None,
         frontmatter,

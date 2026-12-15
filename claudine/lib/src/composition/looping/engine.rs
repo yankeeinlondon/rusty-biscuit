@@ -213,7 +213,9 @@ where
             }
             StackControl::Proxy {
                 target,
+                target_file,
                 overlay,
+                overlay_files,
                 location,
             } => {
                 // Neither resolution nor the cycle/hop decision happens here.
@@ -226,7 +228,8 @@ where
                 // No Failure/Finalize/loop-gate events fire on a clean
                 // hand-off: the document is being replaced, not failed. The
                 // target's own `initialize` decides what happens next.
-                let request = init_ctx.proxy_request(target, &overlay, location, vec![prompt_path.to_path_buf()]);
+                let target = crate::composition::lifecycle::executor::ProxyTarget { text: target, file: target_file };
+                let request = init_ctx.proxy_request(target, &overlay, &overlay_files, location, vec![prompt_path.to_path_buf()]);
                 return Ok(LoopExecutionResult::success(
                     initial_frontmatter,
                     0,

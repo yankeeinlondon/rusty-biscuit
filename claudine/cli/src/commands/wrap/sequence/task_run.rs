@@ -81,9 +81,13 @@ pub(super) fn run_step_task(
     // The step's composition run, which the task and its prompt document join.
     step_run: &RunEvidence,
 ) -> StepOutcome {
+    // A referenced document's values arrive without the files its
+    // preparation selected, so only the invoked document's are bound.
+    let files = if referenced.is_none() { prepared.file_values.clone() } else { Default::default() };
     let frontmatter = referenced.unwrap_or_else(|| effective_frontmatter(prepared));
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()).with_bindings(files);
     let state = match EffectiveStateBuilder::new()
-        .with_frontmatter(frontmatter.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .with_shared_frontmatter(frontmatter_view.clone())
         .with_allow_ctx_override(true)
         // Task values read the invocation's provider-free `current`, as the
         // task's guard and container events do.
@@ -143,7 +147,6 @@ pub(super) fn run_step_task(
         repo: None,
     };
     let term = crate::log::terminal();
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
     let live = std::sync::Mutex::new(frontmatter_view.clone());
 
     let stack = StackExecutionContext { sender: None,

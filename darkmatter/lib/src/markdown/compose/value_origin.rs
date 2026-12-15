@@ -571,6 +571,9 @@ pub(crate) struct InheritedLeaf {
     pub(crate) path: Vec<ValuePathSegment>,
     pub(crate) raw: Value,
     pub(crate) origin: biscuit_file::FileResolutionContext,
+    /// The sender's file binding for this leaf, keyed from the leaf (the
+    /// empty path); empty when the sender bound none.
+    pub(crate) files: crate::markdown::compose::FileValueBindings,
 }
 
 /// The frontmatter values that are data, as paths from the root.

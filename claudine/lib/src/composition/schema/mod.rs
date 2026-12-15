@@ -496,7 +496,12 @@ fn post_shell_validate(
     let trigger_declared_only = effective.simplified.is_none()
         && source.markdown.frontmatter().as_map().contains_key("$schema");
 
+    let files = prepared.file_values.clone();
     let judge = |instance: &serde_json::Value| -> Result<ValidationReport, CompositionError> {
+        // A selected file is judged as the entry its preparation selected:
+        // its spelling looked up again from this document would name another.
+        let instance = files.operands(instance);
+        let instance = instance.as_ref();
         // The instance is completed; its lifecycle flags count as written
         // only where the author wrote them, as the lifecycle parser reads them.
         let judged = match schema_use {
@@ -596,6 +601,7 @@ fn post_shell_validate(
                 continue;
             };
             if map.remove(&name).is_some() {
+                prepared.file_values.remove_subtree(&[darkmatter::markdown::compose::ValuePathSegment::Key(name.clone())]);
                 tracing::warn!(
                     property = %name,
                     pointer = %problem.path,
@@ -679,7 +685,8 @@ pub fn launch_control_refusal(
     judged: impl Fn(&str) -> bool,
 ) -> Option<CompositionError> {
     let launch = prepared.launch_schema.as_ref()?;
-    let report = match launch.effective.validate_completed(&prepared.effective_frontmatter, authored, launch.phase()) {
+    let instance = prepared.file_values.operands(&prepared.effective_frontmatter);
+    let report = match launch.effective.validate_completed(&instance, authored, launch.phase()) {
         Ok(report) => report,
         Err(error) => {
             return Some(schema_error_to_composition_error(&prepared.resolved_path, error.to_string(), Some(&error)));

@@ -1819,6 +1819,7 @@ fn execute_loop_or_single(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         set_overrides: set_overrides.clone(),
+        override_files: Default::default(),
         data_defaults: handed.data_defaults(step_scope),
         caller_input_records: caller_input_records.clone(),
         inherited: handed.inherited(step_scope),

@@ -722,7 +722,7 @@ mod lifecycle_refusals {
             (CompositionError::LifecyclePrepUnavailable { source_path: file.clone(), property: "start[0].prep".into() }, "prep_unavailable"),
             (CompositionError::LifecycleProxyWithoutOwningCoordinator { source_path: file.clone(), property: "failure[0].proxy".into(), target: "next.md".into(), command: "claudine claude".into() }, "proxy_without_coordinator"),
             (CompositionError::WhenMisplaced { source_path: file.clone(), property: "when".into(), hint: "guard a task instead".into() }, "misplaced_when"),
-            (CompositionError::LoopActionWriteRefused { source_path: file.clone(), property: "loop.action".into(), iteration: 2, source: RuntimeMutationError::ReservedKey { key: "seq".into() } }, "loop_write_refused"),
+            (CompositionError::LoopActionWriteRefused { source_path: file.clone(), property: "loop.action".into(), iteration: 2, source: Box::new(RuntimeMutationError::ReservedKey { key: "seq".into() }) }, "loop_write_refused"),
         ];
         for (error, reason) in cases {
             let occurrence = delivered(&error, "lifecycle/not-allowed");

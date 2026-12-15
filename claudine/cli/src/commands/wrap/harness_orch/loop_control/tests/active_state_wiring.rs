@@ -41,7 +41,7 @@ fn materialized_with_prompt(prompt: &str) -> MaterializedHarnessPrompt {
         document_epoch: None,
         lifecycle: None,
         frontmatter_view: darkmatter::markdown::compose::SharedFrontmatter::default(),
-        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&serde_json::Value::Null),
+        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&serde_json::Value::Null, &Default::default()),
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         loop_values: None,
         mcp_body_tags: Vec::new(),
@@ -205,7 +205,7 @@ fn a_retry_after_a_resume_drops_the_live_session() {
         max_attempts: 3,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     dispatch_terminal_control(
         LifecycleSignal::Failure,

@@ -115,7 +115,7 @@ impl LifecycleEmitter for RecordingEmitter {
 }
 
 fn materialized(frontmatter: serde_json::Value) -> MaterializedHarnessPrompt {
-    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default());
     MaterializedHarnessPrompt {
         sender: None,
         frontmatter,

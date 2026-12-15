@@ -67,6 +67,13 @@ impl Sender<'_> {
         DocumentInputSnapshot::of_state(values, self.context.clone(), self.received, self.authored).with_isolation(Arc::clone(self.isolation))
     }
 
+    /// [`Self::snapshot`] over `state`, keeping the files its values are
+    /// bound to, so a value the scope selected reaches the callee as that
+    /// file rather than as text to look up again.
+    pub(super) fn bound_snapshot(&self, state: &darkmatter::markdown::compose::SharedFrontmatter) -> DocumentInputSnapshot {
+        self.snapshot(state.iter()).with_file_values(state.bindings().clone())
+    }
+
     /// The scope as the sender of the `proxy` and `prep` calls its own
     /// lifecycle makes, holding `values`: its state at the event.
     pub(super) fn call_sender<'v>(&self, values: impl Iterator<Item = (&'v String, &'v Value)>) -> CallSender {
@@ -85,10 +92,11 @@ impl Sender<'_> {
         &self,
         snapshot: &DocumentInputSnapshot,
         with: &Map<String, Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
         call_defaults: &CallerInputRecords,
         call: &FileResolutionContext,
     ) -> CallerInputLayers {
-        self.build(snapshot, CallInputs::task(Some(with), call).with_defaults(call_defaults))
+        self.build(snapshot, CallInputs::task(Some(with), call).with_defaults(call_defaults).with_file_values(with_files))
     }
 
     fn build(&self, snapshot: &DocumentInputSnapshot, call: CallInputs<'_>) -> CallerInputLayers {
@@ -131,5 +139,5 @@ pub(super) fn whole_reference_layers(
     let isolation = Arc::new(super::source::caller_isolated_keys(&referrer.resolved_path, context));
     let sender = Sender { isolation: &isolation, context, received, authored: Some(&authored) };
     let snapshot = sender.snapshot(values.iter());
-    Ok(sender.call(&snapshot, &Map::new(), &CallerInputRecords::default(), context))
+    Ok(sender.call(&snapshot, &Map::new(), &Default::default(), &CallerInputRecords::default(), context))
 }

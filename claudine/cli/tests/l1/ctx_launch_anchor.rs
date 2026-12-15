@@ -327,23 +327,17 @@ mod caller_file_anchor_survives_direct_and_proxy_success_guards {
             .assert()
             .success();
 
-        let expected = biscuit_file::to_forward_slash_string(&launched_spelling(&launch_spec));
+        // The selected file is spelled from the repository root, in the body
+        // and in a lifecycle action alike; ctx.cwd keeps its absolute form.
+        let expected = "alpha/lib/spec.md";
         let provider = fs::read_to_string(&provider_log).unwrap_or_default();
         assert_eq!(provider.matches("TARGET SPEC=").count(), 1, "{provider}");
         assert!(provider.contains(&format!("TARGET SPEC={expected}")), "{provider}");
         let events = fs::read_to_string(root.join("events.log")).unwrap_or_default();
-        // D8.4: `{{ spec }}` in a lifecycle action carries the eager file()'s
-        // NATIVE identity; only body/Markdown presentation is portable. ctx.cwd
-        // is portable on every surface.
-        let expected_spec_native = launched_spelling(&launch_spec)
-            .components()
-            .collect::<PathBuf>()
-            .display()
-            .to_string();
         let expected_cwd = biscuit_file::to_forward_slash_string(&launched_spelling(&launch_dir));
         assert_eq!(
             events
-                .matches(&format!("anchored={expected_spec_native} cwd={expected_cwd}"))
+                .matches(&format!("anchored={expected} cwd={expected_cwd}"))
                 .count(),
             1,
             "{events}"
@@ -403,7 +397,9 @@ mod loop_route_keeps_launch_area_for_root_and_package_documents {
         let provider = fs::read_to_string(&provider_log).unwrap_or_default();
         assert!(provider.contains(&format!("{label}:AREA=alpha")), "{provider}");
         let expected_cwd = biscuit_file::to_forward_slash_string(&launched_spelling(&launch_dir));
-        let expected_spec = biscuit_file::to_forward_slash_string(&launched_spelling(&launch_spec));
+        // The selected file is spelled from the repository root on every
+        // surface: the body here, the lifecycle action below.
+        let expected_spec = "alpha/lib/spec.md";
         assert_eq!(provider.matches(&format!("CWD={expected_cwd}")).count(), 2);
         assert_eq!(provider.matches(&format!("SPEC={expected_spec}")).count(), 2);
         assert_eq!(
@@ -413,16 +409,9 @@ mod loop_route_keeps_launch_area_for_root_and_package_documents {
         );
         // A missing relative `loop-events.log` is created beside the loop document.
         let events = fs::read_to_string(path.parent().unwrap().join("loop-events.log")).unwrap_or_default();
-        // D8.4: the lifecycle `{{ spec }}` surface carries the native identity,
-        // unlike the portable body rendering asserted through the provider log.
-        let expected_spec_native = launched_spelling(&launch_spec)
-            .components()
-            .collect::<PathBuf>()
-            .display()
-            .to_string();
         assert!(
             events.contains(&format!(
-                "{label}:ctx=alpha:cwd={expected_cwd}:fm=alpha/{expected_cwd}:spec={expected_spec_native}"
+                "{label}:ctx=alpha:cwd={expected_cwd}:fm=alpha/{expected_cwd}:spec={expected_spec}"
             )),
             "{events}"
         );

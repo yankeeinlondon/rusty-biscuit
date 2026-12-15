@@ -748,7 +748,7 @@ fn a_same_value_set_in_initialize_is_handed_on_from_the_writers_directory() {
     context.sender = Some(&sender);
 
     assert_eq!(context.execute_event(&config), LifecycleEventOutcome::default());
-    let inputs = context.call_capture().child_inputs("proxy", &IndexMap::new(), None);
+    let inputs = context.call_capture().child_inputs("proxy", &IndexMap::new(), &Default::default(), None);
 
     let inherited = inputs.inherited.as_ref().expect("the sender's state is handed on");
     let resolves_in = |key: &str| {

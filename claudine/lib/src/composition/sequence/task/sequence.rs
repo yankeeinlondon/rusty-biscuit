@@ -21,11 +21,11 @@ use crate::composition::sequence::preflight::{PreflightAction, PreflightSequence
 impl TaskExecution<'_> {
     pub(super) fn run_sequence(&self, sequence: &PreflightSequence) -> PrimaryOutcome {
         if self.interrupted() { return PrimaryOutcome::interrupted(String::new()); }
-        let explicit = match self.evaluate_with() {
+        let (explicit, files) = match self.evaluate_with_tracked() {
             Ok(explicit) => explicit,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
-        self.run_sequence_with(sequence, explicit, None)
+        self.run_sequence_with(sequence, explicit, &files, None)
     }
 
     /// Run `sequence` as this task's call with `explicit` as its `with:`, or,
@@ -34,6 +34,7 @@ impl TaskExecution<'_> {
     /// as they are.
     fn run_sequence_with(
         &self, sequence: &PreflightSequence, explicit: Map<String, Value>,
+        explicit_files: &darkmatter::markdown::compose::FileValueBindings,
         handed: Option<crate::composition::CallerInputLayers>,
     ) -> PrimaryOutcome {
         let owned_runtime = Arc::new(RuntimeState::new_sequence());
@@ -41,7 +42,7 @@ impl TaskExecution<'_> {
         let isolation = runtime.isolate_mutations();
         let is_handed = handed.is_some();
         let called = match handed.map_or_else(
-            || self.call_layers_with_writes(&explicit, &sequence.isolated_call_keys, &isolation.withheld, &isolation.sources),
+            || self.call_layers_with_writes(&explicit, explicit_files, &sequence.isolated_call_keys, &isolation.withheld, &isolation.sources, &isolation.files),
             Ok,
         ) {
             Ok(layers) => layers,
@@ -79,7 +80,7 @@ impl TaskExecution<'_> {
                     ..self.stack.with_signal(self.stack.signal)
                 };
                 match (TaskExecution { stack: &own_stack, ..*self }).open_loop(sequence.loop_config.as_ref(), LoopResultKind::Sequence, &base, runtime) {
-                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base, called, handed: is_handed, explicit, isolation: &isolation }),
+                    Ok(mut frame) => self.run_sequence_attempts(sequence, runtime, &run_id, &mut runner, frame.as_mut(), OwnDocument { stack: &own_stack, base, called, handed: is_handed, explicit, explicit_files: explicit_files.clone(), isolation: &isolation }),
                     Err(error) => PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                 }
             }
@@ -98,7 +99,7 @@ impl TaskExecution<'_> {
         runner: &mut ContainerRunner<'_>, mut frame: Option<&mut LoopFrame>,
         own: OwnDocument<'_, '_>,
     ) -> PrimaryOutcome {
-        let OwnDocument { stack: own_stack, mut base, called, handed, explicit, isolation } = own;
+        let OwnDocument { stack: own_stack, mut base, called, handed, explicit, explicit_files, isolation } = own;
         let file_resolution_context = own_stack.file_resolution_context;
         let mut signal = LifecycleSignal::Initialize;
         // Taken as each pass enters `start`; a retry of the pass returns here.
@@ -149,7 +150,7 @@ impl TaskExecution<'_> {
                             None
                         } else {
                             Some(self.call_layers_with_writes(
-                                &explicit, &fresh.isolated_call_keys, &isolation.withheld, &isolation.sources,
+                                &explicit, &explicit_files, &fresh.isolated_call_keys, &isolation.withheld, &isolation.sources, &isolation.files,
                             )?)
                         };
                         let inputs = refreshed_inputs.as_ref().unwrap_or(&called);
@@ -455,7 +456,7 @@ impl TaskExecution<'_> {
                         .with_secondary(secondary_errors)
                         .with_group_output(runtime.outputs_value());
                 }
-                ContainerEventDecision::Retry { delay, overlay } => {
+                ContainerEventDecision::Retry { delay, overlay, overlay_files } => {
                     if !delay.is_zero() { std::thread::sleep(delay); }
                     let state = &base;
                     // A looping container replaces only the failed attempt
@@ -469,7 +470,7 @@ impl TaskExecution<'_> {
                         }
                         None => runtime.clear_outputs(),
                     }
-                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, state, &sequence.origin_path) {
+                    if let Err(failure) = runtime.set_bound_batch_from(self.stack.effect_engine, &overlay, &overlay_files, state, &sequence.origin_path) {
                         let diagnostic = TaskDiagnostic { stage: TaskStage::Primary,
                             info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("retry", &failure) };
                         runner.set_error(diagnostic.info.clone()); error = Some(diagnostic.info);
@@ -493,13 +494,13 @@ impl TaskExecution<'_> {
                     runner.set_error(error.as_ref().unwrap().clone());
                     signal = if signal == LifecycleSignal::Failure { LifecycleSignal::Finalize } else { LifecycleSignal::Failure };
                 }
-                ContainerEventDecision::Proxy { target, overlay } => {
+                ContainerEventDecision::Proxy { target, target_file, overlay, overlay_files } => {
                     // Captured from the event that fired the directive, as a
                     // `prep` there is: this container is the sender.
                     let inputs = crate::composition::lifecycle::executor::CallCapture {
                         sender: Some(&event_sender), frontmatter: &event_frontmatter, live_frontmatter,
                         runtime_state: Some(runtime.as_ref()), file_resolution_context, source_path: &sequence.origin_path,
-                    }.child_inputs("proxy", &overlay, None);
+                    }.child_inputs("proxy", &overlay, &overlay_files, None);
                     let data = own_live.lock().expect("sequence live frontmatter poisoned").clone();
                     let state = match self.sequence_state(data) {
                         Ok(state) => state,
@@ -514,7 +515,7 @@ impl TaskExecution<'_> {
                         stack: &proxy_stack, state: &state, runtime: Some(runtime),
                         owning_inputs: Some(refreshed_inputs.as_ref().unwrap_or(&called)), ..*self
                     })
-                        .run_container_proxy(&target, overlay, &inputs);
+                        .run_container_proxy(&target, target_file.as_ref(), overlay, &inputs);
                 }
                 decision => {
                     let diagnostic = TaskDiagnostic::from_composition(TaskStage::Primary,
@@ -548,8 +549,8 @@ impl TaskExecution<'_> {
             self.task, sequence, self.stack.file_resolution_context, self.graph.nested_sources(), self.document,
         )?;
         if let Some(check) = &current {
-            let explicit = self.evaluate_with()?;
-            let called = self.call_layers(&explicit, &self.task.caller_isolation)?;
+            let (explicit, files) = self.evaluate_with_tracked()?;
+            let called = self.call_layers_bound(&explicit, &files, &self.task.caller_isolation)?;
             let values = inline_sequence_values(&called, Default::default());
             self.judge_inline_check(Some(check), &values)?;
         }
@@ -704,7 +705,8 @@ impl TaskExecution<'_> {
     ///
     /// [`CallCapture::child_inputs`]: crate::composition::lifecycle::executor::CallCapture::child_inputs
     pub(super) fn run_container_proxy(
-        &self, target: &str, overlay: indexmap::IndexMap<String, Value>,
+        &self, target: &str, target_file: Option<&darkmatter::markdown::compose::FileValue>,
+        overlay: indexmap::IndexMap<String, Value>,
         inputs: &crate::composition::CallerInputLayers,
     ) -> PrimaryOutcome {
         let result = (|| {
@@ -714,8 +716,8 @@ impl TaskExecution<'_> {
                 _ => &self.task.origin_path,
             };
             // A container proxy's target is a container document.
-            let path = crate::composition::sequence::source::resolve_sequence_reference(
-                target, crate::composition::sequence::model::ExecutableField::Sequence, source, self.stack.file_resolution_context,
+            let path = crate::composition::sequence::source::resolve_bound_sequence_reference(
+                target, target_file, crate::composition::sequence::model::ExecutableField::Sequence, source, self.stack.file_resolution_context,
             )
             .map_err(|error| error.locate_sequence(source, "", Some(&self.label())))?;
             let path = biscuit_file::canonicalize_simplified(&path).unwrap_or(path);
@@ -740,7 +742,7 @@ impl TaskExecution<'_> {
                 task.action = PreflightAction::Sequence(Box::new(sequence));
                 let PreflightAction::Sequence(sequence) = &task.action else { unreachable!() };
                 let execution = TaskExecution { task: &task, runtime: Some(runtime), ..*self };
-                return Ok(execution.run_sequence_with(sequence, explicit, Some(inputs.clone())));
+                return Ok(execution.run_sequence_with(sequence, explicit, &Default::default(), Some(inputs.clone())));
             }
             if self.graph.prompt_document(&path).is_none() {
                 return Err(CompositionError::SequenceTaskUnsupported {
@@ -881,5 +883,7 @@ struct OwnDocument<'s, 'c> {
     /// Whether `called` was handed by a container `proxy`.
     handed: bool,
     explicit: Map<String, Value>,
+    /// The files `explicit`'s values copied whole, keyed from its root.
+    explicit_files: darkmatter::markdown::compose::FileValueBindings,
     isolation: &'s IsolatedMutations<'c>,
 }

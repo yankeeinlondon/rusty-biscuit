@@ -1072,7 +1072,7 @@ impl<'a> StackExecutor<'a> {
     ) -> Result<R, LifecycleExprError> {
         let state = self.build_state(fm, scan_hint);
         let (view, globals) = self.inputs.host.bindings();
-        let session = layered_session(&state, globals, Some(view), Some(self.resolution_context()?))
+        let session = layered_session(&state, globals, Some(view), Some(self.resolution_context_over(fm)?))
             .map_err(|error| LifecycleExprError::Evaluate(Box::new(ExpressionError::Binding(Box::new(error)))))?;
         Ok(f(&LookupEvaluator::new(&session)))
     }
@@ -1375,11 +1375,15 @@ impl<'a> StackExecutor<'a> {
             .collect();
         let updates: IndexMap<String, Value> =
             tracked.iter().map(|(key, value)| (key.clone(), value.value().clone())).collect();
+        let mut files = FileValueBindings::default();
+        for (key, value) in &tracked {
+            files.replace(&[ValuePathSegment::Key(key.clone())], value.bindings().clone());
+        }
 
         let prior = self
             .inputs
             .host
-            .commit_set(self.inputs.effect_engine, &updates, &snapshot)
+            .commit_set_tracked(self.inputs.effect_engine, &updates, &files, &snapshot)
             .map_err(|error| {
                 let error: &(dyn StdError + 'static) = &*error;
                 ActionFailure::Dispatch(self.error_or_action("set", error))
@@ -1856,11 +1860,13 @@ impl<'a> StackExecutor<'a> {
                 // before this returns, and this returns before anything acts on
                 // the handoff. A failure in either leaves the source active with
                 // no partial overlay installed and the target untouched.
-                let target = self.render_message(target, fm).map_err(classify)?;
-                let overlay = self.resolve_with_overlay(with, &target, &location, fm)?;
+                let (target, target_file) = self.render_target(target, fm).map_err(classify)?;
+                let (overlay, overlay_files) = self.resolve_with_overlay(with, &target, &location, fm)?;
                 StackControl::Proxy {
                     target,
+                    target_file,
                     overlay,
+                    overlay_files,
                     location,
                 }
             }
@@ -1872,21 +1878,25 @@ impl<'a> StackExecutor<'a> {
                 backoff,
                 delay,
                 with,
-            } => StackControl::Retry {
+            } => {
+                // A retry's target is the fresh re-read of this same document.
+                let (overlay, overlay_files) = self.resolve_with_overlay(
+                    with,
+                    &biscuit_file::to_forward_slash_string(self.inputs.source_path),
+                    &location,
+                    fm,
+                )?;
+                StackControl::Retry {
                 max_attempts: self
                     .eval_opt_u32(max_attempts.as_ref(), fm)
                     .map_err(classify)?
                     .unwrap_or(1),
                 backoff: backoff.unwrap_or(RetryBackoff::Fixed),
                 delay: self.resolve_delay(verb, delay.as_ref(), &location, fm)?,
-                // A retry's target is the fresh re-read of this same document.
-                overlay: self.resolve_with_overlay(
-                    with,
-                    &biscuit_file::to_forward_slash_string(self.inputs.source_path),
-                    &location,
-                    fm,
-                )?,
-            },
+                overlay,
+                overlay_files,
+            }
+            }
             C::Resume { message, max_attempts, delay, backoff } => StackControl::Resume {
                 message: self.render_message(message, fm).map_err(classify)?,
                 max_attempts: self
@@ -1974,16 +1984,18 @@ impl<'a> StackExecutor<'a> {
         location: &ActionLocation,
         fm: &SharedFrontmatter,
     ) -> Result<(), ActionFailure> {
-        let target = self
-            .render_message(target, fm)
+        let (target, target_file) = self
+            .render_target(target, fm)
             .map_err(|error| ActionFailure::Evaluation(self.expr_error("prep", error)))?;
-        let overlay = self
+        let (overlay, overlay_files) = self
             .resolve_with_overlay(with, &target, location, fm)
             .map_err(ActionFailure::Evaluation)?;
         let property = location.path().to_string();
         let call = PrepRequest {
             target: &target,
+            target_file: target_file.as_ref(),
             overlay: &overlay,
+            overlay_files: &overlay_files,
             frontmatter: fm,
             caller: self.inputs.source_path,
             file_resolution_context: self.inputs.file_resolution_context,
@@ -2027,7 +2039,7 @@ impl<'a> StackExecutor<'a> {
         target: &str,
         location: &ActionLocation,
         fm: &SharedFrontmatter,
-    ) -> Result<IndexMap<String, Value>, LifecycleErrorInfo> {
+    ) -> Result<(IndexMap<String, Value>, FileValueBindings), LifecycleErrorInfo> {
         // Capture the snapshot-less fallback context ONCE for the whole overlay,
         // then walk every leaf against it. Recursive `resolve_with_value`
         // evaluates each scalar leaf independently; without this a
@@ -2058,13 +2070,18 @@ impl<'a> StackExecutor<'a> {
         target: &str,
         location: &ActionLocation,
         fm: &SharedFrontmatter,
-    ) -> Result<IndexMap<String, Value>, LifecycleErrorInfo> {
+    ) -> Result<(IndexMap<String, Value>, FileValueBindings), LifecycleErrorInfo> {
         let mut overlay = IndexMap::with_capacity(with.len());
+        let mut files = FileValueBindings::default();
         for (key, value) in with.iter() {
             let resolved = walker
                 .resolve_with_value(value, fm)
-                .map(EvaluatedValue::into_value)
-                .and_then(|resolved| reject_control_plane_template(self.inputs.host.registry(), key, resolved))
+                .and_then(|resolved| {
+                    let (resolved, bound) = resolved.into_parts();
+                    let resolved = reject_control_plane_template(self.inputs.host.registry(), key, resolved)?;
+                    files.replace(&[ValuePathSegment::Key(key.clone())], bound);
+                    Ok(resolved)
+                })
                 .map_err(|(suffix, error)| {
                     let cause = LifecycleCause::new(error);
                     self.inputs.host.failure(LifecycleRunFailure::WithEvaluationFailed {
@@ -2078,7 +2095,16 @@ impl<'a> StackExecutor<'a> {
                 })?;
             overlay.insert(key.clone(), resolved);
         }
-        Ok(overlay)
+        Ok((overlay, files))
+    }
+
+    /// A `proxy` or `prep` target as text, with the file it is bound to when
+    /// it copies a selected file whole: the handoff opens that entry rather
+    /// than looking its spelling up again beside the calling document.
+    fn render_target(&self, expr: &Expr, fm: &SharedFrontmatter) -> Result<(String, Option<FileValue>), LifecycleExprError> {
+        let evaluated = self.evaluate_operand_tracked(expr, fm)?;
+        let file = evaluated.file_value().cloned();
+        Ok((scalar_string(evaluated.value()), file))
     }
 
     /// Resolve one `with:` value tree.

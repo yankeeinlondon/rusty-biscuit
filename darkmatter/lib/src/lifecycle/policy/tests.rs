@@ -15,7 +15,7 @@ const SUBJECTS: [SubjectKind; 4] =
 const CONTAINERS: [SubjectKind; 3] = [SubjectKind::RootSequence, SubjectKind::Sequence, SubjectKind::Group];
 
 fn retry(max_attempts: u32) -> StackControl {
-    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new() }
+    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new(), overlay_files: Default::default() }
 }
 
 fn resume(max_attempts: u32) -> StackControl {
@@ -25,7 +25,9 @@ fn resume(max_attempts: u32) -> StackControl {
 fn proxy(signal: LifecycleSignal) -> StackControl {
     StackControl::Proxy {
         target: "next.md".into(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(signal, LifecyclePath::root(signal.property_name())),
     }
 }

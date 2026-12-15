@@ -154,11 +154,12 @@ const SUBTREE_COMPOSE_BASELINE: &[AllowedSite] = &[
                  second grammar",
     },
     AllowedSite {
-        site: "sequence::task::resolve_value",
+        site: "sequence::task::resolve_value_tracked",
         calls: 1,
         reason: "Sequence Plus task-field evaluation at the task runtime \
-                 boundary; it delegates to the shared Darkmatter grammar and \
-                 does not evaluate lifecycle values",
+                 boundary, keeping the files a whole value copies; it delegates \
+                 to the shared Darkmatter grammar and does not evaluate \
+                 lifecycle values",
     },
     AllowedSite {
         site: "lifecycle::executor::interpolate_text_in",

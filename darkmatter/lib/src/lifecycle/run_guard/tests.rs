@@ -316,6 +316,7 @@ fn cancellation_cleanup_reports_a_recovery_instead_of_running_it() {
             backoff: crate::lifecycle::actions::RetryBackoff::Fixed,
             delay: std::time::Duration::ZERO,
             overlay: Default::default(),
+            overlay_files: Default::default(),
         }),
         ..LifecycleEventOutcome::default()
     };

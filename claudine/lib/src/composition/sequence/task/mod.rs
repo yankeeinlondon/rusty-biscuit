@@ -943,15 +943,24 @@ impl TaskExecution<'_> {
                 let mut request = prompt_request.expect("prompt requests pass the step barrier").clone();
                 let deferred = self.graph.prompt_references.iter().find(|reference| reference.path == request.path && reference.position == self.task.position)
                     .map(|reference| reference.deferred_with.as_slice()).unwrap_or_default();
+                let mut with_files = darkmatter::markdown::compose::FileValueBindings::default();
                 for (key, value) in &self.task.with {
                     if !deferred.contains(key) {
-                        match self.resolve_with_entry(key, value) {
-                            Ok(value) => { request.with.insert(key.clone(), value); }
+                        match self.resolve_with_entry_tracked(key, value) {
+                            Ok(value) => {
+                                let (value, bound) = value.into_parts();
+                                with_files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
+                                request.with.insert(key.clone(), value);
+                            }
                             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                         }
                     }
                 }
-                match self.call_layers(&request.with, &self.task.isolated_call_keys) {
+                // A value the request already held from preflight keeps
+                // whatever it was bound to there; only a value resolved now
+                // carries a fresh binding.
+                with_files.retain(|path, _| matches!(path.first(), Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) if request.with.contains_key(key)));
+                match self.call_layers_bound(&request.with, &with_files, &self.task.isolated_call_keys) {
                     Ok(layers) => {
                         request.set_overrides = self.with_lexical_binding(layers.layered_overrides());
                         request.sequence_caller_inputs = Some(layers.caller_input_records);
@@ -1038,11 +1047,8 @@ impl TaskExecution<'_> {
     }
 
     fn prompt_request(&self, path: &std::path::Path, reference: &str) -> Result<PromptTaskRequest, CompositionError> {
-        self.prompt_request_with(path, reference, self.evaluate_with()?)
-    }
-
-    fn prompt_request_with(&self, path: &std::path::Path, reference: &str, with: Map<String, Value>) -> Result<PromptTaskRequest, CompositionError> {
-        let layers = self.call_layers(&with, &self.task.isolated_call_keys)?;
+        let (with, files) = self.evaluate_with_tracked()?;
+        let layers = self.call_layers_bound(&with, &files, &self.task.isolated_call_keys)?;
         Ok(self.prompt_request_from(path, reference, with, layers))
     }
 
@@ -1569,8 +1575,12 @@ impl TaskExecution<'_> {
     /// Whole-value typing survives: `topic: "{{ seq.index }}"` binds the
     /// number, not its rendering. Evaluation is atomic: the first failing
     /// entry fails the task, so no partial mapping reaches its document.
-    fn evaluate_with(&self) -> Result<Map<String, Value>, CompositionError> {
+    ///
+    /// Returns the values and the files they copied whole, keyed from the
+    /// `with:` root.
+    fn evaluate_with_tracked(&self) -> Result<(Map<String, Value>, darkmatter::markdown::compose::FileValueBindings), CompositionError> {
         let mut evaluated = Map::new();
+        let mut files = darkmatter::markdown::compose::FileValueBindings::default();
         for (key, value) in &self.task.with {
             if super::grammar::reserved_value_key(key) {
                 return Err(CompositionError::SequenceTaskWithReserved {
@@ -1579,15 +1589,17 @@ impl TaskExecution<'_> {
                     site: Box::new(self.task.error_site()),
                 });
             }
-            evaluated.insert(key.clone(), self.resolve_with_entry(key, value)?);
+            let (value, bound) = self.resolve_with_entry_tracked(key, value)?.into_parts();
+            files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
+            evaluated.insert(key.clone(), value);
         }
-        Ok(evaluated)
+        Ok((evaluated, files))
     }
 
     /// Resolve one `with` entry, failing as the `with` family does: located at
     /// the task's `with.<key>` in the file that authored it.
-    fn resolve_with_entry(&self, key: &str, value: &Value) -> Result<Value, CompositionError> {
-        self.resolve_value(value, &format!("with.{key}")).map_err(|error| match error {
+    fn resolve_with_entry_tracked(&self, key: &str, value: &Value) -> Result<darkmatter::markdown::compose::EvaluatedValue, CompositionError> {
+        self.resolve_value_tracked(value, &format!("with.{key}")).map_err(|error| match error {
             CompositionError::SequenceTaskValueResolution { message, cause, .. } => {
                 CompositionError::LifecycleWithEvaluationFailed {
                     source_path: self.task.diagnostic.source_path.clone(),
@@ -1605,20 +1617,30 @@ impl TaskExecution<'_> {
         })
     }
 
-    fn call_layers(
-        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+    /// The layers this task's call hands its target: `with`, whose values
+    /// copied the files `with_files` (keyed from its root) whole, over the
+    /// scope's state and runtime writes.
+    fn call_layers_bound(
+        &self, with: &Map<String, Value>, with_files: &darkmatter::markdown::compose::FileValueBindings,
+        isolated: &std::collections::BTreeSet<String>,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
         let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
-        self.call_layers_with_writes(with, isolated, &writes, &sources)
+        let files = self.runtime.map(|runtime| runtime.mutation_files()).unwrap_or_default();
+        self.call_layers_with_writes(with, with_files, isolated, &writes, &sources, &files)
     }
 
+    /// The layers this task's call hands its target: `with` (whose values
+    /// copied the files `with_files`, keyed from its root) over the scope's
+    /// state and its `writes`.
     fn call_layers_with_writes(
-        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+        &self, with: &Map<String, Value>, with_files: &darkmatter::markdown::compose::FileValueBindings,
+        isolated: &std::collections::BTreeSet<String>,
         writes: &darkmatter::markdown::FrontmatterMap,
         sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        write_files: &darkmatter::markdown::compose::FileValueBindings,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
-        self.with_scope_sender(isolated, writes, sources, |sender, snapshot, origin| {
-            sender.call(snapshot, with, &self.task.data_defaults, origin)
+        self.with_scope_sender(isolated, writes, sources, write_files, |sender, snapshot, origin| {
+            sender.call(snapshot, with, with_files, &self.task.data_defaults, origin)
         })
     }
 
@@ -1628,7 +1650,8 @@ impl TaskExecution<'_> {
     /// makes sends from.
     fn scope_sender(&self) -> Result<crate::composition::CallSender, CompositionError> {
         let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
-        self.with_scope_sender(&self.task.caller_isolation, &writes, &sources, |sender, snapshot, _| {
+        let files = self.runtime.map(|runtime| runtime.mutation_files()).unwrap_or_default();
+        self.with_scope_sender(&self.task.caller_isolation, &writes, &sources, &files, |sender, snapshot, _| {
             crate::composition::CallSender::new(snapshot.clone(), sender.invocation())
         })
     }
@@ -1639,6 +1662,7 @@ impl TaskExecution<'_> {
         &self, isolated: &std::collections::BTreeSet<String>,
         writes: &darkmatter::markdown::FrontmatterMap,
         sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        write_files: &darkmatter::markdown::compose::FileValueBindings,
         finish: impl FnOnce(&super::caller_values::Sender<'_>, &crate::composition::DocumentInputSnapshot, &biscuit_file::FileResolutionContext) -> R,
     ) -> Result<R, CompositionError> {
         let origin = self.authoring_context(&self.task.origin_path)?;
@@ -1656,12 +1680,13 @@ impl TaskExecution<'_> {
         let sender = super::caller_values::Sender {
             isolation: &isolation, context: &sender_context, received: Some(received), authored: self.task.sender_authored.as_deref(),
         };
-        let mut snapshot = sender.snapshot(state.iter());
+        let mut snapshot = sender.bound_snapshot(&state);
         // A write the scope made while it ran is its live state from then on,
-        // resolved from the document that wrote it.
+        // resolved from the document that wrote it, with the files it copied.
         for (key, value) in writes {
             let written_in = sources.get(key).map_or_else(|| sender_context.clone(), |path| origin.for_source(path));
-            snapshot = snapshot.with_runtime_write(key, value.clone(), crate::composition::runtime_set_supplier(), written_in);
+            let bound = write_files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            snapshot = snapshot.with_bound_runtime_write(key, value.clone(), bound, crate::composition::runtime_set_supplier(), written_in);
         }
         Ok(finish(&sender, &snapshot, &origin))
     }
@@ -1712,8 +1737,14 @@ impl TaskExecution<'_> {
     /// File references read from the stack's authoring document: the task's
     /// file for its own values, the group's file for its `variables`.
     fn resolve_value(&self, value: &Value, field: &str) -> Result<Value, CompositionError> {
+        self.resolve_value_tracked(value, field).map(darkmatter::markdown::compose::EvaluatedValue::into_value)
+    }
+
+    /// [`Self::resolve_value`], keeping the files a whole-value span copies
+    /// (`spec: "{{ spec }}"`) at their position in the result.
+    fn resolve_value_tracked(&self, value: &Value, field: &str) -> Result<darkmatter::markdown::compose::EvaluatedValue, CompositionError> {
         if !contains_interpolation(value) {
-            return Ok(value.clone());
+            return Ok(darkmatter::markdown::compose::EvaluatedValue::plain(value.clone()));
         }
         let resolution = super::super::document_expression_resolution_context(
             self.stack.source_path,
@@ -1733,10 +1764,10 @@ impl TaskExecution<'_> {
             self.stack.loop_values,
         );
         SubtreeCompose::new(value, self.state)
-            .with_resolution_context(resolution)
+            .with_resolution_context(resolution.with_file_values(self.state.data().bindings()))
             .with_globals(globals)
             .with_binding_view(view)
-            .compose()
+            .compose_tracked()
             .map_err(|error: MarkdownError| CompositionError::SequenceTaskValueResolution {
                 task: self.label(),
                 field: field.to_string(),

@@ -49,6 +49,9 @@ pub struct BootstrapPreparation {
     /// The early-binding snapshot this read composed against; the stabilized
     /// reread extends it rather than recapturing launch state.
     pub compose_context: ComposeContext,
+    /// The files bound to [`Self::effective_frontmatter`]'s values; see the
+    /// same field of [`PreparedComposition`](crate::composition::PreparedComposition).
+    pub file_values: darkmatter::markdown::compose::FileValueBindings,
     /// The source of each value of [`Self::effective_frontmatter`] the
     /// document did not write, and the keys it never passes to a document it
     /// calls; see the same fields of

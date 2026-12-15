@@ -9,6 +9,7 @@ fn retry(max_attempts: u32) -> StackControl {
         backoff: RetryBackoff::Exponential,
         delay: Duration::from_secs(2),
         overlay: Default::default(),
+        overlay_files: Default::default(),
     }
 }
 

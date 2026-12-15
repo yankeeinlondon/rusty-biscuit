@@ -481,6 +481,7 @@ impl Markdown {
         caller_projection.install(self, options);
         caller_projection.install_files(options);
         options.adopt_inherited_file_values(self);
+        options.adopt_caller_file_values(self);
         prepared_schemas.adopt_supplied_values(&caller_projection);
         options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
 

@@ -1748,7 +1748,8 @@ fn caller_classification_instance(
             } else {
                 composition_pending.remove(&key);
             }
-            object.insert(key, record.raw().clone());
+            // A bound value is judged as the file it names.
+            object.insert(key, record.operand().into_owned());
         }
     }
     (instance, composition_pending)
@@ -1807,7 +1808,7 @@ fn resolve_caller_file_overrides(
         };
         let selections: Vec<_> = fragments
             .iter()
-            .filter_map(|fragment| select_file_mode(record.raw(), fragment, root, record.origin()))
+            .filter_map(|fragment| select_file_mode(&record.operand(), fragment, root, record.origin()))
             .collect();
         if selections.len() != 1 {
             continue;
@@ -1815,11 +1816,11 @@ fn resolve_caller_file_overrides(
         let mode = selections[0];
         resolved.modes.insert(key.clone(), mode);
         for fragment in fragments {
-            if select_file_mode(record.raw(), fragment, root, record.origin()) != Some(mode) {
+            if select_file_mode(&record.operand(), fragment, root, record.origin()) != Some(mode) {
                 continue;
             }
-            if let Some(value) = resolve_caller_file_value(
-                record.raw(),
+            if let Some(mut value) = resolve_caller_file_value(
+                &record.operand(),
                 fragment,
                 root,
                 record.origin(),
@@ -1827,6 +1828,7 @@ fn resolve_caller_file_overrides(
                 &[ValuePathSegment::Key(key.clone())],
                 mode,
             )? {
+                keep_bound_files(&mut value, record.file_values());
                 projected.push((vec![ValuePathSegment::Key(key.clone())], value));
                 break;
             }
@@ -2105,13 +2107,14 @@ impl<'a> CallerInput<'a> {
         for record in &options.setter_bindings.nested {
             let excluded = matches!(record.path.first(), Some(ValuePathSegment::Key(key)) if options.exclude_keys.contains(key));
             if !excluded {
-                collect_leaves(&record.raw, &mut record.path.clone(), &record.argument, &setter_origin, &mut leaves);
+                collect_leaves(&record.raw, &mut record.path.clone(), &record.argument, &setter_origin, &Default::default(), &mut leaves);
             }
         }
         for (key, record) in records {
             if !options.exclude_keys.contains(key) && !record.raw().is_string() {
                 let mut path = vec![ValuePathSegment::Key(key.clone())];
-                collect_leaves(record.raw(), &mut path, key, record.origin(), &mut leaves);
+                let bound = record.file_values().clone().prefixed(&path);
+                collect_leaves(record.raw(), &mut path, key, record.origin(), &bound, &mut leaves);
             }
         }
         for leaf in options.inherited_leaves.iter() {
@@ -2119,7 +2122,10 @@ impl<'a> CallerInput<'a> {
                 continue;
             };
             if leaf.path.len() > 1 && !options.exclude_keys.contains(key) && !records.contains_key(key) {
-                leaves.push(SuppliedLeaf { path: leaf.path.clone(), raw: leaf.raw.clone(), label: key.clone(), origin: leaf.origin.clone() });
+                leaves.push(SuppliedLeaf {
+                    path: leaf.path.clone(), raw: leaf.raw.clone(), label: key.clone(), origin: leaf.origin.clone(),
+                    files: leaf.files.clone(),
+                });
             }
         }
         Self { records, leaves, unprojected: std::cell::RefCell::default() }
@@ -2185,13 +2191,19 @@ struct SuppliedLeaf {
     /// The setter as written, or the record's property, naming the value in a failure.
     label: String,
     origin: biscuit_file::FileResolutionContext,
+    /// The file the supplier already bound this leaf to, keyed from the
+    /// leaf (the empty path); empty when none.
+    files: crate::markdown::compose::FileValueBindings,
 }
 
+/// Collects `value`'s string leaves. `bound` is keyed from the frontmatter
+/// root, as `path` is.
 fn collect_leaves(
     value: &serde_json::Value,
     path: &mut Vec<ValuePathSegment>,
     label: &str,
     origin: &biscuit_file::FileResolutionContext,
+    bound: &crate::markdown::compose::FileValueBindings,
     leaves: &mut Vec<SuppliedLeaf>,
 ) {
     match value {
@@ -2200,18 +2212,19 @@ fn collect_leaves(
             raw: value.clone(),
             label: label.to_string(),
             origin: origin.clone(),
+            files: bound.select(path),
         }),
         serde_json::Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
                 path.push(ValuePathSegment::Index(index));
-                collect_leaves(item, path, label, origin, leaves);
+                collect_leaves(item, path, label, origin, bound, leaves);
                 path.pop();
             }
         }
         serde_json::Value::Object(members) => {
             for (key, member) in members {
                 path.push(ValuePathSegment::Key(key.clone()));
-                collect_leaves(member, path, label, origin, leaves);
+                collect_leaves(member, path, label, origin, bound, leaves);
                 path.pop();
             }
         }
@@ -2220,6 +2233,10 @@ fn collect_leaves(
 }
 
 impl SuppliedLeaf {
+    fn operand(&self) -> std::borrow::Cow<'_, serde_json::Value> {
+        crate::markdown::compose::context::options::operand_of(&self.raw, &self.files)
+    }
+
     fn top_level_key(&self) -> Option<&str> {
         match self.path.first() {
             Some(ValuePathSegment::Key(key)) => Some(key),
@@ -2243,7 +2260,7 @@ impl SuppliedLeaf {
         }
         let mut selected = fragments
             .into_iter()
-            .filter_map(|fragment| Some((fragment, select_file_mode(&self.raw, fragment, root, &self.origin)?)));
+            .filter_map(|fragment| Some((fragment, select_file_mode(&self.operand(), fragment, root, &self.origin)?)));
         let (first, mode) = selected.next()?;
         let mut naming = vec![first];
         for (fragment, other) in selected {
@@ -2263,10 +2280,11 @@ impl SuppliedLeaf {
     ) -> Result<Option<ResolvedCallerFileValue>, CallerProjectionFailure> {
         let occurrence = nested_occurrence(&self.path);
         for fragment in fragments {
-            let projected = resolve_caller_file_value(&self.raw, fragment, root, &self.origin, &self.label, &self.path, mode)
+            let projected = resolve_caller_file_value(&self.operand(), fragment, root, &self.origin, &self.label, &self.path, mode)
                 .map_err(|failure| failure.at(&occurrence))?;
-            if projected.is_some() {
-                return Ok(projected);
+            if let Some(mut projected) = projected {
+                keep_bound_files(&mut projected, &self.files);
+                return Ok(Some(projected));
             }
         }
         Ok(None)
@@ -2364,7 +2382,7 @@ fn classify_caller_overrides(
             let fragments = fragments_by_property.get(key)?;
             let modes: Vec<_> = fragments
                 .iter()
-                .filter_map(|fragment| select_file_mode(record.raw(), fragment, root, record.origin()))
+                .filter_map(|fragment| select_file_mode(&record.operand(), fragment, root, record.origin()))
                 .collect();
             (modes.len() == 1).then(|| (key.clone(), modes[0]))
         })
@@ -2405,7 +2423,7 @@ fn caller_input_records(options: &crate::markdown::compose::ComposeRequest) -> c
     for leaf in options.inherited_leaves.iter() {
         if let [ValuePathSegment::Key(key)] = leaf.path.as_slice() {
             records.entry(key.clone()).or_insert_with(|| {
-                crate::markdown::compose::CallerInputRecord::new(leaf.raw.clone(), leaf.origin.clone())
+                crate::markdown::compose::CallerInputRecord::new(leaf.raw.clone(), leaf.origin.clone()).with_file_values(leaf.files.clone())
             });
         }
     }
@@ -2709,7 +2727,7 @@ fn caller_file_fragments_shared_by<'a>(
         let modes: Vec<_> = fragments
             .get(key)?
             .iter()
-            .filter_map(|fragment| select_file_mode(record.raw(), fragment, root, record.origin()))
+            .filter_map(|fragment| select_file_mode(&record.operand(), fragment, root, record.origin()))
             .collect();
         (modes.len() == 1).then(|| modes[0])
     };
@@ -2822,7 +2840,7 @@ fn project_root_arm_caller_values(
         };
         let modes: Vec<_> = fragments
             .iter()
-            .filter_map(|fragment| select_file_mode(record.raw(), fragment, root, record.origin()))
+            .filter_map(|fragment| select_file_mode(&record.operand(), fragment, root, record.origin()))
             .collect();
         if modes.len() != 1 {
             continue;
@@ -2830,11 +2848,11 @@ fn project_root_arm_caller_values(
         let mode = modes[0];
         projected_keys.insert(key.as_str());
         for fragment in fragments {
-            if select_file_mode(record.raw(), fragment, root, record.origin()) != Some(mode) {
+            if select_file_mode(&record.operand(), fragment, root, record.origin()) != Some(mode) {
                 continue;
             }
             let projected = resolve_caller_file_value(
-                record.raw(), fragment, root, record.origin(), key, &[ValuePathSegment::Key(key.clone())], mode,
+                &record.operand(), fragment, root, record.origin(), key, &[ValuePathSegment::Key(key.clone())], mode,
             )?;
             if let Some(projected) = projected {
                 if let Some(object) = candidate.as_object_mut() {
@@ -3144,6 +3162,36 @@ fn resolve_caller_file_value_on_path<'r>(
 }
 
 /// A file leaf: `target`'s native text, bound to the file it names.
+/// Keeps each binding `bound` (keyed like `resolved`'s) already held for the
+/// entry `resolved` selected again: the receiving schema chose the leaf's mode
+/// and checked the entry, but the file keeps the reference and context that
+/// first selected it.
+fn keep_bound_files(resolved: &mut ResolvedCallerFileValue, bound: &crate::markdown::compose::FileValueBindings) {
+    if bound.is_empty() {
+        return;
+    }
+    let rebound: Vec<_> = resolved
+        .files
+        .iter()
+        .filter_map(|(path, file)| {
+            let original = bound.get(path).filter(|original| original.path() == file.path())?;
+            Some((
+                path.to_vec(),
+                crate::markdown::compose::FileValue::new(
+                    original.target().clone(),
+                    original.context().clone(),
+                    file.property().to_vec(),
+                    file.supplier().or(original.supplier()).cloned(),
+                    file.mode(),
+                ),
+            ))
+        })
+        .collect();
+    for (path, file) in rebound {
+        resolved.files.insert(path, file);
+    }
+}
+
 fn selected_file_value(
     target: biscuit_file::SelectedLocalTarget,
     context: &biscuit_file::FileResolutionContext,

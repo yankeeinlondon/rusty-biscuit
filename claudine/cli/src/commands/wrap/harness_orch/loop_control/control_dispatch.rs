@@ -144,11 +144,16 @@ pub(super) fn dispatch_terminal_control(
             // This retry's `with:` overlay, for the retried attempt's fresh read
             // only. Replaced, never merged, so a retry without `with:` clears
             // whatever an earlier retry left unconsumed.
-            let StackControl::Retry { overlay, .. } = control else {
+            let StackControl::Retry { overlay, overlay_files, .. } = control else {
                 unreachable!("only a retry control produces a retry re-entry");
             };
-            prompt_state.pending_retry_overlay =
-                (!overlay.is_empty()).then(|| overlay.clone());
+            // The retry was authored by this document's own lifecycle, so its
+            // values keep this document's context, and a value that copied a
+            // selected file keeps that file.
+            prompt_state.pending_retry_overlay = (!overlay.is_empty()).then(|| {
+                claudine::composition::RetryOverlay::new(overlay.clone(), prompt_state.file_resolution_context())
+                    .with_file_values(overlay_files.clone())
+            });
             // The next canonical read starts a new document epoch. Clearing
             // here lets its shell preflight construct the epoch snapshot once;
             // materialization then reuses that same snapshot.
@@ -232,15 +237,16 @@ pub(super) fn dispatch_terminal_control(
             // all three in place, which is how the harness came to own an
             // identity it has no business owning.
             let StackControl::Proxy {
-                overlay, location, ..
+                target_file, overlay, overlay_files, location, ..
             } = control
             else {
                 unreachable!("only a proxy control produces a proxy hand-off decision");
             };
             TerminalControlAction::Proxy(materialized.proxy_request(
                 &prompt_state.source_path,
-                target,
+                claudine::composition::lifecycle::executor::ProxyTarget { text: target, file: target_file.clone() },
                 overlay,
+                overlay_files,
                 location.clone(),
                 ledger.chain().to_vec(),
             ))

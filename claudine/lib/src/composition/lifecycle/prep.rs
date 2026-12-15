@@ -25,6 +25,9 @@ use crate::diagnostics::DiagnosticSnapshot;
 pub struct PrepCall<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
+    /// The selected file the target expression copied whole, whose entry the
+    /// call opens; `None` for a target that is only text.
+    pub target_file: Option<&'a darkmatter::markdown::compose::FileValue>,
     /// The inputs the target receives, captured from the caller's state as
     /// the directive fired: its `with:` values, the caller's live state
     /// beneath the target's own frontmatter, the fallbacks, and the

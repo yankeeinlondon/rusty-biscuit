@@ -318,7 +318,7 @@ impl TaskExecution<'_> {
                     }
                     return result;
                 }
-                Decision::Retry { delay, overlay } => {
+                Decision::Retry { delay, overlay, overlay_files } => {
                     binding = GroupBinding::default();
                     // A looping group replaces only the failed attempt of
                     // this pass: its runtime writes return to the pass's
@@ -327,7 +327,7 @@ impl TaskExecution<'_> {
                         frame.retry_pass();
                         checkpoint.restore(&runtime);
                     }
-                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, &Map::new(), &group.origin_path) {
+                    if let Err(failure) = runtime.set_bound_batch_from(self.stack.effect_engine, &overlay, &overlay_files, &Map::new(), &group.origin_path) {
                         let diagnostic = TaskDiagnostic {
                             stage: TaskStage::Primary,
                             info: LifecycleErrorInfo::from_error_or_action("set", &failure),
@@ -357,11 +357,11 @@ impl TaskExecution<'_> {
                         RefusalRoute::FinalizeIfOwedReadingRefusal | RefusalRoute::FinalizeIfOwed => LifecycleSignal::Finalize,
                     };
                 }
-                Decision::Proxy { target, overlay } => {
+                Decision::Proxy { target, target_file, overlay, overlay_files } => {
                     // Captured from the event that fired the directive, as a
                     // `prep` there is: the group's declaring scope is the sender.
-                    let inputs = stack.call_capture().child_inputs("proxy", &overlay, None);
-                    let result = execution.run_container_proxy(&target, overlay, &inputs);
+                    let inputs = stack.call_capture().child_inputs("proxy", &overlay, &overlay_files, None);
+                    let result = execution.run_container_proxy(&target, target_file.as_ref(), overlay, &inputs);
                     if matches!(result.result, super::PrimaryResult::Succeeded)
                         && let Some(parent) = self.runtime
                         && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)

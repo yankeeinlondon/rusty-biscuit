@@ -69,13 +69,17 @@ impl ProxyProvenance {
 #[derive(Clone)]
 pub struct EvaluatedProxyRequest {
     target: String,
+    target_file: Option<darkmatter::markdown::compose::FileValue>,
     inputs: Arc<CallerInputLayers>,
     provenance: ProxyProvenance,
 }
 
 impl PartialEq for EvaluatedProxyRequest {
     fn eq(&self, other: &Self) -> bool {
-        self.target == other.target && self.provenance == other.provenance && Arc::ptr_eq(&self.inputs, &other.inputs)
+        self.target == other.target
+            && self.target_file == other.target_file
+            && self.provenance == other.provenance
+            && Arc::ptr_eq(&self.inputs, &other.inputs)
     }
 }
 
@@ -94,7 +98,21 @@ impl EvaluatedProxyRequest {
     /// `target` is the authored reference exactly as it was evaluated (e.g.
     /// `@prompts/foo.md`); `inputs` is what the target receives.
     pub fn new(target: String, inputs: Arc<CallerInputLayers>, provenance: ProxyProvenance) -> Self {
-        Self { target, inputs, provenance }
+        Self { target, target_file: None, inputs, provenance }
+    }
+
+    /// This request with `file` as the selected file the target expression
+    /// copied whole: the handoff opens that entry rather than resolving the
+    /// target's text beside the calling document.
+    #[must_use]
+    pub fn with_target_file(mut self, file: Option<darkmatter::markdown::compose::FileValue>) -> Self {
+        self.target_file = file;
+        self
+    }
+
+    /// The selected file the target is bound to; see [`Self::with_target_file`].
+    pub fn target_file(&self) -> Option<&darkmatter::markdown::compose::FileValue> {
+        self.target_file.as_ref()
     }
 
     /// The authored, unresolved target reference.
@@ -214,7 +232,7 @@ impl ProxyHandoff {
     /// diagnostics; the resolved path comes from the approval, never from the
     /// request.
     pub fn commit(request: EvaluatedProxyRequest, approval: HopApproval) -> Self {
-        let EvaluatedProxyRequest { target, inputs, provenance } = request;
+        let EvaluatedProxyRequest { target, inputs, provenance, .. } = request;
         Self {
             authored_target: target,
             resolved_target: approval.target.path.clone(),

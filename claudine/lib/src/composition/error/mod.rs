@@ -3217,7 +3217,7 @@ pub enum CompositionError {
         iteration: usize,
         /// Why the runtime layer refused the write.
         #[source]
-        source: super::runtime_state::RuntimeMutationError,
+        source: Box<super::runtime_state::RuntimeMutationError>,
     },
 
     /// Loop execution exceeded its configured safety cap.

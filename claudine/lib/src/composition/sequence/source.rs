@@ -76,6 +76,38 @@ pub fn resolve_sequence_reference(
     }
 }
 
+/// [`resolve_sequence_reference`] for a reference that may be bound to a
+/// selected file (`file`): a bound reference opens that entry after the
+/// containment check of the reference that selected it, never a same-named
+/// neighbor of `source_path`; a missing entry fails as an unbound one does.
+///
+/// ## Errors
+///
+/// As [`resolve_sequence_reference`].
+pub fn resolve_bound_sequence_reference(
+    raw: &str,
+    file: Option<&darkmatter::markdown::compose::FileValue>,
+    field: ExecutableField,
+    source_path: &Path,
+    request_context: &FileResolutionContext,
+) -> Result<PathBuf, CompositionError> {
+    let Some(file) = file else {
+        return resolve_sequence_reference(raw, field, source_path, request_context);
+    };
+    let failure = |source: SequenceLoadCause| CompositionError::SequenceReferenceResolution {
+        field,
+        reference: raw.to_string(),
+        resolution: None,
+        site: Box::new(SequenceSite::unlocated()),
+        source,
+    };
+    match file.target().probe_file() {
+        Ok(biscuit_file::ProbeDisposition::Matched) => Ok(file.path().to_path_buf()),
+        Ok(_) => Err(failure(SequenceLoadCause::NotFound { glob_hint: None })),
+        Err(error) => Err(failure(error.into())),
+    }
+}
+
 /// The [`missing_document`] finding for `raw`, authored in `source_path`,
 /// when [`resolve_sequence_reference`] would fail because no candidate
 /// exists: what a check reports in place of the typed failure. Any other

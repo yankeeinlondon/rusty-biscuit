@@ -295,7 +295,8 @@ pub(crate) fn route_staged_initialize(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     let surface = document.catch_surface(&frontmatter_view);
     let timing = claudine::composition::lifecycle_context::LifecycleTiming::from_instants(
         document.document_start,
@@ -375,7 +376,8 @@ pub(crate) fn cancel_staged_before_start(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     let timing = claudine::composition::lifecycle_context::LifecycleTiming::from_instants(
         document.document_start,
         None,
@@ -497,7 +499,8 @@ pub(crate) fn route_stabilized_failure(
     if let Some(located) = error.located_user_event_occurrence() {
         info.event = located.into();
     }
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     match document.catch_surface(&frontmatter_view).route_blocked(guard, info) {
         PreflightBlockedOutcome::EvaluationError(evaluation) => evaluation,
         PreflightBlockedOutcome::Control(_) => error,

@@ -40,7 +40,7 @@ enum TargetKind {
 
 impl PrepRunner for CliPrepRunner {
     fn run(&self, call: &PrepCall<'_>) -> Result<(), PrepFailure> {
-        let resolved = claudine::composition::resolve_proxy_target(call.target, call.caller, call.file_resolution_context)
+        let resolved = claudine::composition::resolve_call_target(call.target, call.target_file, call.caller, call.file_resolution_context)
             .map_err(|error| failure(&color_eyre::eyre::Report::from(error)))?;
         let target = biscuit_file::canonicalize_simplified(&resolved).unwrap_or(resolved);
         let _call = prep::enter_call(call, &target).map_err(|error| failure(&color_eyre::eyre::Report::from(error)))?;

@@ -90,6 +90,26 @@ pub trait LifecycleHost {
         prior_base: &SharedFrontmatter,
     ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>>;
 
+    /// [`Self::commit_set`] with the files the written values copied whole,
+    /// keyed from the root of `updates` (`[spec]` for `set: { spec: … }`). A
+    /// host that keeps runtime writes beyond the event records them beside the
+    /// values, so a later read keeps reading the selected entry. The default
+    /// keeps the values only.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::commit_set`].
+    fn commit_set_tracked(
+        &self,
+        engine: &EffectEngine,
+        updates: &IndexMap<String, Value>,
+        files: &crate::markdown::compose::FileValueBindings,
+        prior_base: &SharedFrontmatter,
+    ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>> {
+        let _ = files;
+        self.commit_set(engine, updates, prior_base)
+    }
+
     /// Whether the evaluation runs inside a loop iteration, where `break` has
     /// a loop to end.
     fn in_loop(&self) -> bool;
@@ -156,8 +176,13 @@ pub trait LifecycleHost {
 pub struct PrepRequest<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
+    /// The file the target expression copied whole, whose selected entry the
+    /// call opens; `None` for a target that is only text.
+    pub target_file: Option<&'a crate::markdown::compose::FileValue>,
     /// The evaluated `with:` overlay: data, never templates.
     pub overlay: &'a IndexMap<String, Value>,
+    /// The files the overlay's values copied whole, keyed from its root.
+    pub overlay_files: &'a crate::markdown::compose::FileValueBindings,
     /// The calling document's working state as the directive fires, with the
     /// writes earlier actions of the same stack made. A host that passes the
     /// caller's state to the target reads it here.

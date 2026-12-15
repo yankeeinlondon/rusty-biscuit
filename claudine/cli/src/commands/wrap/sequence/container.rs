@@ -52,11 +52,20 @@ impl<'a> RootRun<'a> {
     }
 
     /// Make `values` the root's own values for the events that follow, over
-    /// whatever its live document cell holds; later runtime writes layer
+    /// whatever its live document cell holds, each bound to the files `files`
+    /// selected for it (keyed from the root); later runtime writes layer
     /// above them at each event.
-    pub(super) fn refresh_event_values(&self, values: serde_json::Map<String, serde_json::Value>) {
+    pub(super) fn refresh_event_values(
+        &self,
+        values: serde_json::Map<String, serde_json::Value>,
+        files: &darkmatter::markdown::compose::FileValueBindings,
+    ) {
         if let Some(live) = self.stack.live_frontmatter {
-            live.lock().expect("root frontmatter poisoned").extend(values);
+            let mut live = live.lock().expect("root frontmatter poisoned");
+            for (key, value) in values {
+                let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+                live.insert_evaluated(key, darkmatter::markdown::compose::EvaluatedValue::new(value, bound));
+            }
         }
     }
 
@@ -160,8 +169,9 @@ impl<'a> RootRun<'a> {
                 );
             }
             let result = self.runner.execute_event(signal, &stack);
-            if let Some(claudine::composition::lifecycle::executor::StackControl::Proxy { target, overlay, location }) = &result.outcome.control {
-                self.proxy_request = Some(stack.proxy_request(target.clone(), overlay, location.clone(), vec![stack.source_path.to_path_buf()]));
+            if let Some(claudine::composition::lifecycle::executor::StackControl::Proxy { target, target_file, overlay, overlay_files, location }) = &result.outcome.control {
+                let target = claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() };
+                self.proxy_request = Some(stack.proxy_request(target, overlay, overlay_files, location.clone(), vec![stack.source_path.to_path_buf()]));
             }
             match result.decision {
                 ContainerEventDecision::Failure { error: raised } => {
@@ -216,7 +226,10 @@ impl<'a> RootRun<'a> {
         }
     }
 
-    pub(super) fn retry(&mut self, delay: std::time::Duration, overlay: &indexmap::IndexMap<String, serde_json::Value>) -> Result<()> {
+    pub(super) fn retry(
+        &mut self, delay: std::time::Duration, overlay: &indexmap::IndexMap<String, serde_json::Value>,
+        overlay_files: &darkmatter::markdown::compose::FileValueBindings,
+    ) -> Result<()> {
         self.started = false;
         // The failure being retried beat any `break` its pass fired.
         if let Some(frame) = &self.frame { frame.discard_break(); }
@@ -230,7 +243,7 @@ impl<'a> RootRun<'a> {
             }
             _ => self.runtime.clear_outputs(),
         }
-        if let Err(error) = self.runtime.set_batch_from(self.stack.effect_engine, overlay, self.stack.frontmatter, self.stack.source_path) {
+        if let Err(error) = self.runtime.set_bound_batch_from(self.stack.effect_engine, overlay, overlay_files, self.stack.frontmatter, self.stack.source_path) {
             let info = LifecycleErrorInfo::from_error_or_action("retry", &error);
             self.event(LifecycleSignal::Blocked, Some(info))?;
             return Err(error.into());

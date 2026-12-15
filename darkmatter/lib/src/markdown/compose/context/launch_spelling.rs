@@ -16,7 +16,9 @@ use super::request::SourceRepositories;
 /// Which spellings of the launch checkout's root a projection may match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchRootAliases {
-    /// Only spellings the request has already seen; touches no file.
+    /// Only spellings the request has already seen, plus the selecting
+    /// checkout's root when its canonical form is the launch root's; never
+    /// touches the entry or its folders.
     Known,
     /// Also the root's canonical form and, failing that, the canonical form
     /// of the entry's ancestors; each spelling found is remembered.
@@ -70,7 +72,9 @@ pub(super) fn spell(
         return absolute();
     };
     let entry = PathIdentity::new(selected);
-    let Some((root_depth, suffix)) = below_launch_root(repositories, launch_root, selected, &entry, aliases) else {
+    let Some((root_depth, suffix)) =
+        below_launch_root(repositories, launch_root, origin_checkout, selected, &entry, aliases)
+    else {
         return absolute();
     };
     // A checkout the request knows deeper than the launch root (a nested
@@ -92,6 +96,7 @@ pub(super) fn spell(
 fn below_launch_root(
     repositories: &SourceRepositories,
     launch_root: &Path,
+    origin_checkout: Option<&Path>,
     selected: &Path,
     entry: &PathIdentity,
     aliases: LaunchRootAliases,
@@ -104,7 +109,17 @@ fn below_launch_root(
         return Some(found);
     }
     if aliases == LaunchRootAliases::Known {
-        return None;
+        // A value selected in another request (a sequence handing a task its
+        // file) may spell the launch checkout through an alias this request
+        // never admitted. Comparing the two checkout roots touches neither the
+        // entry nor its folders, so a lazy value stays unread.
+        let origin = origin_checkout.filter(|origin| entry.starts_with(&PathIdentity::new(origin)))?;
+        let canonical = repositories.canonical_root(launch_root)?;
+        if repositories.canonical_root(origin)? != canonical {
+            return None;
+        }
+        repositories.record_alias(origin, launch_root);
+        return strip(origin);
     }
     let canonical = repositories.canonical_root(launch_root)?;
     if let Some(found) = strip(&canonical) {

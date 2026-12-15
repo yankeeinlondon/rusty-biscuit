@@ -35,7 +35,9 @@ fn dispatch_proxy_requests_a_handoff_without_touching_active_document() {
     overlay.insert("phase".to_string(), serde_json::json!(2));
     let outcome = outcome_with(StackControl::Proxy {
         target: target.display().to_string(),
+        target_file: None,
         overlay,
+        overlay_files: Default::default(),
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(1).field("proxy")),
     });
     let action = dispatch_terminal_control(
@@ -120,7 +122,9 @@ fn dispatch_proxy_to_missing_target_still_only_requests() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Proxy {
         target: missing.display().to_string(),
+        target_file: None,
         overlay: indexmap::IndexMap::new(),
+        overlay_files: Default::default(),
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),
     });
     let action = dispatch_terminal_control(

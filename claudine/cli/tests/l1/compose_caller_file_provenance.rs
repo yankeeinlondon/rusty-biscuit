@@ -127,10 +127,8 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
     let _ = run_compose(&fixture, &package, &router, &["spec=fixes/case/spec.md"]);
     let absent_design_prompt =
         std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
-    let portable_package =
-        biscuit_file::to_forward_slash_string(&std::fs::canonicalize(&package).unwrap());
-    // A caller file renders its native semantic path; compare its spelling
-    // portably so Windows and POSIX agree on the identity.
+    // A caller file renders its repository-relative spelling, with `/`
+    // separators on every OS.
     let specification = absent_design_prompt
         .lines()
         .find_map(|line| line.trim().strip_prefix("- **Specification:** @"))
@@ -138,30 +136,30 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
             panic!("the target omitted the specification mention; prompt:\n{absent_design_prompt}")
         });
     assert_eq!(
-        canonical_portable(std::path::Path::new(specification.trim())),
-        format!("{portable_package}/fixes/case/spec.md"),
+        specification.trim(),
+        "packages/example/fixes/case/spec.md",
         "the specification mention must identify the caller's spec; prompt:\n{absent_design_prompt}"
     );
     assert!(
         absent_design_prompt.contains("**Iteration:** 4"),
         "the target omitted the iteration; prompt:\n{absent_design_prompt}"
     );
-    // `dirname` of the absolute caller file keeps its absolute anchor, so the
-    // derived siblings are absolute paths beside the caller's spec.
+    // `dirname` of the caller file's spelling keeps its repository-relative
+    // anchor, so the derived siblings are spelled beside the caller's spec.
     let derived = |prompt: &str, label: &str| -> String {
         let line = prompt
             .lines()
             .find_map(|line| line.trim().strip_prefix(label))
             .unwrap_or_else(|| panic!("the target omitted {label:?}; prompt:\n{prompt}"));
-        canonical_portable(std::path::Path::new(line.trim()))
+        line.trim().to_string()
     };
     assert_eq!(
         derived(&absent_design_prompt, "- **Review:** @"),
-        format!("{portable_package}/fixes/case/review-4.md"),
+        "packages/example/fixes/case/review-4.md",
     );
     assert_eq!(
         derived(&absent_design_prompt, "- **Log File:** "),
-        format!("{portable_package}/fixes/case/log.md"),
+        "packages/example/fixes/case/log.md",
     );
     assert!(
         !absent_design_prompt.contains("**Design:**"),
@@ -174,7 +172,7 @@ fn a_proxy_target_derives_sibling_paths_from_the_callers_package_relative_file()
         std::fs::read_to_string(fixture.home().join("provider-prompt")).unwrap();
     assert_eq!(
         derived(&present_design_prompt, "- **Design:** @"),
-        format!("{portable_package}/fixes/case/design.md"),
+        "packages/example/fixes/case/design.md",
         "the target must derive a present design beside the caller's spec",
     );
 }
@@ -393,6 +391,41 @@ fn a_proxied_resume_rematerializes_from_the_original_caller_record() {
         provider_events.contains("resume-session-ok"),
         "{provider_events}"
     );
+}
+
+/// A resumed attempt reads the file the caller selected, not a lookup of its
+/// spelling from the receiving document's folder, where a shadow waits.
+#[cfg(unix)]
+#[test]
+fn file_value_a_resume_keeps_the_identity() {
+    let fixture = CliProcessFixture::named("file-value-resume-shadow");
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_resumable_claude(&fixture);
+
+    write(&fixture.cwd().join("cases/original/spec.md"), "---\nmarker: original\n---\n");
+    write(&fixture.cwd().join("prompts/cases/original/spec.md"), "---\nmarker: shadow\n---\n");
+    let document = fixture.cwd().join("prompts/resume.md");
+    write(
+        &document,
+        "---\n$schema:\n  spec: 'file(required)'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\nstart:\n    - {append_line: ['events.log', 'resume={{ marker }} spec={{ spec }}']}\nfailure:\n    - {resume: 'continue'}\n---\nRESUME={{ marker }}\n",
+    );
+
+    let assertion = fixture
+        .command()
+        .args(["compose", "--claude", document.to_str().unwrap(), "spec=cases/original/spec.md"])
+        .assert()
+        .success();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    let events = std::fs::read_to_string(fixture.cwd().join("prompts/events.log")).unwrap();
+    let provider_events = std::fs::read_to_string(fixture.home().join("provider-events")).unwrap();
+
+    assert_eq!(
+        events.lines().filter(|line| *line == "resume=original spec=cases/original/spec.md").count(),
+        2,
+        "events:\n{events}\nstderr:\n{stderr}"
+    );
+    assert!(provider_events.contains("resume-session-ok"), "{provider_events}");
 }
 
 #[test]
@@ -1037,6 +1070,7 @@ fn dynamic_array_selection_keeps_complete_direct_and_proxy_diagnostics() {
 /// Portable spelling of a path after canonicalizing its longest existing
 /// ancestor, so a GitHub Windows runner's 8.3 `RUNNER~1` temp spelling and the
 /// long `runneradmin` spelling compare equal without requiring the leaf to exist.
+#[cfg(feature = "test-fixtures")]
 fn canonical_portable(path: &std::path::Path) -> String {
     let mut existing = path;
     let mut tail = Vec::new();
@@ -1245,11 +1279,10 @@ mod nested_supplied_file {
                 .and_then(|(_, rest)| rest.split_once(" --system"))
                 .map(|(value, _)| value)
                 .unwrap_or_else(|| panic!("no avatar rendered; prompt:\n{prompt}"));
-            assert_eq!(
-                canonical_portable(std::path::Path::new(rendered)),
-                canonical_portable(&self.directory.join("assets/avatar.png")),
-                "prompt:\n{prompt}"
-            );
+            // A selected file renders its repository-relative spelling.
+            let expected = self.directory.join("assets/avatar.png");
+            let expected = expected.strip_prefix(self.fixture.cwd()).unwrap();
+            assert_eq!(rendered, biscuit_file::to_forward_slash_string(expected), "prompt:\n{prompt}");
         }
 
         fn refusal(&self, setter: &str) -> String {

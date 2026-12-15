@@ -263,7 +263,7 @@ pub fn resolve_graph_shell_approvals(
         let enclosing = if effective.get("loop").is_some_and(serde_json::Value::is_object) { EnclosingLoop::Pending } else { EnclosingLoop::Outside };
         resolve_lifecycle_shell_commands_in_sequence(
             &mut lifecycle, &effective, options.context(), &document.path,
-            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options),
+            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options), &Default::default(),
         )?;
         let audit = collect_lifecycle_shell_audit(&lifecycle, &LifecycleSignal::ALL, &document.path);
         // The occurrence runs these bytes when its task prepares, whatever
@@ -995,12 +995,15 @@ pub fn resolve_lifecycle_shell_commands(
     owner_schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
 ) -> Result<(), CompositionError> {
     resolve_lifecycle_shell_commands_in_sequence(lifecycle, effective_frontmatter, context, source_path,
-        file_resolution_context, file_ref_fallback_dir, enclosing_loop, owner_schema, None)
+        file_resolution_context, file_ref_fallback_dir, enclosing_loop, owner_schema, None, &Default::default())
 }
 
 /// [`resolve_lifecycle_shell_commands`] for a document a sequence references:
 /// `options` carries its late roots, lexical group and sequence bindings, and
-/// the sequence's closed approvals.
+/// the sequence's closed approvals. `file_values` binds leaves of
+/// `effective_frontmatter` to their selected files, so a placeholder reading
+/// one through a file operand (`{{ absolute(spec) }}`) resolves to the bytes
+/// the event will run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
     lifecycle: &mut LifecycleConfig,
@@ -1012,6 +1015,7 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
     enclosing_loop: EnclosingLoop<'_>,
     owner_schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
     options: Option<&super::PrepareOptions>,
+    file_values: &darkmatter::markdown::compose::FileValueBindings,
 ) -> Result<(), CompositionError> {
     let sites = LifecycleShellSites {
         effective_frontmatter,
@@ -1032,6 +1036,7 @@ pub(crate) fn resolve_lifecycle_shell_commands_in_sequence(
     };
     sites.stamp(lifecycle, || {
         super::document_expression_resolution_context(source_path, Some(context), file_resolution_context, file_ref_fallback_dir)
+            .map(|resolution| resolution.with_file_values(file_values))
     })?;
     Ok(())
 }

@@ -1562,6 +1562,31 @@ fn fetch_remote_child_body(
     })
 }
 
+/// `options` with the caller's selected files projected into `markdown` as
+/// the compose pass projects them: each value spelled and bound, so a
+/// command reading `{{ spec }}` or `{{ absolute(spec) }}` is approved as the
+/// bytes it executes. `None` when the schema cannot be prepared:
+/// composition reports that failure at its own stage.
+fn project_caller_files(
+    markdown: &mut Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+    provenance: &FrontmatterProvenance,
+    data_default_winners: crate::markdown::compose::CallerInputRecords,
+) -> Option<crate::markdown::compose::ComposeRequest> {
+    use crate::markdown::compose::schema_validation;
+    let mut projected = options.clone();
+    projected.data_default_winners = data_default_winners;
+    projected.inherited_leaves = std::sync::Arc::new(crate::markdown::compose::util::inherited_leaves(markdown, &projected));
+    let mut prepared = schema_validation::prepare_schemas(markdown, &projected, &mut None).ok()?;
+    prepared.adopt_data_defaults(&projected);
+    let projection = schema_validation::prepare_caller_projection(markdown, &projected, &prepared, provenance.data()).ok()?;
+    projection.install(markdown, &projected);
+    projection.install_files(&mut projected);
+    projected.adopt_inherited_file_values(markdown);
+    projected.adopt_caller_file_values(markdown);
+    Some(projected)
+}
+
 /// Collects the frontmatter `$(...)` commands for a single document.
 #[allow(clippy::too_many_arguments)]
 fn scan_one_frontmatter(
@@ -1577,7 +1602,9 @@ fn scan_one_frontmatter(
     let mut fm_clone = markdown.clone();
     let mut provenance = prepare_frontmatter_for_compose(&mut fm_clone, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut fm_clone, options, &mut provenance)?;
-    crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
+    let data_default_winners = crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
+    let projected = project_caller_files(&mut fm_clone, options, &provenance, data_default_winners);
+    let options = projected.as_ref().unwrap_or(options);
     let mut preflight_exclude_keys = options.exclude_keys.clone();
     preflight_exclude_keys.insert("$schema".to_string());
     let mut best_effort_missing_context = None;

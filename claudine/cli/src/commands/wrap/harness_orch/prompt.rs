@@ -21,7 +21,7 @@ pub(crate) fn materialized_harness_prompt_from_prepared(
     };
 
     let live_frontmatter =
-        MaterializedHarnessPrompt::live_cell_from(&prepared.effective_frontmatter);
+        MaterializedHarnessPrompt::live_cell_from(&prepared.effective_frontmatter, &prepared.file_values);
     MaterializedHarnessPrompt {
         frontmatter: prepared.effective_frontmatter.clone(),
         // The same composed text the invocation pipeline lexes for its own
@@ -106,9 +106,7 @@ fn load_source(
 /// retry is re-entering it. The retry was authored by this document's own
 /// lifecycle, so its values keep this document's context.
 fn retry_overlay(state: &HarnessPromptState) -> claudine::composition::RetryOverlay {
-    state.pending_retry_overlay.as_ref().map_or_else(Default::default, |retry| {
-        claudine::composition::RetryOverlay::new(retry.clone(), state.file_resolution_context())
-    })
+    state.pending_retry_overlay.clone().unwrap_or_default()
 }
 
 /// The top-level keys the run layers over this document's next read: the
@@ -116,7 +114,7 @@ fn retry_overlay(state: &HarnessPromptState) -> claudine::composition::RetryOver
 /// write. The document's line for one holds the value it displaced.
 pub(super) fn supplied_keys(state: &HarnessPromptState) -> std::collections::BTreeSet<String> {
     let mut supplied = state.input_layers.supplied_keys();
-    supplied.extend(state.pending_retry_overlay.iter().flat_map(|retry| retry.keys().cloned()));
+    supplied.extend(state.pending_retry_overlay.iter().flat_map(|retry| retry.values().keys().cloned()));
     supplied.extend(state.runtime_state.mutation_keys());
     supplied
 }
@@ -319,7 +317,7 @@ pub(super) fn materialize_harness_prompt_selecting(
         let options = harness_prepare_options(state, &source, child_cwd);
         (source, options)
     });
-    let retried: Vec<String> = state.pending_retry_overlay.iter().flat_map(|retry| retry.keys().cloned()).collect();
+    let retried: Vec<String> = state.pending_retry_overlay.iter().flat_map(|retry| retry.values().keys().cloned()).collect();
     // This is the retried attempt's canonical read: it consumes a pending
     // `retry.with` overlay whether or not the read succeeds, so no later
     // retry, resume, or loop pass sees it.
@@ -380,6 +378,7 @@ pub(super) fn materialize_harness_prompt_selecting(
     };
     let mut prompt = prepared.prompt;
     let frontmatter = prepared.effective_frontmatter;
+    let file_values = prepared.file_values;
     let lifecycle = prepared.lifecycle;
     let selection_hints = prepared.selection_hints;
     let env_overrides: Vec<(String, String)> = Vec::new();
@@ -409,7 +408,7 @@ pub(super) fn materialize_harness_prompt_selecting(
         prompt = override_prompt.to_string();
     }
 
-    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter, &file_values);
     Ok((MaterializedHarnessPrompt {
         frontmatter,
         prompt,
@@ -473,7 +472,7 @@ pub(crate) fn bootstrap_harness_prompt(
         source: &source,
         options,
     })?;
-    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&bootstrap.effective_frontmatter);
+    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&bootstrap.effective_frontmatter, &bootstrap.file_values);
     let sender = claudine::composition::CallSender::from_bootstrap(&bootstrap);
     Ok(Some(MaterializedHarnessPrompt {
         sender: Some(sender),

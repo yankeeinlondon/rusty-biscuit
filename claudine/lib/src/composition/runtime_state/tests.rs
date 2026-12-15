@@ -511,7 +511,7 @@ fn a_write_after_a_hand_off_is_the_writers_even_at_the_handed_value() {
     assert!(state.own_snapshot().mutations.is_empty(), "the source's write is the target's inherited state");
 
     state.set_batch_from(&engine, &updates, &base(), Path::new("/target/doc.md")).unwrap();
-    let (writes, sources) = state.own_mutations_with_sources();
+    let (writes, sources, _) = state.own_mutations_with_files();
     assert_eq!(writes.get("spec"), Some(&json!("./spec.md")));
     assert_eq!(sources.get("spec").map(PathBuf::as_path), Some(Path::new("/target/doc.md")));
 }

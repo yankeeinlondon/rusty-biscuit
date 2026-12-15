@@ -43,7 +43,7 @@ fn retry(max_attempts: u32) -> LifecycleEventOutcome {
         max_attempts,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     })
 }
 

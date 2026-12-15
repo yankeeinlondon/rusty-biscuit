@@ -5,6 +5,7 @@ use super::*;
 fn call<'a>(caller: &'a Path, inputs: &'a Arc<crate::composition::CallerInputLayers>) -> PrepCall<'a> {
     PrepCall {
         target: "@target.md",
+        target_file: None,
         inputs,
         caller,
         file_resolution_context: crate::test_support::process_context(),

@@ -183,7 +183,7 @@ fn lifecycle_call_form_control_directives_resolve_their_operands_like_their_mapp
         let [called, mapped] = both(call, mapping, json!({ "reason": "manual", "next": "b.md" }));
 
         let resolved = |control: Option<StackControl>| match control {
-            Some(StackControl::Proxy { target, overlay, location }) => (format!("proxy {target} {overlay:?}"), location.path().to_string()),
+            Some(StackControl::Proxy { target, overlay, location, .. }) => (format!("proxy {target} {overlay:?}"), location.path().to_string()),
             other => (format!("{other:?}"), String::new()),
         };
         let ((call_control, call_site), (map_control, map_site)) = (resolved(called.0.control), resolved(mapped.0.control));

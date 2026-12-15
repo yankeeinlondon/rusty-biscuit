@@ -539,9 +539,21 @@ pub enum ContainerEventDecision {
     /// Finalize settled. Publication also requires that the runner is not cancelled.
     Finished { failed: bool },
     /// Re-enter preparation with these evaluated runtime writes.
-    Retry { delay: Duration, overlay: IndexMap<String, Value> },
+    Retry {
+        delay: Duration,
+        overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
+    },
     /// Transfer this slot without finalizing the source.
-    Proxy { target: String, overlay: IndexMap<String, Value> },
+    Proxy {
+        target: String,
+        /// The selected file the target expression copied whole.
+        target_file: Option<crate::markdown::compose::FileValue>,
+        overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
+    },
     /// An unsupported recovery must become a typed caller error.
     Abort(LifecycleTransitionAbort),
     /// Recovery before successful preparation is unavailable.
@@ -752,7 +764,7 @@ impl<'a, H: LifecycleRunHost> ContainerRunner<'a, H> {
             match recovery_verdict(self.subject, signal, control) {
                 Some(RecoveryVerdict::Refuse(refusal)) => return Decision::from_refusal(refusal),
                 Some(RecoveryVerdict::Admit) => match control {
-                    StackControl::Retry { max_attempts, overlay, .. } => {
+                    StackControl::Retry { max_attempts, overlay, overlay_files, .. } => {
                         if self.budget == 0 {
                             self.budget = control_budget_for(self.attempt, *max_attempts);
                         }
@@ -762,12 +774,17 @@ impl<'a, H: LifecycleRunHost> ContainerRunner<'a, H> {
                             self.error = None;
                             self.secondary_errors.clear();
                             self.guard.reset_for_next_iteration();
-                            return Decision::Retry { delay, overlay: overlay.clone() };
+                            return Decision::Retry { delay, overlay: overlay.clone(), overlay_files: overlay_files.clone() };
                         }
                     }
-                    StackControl::Proxy { target, overlay, .. } => {
+                    StackControl::Proxy { target, target_file, overlay, overlay_files, .. } => {
                         self.guard.defuse();
-                        return Decision::Proxy { target: target.clone(), overlay: overlay.clone() };
+                        return Decision::Proxy {
+                            target: target.clone(),
+                            target_file: target_file.clone(),
+                            overlay: overlay.clone(),
+                            overlay_files: overlay_files.clone(),
+                        };
                     }
                     _ => unreachable!("a container admits only retry and proxy"),
                 },

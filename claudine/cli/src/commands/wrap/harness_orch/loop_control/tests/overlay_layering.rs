@@ -710,7 +710,8 @@ fn a_file_valued_overlay_property_resolves_from_the_router_that_authored_it() {
 
     assert_eq!(
         effective(&materialized, "spec"),
-        Some(serde_json::json!(router_dir.join("spec.md").display().to_string())),
+        // Outside any checkout the spelling is the absolute path, `/`-separated.
+        Some(serde_json::json!(biscuit_file::to_forward_slash_string(&router_dir.join("spec.md")))),
         "the overlay's relative reference resolves from the file that authored it"
     );
     let presentation_path = router_dir
@@ -838,6 +839,7 @@ fn retry_with(overlay: &[(&str, serde_json::Value)]) -> StackControl {
             .iter()
             .map(|(key, value)| ((*key).to_string(), value.clone()))
             .collect(),
+        overlay_files: Default::default(),
     }
 }
 
@@ -945,8 +947,10 @@ fn a_retry_overlay_layers_over_the_retained_handed_inputs() {
 fn proxy_adoption_drops_an_unconsumed_retry_overlay() {
     let fx = overlay_fixture("---\nreason: authored\n---\nreason={{ reason }}\n");
     let mut state = prompt_state(&fx.fx.source_path);
-    state.pending_retry_overlay =
-        Some(std::iter::once(("reason".to_string(), serde_json::json!("flaky"))).collect());
+    state.pending_retry_overlay = Some(claudine::composition::RetryOverlay::new(
+        std::iter::once(("reason".to_string(), serde_json::json!("flaky"))).collect(),
+        state.file_resolution_context(),
+    ));
 
     fx.adopt(&mut state, &[]);
     assert_eq!(state.pending_retry_overlay, None);

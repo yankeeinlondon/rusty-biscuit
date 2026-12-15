@@ -878,7 +878,7 @@ impl Discovery<'_> {
             isolation: &isolation, context: &sender_context, received: upstream, authored: Some(&parent.authored),
         };
         let snapshot = sender.snapshot(scope.values.values.iter());
-        Ok(sender.call(&snapshot, &explicit, &defaults, &resolution))
+        Ok(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution))
     }
 
     fn selection_scope<'s>(

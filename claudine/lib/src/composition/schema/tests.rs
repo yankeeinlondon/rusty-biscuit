@@ -3192,6 +3192,7 @@ mod placeholder_origin {
         InheritedInputs {
             values: std::sync::Arc::new(serde_json::Map::from_iter([("owner".to_string(), owner)])),
             sources: std::sync::Arc::default(),
+            files: std::sync::Arc::default(),
         }
     }
 
@@ -3268,6 +3269,7 @@ mod placeholder_origin {
                 ("literal".to_string(), serde_json::Value::Null),
             ])),
             sources: std::sync::Arc::default(),
+            files: std::sync::Arc::default(),
         };
         let supplied = std::collections::BTreeSet::from(["set".to_string()]);
 

@@ -22,7 +22,7 @@ fn retry(max: u32, backoff: RetryBackoff, delay: Duration) -> StackControl {
         max_attempts: max,
         backoff,
         delay,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     }
 }
 
@@ -181,7 +181,9 @@ fn resume_honors_max_attempts() {
 fn proxy_dispatches_target() {
     let control = StackControl::Proxy {
         target: "@prompts/other.md".to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(
             LifecycleSignal::Failure,
             crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
@@ -219,7 +221,9 @@ fn recovery_controls_dispatch_event_agnostically() {
 
     let proxy = StackControl::Proxy {
         target: "@x.md".to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(
             LifecycleSignal::Failure,
             crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),

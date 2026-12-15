@@ -1613,7 +1613,9 @@ fn a_prep_request_debug_names_overlay_properties_but_never_a_value() {
     let files = biscuit_file::FileResolutionContext::new(std::env::temp_dir());
     let request = PrepRequest {
         target: "./target.md",
+        target_file: None,
         overlay: &overlay,
+        overlay_files: &Default::default(),
         frontmatter: &frontmatter,
         caller: Path::new("/work/caller.md"),
         file_resolution_context: &files,

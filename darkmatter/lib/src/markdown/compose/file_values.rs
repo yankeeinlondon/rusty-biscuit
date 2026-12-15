@@ -198,6 +198,13 @@ impl FileValueBindings {
         self.0.extend(with.prefixed(path).0);
     }
 
+    /// `value` with each string leaf these bindings cover replaced by its
+    /// selected entry's absolute path: what a check that must address the
+    /// selected file, rather than look its spelling up again, reads.
+    pub fn operands<'a>(&self, value: &'a serde_json::Value) -> std::borrow::Cow<'a, serde_json::Value> {
+        crate::markdown::compose::context::options::operand_of(value, self)
+    }
+
     /// Keeps the bindings `keep` accepts.
     pub fn retain(&mut self, mut keep: impl FnMut(&[ValuePathSegment], &FileValue) -> bool) {
         self.0.retain(|path, value| keep(path, value));

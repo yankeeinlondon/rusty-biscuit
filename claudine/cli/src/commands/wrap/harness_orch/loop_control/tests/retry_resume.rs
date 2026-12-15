@@ -108,7 +108,7 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     assert!(matches!(
         dispatch_terminal_control(
@@ -150,9 +150,9 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     let expected_cwd = biscuit_file::to_forward_slash_string(fx._dir.path());
     assert!(retried.prompt.contains(&format!("cwd={expected_cwd}")));
     assert_eq!(retried.frontmatter["prepared_cwd"], serde_json::json!(expected_cwd));
-    // D8.4: an eager file() materializes the winning absolute NATIVE path —
-    // unlike ctx.cwd above, this value is never portable-converted.
-    let expected_spec = fx._dir.path().join("spec.md").display().to_string();
+    // Outside any checkout an eager file() is spelled as its absolute path,
+    // `/`-separated like ctx.cwd above.
+    let expected_spec = biscuit_file::to_forward_slash_string(&fx._dir.path().join("spec.md"));
     assert_eq!(retried.frontmatter["spec"], serde_json::json!(expected_spec));
     crate::commands::wrap::composition::staged_boot::install_prepared_lifecycle(
         &mut guard,
@@ -298,7 +298,7 @@ fn dispatch_retry_from_failure_continues_and_resets_guard() {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Failure,
@@ -351,7 +351,7 @@ fn dispatch_retry_from_finalize_continues_and_resets_guard() {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Finalize,
@@ -447,7 +447,7 @@ fn dispatch_retry_exhausts_after_budget() {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
         delay: std::time::Duration::ZERO,
-        overlay: indexmap::IndexMap::new(),
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     // attempt 2 has reached the ceiling → fall through (no continue).
     let action = dispatch_terminal_control(

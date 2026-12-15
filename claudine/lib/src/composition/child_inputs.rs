@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use biscuit_file::FileResolutionContext;
 use darkmatter::markdown::compose::{
-    CallerInputRecord, CallerInputRecords, ComposeReport, OverrideOrigin, SourceTier, Supplier, SupplySite,
-    ValuePathSegment, ValueSource, ValueSources,
+    CallerInputRecord, CallerInputRecords, ComposeReport, FileValueBindings, OverrideOrigin, SourceTier, Supplier,
+    SupplySite, ValuePathSegment, ValueSource, ValueSources,
 };
 use serde_json::{Map, Value};
 
@@ -68,6 +68,8 @@ fn fallback_supplier() -> Supplier {
 #[derive(Clone)]
 pub struct DocumentInputSnapshot {
     values: Arc<Map<String, Value>>,
+    /// The files the values are bound to, keyed from the frontmatter root.
+    files: Arc<FileValueBindings>,
     winners: Arc<ValueSources>,
     document: ValueSource,
     isolated: Arc<BTreeSet<String>>,
@@ -94,6 +96,7 @@ impl DocumentInputSnapshot {
     pub fn new(values: Map<String, Value>, context: FileResolutionContext) -> Self {
         Self {
             values: Arc::new(values),
+            files: Arc::default(),
             winners: Arc::default(),
             document: ValueSource::new(SourceTier::Document, sending_document(), context),
             isolated: Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys()),
@@ -117,6 +120,7 @@ impl DocumentInputSnapshot {
             &prepared.value_winners,
             &prepared.isolated_keys,
         )
+        .with_file_values(prepared.file_values.clone())
     }
 
     /// [`Self::from_prepared`] for the read a document's `initialize` runs
@@ -129,6 +133,7 @@ impl DocumentInputSnapshot {
             &bootstrap.value_winners,
             &bootstrap.isolated_keys,
         )
+        .with_file_values(bootstrap.file_values.clone())
     }
 
     fn of_preparation(
@@ -174,6 +179,7 @@ impl DocumentInputSnapshot {
         authored: Option<&Map<String, Value>>,
     ) -> Self {
         let mut winners = ValueSources::new();
+        let mut files = FileValueBindings::default();
         let local_defaults = defaults_declared(values.get(DEFAULT_VALUES), &context);
         let overrides = received.map(CallerInputLayers::layered_overrides);
         for key in values.keys() {
@@ -182,6 +188,13 @@ impl DocumentInputSnapshot {
             if let (Some(received), Some((overrides, value))) = (received, supplied)
                 && !value.is_null()
             {
+                // A value the scope still holds as it was supplied keeps the
+                // file its supplier bound.
+                if let Some(record) = received.caller_input_records.get(key)
+                    && values.get(key) == Some(record.raw())
+                {
+                    files.replace(&path, record.file_values().clone());
+                }
                 let tier = received.value_tiers.get(key).copied().unwrap_or(match overrides.origin_of(key) {
                     OverrideOrigin::Authored => SourceTier::Invocation,
                     OverrideOrigin::Data => SourceTier::Input,
@@ -201,7 +214,12 @@ impl DocumentInputSnapshot {
             match (own, inherited) {
                 (Some(own), Some((inherited, value))) => record_filled(own, value, &mut path.clone(), &inherited.sources, &mut winners),
                 (Some(_), None) => {}
-                (None, Some((inherited, _))) => record_inherited(&path, &inherited.sources, &mut winners),
+                (None, Some((inherited, value))) => {
+                    record_inherited(&path, &inherited.sources, &mut winners);
+                    if values.get(key) == Some(value) {
+                        files.replace(&path, inherited.files.select(&path));
+                    }
+                }
                 (None, None) => {
                     let fallback = received.and_then(|received| received.data_defaults.get(key)).or_else(|| local_defaults.get(key));
                     if let Some(fallback) = fallback.filter(|fallback| !fallback.raw().is_null()) {
@@ -212,6 +230,7 @@ impl DocumentInputSnapshot {
         }
         let received_defaults = received.map(|received| received.data_defaults.clone()).unwrap_or_default();
         Self::new(values, context)
+            .with_file_values(files)
             .with_winners(Arc::new(winners))
             .with_local_defaults(local_defaults)
             .with_received_defaults(received_defaults)
@@ -223,6 +242,21 @@ impl DocumentInputSnapshot {
     pub fn with_winners(mut self, winners: Arc<ValueSources>) -> Self {
         self.winners = winners;
         self
+    }
+
+    /// This snapshot with `files`, keyed from the frontmatter root, as the
+    /// files its values are bound to. A binding whose value is gone is
+    /// dropped.
+    #[must_use]
+    pub fn with_file_values(mut self, mut files: FileValueBindings) -> Self {
+        files.retain(|path, _| matches!(path.first(), Some(ValuePathSegment::Key(key)) if self.values.contains_key(key)));
+        self.files = Arc::new(files);
+        self
+    }
+
+    /// The files the sender's values are bound to, keyed from the root.
+    pub fn file_values(&self) -> &FileValueBindings {
+        &self.files
     }
 
     /// This snapshot isolating exactly `isolated`, the keys every schema that
@@ -266,7 +300,18 @@ impl DocumentInputSnapshot {
     /// it ran. The whole value is the writer's from then on, including a
     /// value equal to the one it replaced.
     #[must_use]
-    pub fn with_runtime_write(mut self, key: &str, value: Value, supplier: Supplier, context: FileResolutionContext) -> Self {
+    pub fn with_runtime_write(self, key: &str, value: Value, supplier: Supplier, context: FileResolutionContext) -> Self {
+        self.with_bound_runtime_write(key, value, FileValueBindings::default(), supplier, context)
+    }
+
+    /// [`Self::with_runtime_write`] of a value that copied the files `files`
+    /// (keyed from the value) whole. The write replaces every binding the
+    /// key held, so an equal plain value is never bound.
+    #[must_use]
+    pub fn with_bound_runtime_write(
+        mut self, key: &str, value: Value, files: FileValueBindings, supplier: Supplier, context: FileResolutionContext,
+    ) -> Self {
+        Arc::make_mut(&mut self.files).replace(&[ValuePathSegment::Key(key.to_string())], files);
         Arc::make_mut(&mut self.values).insert(key.to_string(), value);
         Arc::make_mut(&mut self.winners).record(
             vec![ValuePathSegment::Key(key.to_string())],
@@ -288,9 +333,12 @@ impl DocumentInputSnapshot {
             }
         }
         let values = Arc::make_mut(&mut self.values);
+        let files = Arc::make_mut(&mut self.files);
+        files.remove_subtree(&path);
         match retained.and_then(|retained| retained.values.get(key).map(|value| (retained, value))) {
             Some((retained, value)) => {
                 values.insert(key.to_string(), value.clone());
+                files.replace(&path, retained.files.select(&path));
                 if let Some(source) = retained.winners.source_of(key) {
                     winners.record(path.to_vec(), source.clone());
                 }
@@ -386,6 +434,7 @@ enum CallSite<'a> {
 #[derive(Clone, Copy)]
 pub struct CallInputs<'a> {
     with: Option<&'a Map<String, Value>>,
+    with_files: Option<&'a FileValueBindings>,
     defaults: Option<&'a CallerInputRecords>,
     suppliers: Option<&'a std::collections::BTreeMap<String, Supplier>>,
     context: &'a FileResolutionContext,
@@ -407,13 +456,22 @@ impl<'a> CallInputs<'a> {
     /// A sequence task's call, written in the file `context` describes. An
     /// omitted `with:` and an empty one supply nothing.
     pub fn task(with: Option<&'a Map<String, Value>>, context: &'a FileResolutionContext) -> Self {
-        Self { with, defaults: None, suppliers: None, context, site: CallSite::Task }
+        Self { with, with_files: None, defaults: None, suppliers: None, context, site: CallSite::Task }
     }
 
     /// The call of the lifecycle `action` (`proxy`, `prep`), written in the
     /// file `context` describes.
     pub fn lifecycle(action: &'a str, with: Option<&'a Map<String, Value>>, context: &'a FileResolutionContext) -> Self {
-        Self { with, defaults: None, suppliers: None, context, site: CallSite::Lifecycle(action) }
+        Self { with, with_files: None, defaults: None, suppliers: None, context, site: CallSite::Lifecycle(action) }
+    }
+
+    /// This call with `files`, keyed from the `with:` root, as the files its
+    /// values copied whole. Each keeps its selected entry in the receiving
+    /// document; a value that only equals a file's spelling has none.
+    #[must_use]
+    pub fn with_file_values(mut self, files: &'a FileValueBindings) -> Self {
+        self.with_files = Some(files);
+        self
     }
 
     /// This call with its own admitted `default-values`, the nearest
@@ -621,6 +679,7 @@ pub fn build_child_inputs(
     layers.invocation = Some(invocation.clone());
 
     let mut inherited = Map::new();
+    let mut files = FileValueBindings::default();
     let mut sources = ValueSources::new();
     sources.record(Vec::new(), sender.document.clone());
     for (key, value) in sender.values.iter() {
@@ -629,6 +688,7 @@ pub fn build_child_inputs(
         }
         inherited.insert(key.clone(), value.clone());
         let path = [ValuePathSegment::Key(key.clone())];
+        files.replace(&path, sender.files.select(&path));
         if let Some(source) = sender.winners.source_of(key) {
             sources.record(path.to_vec(), source.clone());
         }
@@ -636,13 +696,17 @@ pub fn build_child_inputs(
             sources.record(below.to_vec(), source.clone());
         }
     }
-    layers.inherited = Some(InheritedInputs { values: Arc::new(inherited), sources: Arc::new(sources) });
+    layers.inherited = Some(InheritedInputs { values: Arc::new(inherited), sources: Arc::new(sources), files: Arc::new(files) });
 
     let mut overrides = LayeredOverrides::new();
     for (key, value) in call.with.into_iter().flatten() {
         overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), call.supplier(key));
         layers.value_tiers.insert(key.clone(), SourceTier::Input);
-        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), call.context.clone()).explicit());
+        let bound = call.with_files.map(|files| files.select(&[ValuePathSegment::Key(key.clone())])).unwrap_or_default();
+        layers.caller_input_records.insert(
+            key.clone(),
+            CallerInputRecord::new(value.clone(), call.context.clone()).explicit().with_file_values(bound),
+        );
     }
     for (key, value) in invocation.overrides.values() {
         let origin = invocation.overrides.origin_of(key);

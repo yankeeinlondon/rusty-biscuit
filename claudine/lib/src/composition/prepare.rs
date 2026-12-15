@@ -96,6 +96,10 @@ pub struct PrepareOptions {
     pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
+    /// The files values of [`set_overrides`](Self::set_overrides) copied
+    /// whole (a runtime write of a selected file), keyed from the frontmatter
+    /// root; set through [`set_layered_overrides`](Self::set_layered_overrides).
+    pub override_files: darkmatter::markdown::compose::FileValueBindings,
     /// A pending `retry.with:` overlay of the attempt this preparation
     /// composes for (empty otherwise).
     ///
@@ -330,6 +334,19 @@ impl PrepareOptions {
         } else {
             self.caller_input_records.clone()
         };
+        // A value that copied a selected file whole (a runtime write of one)
+        // is that entry, whatever its text would select from any origin.
+        let overrides = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        for (key, value) in overrides.into_iter().flatten() {
+            let bound = self.override_files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            if !bound.is_empty() {
+                records.insert(
+                    key.clone(),
+                    darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), self.file_resolution_context.clone())
+                        .with_file_values(bound),
+                );
+            }
+        }
         for key in self.retry_overlay.values().keys().filter(|key| self.retry_supplies(key)) {
             match self.retry_overlay.input_record(key) {
                 Some(record) => records.insert(key.clone(), record),
@@ -344,10 +361,10 @@ impl PrepareOptions {
     /// With no retry overlay these are exactly the captured records, and
     /// Darkmatter derives its own launch-area records when there are none.
     /// A retry overlay needs explicit records so its values keep their
-    /// authoring origin, which are then the
-    /// [`schema_caller_records`](Self::schema_caller_records).
+    /// authoring origin, and a bound override so it keeps its file; both are
+    /// then the [`schema_caller_records`](Self::schema_caller_records).
     pub(crate) fn compose_caller_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
-        if self.retry_overlay.is_empty() {
+        if self.retry_overlay.is_empty() && self.override_files.is_empty() {
             return self.caller_input_records.clone();
         }
         self.schema_caller_records()
@@ -383,6 +400,7 @@ impl PrepareOptions {
             data_override_keys: Default::default(),
             value_suppliers: Default::default(),
             sequence_binding: None,
+            override_files: Default::default(),
             retry_overlay: Default::default(),
             caller_input_records: Default::default(),
             inherited: None,
@@ -431,10 +449,12 @@ impl PrepareOptions {
         )
         .with_suppliers(&self.value_suppliers)
         .with_sequence_value(self.sequence_binding.clone())
+        .with_files(self.override_files.clone())
     }
 
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::runtime_state::LayeredOverrides) {
+        self.override_files = overrides.files().clone();
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
         self.value_suppliers = overrides.suppliers().clone();
@@ -606,7 +626,7 @@ fn canonical_compose_options(
     if let Some(inherited) = &options.inherited {
         compose_opts = compose_opts.with_inherited_frontmatter(
             std::sync::Arc::clone(&inherited.values), std::sync::Arc::clone(&inherited.sources),
-        );
+        ).with_inherited_file_values(inherited.files.as_ref().clone());
     }
     let mut defaults = options.data_defaults.clone();
     for (key, value) in local.iter().flat_map(|local| local.iter()).filter(|(_, value)| !value.is_null()) {
@@ -1985,7 +2005,7 @@ fn prepare_direct_on(
 
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
 
     // Resolved after a successful compose so a schema that cannot be prepared
     // keeps surfacing through the composer's own typed failure.
@@ -2135,7 +2155,7 @@ fn prepare_inline_on(
 
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
 
     let body = darkmatter::markdown::render_tree::embedded::without_embedded_metadata(
         composed.content(),
@@ -2293,6 +2313,7 @@ fn apply_model_input(
 fn effective_surface(
     composed: &Markdown,
     effective_frontmatter: &serde_json::Value,
+    file_values: &darkmatter::markdown::compose::FileValueBindings,
     ctx: &ComposeContext,
     source: &ResolvedCompositionSource,
     options: &PrepareOptions,
@@ -2384,6 +2405,7 @@ fn effective_surface(
         options.enclosing_loop(is_loop_document(source)),
         owner_schema.as_ref(),
         Some(&lifecycle_options),
+        file_values,
     )?;
     // Lifecycle communication/action strings are deferred by design (C1): they
     // keep their `{{ }}` spans through prepare and resolve at event time, where
@@ -2491,10 +2513,11 @@ pub(super) fn compose_bootstrap(
         recording_triggers(source.markdown.compose_with_warnings(&compose_request), &source.resolved_path, &options)?;
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
-        effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
+        effective_surface(&composed, &effective_frontmatter, &report.file_values, &ctx, source, &options)?;
     let source_repo_root = options.source_repo_root.clone();
     let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(BootstrapPreparation {
+        file_values: report.file_values,
         value_winners,
         isolated_keys,
         mode,

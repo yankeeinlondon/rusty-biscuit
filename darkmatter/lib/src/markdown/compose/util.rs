@@ -373,30 +373,35 @@ pub(crate) fn inherited_leaves(
         path: &mut Vec<ValuePathSegment>,
         sources: &ValueSources,
         document: &biscuit_file::FileResolutionContext,
+        bound: &crate::markdown::compose::FileValueBindings,
         leaves: &mut Vec<super::value_origin::InheritedLeaf>,
     ) {
         match value {
             Value::String(_) => {
+                // A bound leaf is always the sender's, even one written in
+                // this document's own folder: its spelling names the file
+                // the sender selected, not a lookup from here.
+                let files = bound.select(path);
                 if let Some(source) = sources.source_at(path)
                     && source.tier() == SourceTier::Inherited
-                    && source.context() != document
+                    && (source.context() != document || !files.is_empty())
                 {
                     leaves.push(super::value_origin::InheritedLeaf {
-                        path: path.clone(), raw: value.clone(), origin: source.context().clone(),
+                        path: path.clone(), raw: value.clone(), origin: source.context().clone(), files,
                     });
                 }
             }
             Value::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
                     path.push(ValuePathSegment::Index(index));
-                    walk(item, path, sources, document, leaves);
+                    walk(item, path, sources, document, bound, leaves);
                     path.pop();
                 }
             }
             Value::Object(members) => {
                 for (key, member) in members {
                     path.push(ValuePathSegment::Key(key.clone()));
-                    walk(member, path, sources, document, leaves);
+                    walk(member, path, sources, document, bound, leaves);
                     path.pop();
                 }
             }
@@ -411,8 +416,16 @@ pub(crate) fn inherited_leaves(
         return leaves;
     };
     let document = options.source_file_resolution_context();
+    // A pass over a document this request already projected (the pre-approval
+    // walk re-composes it) reads the spelling the first projection wrote, so
+    // the leaf keeps the binding that spelling names; resolving the spelling
+    // again from its supplier's folder would select a different entry.
+    let mut bound = options.file_values.clone();
+    for (path, file) in options.inherited_file_values.iter() {
+        bound.insert(path.to_vec(), file.clone());
+    }
     for (key, value) in markdown.frontmatter().as_map() {
-        walk(value, &mut vec![ValuePathSegment::Key(key.clone())], sources, &document, &mut leaves);
+        walk(value, &mut vec![ValuePathSegment::Key(key.clone())], sources, &document, &bound, &mut leaves);
     }
     leaves
 }

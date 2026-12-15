@@ -42,7 +42,7 @@ fn container_retry_keeps_initialize_once_and_finalizes_only_exhausted_attempt() 
         assert_eq!(runner.execute_event(LifecycleSignal::Initialize, stack).decision, Decision::Continue);
         assert_eq!(runner.execute_event(LifecycleSignal::Start, stack).decision, Decision::Continue);
         let first = runner.execute_event(LifecycleSignal::Failure, stack);
-        let Decision::Retry { delay, overlay } = first.decision else { panic!("{first:?}") };
+        let Decision::Retry { delay, overlay, .. } = first.decision else { panic!("{first:?}") };
         assert!(delay.is_zero());
         assert_eq!(overlay.get("note"), Some(&json!("second")));
         assert_eq!(runner.attempt(), 2);
@@ -88,7 +88,7 @@ fn container_skip_has_no_cleanup_and_resume_has_no_session() {
 #[test]
 fn container_preflight_retry_is_refused_and_initialize_proxy_skips_cleanup() {
     exercise(json!({}), |runner, _, _| {
-        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: Default::default() }), ..Default::default() };
+        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: Default::default(), overlay_files: Default::default() }), ..Default::default() };
         assert_eq!(runner.record_outcome(LifecycleSignal::Blocked, &outcome), Decision::SetupRecoveryUnsupported { event: LifecycleSignal::Blocked, action: "retry" });
     });
     exercise(json!({"initialize": [{"proxy": "@target.md"}], "finalize": {"stderr": "must not run"}}), |runner, stack, emitter| {
@@ -143,9 +143,9 @@ fn cancellation_refuses_every_recovery_and_retains_cleanup_timeout() {
     use crate::composition::lifecycle::cancellation::CancellationCause;
     let controls = [
         StackControl::Retry { max_attempts:1, backoff:crate::composition::lifecycle::actions::RetryBackoff::Fixed,
-            delay: std::time::Duration::ZERO, overlay:Default::default() },
+            delay: std::time::Duration::ZERO, overlay:Default::default(), overlay_files: Default::default() },
         StackControl::Resume {message:"again".into(), max_attempts:1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed},
-        StackControl::Proxy {target:"must-not-load.md".into(), overlay:Default::default(),
+        StackControl::Proxy {target:"must-not-load.md".into(), target_file: None, overlay: Default::default(), overlay_files: Default::default(),
             location:crate::composition::ActionLocation::new(LifecycleSignal::Finalize,
                 crate::composition::lifecycle::actions::LifecyclePath::root("finalize"))},
         StackControl::Defer {delay:"1s".into(), reason:None},

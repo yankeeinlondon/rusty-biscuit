@@ -273,6 +273,24 @@ pub struct StackExecutionContext<'a> {
     pub settings: &'a GlobalSettings,
 }
 
+/// A returned `proxy` control's target: its text, and the selected file the
+/// target expression copied whole, if any.
+#[derive(Debug, Clone)]
+pub struct ProxyTarget {
+    /// The evaluated target reference.
+    pub text: String,
+    /// The file `text` is bound to; see
+    /// [`EvaluatedProxyRequest::with_target_file`](crate::composition::EvaluatedProxyRequest::with_target_file).
+    pub file: Option<darkmatter::markdown::compose::FileValue>,
+}
+
+impl ProxyTarget {
+    /// A target that is only text.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self { text: text.into(), file: None }
+    }
+}
+
 /// The views of a document's state a `proxy` or `prep` reads to decide what
 /// the document it reaches receives, as they stand when the directive fires.
 ///
@@ -311,6 +329,7 @@ impl CallCapture<'_> {
         &self,
         action: &str,
         with: &IndexMap<String, Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
         working: Option<&SharedFrontmatter>,
     ) -> Arc<crate::composition::CallerInputLayers> {
         use crate::composition::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, runtime_set_supplier};
@@ -326,23 +345,27 @@ impl CallCapture<'_> {
                 (DocumentInputSnapshot::new(values, own.clone()).with_registered_sequence_contract(), InvocationInputLayers::new(own.clone()))
             }
         };
-        let (writes, sources) = self.runtime_state
-            .map(super::super::runtime_state::RuntimeState::own_mutations_with_sources)
+        let (writes, sources, files) = self.runtime_state
+            .map(super::super::runtime_state::RuntimeState::own_mutations_with_files)
             .unwrap_or_default();
         for (key, value) in &writes {
             let written_in = sources.get(key).map_or_else(|| own.clone(), |path| self.file_resolution_context.for_source(path));
-            snapshot = snapshot.with_runtime_write(key, value.clone(), runtime_set_supplier(), written_in);
+            let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            snapshot = snapshot.with_bound_runtime_write(key, value.clone(), bound, runtime_set_supplier(), written_in);
         }
         let live = self.live_frontmatter.map(|cell| cell.lock().expect(LIVE_POISONED).clone());
-        for (key, value) in working.or(live.as_ref()).into_iter().flat_map(SharedFrontmatter::iter) {
+        let state = working.or(live.as_ref());
+        for (key, value) in state.into_iter().flat_map(SharedFrontmatter::iter) {
             if !writes.contains_key(key) && self.frontmatter.get(key) != Some(value) {
-                snapshot = snapshot.with_runtime_write(key, value.clone(), runtime_set_supplier(), own.clone());
+                let path = [darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())];
+                let bound = state.map(|state| state.bindings().select(&path)).unwrap_or_default();
+                snapshot = snapshot.with_bound_runtime_write(key, value.clone(), bound, runtime_set_supplier(), own.clone());
             }
         }
         let with: Map<String, Value> = with.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
         Arc::new(crate::composition::build_child_inputs(
             &snapshot,
-            CallInputs::lifecycle(action, Some(&with), &own),
+            CallInputs::lifecycle(action, Some(&with), &own).with_file_values(with_files),
             &invocation,
         ))
     }
@@ -357,16 +380,18 @@ impl CallCapture<'_> {
     /// proxy chain, oldest first and including this document.
     pub fn proxy_request(
         &self,
-        target: String,
+        target: ProxyTarget,
         with: &IndexMap<String, Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
         location: crate::composition::ActionLocation,
         chain: Vec<std::path::PathBuf>,
     ) -> crate::composition::EvaluatedProxyRequest {
         crate::composition::EvaluatedProxyRequest::new(
-            target,
-            self.child_inputs("proxy", with, None),
+            target.text,
+            self.child_inputs("proxy", with, with_files, None),
             crate::composition::ProxyProvenance::new(self.source_path.to_path_buf(), location, chain),
         )
+        .with_target_file(target.file)
     }
 }
 
@@ -576,12 +601,13 @@ impl StackExecutionContext<'_> {
     /// coordinator; see [`CallCapture::proxy_request`].
     pub fn proxy_request(
         &self,
-        target: String,
+        target: ProxyTarget,
         with: &IndexMap<String, Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
         location: crate::composition::ActionLocation,
         chain: Vec<std::path::PathBuf>,
     ) -> crate::composition::EvaluatedProxyRequest {
-        self.call_capture().proxy_request(target, with, location, chain)
+        self.call_capture().proxy_request(target, with, with_files, location, chain)
     }
 
     /// Run `f` against Darkmatter's executor over this context: the neutral
@@ -706,6 +732,19 @@ impl LifecycleHost for StackExecutionContext<'_> {
         updates: &IndexMap<String, Value>,
         prior_base: &SharedFrontmatter,
     ) -> Result<IndexMap<String, Value>, Box<dyn std::error::Error + Send + Sync>> {
+        self.commit_set_tracked(engine, updates, &Default::default(), prior_base)
+    }
+
+    /// Commits to the invocation's runtime state with the files the written
+    /// values copied whole, so a later read of the runtime write keeps reading
+    /// the selected entry.
+    fn commit_set_tracked(
+        &self,
+        engine: &EffectEngine,
+        updates: &IndexMap<String, Value>,
+        files: &darkmatter::markdown::compose::FileValueBindings,
+        prior_base: &SharedFrontmatter,
+    ) -> Result<IndexMap<String, Value>, Box<dyn std::error::Error + Send + Sync>> {
         // Only the written keys' prior values are read, so only they are copied.
         let prior_base: Map<String, Value> = updates
             .keys()
@@ -723,7 +762,7 @@ impl LifecycleHost for StackExecutionContext<'_> {
         // an effect refusal is already classified by Darkmatter.
         use super::super::runtime_state::RuntimeMutationError;
         use darkmatter::lifecycle::error::{ActionFault, ActionFaultError};
-        state.set_batch_from(engine, updates, &prior_base, self.source_path).map_err(|error| {
+        state.set_bound_batch_from(engine, updates, files, &prior_base, self.source_path).map_err(|error| {
             let message = error.to_string();
             let fault = match error {
                 RuntimeMutationError::ReservedKey { key } => ActionFault::ReservedKey { name: key },
@@ -749,9 +788,10 @@ impl LifecycleHost for StackExecutionContext<'_> {
     /// Runs the target through this thread's installed runner.
     fn prep(&self, call: &PrepRequest<'_>) -> Result<(), PrepError> {
         let runner = super::prep::current().ok_or(PrepError::Unavailable)?;
-        let inputs = self.call_capture().child_inputs("prep", call.overlay, Some(call.frontmatter));
+        let inputs = self.call_capture().child_inputs("prep", call.overlay, call.overlay_files, Some(call.frontmatter));
         let call = super::prep::PrepCall {
             target: call.target,
+            target_file: call.target_file,
             inputs: &inputs,
             caller: call.caller,
             file_resolution_context: call.file_resolution_context,

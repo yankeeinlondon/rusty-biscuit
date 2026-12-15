@@ -646,6 +646,7 @@ impl EffectiveSelectionHints {
 pub struct RetryOverlay {
     values: indexmap::IndexMap<String, serde_json::Value>,
     origins: BTreeMap<String, biscuit_file::FileResolutionContext>,
+    files: darkmatter::markdown::compose::FileValueBindings,
 }
 
 impl fmt::Debug for RetryOverlay {
@@ -666,7 +667,16 @@ impl RetryOverlay {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, _)| (key.clone(), origin.clone()))
             .collect();
-        Self { values, origins }
+        Self { values, origins, files: Default::default() }
+    }
+
+    /// This overlay with `files`, keyed from its root, as the files its
+    /// values copied whole (`retry: { with: { spec: "{{ spec }}" } }`): the
+    /// fresh read keeps each selected entry.
+    #[must_use]
+    pub fn with_file_values(mut self, files: darkmatter::markdown::compose::FileValueBindings) -> Self {
+        self.files = files;
+        self
     }
 
     /// Who supplied `key`'s value, as a finding about the value names it.
@@ -691,7 +701,8 @@ impl RetryOverlay {
     /// value by.
     pub fn input_record(&self, key: &str) -> Option<darkmatter::markdown::compose::CallerInputRecord> {
         let origin = self.origins.get(key)?;
-        Some(darkmatter::markdown::compose::CallerInputRecord::new(self.values.get(key)?.clone(), origin.clone()))
+        let files = self.files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.to_string())]);
+        Some(darkmatter::markdown::compose::CallerInputRecord::new(self.values.get(key)?.clone(), origin.clone()).with_file_values(files))
     }
 }
 
@@ -721,6 +732,9 @@ pub struct CallerInputLayers {
     pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
+    /// The files values of [`set_overrides`](Self::set_overrides) copied
+    /// whole ([`PrepareOptions::override_files`][super::PrepareOptions]).
+    pub override_files: darkmatter::markdown::compose::FileValueBindings,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     /// The sender's live state, merged beneath the receiving document's own
@@ -798,6 +812,10 @@ pub struct InheritedInputs {
     pub values: std::sync::Arc<serde_json::Map<String, serde_json::Value>>,
     /// Who wrote each value and where, by path.
     pub sources: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+    /// The files the values are bound to, keyed from the frontmatter root:
+    /// the entries the sender's own preparation or writes selected, which a
+    /// receiving document keeps rather than looking each spelling up again.
+    pub files: std::sync::Arc<darkmatter::markdown::compose::FileValueBindings>,
 }
 
 impl fmt::Debug for InheritedInputs {
@@ -841,6 +859,7 @@ impl CallerInputLayers {
             data_override_keys: Default::default(),
             value_suppliers: Default::default(),
             sequence_binding: None,
+            override_files: Default::default(),
             caller_input_records: Default::default(),
             inherited: None,
             value_tiers: Default::default(),
@@ -894,6 +913,7 @@ impl CallerInputLayers {
             data_override_keys: options.data_override_keys.clone(),
             value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
+            override_files: options.override_files.clone(),
             caller_input_records: options.caller_input_records.clone(),
             inherited: options.inherited.clone(),
             value_tiers: options.value_tiers.clone(),
@@ -921,6 +941,7 @@ impl CallerInputLayers {
         super::LayeredOverrides::from_parts(self.set_overrides.as_ref(), &self.data_override_keys)
             .with_suppliers(&self.value_suppliers)
             .with_sequence_value(self.sequence_binding.clone())
+            .with_files(self.override_files.clone())
     }
 
     /// The values a document called with these layers holds before it runs,
@@ -952,6 +973,7 @@ impl CallerInputLayers {
 
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::LayeredOverrides) {
+        self.override_files = overrides.files().clone();
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
         self.value_suppliers = overrides.suppliers().clone();
@@ -1009,6 +1031,7 @@ impl CallerInputLayers {
         options.data_override_keys = self.data_override_keys.clone();
         options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
+        options.override_files = self.override_files.clone();
         options.caller_input_records = self.caller_input_records.clone();
         options.inherited = self.inherited.clone();
         options.value_tiers = self.value_tiers.clone();
