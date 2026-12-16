@@ -174,11 +174,11 @@ decisions-for-review:
     - |-
         A caller value with a selected file reaches a child document as a caller record that carries its bindings (`CallerInputRecord::with_file_values`). Darkmatter validates and evaluates the operand view (each bound leaf replaced by its selected absolute path) and then rebinds the visible spelling. This applies to proxy, prep, sequence `with:`, retry overlays, and the loop's layered overrides (`LayeredOverrides::insert_bound`, `PrepareOptions::override_files`, `CallerInputLayers::override_files`). A bound override is always handed down as an explicit caller record, even where an unbound override would reuse the captured records. Alternative: carry the absolute path as the value and respell it in the child, which loses the spelling in the child's state and in printed frontmatter. Reverting means removing `override_files` and the `with_file_values` record constructors.
     - |-
-        Claudine seeds every lifecycle working state it builds (the initialize view, the staged-boot views, the harness live cell, task runs, and the proxy overlay) with the prepared report's `file_values` through a new `SharedFrontmatter::with_bindings`. Darkmatter's executor overrides context bindings with the working state's, so this is the only way an event sees the binding. The root sequence's live state and every task's state now hold the bindings its preparation selected (`root_event_values`, `refresh_event_values`, `task_run.rs`), and a sequence scope hands them to its callee (`Sender::bound_snapshot`). A task that runs the rows of a document a root `sequence:` references still seeds no bindings (`task_run.rs` binds only when `referenced` is None), because those values arrive from another document's preparation without its file bindings; values authored there resolve by text. Closing that gap needs the referenced document's prepared bindings threaded into `task_run`.
+        Claudine seeds every lifecycle working state it builds (the initialize view, the staged-boot views, the harness live cell, task runs, and the proxy overlay) with the prepared report's `file_values` through a new `SharedFrontmatter::with_bindings`. Darkmatter's executor overrides context bindings with the working state's, so this is the only way an event sees the binding. The root sequence's live state and every task's state now hold the bindings its preparation selected (`root_event_values`, `refresh_event_values`, `task_run.rs`), and a sequence scope hands them to its callee (`Sender::bound_snapshot`). At Phase 4, a task running the rows of a document a root `sequence:` references still seeded no bindings. That gap was repaired in review-1: the referenced owner now carries its prepared bindings into the task run. Review-4 reverified the root-reference, directly invoked rows, nested rows, and referenced-task identity tests.
     - |-
         Darkmatter's pre-approval scan of frontmatter shells (`preflight/collect.rs::project_caller_files`) now projects caller files before collecting, so `{{ absolute(spec) }}` is approved against the same bytes it executes with. Before, discovery read the caller's raw text (`mod.md`), and execution then failed with `shell_not_pre_approved`. The cost is one extra schema preparation per scanned document that has caller values. Alternative: defer such shells to event time, which would show the author an approval prompt for a different command than the one that runs. Reverting means removing `project_caller_files` and accepting the mismatch.
     - |-
-        Claudine's lifecycle shell pre-flight (`resolve_lifecycle_shell_commands_in_sequence`) and Darkmatter's template-mode hole evaluator (`with_hole_evaluator`) now read the prepared file bindings. A `start: shell: argv-recorder {{ spec }} {{ absolute(spec) }}` therefore receives `sub/mod.md` and the selected entry, not the receiving document's same-named neighbor, whether it is approved by resolved bytes (`prefix`) or by shape (`template`). A referenced sequence document's lifecycle pre-flight (`preflight.rs` sequence approval scan) still stamps without bindings, matching the `task_run` gap above. Reverting re-opens a silent wrong-file read.
+        Claudine's lifecycle shell pre-flight (`resolve_lifecycle_shell_commands_in_sequence`) and Darkmatter's template-mode hole evaluator (`with_hole_evaluator`) now read the prepared file bindings. A `start: shell: argv-recorder {{ spec }} {{ absolute(spec) }}` therefore receives `sub/mod.md` and the selected entry, not the receiving document's same-named neighbor, whether it is approved by resolved bytes (`prefix`) or by shape (`template`). At Phase 4, a referenced sequence document's lifecycle pre-flight (`preflight.rs` sequence approval scan) still stamped without bindings. The review-1 repair closed that gap; review-4 reverified the referenced lifecycle and approval-parity tests. Reverting re-opens a silent wrong-file read.
     - |-
         Existing tests that pinned a caller's raw or native value were changed to expect the checkout-relative spelling, which is the behavior the spec requires: `compose_caller_file_provenance` proxy targets, `compose_schema_cli`'s saved plan path, `ctx_launch_anchor` (its D8.4 expectation that lifecycle events see the native caller text is removed), the harness prompt test, the JIT test's `CALLER=` line, and two sequence tests renamed to `authored_file_values_resolve_from_their_document_and_setters_from_the_caller` and `a_referenced_owners_authored_file_value_and_a_setter_keep_their_origins`. If the reviewer wants lifecycle events to keep the native text, that is a separate channel the spec does not define.
     - |-
@@ -188,13 +188,13 @@ decisions-for-review:
     - |-
         `SourceRepositories::for_request` now records the request's own repository root as an alias of the launch root when the two are spelled differently but are the same directory (one pair of `canonicalize` calls per request, only when the texts differ). Without it, a handed-down file in a child compose (proxy target, sequence task) was spelled as an absolute `/var/...` path on macOS, because a lazily declared receiver may match only root spellings the request has already seen (the Phase 2 `LaunchRootAliases::Known` rule). Alternative: let the receiver reuse the spelling its sender computed, which would need the spelling carried beside the binding. Reverting is the one block in `for_request`; `file_value_an_inherited_proxy_binding_is_spelled_through_an_aliased_checkout` reproduces the macOS layout on Linux.
     - |-
-        A document whose folder lies inside the request's repository only under another name (a sequence opened as `/var/.../repo/seq/sequence.yaml` while Git reports `/private/var/.../repo`) now gets a valid derived context. `FileResolutionContext::for_source` (biscuit-file `derive`) respells the document's folder and path the way the tree does. It finds the matching name by canonicalizing the folder's ancestors until one equals the tree root. Before, the derived context failed validation, so a value the sequence authored reached its task as text with no base (`missing-context`) on every macOS run. KNOWN COST, OPEN on macOS: five `md validate refs` / `md graph validate` report baselines (`reference_report_baselines::{graph_validate_broken_markdown, graph_validate_broken_json, validate_refs_broken_json, validate_refs_broken_markdown, validate_refs_listing_json}`) now show a transcluded child as `/private/var/...` where the user opened `/var/...`. A second version kept the opened name and gave the derived tree the alias spelling instead. On macOS it broke six other darkmatter-cli tests with real behavior changes (a lifecycle write not made, trigger warnings lost, a corrupt-repository exit code), because darkmatter's own alias-aware source derivation was no longer taken, so it was reverted. Options for review: (a) accept the displayed spelling and re-bless the five baselines; (b) fix the sequence pre-flight in Claudine instead (derive the sequence's sender context through Darkmatter's source derivation) and drop the `derive` branch; (c) make lexical containment alias-tolerant everywhere. Reverting is the one branch in `derive`; `file_tree::a_source_spelled_through_an_alias_of_the_tree_is_respelled_inside_it` and `with_file_provenance::file_value_a_sequence_value_through_an_aliased_checkout_keeps_the_identity` cover it.
+        A document whose folder lies inside the request's repository only under another name (a sequence opened as `/var/.../repo/seq/sequence.yaml` while Git reports `/private/var/.../repo`) now gets a valid derived context. `FileResolutionContext::for_source` (biscuit-file `derive`) respells the document's folder and path the way the tree does. It finds the matching name by canonicalizing the folder's ancestors until one equals the tree root. Before, the derived context failed validation, so a value the sequence authored reached its task as text with no base (`missing-context`) on every macOS run. Historical macOS cost (closed by the review-1 repair; reverified by review-3 on Linux with an overlapping alias): five `md validate refs` / `md graph validate` report baselines (`reference_report_baselines::{graph_validate_broken_markdown, graph_validate_broken_json, validate_refs_broken_json, validate_refs_broken_markdown, validate_refs_listing_json}`) at that phase showed a transcluded child as `/private/var/...` where the user opened `/var/...`. A second version kept the opened name and gave the derived tree the alias spelling instead. On macOS it broke six other darkmatter-cli tests with real behavior changes (a lifecycle write not made, trigger warnings lost, a corrupt-repository exit code), because darkmatter's own alias-aware source derivation was no longer taken, so it was reverted. Options recorded at that phase (superseded by repairing the test redactor to replace longer spellings first): (a) accept the displayed spelling and re-bless the five baselines; (b) fix the sequence pre-flight in Claudine instead (derive the sequence's sender context through Darkmatter's source derivation) and drop the `derive` branch; (c) make lexical containment alias-tolerant everywhere. Reverting is the one branch in `derive`; `file_tree::a_source_spelled_through_an_alias_of_the_tree_is_respelled_inside_it` and `with_file_provenance::file_value_a_sequence_value_through_an_aliased_checkout_keeps_the_identity` cover it.
     - |-
         `LaunchRootAliases::Known`, the passive and lazy spelling mode, may now compare the selecting checkout's root (`origin_checkout`) with the launch root by canonical form. When the two are the same directory, the entry is spelled from the origin's spelling, and that alias is remembered. It still never touches the selected entry or its folders. The plan's Phase 2 rule said Known touches no file at all. Without this, a sequence task's `with:` file, selected through an aliased checkout, was spelled as an absolute path in a receiver that declares it lazily (`file(required)`). Alternative: carry the sender's computed spelling beside the binding, a wider change to caller records. Reverting is one branch in `launch_spelling::below_launch_root`; `launch_spelling::tests::a_passive_projection_matches_the_launch_root_through_the_selecting_checkouts_alias` and `with_file_provenance::file_value_a_sequence_task_binding_through_an_aliased_checkout_keeps_the_identity` cover it.
     - |-
-        Phase 5 documentation: the plan named `darkmatter/docs/topics/frontmatter.md` for the frontmatter-interpolation material (the dirty comparison and the four Git lists), but that page covers only parsing, key order and merges; the material went to `darkmatter/docs/inline/fm-interpolation.md`, which is where interpolation is documented, and the canonical spelling-versus-identity description went to the "Schema-selected `file` value materialization" section of `darkmatter/docs/inline/schema-validation.md`, which other pages link to. The two Phase 4 gaps (rows of a document a root `sequence:` references get no bindings; a referenced document's lifecycle shell pre-flight resolves without bindings) are documented as known limits in Claudine's sequence docs and caller skill rather than fixed. Alternatives: move the material into `topics/frontmatter.md` (a move, no content change), or fix the gaps (`task_run.rs::run_step_task` and `preflight.rs::resolve_graph_shell_approvals`) and delete the limit paragraphs.
+        Phase 5 documentation: the plan named `darkmatter/docs/topics/frontmatter.md` for the frontmatter-interpolation material (the dirty comparison and the four Git lists), but that page covers only parsing, key order and merges; the material went to `darkmatter/docs/inline/fm-interpolation.md`, which is where interpolation is documented, and the canonical spelling-versus-identity description went to the "Schema-selected `file` value materialization" section of `darkmatter/docs/inline/schema-validation.md`, which other pages link to. At Phase 5, the two Phase 4 gaps (referenced rows and referenced lifecycle pre-flight dropping bindings) were documented as known limits. The review-1 repair fixed them and removed those limit paragraphs. Their earlier status is historical, not a remaining limitation; review-4 reverified the corresponding CLI tests. The documentation-location choice remains unchanged.
     - |-
-        Phase 5 checked off Phase 2's "Schema Binding" task, which Phase 2 left open as partly done. Its tested behavior (caller, document, default and `with:` values show the spelling; validation and `match(...)` judge the selected path; bindings reach the report) has held through Phases 3-5. Four items remain unbuilt and are not done here: (1) Rule 6's `simplified_schema::validate::with_selected_file_values` index (validation uses the operand view instead, and `CallerOrigins::with_supplied_values` and `CallerProjection::authored_copies` remain); (2) carrying bindings through `util.rs::prepare_frontmatter_for_compose`, `effective_state::deep_merge`, and `setters.rs::apply_setter_plan` (the projection binds afterward, so results match for every tested case; `file_values::deep_merge` keeps its dead-code allowance); (3) a non-UTF-8 selected path still reports a schema problem (`ResolutionFailed { InvalidReference }`) instead of `parameters/malformed-path` with a `non_utf8_selected_path` token, a swap Phase 2 had expected this phase to make; (4) a templated document value is bound after the pass that rewrites it rather than before its dependents in the same pass. Doing them now would need another full test and cross-OS cycle (about four hours) for edge cases whose visible results are already correct. Alternatives: build any of them as a follow-up fix. (3) means adding the token to the event's `reason` enum, emitting it from `schema_validation.rs::spell_file_value`, regenerating the catalog, and re-blessing the event goldens. (1) and (2) are local to the files named.
+        Phase 5 checked off Phase 2's "Schema Binding" task, which Phase 2 left open as partly done. Its tested behavior (caller, document, default and `with:` values show the spelling; validation and `match(...)` judge the selected path; bindings reach the report) has held through Phases 3-5. At the end of Phase 5, four items remained unbuilt (the review-1 repair supersedes parts of this historical list; see the review-2 correction below): (1) Rule 6's `simplified_schema::validate::with_selected_file_values` index (validation uses the operand view instead, and `CallerOrigins::with_supplied_values` and `CallerProjection::authored_copies` remain); (2) carrying bindings through `util.rs::prepare_frontmatter_for_compose`, `effective_state::deep_merge`, and `setters.rs::apply_setter_plan` (the projection binds afterward, so results match for every tested case; `file_values::deep_merge` keeps its dead-code allowance); (3) a non-UTF-8 selected path still reports a schema problem (`ResolutionFailed { InvalidReference }`) instead of `parameters/malformed-path` with a `non_utf8_selected_path` token, a swap Phase 2 had expected this phase to make; (4) a templated document value receives no newly selected file binding during or after the pass that rewrites it; its dependents run before file materialization. (Corrected by review on 2026-12-15.) The implementation deferred these items to avoid another full test and cross-OS cycle (estimated at about four hours), assuming the tested visible results were sufficient. Review on 2026-12-15 disproved that assumption for document-owned nested and interpolated eager files; see the dated review correction. Alternatives: build any of them as a follow-up fix. (3) means adding the token to the event's `reason` enum, emitting it from `schema_validation.rs::spell_file_value`, regenerating the catalog, and re-blessing the event goldens. (1) and (2) are local to the files named.
 source_files_during_phase_4:
     - biscuit-file/lib/src/file_reference/context.rs
     - biscuit-file/lib/tests/l1/file_tree.rs
@@ -635,6 +635,115 @@ implemented: true
 
 # Implementation Log for 2026-12-05-repo-relative-file-values (5 phases)
 
+## Review correction — 2026-12-15
+
+The Phase 2 binding summary and the final schema-binding decision overstated
+which document values have file identity. Direct public-API composition of
+`docs/prompt.md` with `spec: "{{ base + '/mod.md' }}"`, `base: ../sub`, and
+`spec: file(eager)` leaves the binding map empty: the dirty comparison is
+false, a direct copy remains `../sub/mod.md`, and repeated normalization can
+change the final text to `docs/sub/mod.md`, selecting the receiving neighbor.
+Literal file leaves inside inline or named mapping types and nested file
+defaults are also unbound. These statements were checked with temporary
+Level 1 probes using the existing `file_value_composition` fixtures through
+`Markdown::compose_with`; the affected summaries above have been corrected.
+The review records the defects and the complete checked shapes.
+
+The five reference-report failures do not require accepting new baseline
+bytes or changing production alias handling. A Linux reproduction using an
+overlapping alias layout, equivalent to macOS's `/var` and `/private/var`,
+failed exactly those five existing tests. The test normalizer replaces the
+shorter workspace spelling inside the longer canonical spelling first,
+leaving a prefix before `<WS>`. Temporarily ordering the spellings longest
+first made all 15 existing reference-report tests and an added normalization
+probe pass against the unchanged baselines. That hypothesis edit and all
+review probes were removed; the test-helper defect remains for repair.
+
+## Review-2 record correction — 2026-12-15
+
+The Phase 2 summary still described all nested defaults and interpolated eager
+values as unbound in the current implementation. That is no longer true after
+the review-1 repair: literal inline/imported mapping defaults and resolved eager
+expression values are bound before their readers. The statements above now
+identify the earlier phase explicitly and describe the verified current scope.
+The Phase 5 list is also labeled as historical rather than a current inventory.
+
+Verification used the canonical Darkmatter `just test-slice` recipe with the
+existing `file_value_composition` tests and temporary public
+`Markdown::compose_with` probes. Mapping and dictionary defaults returned
+`dirty: true`, `copy: sub/mod.md`, and bindings on both occurrences. Defaults
+inside inline/imported list items and newly computed mapping containers still
+returned `dirty: false` and `copy: null`; a default below a caller-supplied object
+also remained unbound. Those narrower defects are inventoried in review-2.
+The temporary probes were removed. This record correction is not a finding.
+
+
+## Review-3 record correction — 2026-12-15
+
+The Phase 2 summary still said list-item defaults and defaults inside newly
+computed or caller-supplied containers were unresolved. Those specific defects
+were repaired in review-2. The summary now says so and distinguishes the newly
+verified imported-default union-arm failure. Verification: 123 existing
+Darkmatter file-composition, transclusion, mutation, and default tests passed,
+including every listed container reproduction; the 113-test Claudine slice
+passed, including the sequence, proxy, prep, inherited-container, and
+`default-values` cases. Its four previously reported slow tests remain slow.
+
+The alias decision also still labeled the five reference-report baselines as
+an open cost. That current-status label was false: the test redactor now
+replaces longer spellings first. All 106 reference/combined-report tests passed
+against unchanged baselines with `TMPDIR` set to an alias whose canonical path
+contains the addressed path. This was a Linux reproduction of the overlapping
+name condition, not a new macOS run. Earlier phase and remote measurements
+remain historical evidence. No spec metadata was changed.
+
+## Review-4 record correction — 2026-12-15
+
+Several frontmatter decision entries still described referenced sequence rows
+and referenced lifecycle pre-flight as dropping file bindings. Those claims
+were false for the reviewed implementation. The entries now distinguish the
+historical Phase 4/5 gaps from their review-1 repairs. Verification on Linux:
+the 130-test Claudine file-value, provenance, default, and approval-parity slice
+passed its assertions, including
+`file_value_contract::file_value_rows_owned_by_a_root_reference_keep_the_documents_binding`,
+`with_file_provenance::file_value_a_nested_documents_events_keep_its_binding`,
+and the referenced-call approval cases. Four previously reported tests in that
+slice remain slow; review-4 lists their measurements and prior attempts.
+
+The Phase 2 summary also still described review-3's declaring-only union
+failures as current. All 36 existing declaring/shadowed/rooted combinations
+now pass, as do the existing referenced-schema, trigger, editor, and launch
+controls. An independent root-union reproduction, where `match(...)` is
+enforced rather than suggestion-only, still fails in `md compose`; its
+schema-validation and direct-composition controls succeed. The summary now
+separates the verified repairs, that remaining part of R3-F1, and review-4's
+newly reproduced missing-target and non-file-default cases. The review used the public composition and validation results and
+shipped CLI commands; temporary probes were removed. No spec text or metadata
+was changed.
+
+## Review-5 record correction — 2026-12-16
+
+The Phase 2 summary still described review-4's three failures as current.
+That was false after its repair: 143 public composition tests, 103 schema/
+file-value CLI tests, and 77 Claudine default/completion/CLI tests passed on
+Linux. These include enforced imported matches in actual composition and
+sequence commands, receiver-only missing-default refusals, and constrained
+ordinary-string defaults. The two previously reported inline-list tests took
+12.407 s and 9.942 s in that Claudine slice; those are passing assertions with
+reported slow execution, not new speed repairs.
+
+The summary now distinguishes those verified repairs from review-5's newly
+reproduced sibling: imports in different selected union arms can declare
+identical default text beside different files, but the first declaration's
+origin is used even when the second arm is selected. Public composition in
+eight shapes and actual `md compose`, `md schema validate`, Claudine compose,
+and sequence commands verified the wrong-file selection or false refusal.
+The same sweep found that whole-file root-union arms lose their declaring
+origins through both the Markdown and standalone-schema readers, selecting
+a receiver neighbor or refusing a valid arm-local file. The complete sweep
+and reproduction are in review-5. Earlier dated reports
+remain historical observations. The specification was not edited.
+
 ## Phase 1
 
 ### Selected Path API (biscuit-file) — done
@@ -698,7 +807,7 @@ Phase 1 status: implementation complete; all three plan tasks are checked off.
 Done:
 
 - `CallerProjection` keeps `native` (validator operand) and `spelled` (what the run shows) plus `files: FileValueBindings`; `install` writes the spelling, `install_files` hands the bindings to `ComposeOptions::file_values`, and `ComposeReport::file_values` returns the final map.
-- Bound before pass 1: caller values (top level and nested), a document's own eager literal values, and schema defaults for absent eager files (resolved from the declaring schema file when the default comes from one, else the document; recorded as `SchemaDefault` value sources). A document's lazy value keeps its text and no binding.
+- Bound before pass 1: caller values (top level and nested), a document's own eager scalar and homogeneous file-array literals, and top-level schema defaults for absent eager files (resolved from the declaring schema file when the default comes from one, else the document; recorded as `SchemaDefault` value sources). At Phase 2, document-owned mapping leaves and nested defaults were not bound. The review-2 repair now binds the listed literal, interpolated, list-item, dictionary, and caller-container eager defaults before their readers, preserving imported defaults' declaring files. The review-3 repair fixed the listed declaring-only, shadowed, and repository-rooted target cases. Review-5 verified that the review-4 repair closes the enforced root-union `match(...)` failure in `md compose` and Claudine, refuses missing/non-file declaring targets despite a receiver-side neighbor, and preserves defaults under selected ordinary-string arms. Review-6 verified that the review-5 repair also closes the different-file union-default and whole-file root-union origin failures: the selected arm supplies the file in every listed container and reader. Review-7 verified the review-6 repair: a discriminator above the default's immediate containing object now selects that alternative's schema location as well as its declaring file. Nested object/list/dictionary/tuple and pattern/catch-all cases, schema-file readers, CLI reports, editor diagnostics, and Claudine launch-control records agree. See the dated review-7 correction. A document's lazy value keeps its text and no binding. (Scope corrected by review on 2026-12-15; see the dated review correction.)
 - Frontmatter interpolation: a whole-value expression copies its operand's bindings (`WholeValueTrace.files`), mixed text clears them, and rewritten keys are re-bound into `options.file_values` after each pass (`bind_rewritten_files`).
 - Validation and coercion judge an operand view holding native paths (`CallerProjection::operand_view`); coerced values are re-spelled on write-back (`respell`).
 - The presentation map is gone from `EffectiveState`, `EffectiveStateBuilder`, `interpolation/evaluator.rs`, `inline/interpolation.rs`, and `pipeline/mod.rs`.
@@ -709,7 +818,7 @@ Not done in this phase:
 - Rule 6's `simplified_schema::validate::with_selected_file_values` address-keyed index; validation uses the operand view instead, and `CallerOrigins::with_supplied_values` and `CallerProjection::authored_copies` remain.
 - Binding transfer through `util.rs::prepare_frontmatter_for_compose`, `effective_state::deep_merge`, and `setters.rs::apply_setter_plan` (`file_values::deep_merge` still carries its dead-code allowance). Setter and caller values are bound by the projection, which runs after those merges, so the effective result is the same for the cases tested.
 - Rule 4's typed `parameters/malformed-path` event for a non-UTF-8 selected path: the failure is reported as a schema problem with `ResolutionFailed { InvalidReference }`.
-- Templated document values bound before their dependents in the same pass (they are bound after the pass that rewrote them).
+- At Phase 2, templated document values were not bound before their dependents, and later normalization changed text without recording identity. The review-1 repair now materializes resolved eager expression values before dependents; this earlier limitation no longer describes the current implementation. The review-2 repair also prepares defaults exposed inside computed containers before their readers. The review-3/review-4 imported-default failures were verified fixed by review-5. The review-5 repair preserves each selected union default's declaring file, as review-6 verified. Review-7 verified that the review-6 repair also closes the nested-default schema-location sibling; its schema location and declaring file now identify the selected alternative. (Current status corrected by review on 2026-12-16.)
 - Simplified Schema was not changed.
 
 ### Tests (requirement → test)
@@ -977,3 +1086,73 @@ Criteria that applied: path handling and file-system access changed, path-bearin
 ### Outcome
 
 All five phases are implemented. Linux is green in all four areas (one load-sensitive claudine test recorded above). Windows and WSL2 pass every changed package in full. macOS passes every package except the five darkmatter-cli reference-report baselines above.
+
+### Review-5 repair — 2026-12-16
+
+R5-F1 fixed: union arms that default one path from different files now resolve
+beside the arm the completed value matches. The repair is in
+`simplified-schema` (`resolve/default_origins.rs`) with Darkmatter's
+`DefaultSites` consulting it. Lowered schemas and validator identities are
+unchanged. Claudine's registration artifact cannot record such paths, so its
+generator refuses them; nothing it ships declares one. Linux only; macOS and
+Windows are left to CI. See `## Repair` in `review-5.md` for evidence and
+limits.
+
+## Review-6 record correction — 2026-12-16
+
+The Phase 2 summary still described the different-file union defaults and
+whole-file root-union defaults as selecting the first declaration's file or
+a receiver neighbor. Those current-status claims were false after the
+review-5 repair. They now say that the selected alternative supplies the
+declaring file and distinguish the remaining nested schema-location defect.
+
+Verification on Linux: the 13-test selected-default Darkmatter/CLI/editor
+slice and 11-test Claudine validation/launch slice passed; the broader
+composition/read/effect, setter/transclusion/editor, CLI/union/reference,
+Claudine provenance, and Simplified Schema slices passed their assertions
+(166, 183, 65, 78, and 94 tests respectively). Independent actual
+`md compose` probes with nested literal and computed inputs read the second
+note. Actual `md schema validate --output json` probes across ten nested
+container/reader shapes selected the correct declaring file, but their
+reported lowered-schema location remained the first alternative's.
+Public planner, composition-error, trigger, DMLS protocol, and Claudine
+launch-control probes confirmed that narrower defect, recorded as R6-F1 in
+review-6. All four
+temporary Rust probe files were restored to their original contents.
+
+The 78-test Claudine slice had four slow tests, all on Linux:
+`file_value_contract::file_value_an_inline_lists_call_approves_the_bound_file`
+(17.161 s),
+`file_value_contract::file_value_an_inline_lists_call_supplies_its_body_steps_input`
+(12.441 s),
+`with_file_provenance::file_value_an_inline_nested_list_inherits_the_documents_binding`
+(5.049 s), and
+`with_file_provenance::file_value_rows_owned_by_a_root_reference_keep_the_documents_binding`
+(5.419 s). Review-6 carries the earlier shared-cost attempts and available
+alone/module figures; it makes no new full-suite or cross-OS claim. Historical
+measurements and the specification were not changed.
+
+
+## Review-7 record correction — 2026-12-16
+
+Two Phase 2 current-status statements still said the nested-default
+schema-location defect remained. That was false after review-6's repair:
+the completed value's enclosing alternative now supplies the default's
+lowered-schema location, consistently with its declaring file. Corrected
+both statements in place; the dated review-6 reproduction remains a
+historical account of the state it reviewed.
+
+Verified on Linux through the public results: Simplified Schema's canonical
+`just test` passed 2,868 tests with the recipe's features and 2,379 without
+default features, including the six nested planner shapes, recursive union,
+refusing-arm location, and accepted fallback. Darkmatter's nested-default
+composition, CLI, and editor slice passed 33 tests. The broader composition,
+read, and persistence slice passed 188; setter/transclusion/editor passed
+184; CLI/union/reference-baseline passed 74; spelling/binding/default
+controls passed 40. Claudine's default-validation, file-value CLI, and
+provenance slice passed its assertions in 123 tests, with two previously
+reported slow tests: `file_value_an_inline_lists_call_approves_the_bound_file`
+15.473 s and `file_value_an_inline_lists_call_supplies_its_body_steps_input`
+12.003 s. Their earlier attempts and individual measurements are preserved
+in review-7. These selections overlap and are not a combined test count.
+No production code, tests, or specification changed during this review.

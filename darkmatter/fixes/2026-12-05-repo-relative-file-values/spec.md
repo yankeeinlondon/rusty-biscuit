@@ -5,9 +5,9 @@ status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-05"
-review-iterations: 0
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-05
+review-iterations: 7
 implemented: true
 needs-rulings: false
 $schema:
@@ -31,7 +31,9 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 os-failing: macos
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # Repository-relative spelling for resolved file values
