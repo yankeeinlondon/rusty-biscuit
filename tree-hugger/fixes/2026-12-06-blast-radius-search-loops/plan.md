@@ -5,9 +5,14 @@ spec: spec.md
 total-phases: 4
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Bound the work of blast-radius searches
@@ -39,16 +44,16 @@ Batch the cache lookup for each search level and group each eligible file's evid
 
 ### Wave 1
 
-- [ ] **Build Baseline**
+- [x] **Build Baseline**
   - Build the predecessor `hug` from the starting source with `cargo build --locked --release -p tree-hugger-cli --bin hug`. Resolve Cargo's target directory with metadata and copy the binary to `target/blast-radius-search-loops-evidence/bin/hug-before` under the session root. Save the source HEAD, toolchain and build command. This build runs before any production edits.
 
-- [ ] **Freeze Workload**
+- [x] **Freeze Workload**
   - Under `target/blast-radius-search-loops-evidence/snapshot`, initialize a standalone Git fixture with detached HEAD pinned to the starting HEAD. Use a private copy of the source repository's object database, its active index from `git rev-parse --git-path index`, any shared index it references, and the repository's `info/exclude`. Copy paths from the union of the NUL-delimited `git ls-files --cached --others --exclude-standard -z` listing and the pinned base and HEAD tree listings from `git ls-tree -r --name-only -z`. Copy actual bytes, modes and symlinks, preserving absent tracked paths and staged content. Use `GIT_OPTIONAL_LOCKS=0` for source observations. This report fixture keeps the session's branch, index, and working-tree bytes intact.
   - Verify the copied index byte for byte and verify copied path bytes, symlink targets and modes against the captured source listing. Compare the staged diff and nonignored untracked list and retain the selected untracked names. Record the expanded base commit, HEAD, tracked and untracked counts, and stable fixture path in `implementation-log.md`. Keep the inputs fixed through Phase 4, with cache and output files outside the snapshot.
 
 ### Baseline checkpoint
 
-- [ ] **Capture Reports**
+- [x] **Capture Reports**
   - Copy the predecessor to the stable invocation path `target/blast-radius-search-loops-evidence/bin/hug`. From the corresponding snapshot directories, run `hug blast-radius --base <pinned-base> --depth 2 --json` for `darkmatter/lib`, `claudine/cli`, `claudine/lib`, `darkmatter/dmls`, `darkmatter/cli`, `simplified-schema/lib`, and `renderable`, in that order. Set `RAYON_NUM_THREADS=4`, `NO_COLOR=1` and a dedicated absolute `TREE_HUGGER_DB` path. Save statuses, stdout and stderr separately. First run the seven commands to prime the database. With all `hug` processes exited, take a SQLite backup of the primed database. Run the seven commands again for the warm baseline, measuring elapsed wall time for `darkmatter/lib` once with a monotonic clock and without another build or test running. Preserve the primed backup for the final run.
   - Capture a small CLI baseline in a single scratch Git fixture built from the sources in `cli/tests/changed/blast_radius.rs::annotated_and_defaulted_required_member_aliases_in_both_reports`, plus `computed.js` with `const key = process.argv[2];`, `const pick = require("./api")[key]; // read`, and `function computed() { return pick(); }`. Use the existing edit changing `return 1` to `return 2`. Run the predecessor on that fixture for `blast-radius --depth 2` with `--json`, `--jsonl`, and `--plain`, and `--json refs read`. Keep the fixture and raw outputs under the evidence directory. Use a fresh database for each mode's cold run, then rerun warm and with `--no-cache`. The planning probe confirmed that a literal require resolves `parse`, a dynamic callback limits `parse` with `dynamic_import`, and a computed member limits `pick` with `unsupported_form`.
   - Record the seven output locations, the sample command, cache settings, and workload and timing in `implementation-log.md`. The baseline binaries, fixture bytes and raw output persist under the evidence directory for the later sessions. Keep generated material out of the tracked change.
