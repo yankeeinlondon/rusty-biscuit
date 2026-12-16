@@ -98,7 +98,11 @@ pub struct AppliedDefault {
     /// JSON Pointer of the `default` keyword in the lowered JSON Schema, as
     /// [`SchemaError::InvalidDefault`] names it (`/properties/doc/default`).
     /// Where several schemas select the property with one equal default,
-    /// the first declaration's.
+    /// that of the first declaration the completed value selects: the
+    /// object schema declaring the property accepts the object holding it,
+    /// and each union member the declaration is reached through accepts the
+    /// value that union describes, at whatever depth (a discriminator in an
+    /// ancestor object chooses the arm). Else the first declaration's.
     pub pointer: String,
     /// Where the default is declared, when a host knows it: Darkmatter
     /// names the file a `Name@file` import read it from
@@ -230,6 +234,12 @@ pub struct DefaultPlan {
     scopes: Vec<Scope>,
     /// Whether any location declares a default.
     declares_defaults: bool,
+    /// The structural validator of each schema (a declaration's owner or
+    /// union member) [`matched_site`] has judged, by pointer; `None` where
+    /// none compiles. Preparation runs for every composition of a shared
+    /// plan, so a validator built per call would rebuild the standalone
+    /// schema each time.
+    validators: Mutex<HashMap<String, Option<Arc<Validator>>>>,
 }
 
 impl std::fmt::Debug for DefaultPlan {
@@ -256,6 +266,10 @@ struct Scope {
     prefix: Vec<Option<usize>>,
     /// The location of every array item after `prefix`.
     rest: Option<usize>,
+    /// The alternative unions (`anyOf`/`oneOf`) expanded here, by pointer:
+    /// a declaration reached through one of their members was chosen by the
+    /// value at this location.
+    unions: Vec<String>,
 }
 
 /// What a set of schemas selecting one key says about its value.
@@ -322,11 +336,24 @@ impl Scope {
     }
 }
 
+/// One `default` keyword declaring a property's default.
+#[derive(Debug, Clone)]
+struct Site {
+    /// The `default` keyword's pointer.
+    pointer: String,
+    /// The pointer of the object schema whose property it defaults.
+    owner: String,
+    /// The union members the node holding the keyword is reached through.
+    arm: Arc<Arm>,
+}
+
 /// A property's one default.
 struct Declared {
     value: Value,
     /// The JSON Pointer of the first `default` keyword declaring it.
     pointer: String,
+    /// Every declaring `default` keyword, in declaration order.
+    sites: Vec<Site>,
     /// The arm of each definition declaring it: a used default must be
     /// accepted from each (see [`Fill::accepts`]).
     arms: Vec<Arc<Arm>>,
@@ -355,7 +382,7 @@ impl DefaultPlan {
                 .chain(scope.catch_alls.iter().map(|catch_all| &catch_all.entry))
                 .any(|entry| entry.default.is_some())
         });
-        Ok(Self { schema, cache: cache.clone(), root, scopes, declares_defaults })
+        Ok(Self { schema, cache: cache.clone(), root, scopes, declares_defaults, validators: Mutex::default() })
     }
 
     /// [`Self::compile`] for a schema whose identity the caller knows (the
@@ -408,9 +435,9 @@ pub fn prepare_defaults<'input>(
     let Some(root) = plan.root.filter(|_| !plan.is_empty()) else {
         return Ok(DefaultPreparation { candidate: instance, defaults: Vec::new() });
     };
-    let mut fill = Fill { plan, templates, active: Vec::new(), out: Vec::new() };
+    let mut fill = Fill { plan, templates, active: Vec::new(), out: Vec::new(), trail: Vec::new(), depths: Vec::new() };
     fill.visit(&[root], &instance, &mut Vec::new())?;
-    Ok(finish(instance, fill.out))
+    Ok(finish(plan, instance, fill.out))
 }
 
 // ── Compilation ───────────────────────────────────────────────────────────
@@ -520,6 +547,10 @@ struct Compiler<'s> {
     expansions: IdMap<Reached, Arc<[Reached]>>,
     /// Whether union members record their choice in the arm.
     track_arms: bool,
+    /// The alternative unions each location expands, by location id, as
+    /// pointer ids: merged across every list of nodes reaching it, so kept
+    /// apart from `scopes`, which [`Self::scope`] writes once at its end.
+    unions: Vec<Vec<u32>>,
 }
 
 impl<'s> Compiler<'s> {
@@ -527,7 +558,11 @@ impl<'s> Compiler<'s> {
     fn run(root: &'s Value) -> Result<(Option<usize>, Vec<Scope>), SchemaError> {
         let mut compiler = Self::new(root, true);
         let root_scope = compiler.root_scope()?;
-        Ok((root_scope, compiler.scopes))
+        let Compiler { mut scopes, unions, pointers, .. } = compiler;
+        for (scope, unions) in scopes.iter_mut().zip(unions) {
+            scope.unions = unions.into_iter().map(|union| pointers[union as usize].text.clone()).collect();
+        }
+        Ok((root_scope, scopes))
     }
 
     /// A compiler for `root`. Without `arms` every node keeps the root's
@@ -547,6 +582,7 @@ impl<'s> Compiler<'s> {
             spelled: Vec::new(),
             choices: IdMap::default(),
             expansions: IdMap::default(),
+            unions: Vec::new(),
         }
     }
 
@@ -800,8 +836,9 @@ impl<'s> Compiler<'s> {
         if let Some(&known) = self.entered.get(reached) {
             return Ok(known);
         }
-        let nodes: Vec<Reached> =
-            self.expand_all(reached)?.into_iter().filter(|node| self.is_structural(node.pointer)).collect();
+        let expanded = self.expand_all(reached)?;
+        let unions = if self.track_arms { self.alternatives(&expanded) } else { Vec::new() };
+        let nodes: Vec<Reached> = expanded.into_iter().filter(|node| self.is_structural(node.pointer)).collect();
         if nodes.is_empty() {
             self.entered.insert(reached.to_vec(), None);
             return Ok(None);
@@ -810,11 +847,19 @@ impl<'s> Compiler<'s> {
         key.sort();
         key.dedup();
         if let Some(&known) = self.known.get(&key) {
+            if let Some(merged) = self.unions.get_mut(known) {
+                for union in unions {
+                    if !merged.contains(&union) {
+                        merged.push(union);
+                    }
+                }
+            }
             self.entered.insert(reached.to_vec(), Some(known));
             return Ok(Some(known));
         }
         let id = self.scopes.len();
         self.scopes.push(Scope::default());
+        self.unions.push(unions);
         self.known.insert(key, id);
         self.entered.insert(reached.to_vec(), Some(id));
 
@@ -890,8 +935,16 @@ impl<'s> Compiler<'s> {
         }
         let rest: Vec<Reached> = arrays.into_iter().filter_map(|(_, items)| items).collect();
         let rest = if rest.is_empty() { None } else { self.scope(&rest)? };
-        self.scopes[id] =
-            Scope { pointer: location, properties, required, patterns: key_patterns, catch_alls: catches, prefix, rest };
+        self.scopes[id] = Scope {
+            pointer: location,
+            properties,
+            required,
+            patterns: key_patterns,
+            catch_alls: catches,
+            prefix,
+            rest,
+            unions: Vec::new(),
+        };
         Ok(Some(id))
     }
 
@@ -911,6 +964,21 @@ impl<'s> Compiler<'s> {
         Ok(Entry { child, default, definitions })
     }
 
+    /// The pointer ids of the alternative unions among `expanded`'s nodes'
+    /// links, each once.
+    fn alternatives(&self, expanded: &[Reached]) -> Vec<u32> {
+        let mut unions: Vec<u32> = Vec::new();
+        for node in expanded {
+            let Some(links) = &self.pointers[node.pointer as usize].links else { continue };
+            for &(union, alternatives, _) in &links.unions {
+                if alternatives && !unions.contains(&union) {
+                    unions.push(union);
+                }
+            }
+        }
+        unions
+    }
+
     fn is_structural(&self, pointer: u32) -> bool {
         self.pointers[pointer as usize].structural
     }
@@ -919,14 +987,19 @@ impl<'s> Compiler<'s> {
     /// its declarations at the location whose first node is `location`.
     fn declared(&mut self, location: &str, name: &str, definitions: &[Reached]) -> Result<Option<Declared>, SchemaError> {
         let mut found: Vec<(&'s Value, String)> = Vec::new();
+        let mut sites: Vec<Site> = Vec::new();
         let mut arms: Vec<u32> = Vec::new();
         for definition in definitions {
             let expansion = self.expansion(*definition)?;
+            let owner = property_owner(self.text(definition.pointer)).to_string();
             let mut held = false;
             for node in expansion.iter() {
                 if let Some(value) = self.node(node.pointer).and_then(|map| map.get("default")) {
                     held = true;
-                    found.push((value, format!("{}/default", self.text(node.pointer))));
+                    let pointer = format!("{}/default", self.text(node.pointer));
+                    let arm = self.spell(node.arm);
+                    sites.push(Site { pointer: pointer.clone(), owner: owner.clone(), arm });
+                    found.push((value, pointer));
                 }
             }
             if held && !arms.contains(&definition.arm) {
@@ -944,7 +1017,7 @@ impl<'s> Compiler<'s> {
             });
         }
         let arms = arms.into_iter().map(|arm| self.spell(arm)).collect();
-        Ok(Some(Declared { value: first.clone(), pointer, arms }))
+        Ok(Some(Declared { value: first.clone(), pointer, sites, arms }))
     }
 }
 
@@ -1019,6 +1092,22 @@ struct Insertion {
     value: Value,
     /// The `default` keyword's pointer.
     pointer: String,
+    /// Where several keywords declare the default, each one as
+    /// [`matched_site`] judges it; empty otherwise.
+    sites: Vec<JudgedSite>,
+}
+
+/// One declaration of an inserted default, with what the completed value
+/// must satisfy for the default to be that declaration's.
+#[derive(Debug, Clone)]
+struct JudgedSite {
+    pointer: String,
+    /// The object schema that must accept the object holding the property.
+    owner: String,
+    /// For each union member the declaration is reached through, how many
+    /// of the insertion's steps lead to the value that chose it, and the
+    /// member's pointer, which must accept that value.
+    members: Vec<(usize, String)>,
 }
 
 struct Fill<'a> {
@@ -1028,6 +1117,10 @@ struct Fill<'a> {
     /// own expansion would never end.
     active: Vec<&'a str>,
     out: Vec<Insertion>,
+    /// The locations describing each value from the root to the one being
+    /// visited, flattened; `depths[d]` is where depth `d`'s begin.
+    trail: Vec<usize>,
+    depths: Vec<usize>,
 }
 
 /// Every schema that selects one key of an object, across all the
@@ -1057,6 +1150,17 @@ impl<'a> Fill<'a> {
         if !self.templates.is_empty() && self.templates.holds(&instance_pointer(steps)) {
             return Ok(());
         }
+        let start = self.trail.len();
+        self.depths.push(start);
+        self.trail.extend_from_slice(locations);
+        let result = self.visit_described(locations, value, steps);
+        self.trail.truncate(start);
+        self.depths.pop();
+        result
+    }
+
+    /// [`Self::visit`] with `locations` already on the trail.
+    fn visit_described(&mut self, locations: &[usize], value: &Value, steps: &mut Vec<Step>) -> Result<(), SchemaError> {
         let plan: &'a DefaultPlan = self.plan;
         let scopes = || locations.iter().map(|location| &plan.scopes[*location]);
         match value {
@@ -1178,7 +1282,14 @@ impl<'a> Fill<'a> {
             return Err(SchemaError::RecursiveDefault { path: Some(path), reference: active.pointer.clone() });
         }
         self.check(selection, &declared, key, path)?;
-        self.out.push(Insertion { steps: steps.clone(), value: first.value.clone(), pointer: first.pointer.clone() });
+        let mut unique: Vec<&'a Site> = Vec::new();
+        for site in declared.iter().flat_map(|other| other.sites.iter()) {
+            if !unique.iter().any(|other| other.pointer == site.pointer) {
+                unique.push(site);
+            }
+        }
+        let sites = if unique.len() < 2 { Vec::new() } else { unique.into_iter().map(|site| self.judged(site, steps.len())).collect() };
+        self.out.push(Insertion { steps: steps.clone(), value: first.value.clone(), pointer: first.pointer.clone(), sites });
         let children = selection.children();
         if !children.is_empty() {
             let depth = self.active.len();
@@ -1190,6 +1301,26 @@ impl<'a> Fill<'a> {
         Ok(())
     }
 
+    /// `site` of a default inserted `depth` steps below the root: each union
+    /// member of its arm is judged at the deepest value on the trail whose
+    /// locations expand that union, or, where none does (a union inside the
+    /// property's own schema), at the inserted value.
+    fn judged(&self, site: &Site, depth: usize) -> JudgedSite {
+        let expands = |at: usize, union: &str| {
+            let end = self.depths.get(at + 1).copied().unwrap_or(self.trail.len());
+            self.trail[self.depths[at]..end].iter().any(|&location| self.plan.scopes[location].unions.iter().any(|other| other == union))
+        };
+        let members = site
+            .arm
+            .iter()
+            .map(|(union, index)| {
+                let at = (0..self.depths.len().min(depth)).rev().find(|&at| expands(at, union)).unwrap_or(depth);
+                (at, format!("{union}/{index}"))
+            })
+            .collect();
+        JudgedSite { pointer: site.pointer.clone(), owner: site.owner.clone(), members }
+    }
+
     /// Checks the one default of `declared` (equal values), about to stand
     /// as `key` at `path` with its children not yet completed, within the
     /// arm of each definition declaring it (see [`Fill::accepts`]).
@@ -1198,11 +1329,14 @@ impl<'a> Fill<'a> {
         let definitions: Vec<&'a Definition> = selection.entries.iter().flat_map(|entry| entry.definitions.iter()).collect();
         let mut verdicts: HashMap<&'a str, Vec<String>> = HashMap::new();
         let mut failed: Vec<&'a str> = Vec::new();
+        let mut refusing: Vec<&'a Arm> = Vec::new();
         for arm in declared.iter().flat_map(|default| default.arms.iter()) {
             let context: Vec<(&str, usize)> = arm.iter().map(|(union, index)| (union.as_str(), *index)).collect();
             let applicable: Vec<&'a Definition> =
                 definitions.iter().copied().filter(|definition| !conflicts(&definition.arm, &context)).collect();
-            self.accepts(&first.value, key, &context, applicable, &mut verdicts, &mut failed)?;
+            if !self.accepts(&first.value, key, &context, applicable, &mut verdicts, &mut failed)? {
+                refusing.push(arm);
+            }
         }
         let mut reported: Vec<&str> = Vec::new();
         let mut messages: Vec<&str> = Vec::new();
@@ -1215,8 +1349,19 @@ impl<'a> Fill<'a> {
         if messages.is_empty() {
             Ok(())
         } else {
+            // The declaration on the first arm that refused it: an equal
+            // default may suit one arm's definitions and not another's.
+            let pointer = refusing
+                .iter()
+                .find_map(|arm| {
+                    declared
+                        .iter()
+                        .flat_map(|default| default.sites.iter())
+                        .find(|site| arm.iter().all(|choice| site.arm.contains(choice)))
+                })
+                .map_or_else(|| first.pointer.clone(), |site| site.pointer.clone());
             let refusals = messages.iter().map(|words| (words.to_string(), crate::format::raised(words))).collect();
-            Err(SchemaError::InvalidDefault { path, pointer: first.pointer.clone(), message: messages.join("; "), refusals })
+            Err(SchemaError::InvalidDefault { path, pointer, message: messages.join("; "), refusals })
         }
     }
 
@@ -1319,17 +1464,64 @@ impl<'a> Fill<'a> {
     /// A structural validator for `schema` as a root of its own, the root's
     /// definitions in scope when it refers to them.
     fn structural(&self, schema: &Value) -> Result<Arc<Validator>, SchemaError> {
-        let mut standalone = scope::with_root_definitions(schema, self.plan.schema.as_ref());
-        if let Some(map) = standalone.as_object_mut() {
-            map.entry("$schema").or_insert_with(|| Value::String(simplified::DRAFT_2020_12.to_string()));
-        }
-        self.plan.cache.structural_validator_for(&standalone)
+        structural_in(self.plan, schema)
     }
+}
+
+/// A structural validator for `schema`, a node of `plan`'s schema, as a root
+/// of its own, the root's definitions in scope when it refers to them.
+fn structural_in(plan: &DefaultPlan, schema: &Value) -> Result<Arc<Validator>, SchemaError> {
+    let mut standalone = scope::with_root_definitions(schema, plan.schema.as_ref());
+    if let Some(map) = standalone.as_object_mut() {
+        map.entry("$schema").or_insert_with(|| Value::String(simplified::DRAFT_2020_12.to_string()));
+    }
+    plan.cache.structural_validator_for(&standalone)
+}
+
+/// The pointer of the object schema whose property, pattern, or catch-all
+/// `definition` (a pointer the compiler spelled) is.
+fn property_owner(definition: &str) -> &str {
+    let parent = |text: &str| text.rfind('/').map_or("", |at| &text[..at]).to_string();
+    let up = parent(definition);
+    let owner_len = if definition.ends_with("/additionalProperties") { up.len() } else { parent(&up).len() };
+    &definition[..owner_len]
+}
+
+/// The pointer of the first of `sites` the completed value `candidate`
+/// selects for the default at `steps`: its owner accepts the object
+/// holding the default, and each union member of its arm accepts the value
+/// that chose it. `None` when none is selected.
+fn matched_site(plan: &DefaultPlan, sites: &[JudgedSite], steps: &[Step], candidate: &Value) -> Option<String> {
+    let at = |depth: usize| {
+        steps[..depth].iter().try_fold(candidate, |node, step| match (step, node) {
+            (Step::Key(key), Value::Object(object)) => object.get(key),
+            (Step::Index(index), Value::Array(items)) => items.get(*index),
+            _ => None,
+        })
+    };
+    let holder = at(steps.len().checked_sub(1)?)?;
+    let accepts = |schema: &str, value: &Value| {
+        let validator = plan
+            .validators
+            .lock()
+            .expect("default site validators poisoned")
+            .entry(schema.to_string())
+            .or_insert_with(|| plan.schema.pointer(schema).and_then(|node| structural_in(plan, node).ok()))
+            .clone();
+        validator.is_some_and(|validator| validator.is_valid(value))
+    };
+    sites
+        .iter()
+        .find(|site| {
+            accepts(&site.owner, holder)
+                && site.members.iter().all(|(depth, member)| at(*depth).is_some_and(|value| accepts(member, value)))
+        })
+        .map(|site| site.pointer.clone())
 }
 
 /// `instance` with `insertions` applied (each names a different path) and
 /// the defaults that were.
-fn finish(instance: Cow<'_, Value>, insertions: Vec<Insertion>) -> DefaultPreparation<'_> {
+fn finish<'i>(plan: &DefaultPlan, instance: Cow<'i, Value>, insertions: Vec<Insertion>) -> DefaultPreparation<'i> {
     if insertions.is_empty() {
         return DefaultPreparation { candidate: instance, defaults: Vec::new() };
     }
@@ -1337,12 +1529,8 @@ fn finish(instance: Cow<'_, Value>, insertions: Vec<Insertion>) -> DefaultPrepar
     let defaults = insertions
         .into_iter()
         .filter_map(|insertion| {
-            Some(AppliedDefault {
-                path: property_path(&insertion.steps)?,
-                value: insertion.value,
-                pointer: insertion.pointer,
-                origin: None,
-            })
+            let pointer = matched_site(plan, &insertion.sites, &insertion.steps, &candidate).unwrap_or(insertion.pointer);
+            Some(AppliedDefault { path: property_path(&insertion.steps)?, value: insertion.value, pointer, origin: None })
         })
         .collect();
     DefaultPreparation { candidate: Cow::Owned(candidate), defaults }
@@ -1534,6 +1722,7 @@ mod tests {
             steps: vec![Step::Key("gone".into()), Step::Key("a".into())],
             value: json!(1),
             pointer: "/properties/gone/properties/a/default".into(),
+            sites: Vec::new(),
         };
 
         let value = apply(json!({ "kept": true }), &[insertion]);

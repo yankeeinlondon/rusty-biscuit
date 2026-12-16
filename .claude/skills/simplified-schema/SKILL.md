@@ -75,8 +75,21 @@ Darkmatter policy. Darkmatter-side details: the `darkmatter` skill's
   candidate calls it too. Expansion inlines `Name@file` types without their
   file, so resolution records each imported default's declaring file in
   `ResolvedSchema::default_files` (`ImportEngine::default_files`, walked over
-  the authored schema after expansion); Darkmatter's `EffectiveSchema` prefers
-  it over the layer origin.
+  the authored schema after expansion; a list's items keyed under
+  `DEFAULT_FILES_ITEM`, a tuple position under its index, a pattern key under
+  `<pattern::RE>` / `<string::RE>`);
+  look a value path up with `resolve::default_file_at`, never `get`.
+  Where union arms declare one path from different files, that table cannot
+  choose: `ResolvedSchema::contested_defaults` (`resolve/default_origins.rs`)
+  keeps each declaration with its arm's lowered schema, and
+  `contested_default_at` picks the arm the completed value matches. Carry both
+  tables wherever `default_files` travels. Claudine's registration artifact
+  cannot record contested paths and refuses to generate one.
+  Darkmatter's `EffectiveSchema` prefers it over the layer origin, and judges
+  an eager default leaf as the file it selects from that file (union arms,
+  `match()`, verdict; `EffectiveSchema::select_default_files`), keeping that
+  file only where a selected eager `file` arm reaches the leaf
+  (`rewrite::retain_selected_defaults`).
 - **Raw shape translation reuses acyclic targets.** `json_shape.rs`
   translates each `$ref` target once per translation and reuses it
   (`Translator::translated`) when its body referred back to nothing outside

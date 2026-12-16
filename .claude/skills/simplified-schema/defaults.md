@@ -121,6 +121,18 @@ Tests: `tests/l1/required_presence.rs` (presence, no defaults) and
   only when a value leaves it unset. Tests:
   `pattern_defaults::{complete_default_checks, independent_union_checks}`,
   `required_defaults::unions`.
+- `AppliedDefault::pointer` for an equal default several declarations make
+  is chosen in `finish` → `matched_site`: each `Declared::sites` entry
+  (`Site`) keeps its owner object schema and the arm of the node holding the
+  keyword; `Scope::unions` lists the alternative unions each location
+  expands (merged across every node list reaching it); `Fill` keeps the
+  locations of every value on the path (`trail`/`depths`), and
+  `Fill::judged` maps each `(union, member)` of a site's arm to the deepest
+  value whose locations expand that union (the inserted value itself for a
+  union inside the property's schema). A site matches when its owner accepts
+  the holder and each member schema accepts its value; else the first
+  declaration's pointer. `InvalidDefault::pointer` names a declaration on
+  the first refusing arm. Tests: `required_defaults::matched_arm_pointers`.
 - Errors: `ConflictingDefaults { pointer, property, declarations }` at
   compile time (object arms, raw schemas), or from `Fill::fill` per key for
   an unnamed key's disagreeing selectors (above); a property-level union's

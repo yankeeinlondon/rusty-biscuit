@@ -227,20 +227,109 @@ pub enum ValueOrigin<'a> {
 ///
 /// A value a caller supplied below a document-authored property shares its
 /// keyword with the authored values beside it, and a keyword sees no instance
-/// path, so such a value is named by its projected text
-/// ([`Self::with_supplied_values`]). Projected text is absolute, so a relative
-/// sibling never takes the caller's origin; an authored value spelling the same
-/// absolute path as a supplied one does here, so a host judging both also judges
-/// that authored copy without the supplied values
-/// ([`Self::without_supplied_values`]).
+/// path, so such a value is named by its occurrence: the JSON pointer of the
+/// value in the document's instance ([`Self::with_supplied_occurrences`]).
+/// Compiled validators never hold the occurrences: they take effect only
+/// while [`Self::judging`] binds them to the nodes of the one instance being
+/// validated, so an authored value spelling the same text as a supplied one is
+/// still judged from the document. A supplied occurrence's eager `file`
+/// check resolves its text from its own context too, so a relative value
+/// names the file beside the file that wrote it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallerOrigins {
     origins: Origins,
-    supplied: SuppliedValues,
+    supplied: SuppliedOccurrences,
 }
 
-/// Projected caller values and the contexts that authored them.
-pub(crate) type SuppliedValues = Arc<std::collections::BTreeMap<String, biscuit_file::FileResolutionContext>>;
+/// Each supplied occurrence's JSON pointer and the context that authored it.
+type SuppliedOccurrences = Arc<std::collections::BTreeMap<String, biscuit_file::FileResolutionContext>>;
+
+thread_local! {
+    /// The occurrences [`CallerOrigins::judging`] scopes bound on this thread:
+    /// the address of each supplied node, its text when it is a non-empty
+    /// string, and the context that authored it.
+    static BOUND_OCCURRENCES: std::cell::RefCell<Vec<(usize, Option<BoundText>, biscuit_file::FileResolutionContext)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A bound string occurrence's text: its address, and the JSON pointer and
+/// text a reported problem names it by.
+struct BoundText {
+    address: usize,
+    pointer: String,
+    text: String,
+}
+
+thread_local! {
+    /// How many [`CallerOrigins::judging_supplied_alone`] scopes are running on
+    /// this thread.
+    static SUPPLIED_ALONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a [`CallerOrigins::judging_supplied_alone`] scope is running on
+/// this thread.
+pub(crate) fn supplied_alone() -> bool {
+    SUPPLIED_ALONE.with(|depth| depth.get() > 0)
+}
+
+/// Who authored a node a `match` keyword judges.
+pub(crate) enum Occurrence {
+    /// A [`CallerOrigins::judging`] scope bound the node as a supplied
+    /// occurrence authored in this context.
+    Supplied(Box<biscuit_file::FileResolutionContext>),
+    /// The document authored the node.
+    Authored,
+}
+
+/// Whether a [`CallerOrigins::judging`] scope bound `node` as a supplied
+/// occurrence, and in which context.
+pub(crate) fn occurrence(node: &Value) -> Occurrence {
+    let address = std::ptr::from_ref(node) as usize;
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(held, _, _)| *held == address)
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
+
+/// Whether a [`CallerOrigins::judging`] scope bound the string node whose
+/// text is `value`, and in which context. A `format` check sees only the text, never
+/// the node, so it is recognized by its address: the text a validator
+/// borrows from a node of the bound instance, never an equal copy.
+pub(crate) fn text_occurrence(value: &str) -> Occurrence {
+    if value.is_empty() {
+        return Occurrence::Authored;
+    }
+    let address = value.as_ptr() as usize;
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, text, _)| text.as_ref().is_some_and(|text| text.address == address))
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
+
+/// [`text_occurrence`] for a reported problem, whose error may hold a copy
+/// of the value: the bound occurrence at `pointer` in the judged instance
+/// that holds `value`.
+fn reported_occurrence(value: &str, pointer: &str) -> Occurrence {
+    if let Occurrence::Supplied(origin) = text_occurrence(value) {
+        return Occurrence::Supplied(origin);
+    }
+    BOUND_OCCURRENCES.with(|bound| {
+        bound
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, text, _)| text.as_ref().is_some_and(|text| text.pointer == pointer && text.text == value))
+            .map_or(Occurrence::Authored, |(_, _, origin)| Occurrence::Supplied(Box::new(origin.clone())))
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Origins {
@@ -259,7 +348,7 @@ impl CallerOrigins {
     pub fn new(
         origins: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
     ) -> Self {
-        Self { origins: Origins::ByProperty(Arc::new(origins.into_iter().collect())), supplied: SuppliedValues::default() }
+        Self { origins: Origins::ByProperty(Arc::new(origins.into_iter().collect())), supplied: SuppliedOccurrences::default() }
     }
 
     /// Origins for a validator whose whole instance is the value of one
@@ -269,41 +358,89 @@ impl CallerOrigins {
         match origin {
             ValueOrigin::Document => Self::default(),
             ValueOrigin::Caller(context) => {
-                Self { origins: Origins::WholeInstance(Arc::new(context.clone())), supplied: SuppliedValues::default() }
+                Self { origins: Origins::WholeInstance(Arc::new(context.clone())), supplied: SuppliedOccurrences::default() }
             }
         }
     }
 
     /// These origins for a validator whose whole instance is the value of
-    /// `property`: [`Self::whole_instance`], keeping the supplied values.
+    /// `property`: [`Self::whole_instance`]. Supplied occurrences are not
+    /// kept; a [`Self::judging`] scope over the enclosing instance binds them.
     #[must_use]
     pub fn scoped_to(&self, property: &str) -> Self {
-        Self { supplied: Arc::clone(&self.supplied), ..Self::whole_instance(self.origin_of(property)) }
+        Self::whole_instance(self.origin_of(property))
     }
 
-    /// Adds caller values by their projected, absolute text: a `match()` judging
-    /// exactly that text judges it in the paired context, wherever it sits.
+    /// Adds caller values below a top-level property by occurrence: `pointer`
+    /// is the JSON pointer of the value in the document's instance, judged in
+    /// the paired context by every [`Self::judging`] scope over that instance.
     #[must_use]
-    pub fn with_supplied_values(
+    pub fn with_supplied_occurrences(
         mut self,
-        values: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
+        occurrences: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
     ) -> Self {
-        let added = values.into_iter().collect::<Vec<_>>();
+        let added = occurrences.into_iter().collect::<Vec<_>>();
         if !added.is_empty() {
             Arc::make_mut(&mut self.supplied).extend(added);
         }
         self
     }
 
-    /// These origins with no value recognized by its text.
-    #[must_use]
-    pub fn without_supplied_values(mut self) -> Self {
-        self.supplied = SuppliedValues::default();
-        self
+    /// Runs `judge`, which validates `instance` (the document's instance the
+    /// occurrence pointers are rooted at), with each supplied occurrence
+    /// judged in its own context and every other value as these origins
+    /// say. Only the nodes of `instance` itself are bound, so a copy of a
+    /// supplied value elsewhere, or in another instance, is never taken
+    /// for it. Scopes nest, and each ends when `judge` returns, even when it
+    /// panics.
+    pub fn judging<T>(&self, instance: &Value, judge: impl FnOnce() -> T) -> T {
+        struct Unbind(usize);
+        impl Drop for Unbind {
+            fn drop(&mut self) {
+                BOUND_OCCURRENCES.with(|bound| bound.borrow_mut().truncate(self.0));
+            }
+        }
+        if self.supplied.is_empty() {
+            return judge();
+        }
+        let _unbind = BOUND_OCCURRENCES.with(|bound| {
+            let mut bound = bound.borrow_mut();
+            let depth = bound.len();
+            for (pointer, origin) in self.supplied.iter() {
+                if let Some(node) = instance.pointer(pointer) {
+                    let text = node.as_str().filter(|text| !text.is_empty()).map(|text| BoundText {
+                        address: text.as_ptr() as usize,
+                        pointer: pointer.clone(),
+                        text: text.to_string(),
+                    });
+                    bound.push((std::ptr::from_ref(node) as usize, text, origin.clone()));
+                }
+            }
+            Unbind(depth)
+        });
+        judge()
     }
 
-    pub(crate) fn supplied_values(&self) -> &SuppliedValues {
-        &self.supplied
+    /// [`Self::judging`], with `match()` judging only what a caller supplied:
+    /// a document-authored value is admitted by every glob. A host asks
+    /// whether a refusal is the caller's at all: a schema arm that accepts
+    /// `instance` here refuses it only for a value the document authored.
+    pub fn judging_supplied_alone<T>(&self, instance: &Value, judge: impl FnOnce() -> T) -> T {
+        struct Leave;
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                SUPPLIED_ALONE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+            }
+        }
+        SUPPLIED_ALONE.with(|depth| depth.set(depth.get() + 1));
+        let _leave = Leave;
+        self.judging(instance, judge)
+    }
+
+    /// These origins as a compiled validator holds them: without the
+    /// occurrences, which only a [`Self::judging`] scope applies.
+    fn compiled(&self) -> Self {
+        Self { origins: self.origins.clone(), supplied: SuppliedOccurrences::default() }
     }
 
     /// Where `property`'s value came from.
@@ -322,16 +459,12 @@ impl CallerOrigins {
     }
 
     fn is_empty(&self) -> bool {
-        self.supplied.is_empty() && matches!(&self.origins, Origins::ByProperty(by_property) if by_property.is_empty())
+        matches!(&self.origins, Origins::ByProperty(by_property) if by_property.is_empty())
     }
 
     /// Cache-key bytes: each property and the directories that root its
     /// patterns. The full contexts are compared on lookup.
     fn key_bytes(&self, bytes: &mut Vec<u8>) {
-        for value in self.supplied.keys() {
-            bytes.push(0xfb);
-            bytes.extend_from_slice(value.as_bytes());
-        }
         match &self.origins {
             Origins::ByProperty(by_property) => {
                 for (property, origin) in by_property.iter() {
@@ -519,12 +652,12 @@ impl ValidatorCache {
         // context, so one structural validator serves every document.
         let (judged_in, values) = if digest.judges_files {
             (
-                JudgedIn::Context(Box::new(context.clone()), self.caller_origins.clone()),
+                JudgedIn::Context(Box::new(context.clone()), self.caller_origins.compiled()),
                 FileValues::Resolved {
                     base_dir: base_dir.map(PathBuf::from),
                     fallback: self.file_ref_fallback_dir.clone(),
                     context: Box::new(context.clone()),
-                    callers: self.caller_origins.clone(),
+                    callers: self.caller_origins.compiled(),
                 },
             )
         } else {
@@ -768,7 +901,8 @@ pub fn build_validator_in_context(
 }
 
 /// [`build_validator_in_context`] for a document some of whose top-level
-/// properties a caller supplied (see [`CallerOrigins`]).
+/// properties a caller supplied (see [`CallerOrigins`]). Supplied occurrences
+/// apply only inside a [`CallerOrigins::judging`] scope.
 pub fn build_validator_with_callers(
     schema: &Value,
     base_dir: Option<&Path>,
@@ -782,7 +916,7 @@ pub fn build_validator_with_callers(
             base_dir: base_dir.map(PathBuf::from),
             fallback: file_ref_fallback_dir.map(PathBuf::from),
             context: Box::new(file_resolution_context.clone()),
-            callers,
+            callers: callers.compiled(),
         },
         None,
     )
@@ -1537,7 +1671,14 @@ fn darkmatter_file_reference_outcome(
         && !unverified
         && let FileRefAnchors::Resolved { base_dir, fallback, context, .. } = anchors
     {
-        return match format::resolve_file_reference_in_context(value, base_dir, fallback, context) {
+        // A supplied occurrence was judged from its own context, so its
+        // failure is reproduced there.
+        let supplied = reported_occurrence(value, err.instance_path().as_str());
+        let resolved = match &supplied {
+            Occurrence::Supplied(origin) => format::resolve_file_reference_in_context(value, None, None, origin),
+            Occurrence::Authored => format::resolve_file_reference_in_context(value, base_dir, fallback, context),
+        };
+        return match resolved {
             Ok(_) => None,
             // The rendered `message` is preserved byte-for-byte from the
             // failure's `Display`; the structured classification rides

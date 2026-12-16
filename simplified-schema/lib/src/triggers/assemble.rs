@@ -253,6 +253,8 @@ pub struct ResolvedPayload {
     /// another file ([`ResolvedSchema::default_files`](crate::resolve::ResolvedSchema::default_files));
     /// empty for an embedded or prepared payload.
     pub default_files: crate::resolve::DefaultFiles,
+    /// See [`ResolvedSchema::contested_defaults`](crate::resolve::ResolvedSchema::contested_defaults).
+    pub contested_defaults: crate::resolve::ContestedDefaults,
 }
 
 impl ResolvedPayload {
@@ -271,6 +273,7 @@ impl ResolvedPayload {
             pending: None,
             digest: None,
             default_files: crate::resolve::DefaultFiles::new(),
+            contested_defaults: crate::resolve::ContestedDefaults::new(),
         }
     }
 }
@@ -522,6 +525,7 @@ pub fn finish_file_payload_as(
         pending: None,
         digest: None,
         default_files: resolved.default_files,
+        contested_defaults: resolved.contested_defaults,
     })
 }
 
@@ -1048,6 +1052,7 @@ pub(super) fn resolve_embedded_payload(
         pending: None,
         digest: None,
         default_files: crate::resolve::DefaultFiles::new(),
+        contested_defaults: crate::resolve::ContestedDefaults::new(),
     };
     Ok((payload, reads))
 }

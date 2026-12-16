@@ -514,7 +514,9 @@ type KeywordResult<'a> = Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a
 
 /// Factory for [`DARKMATTER_MATCH_KEYWORD`], judging values in the
 /// validator's context (see [`admits`]); a property a caller supplied is
-/// judged in the context it was authored in. A structural validator judges
+/// judged in the context it was authored in, and so is a value below a
+/// document property that a [`super::validate::CallerOrigins::judging`]
+/// scope binds as a supplied occurrence. A structural validator judges
 /// only an absolute path naming an existing file, by its full path
 /// ([`GlobReference::matches_without_context`]), and admits every value whose
 /// meaning needs a context. Root-union coercion relies on that to pick an
@@ -590,7 +592,8 @@ enum JudgedIn {
         base_dir: Option<PathBuf>,
         fallback: Option<PathBuf>,
         context: Box<FileResolutionContext>,
-        supplied: super::validate::SuppliedValues,
+        /// Whether `context` is a caller's, whose property this keyword judges.
+        caller: bool,
     },
 }
 
@@ -604,19 +607,18 @@ impl JudgedIn {
         match file_values {
             super::validate::FileValues::Syntax => Self::Syntax,
             super::validate::FileValues::Resolved { base_dir, fallback, context, callers } => {
-                let supplied = callers.supplied_values().clone();
                 match callers.origin_at(property) {
                     super::validate::ValueOrigin::Caller(origin) => Self::Resolved {
                         base_dir: None,
                         fallback: None,
                         context: Box::new(origin.clone()),
-                        supplied,
+                        caller: true,
                     },
                     super::validate::ValueOrigin::Document => Self::Resolved {
                         base_dir: base_dir.clone(),
                         fallback: fallback.clone(),
                         context: context.clone(),
-                        supplied,
+                        caller: false,
                     },
                 }
             }
@@ -644,7 +646,8 @@ struct MatchKeyword {
 }
 
 impl MatchKeyword {
-    fn check(&self, value: &str) -> bool {
+    /// Whether `value`, the text of `node`, satisfies every group.
+    fn check(&self, node: &Value, value: &str) -> bool {
         // Judging a glob locates the value's file; unverified, nothing is
         // located (`admits` also checks, for its public caller).
         if super::validate::file_checks_unverified() {
@@ -654,10 +657,14 @@ impl MatchKeyword {
             JudgedIn::Syntax => super::format::context_free_path(value)
                 .filter(|path| path.exists())
                 .is_none_or(|path| self.globs.groups.iter().all(|group| group.matches_without_context(&path))),
-            JudgedIn::Resolved { base_dir, fallback, context, supplied } => match supplied.get(value) {
-                Some(origin) => admits(&self.globs.groups, value, None, None, origin),
-                None => admits(&self.globs.groups, value, base_dir.as_deref(), fallback.as_deref(), context),
-            },
+            JudgedIn::Resolved { base_dir, fallback, context, caller } => {
+                use super::validate::Occurrence;
+                match super::validate::occurrence(node) {
+                    Occurrence::Supplied(origin) => admits(&self.globs.groups, value, None, None, &origin),
+                    Occurrence::Authored if !caller && super::validate::supplied_alone() => true,
+                    Occurrence::Authored => admits(&self.globs.groups, value, base_dir.as_deref(), fallback.as_deref(), context),
+                }
+            }
         }
     }
 
@@ -677,7 +684,7 @@ impl MatchKeyword {
 impl<'i> Keyword<'i> for MatchKeyword {
     fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
         match instance {
-            Value::String(value) if !self.check(value) => Err(crate::format::raise(
+            Value::String(value) if !self.check(instance, value) => Err(crate::format::raise(
                 format!("`{value}` is outside this schema arm's {}", self.describe()),
                 crate::validation::KeywordFault::MatchArm { groups: self.groups.clone() },
             )),
@@ -687,7 +694,7 @@ impl<'i> Keyword<'i> for MatchKeyword {
 
     fn is_valid(&self, instance: &'i Value) -> bool {
         match instance {
-            Value::String(value) => self.check(value),
+            Value::String(value) => self.check(instance, value),
             _ => true,
         }
     }
@@ -802,6 +809,29 @@ mod tests {
 
     fn strings(patterns: &[&str]) -> Vec<String> {
         patterns.iter().map(|pattern| (*pattern).to_string()).collect()
+    }
+
+    /// A supplied occurrence is judged from its origin and an authored value of
+    /// the same text from the document's folder: the binding names the node,
+    /// never its text.
+    #[test]
+    fn a_supplied_occurrence_is_judged_from_its_origin_and_an_equal_authored_text_is_not() {
+        let (_dir, root, launch) = tree(&["assets/avatar.png", "sub/doc.md"]);
+        let text = root.join("assets").join("avatar.png").to_str().unwrap().to_string();
+        let field = serde_json::json!({"type": "object", "properties": {"x": {"type": "string", DARKMATTER_MATCH_KEYWORD: ["./assets/*.png"]}}});
+        let schema = serde_json::json!({"type": "object", "properties": {"supplied": field, "authored": field}});
+        let instance = serde_json::json!({"supplied": {"x": text}, "authored": {"x": text}});
+        let origins = crate::validate::CallerOrigins::default().with_supplied_occurrences([("/supplied/x".to_string(), launch.clone())]);
+        let validator =
+            crate::validate::build_validator_with_callers(&schema, Some(&root.join("sub")), None, &launch, origins.clone()).unwrap();
+        let refused = || {
+            let mut paths: Vec<String> = validator.iter_errors(&instance).map(|error| error.instance_path().to_string()).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(origins.judging(&instance, refused), ["/authored/x"]);
+        assert_eq!(refused(), ["/authored/x", "/supplied/x"], "outside a scope both are the document's");
+        assert!(origins.judging_supplied_alone(&instance, || validator.is_valid(&instance)), "only the authored value is refused");
     }
 
     /// A canonical tempdir holding `files` (empty contents) and its context.

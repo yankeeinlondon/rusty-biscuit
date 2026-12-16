@@ -189,14 +189,71 @@ keyword in the lowered JSON Schema, such as `/properties/retries/default`),
 and an `origin` a host may fill with where the default is declared (always
 `None` from this crate).
 
+When several union arms declare the same default for one property, `pointer`
+names the declaration on the arm the completed value matches, wherever the
+union sits. In this schema the discriminator is a level above the default:
+
+```yaml
+$schema:
+  - kind: literal(first)
+    options:
+      spec: string(default(./note.md))
+  - kind: literal(second)
+    options:
+      spec: string(default(./note.md))
+```
+
+The input `{ kind: second, options: {} }` receives `options.spec` with the
+pointer `/anyOf/1/properties/options/anyOf/1/properties/spec/default`, the
+second arm's keyword. A value that matches an arm declaring no default there
+gets the first declaration's pointer. A used default that one arm's own
+definition refuses is reported (`SchemaError::InvalidDefault`) at that arm's
+declaration.
+
 Expansion inlines a `Name@file` named type, so the lowered schema no longer
 shows which file a default inside it came from. Resolution records that in
 `ResolvedSchema::default_files`: for each default a type imported from
 another schema file supplies, the property path it stands in for and the
 file that declares it. With `doc: Thing@./types.yaml` and `Thing` declaring
 `own: number(required; default(1))`, the entry is `["doc", "own"]` →
-`types.yaml`. A default the resolved schema declares itself is not listed,
-nor is one inside a list's items or below a pattern key.
+`types.yaml`. A default the resolved schema declares itself is not listed.
+
+A default inside a list's items or below a pattern key is listed too, under a
+segment that stands for every item or matching key: `items: (Thing@./types.yaml)[]`
+gives `["items", "<item>", "own"]` (`DEFAULT_FILES_ITEM`), and a
+`"<string>": Thing@./types.yaml` dictionary gives a `<string::…>` segment (a
+`<starting::…>`, `<ending::…>`, or `<pattern::…>` key a `<pattern::…>` one).
+Look a value's own path up with `resolve::default_file_at`, which matches
+those segments and prefers a literal key, then a pattern key, then the
+catch-all, as validation does:
+
+```rust,ignore
+use simplified_schema::resolve::default_file_at;
+
+let path = ["items", "3", "own"].map(String::from);
+assert_eq!(default_file_at(&resolved.default_files, &path), Some(&types_yaml));
+```
+
+Union alternatives can declare the same default text in different files. A
+relative `file` default then names a different file in each, so the matched
+alternative decides:
+
+```yaml
+# first/types.yaml              # second/types.yaml is the same with `second`
+kind: schema
+types:
+    Tagged:
+        kind: literal(first)
+        spec: file(eager; default(./note.md))
+```
+
+With `paths: "Tagged@../first/types.yaml | Tagged@../second/types.yaml"` and
+`paths: { kind: second }`, `paths.spec` is the `note.md` beside
+`second/types.yaml`. This holds for whole-schema-file arms of a root union too.
+Such paths are listed in `ResolvedSchema::contested_defaults`. Look one up with
+`resolve::contested_default_at`, passing the completed value, before falling
+back to `default_file_at`. When the value matches several alternatives, the
+first listed supplies the file.
 
 ```rust
 use serde_json::json;

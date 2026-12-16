@@ -1483,11 +1483,12 @@ mod eager_file_defaults {
 
     /// Expansion inlines a `Name@file` type without a trace of its file;
     /// resolution records the file declaring each default the type brings
-    /// in, so a problem with it names the file to repair. A default the
-    /// schema declares itself, or one inside a list's items, is not listed.
+    /// in, so a problem with it names the file to repair. A list's items and
+    /// a pattern key's values are listed under their own segments; a default
+    /// the schema declares itself is not listed.
     #[test]
     fn resolution_records_the_file_declaring_each_imported_default() {
-        use simplified_schema::resolve::{DefaultFiles, resolve_yaml_schema};
+        use simplified_schema::resolve::{DEFAULT_FILES_ITEM, DefaultFiles, resolve_yaml_schema};
         use simplified_schema::embedded::ShippedSources;
 
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1515,7 +1516,245 @@ mod eager_file_defaults {
         let inline = resolve("doc: Thing@./types.yaml\nlocal: string(required; default(x))\nitems: Thing[]@./types.yaml\n");
         let referenced = resolve("./schema.yaml");
 
-        assert_eq!(inline.default_files, expected);
+        let mut with_items = expected.clone();
+        with_items.insert(key(&["items", DEFAULT_FILES_ITEM, "leaf"]), types.clone());
+        with_items.insert(key(&["items", DEFAULT_FILES_ITEM, "own"]), types.clone());
+        assert_eq!(inline.default_files, with_items);
         assert_eq!(referenced.default_files, expected, "the referenced file's own `mine` default is its origin's");
+    }
+
+    /// [`default_file_at`] finds the declaring file of a default below a
+    /// list item or a pattern key from the value's own path, and never
+    /// attributes a literal key's default to a pattern beside it.
+    #[test]
+    fn a_default_below_a_list_item_or_pattern_key_names_its_declaring_file() {
+        use simplified_schema::embedded::ShippedSources;
+        use simplified_schema::resolve::{default_file_at, resolve_yaml_schema};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let types = dir.path().join("types.yaml");
+        std::fs::write(&types, "kind: schema\ntypes:\n  Thing:\n    own: number(required; default(1))\n")
+            .expect("types written");
+        let types = simplified_schema::resolve::canonical_path(&types);
+        let declaration: serde_yaml_ng::Value = serde_yaml_ng::from_str(
+            "items: (Thing@./types.yaml)[]\nbyName:\n  main:\n    own: number(default(2))\n  \"<starting::x->\": Thing@./types.yaml\n  \"<string>\": Thing@./types.yaml\n",
+        )
+        .expect("test YAML parses");
+        let context = biscuit_file::FileResolutionContext::new(dir.path());
+        let resolved = resolve_yaml_schema(&declaration, dir.path(), &context, ShippedSources::NONE).expect("schema resolves");
+        let at = |path: &[&str]| {
+            let path: Vec<String> = path.iter().map(ToString::to_string).collect();
+            default_file_at(&resolved.default_files, &path).cloned()
+        };
+
+        assert_eq!(at(&["items", "3", "own"]), Some(types.clone()));
+        assert_eq!(at(&["items", "first", "own"]), None, "a list item's path is an index");
+        assert_eq!(at(&["byName", "x-one", "own"]), Some(types.clone()));
+        assert_eq!(at(&["byName", "other", "own"]), Some(types.clone()));
+        assert_eq!(at(&["byName", "main", "own"]), None, "the literal key declares its own default");
+    }
+}
+
+/// Root-union arms in two files declaring one default path: the path is
+/// contested, and the arm the completed value matches names the file.
+// The arms are schema files, which need the `file` feature.
+#[cfg(feature = "file")]
+#[test]
+fn a_default_contested_between_union_arms_takes_the_matched_arms_file() {
+    use simplified_schema::resolve::{contested_default_at, resolve_yaml_schema};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["first", "second"] {
+        std::fs::write(
+            dir.path().join(format!("{name}.yaml")),
+            format!("$schema:\n  kind: literal({name})\n  spec: string(default(./note.md))\n"),
+        )
+        .expect("write schema");
+    }
+    let schema: serde_yaml_ng::Value = serde_yaml_ng::from_str("[./first.yaml, ./second.yaml]").expect("yaml");
+    let context = biscuit_file::FileResolutionContext::new(dir.path());
+    let resolved = resolve_yaml_schema(&schema, dir.path(), &context, simplified_schema::embedded::ShippedSources::NONE).expect("resolves");
+    let path = ["spec".to_string()];
+    for name in ["first", "second"] {
+        let value = serde_json::json!({ "kind": name, "spec": "./note.md" });
+        let file = contested_default_at(&resolved.contested_defaults, &path, &value).flatten().expect("contested");
+        assert_eq!(file.file_name().and_then(|file| file.to_str()), Some(format!("{name}.yaml").as_str()));
+    }
+}
+
+/// An equal default several union arms declare names the declaration of the
+/// arm the completed value matches; a value matching only an arm that
+/// declares none keeps the first declaration's.
+#[test]
+fn an_equal_default_on_several_arms_names_the_matched_arms_declaration() {
+    let union = schema(
+        "$schema:\n  - kind: literal(first)\n    spec: string(default(./note.md))\n  - kind: literal(second)\n    spec: string(default(./note.md))\n  - kind: literal(third)\n    spec: string\n",
+    );
+    for (kind, pointer) in
+        [("first", "/anyOf/0/properties/spec/default"), ("second", "/anyOf/1/properties/spec/default"), ("third", "/anyOf/0/properties/spec/default")]
+    {
+        let input = json!({ "kind": kind });
+        let (_, defaults) = owned(union.validate_soft(&input));
+        assert_eq!(defaults, [applied("spec", json!("./note.md"), pointer)], "{kind}");
+    }
+}
+
+/// The arm an equal default is named from is the one the completed value
+/// selects wherever the union sits: a discriminator in an ancestor object
+/// chooses the declaration below it, through objects, lists, dictionaries,
+/// tuples, and pattern keys. The pointers are read off the lowered schemas
+/// (`{ "anyOf": [first, second] }` at the root, each arm's `options` an
+/// optional value wrapped in `anyOf: [null, …]`).
+mod matched_arm_pointers {
+    use super::*;
+
+    /// A root union of `first` and `second`, each arm declaring `options`
+    /// as `declaration` (block YAML indented under the arm).
+    fn tagged(declaration: &str) -> SimplifiedSchema {
+        schema(&format!(
+            "$schema:\n  - kind: literal(first)\n    {declaration}\n  - kind: literal(second)\n    {declaration}\n"
+        ))
+    }
+
+    #[track_caller]
+    fn names(subject: &SimplifiedSchema, options: &Value, path: &str, value: &Value, pointers: [&str; 2]) {
+        for (kind, pointer) in ["first", "second"].into_iter().zip(pointers) {
+            let input = json!({ "kind": kind, "options": options });
+            let (_, defaults) = owned(subject.validate_soft(&input));
+            assert_eq!(defaults, [applied(path, value.clone(), pointer)], "soft, {kind}");
+            let strict = subject.validate_strict(&input).expect("strict accepts");
+            assert_eq!(strict.defaults, [applied(path, value.clone(), pointer)], "strict, {kind}");
+        }
+    }
+
+    macro_rules! pointer_cases {
+        ($($name:ident: $declaration:expr, $options:expr, $path:expr, $value:expr, [$first:expr, $second:expr];)+) => {$(
+            #[test]
+            fn $name() {
+                names(&tagged($declaration), &$options, $path, &$value, [$first, $second]);
+            }
+        )+};
+    }
+
+    pointer_cases! {
+        a_nested_object: "options:\n      spec: string(default(./note.md))", json!({}),
+            "options.spec", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/properties/spec/default",
+             "/anyOf/1/properties/options/anyOf/1/properties/spec/default"];
+        a_list_item: "options: \"{ spec: string(default(./note.md)) }[]\"", json!([{}]),
+            "options.0.spec", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/items/properties/spec/default",
+             "/anyOf/1/properties/options/anyOf/1/items/properties/spec/default"];
+        a_dictionary_value: "options:\n      \"<string>\": \"{ spec: string(default(./note.md)) }\"", json!({ "main": {} }),
+            "options.main.spec", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/additionalProperties/properties/spec/default",
+             "/anyOf/1/properties/options/anyOf/1/additionalProperties/properties/spec/default"];
+        a_tuple_position: "options: \"tuple([{ spec: string(default(./note.md)) }])\"", json!([{}]),
+            "options.0.spec", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/prefixItems/0/properties/spec/default",
+             "/anyOf/1/properties/options/anyOf/1/prefixItems/0/properties/spec/default"];
+        a_pattern_key: "options:\n      \"<pattern::^main$>\": string(default(./note.md))", json!({ "main": null }),
+            "options.main", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/patternProperties/^main$/default",
+             "/anyOf/1/properties/options/anyOf/1/patternProperties/^main$/default"];
+        a_catch_all_key: "options:\n      \"<string>\": string(default(./note.md))", json!({ "main": null }),
+            "options.main", json!("./note.md"),
+            ["/anyOf/0/properties/options/anyOf/1/additionalProperties/default",
+             "/anyOf/1/properties/options/anyOf/1/additionalProperties/default"];
+    }
+
+    /// A recursive union meets itself at every depth; each level's default
+    /// is named from the arm that level's own `kind` selects.
+    #[test]
+    fn a_recursive_union_names_each_levels_arm() {
+        let arm = |kind: &str| {
+            json!({ "type": "object", "properties": {
+                "kind": { "const": kind },
+                "options": { "type": "object", "properties": { "spec": { "type": "string", "default": "x" } } },
+                "child": { "$ref": "#/$defs/Node" }
+            } })
+        };
+        let document = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": { "Node": { "anyOf": [arm("first"), arm("second")] } },
+            "$ref": "#/$defs/Node"
+        });
+        let subject = schema(&document.to_string());
+        for (outer, inner) in [("first", "second"), ("second", "first")] {
+            let input = json!({ "kind": outer, "options": {}, "child": { "kind": inner, "options": {} } });
+            let (_, defaults) = owned(subject.validate_soft(&input));
+            let at = |kind: &str| format!("/$defs/Node/anyOf/{}/properties/options/properties/spec/default", usize::from(kind == "second"));
+            assert_eq!(
+                defaults,
+                [applied("options.spec", json!("x"), &at(outer)), applied("child.options.spec", json!("x"), &at(inner))],
+                "{outer} over {inner}"
+            );
+        }
+    }
+
+    /// An equal default that one arm's own definition refuses is reported
+    /// at that arm's declaration, not the first arm's.
+    #[test]
+    fn an_equal_default_one_arm_refuses_is_reported_at_that_arms_declaration() {
+        let subject = schema(
+            "$schema:\n  - kind: literal(first)\n    spec: string(default(abc))\n  - kind: literal(second)\n    spec: string(max(1); default(abc))\n",
+        );
+        let error = schema_error(subject.validate_soft(&json!({ "kind": "first" })));
+        let SchemaError::InvalidDefault { pointer, .. } = error else { panic!("expected an invalid default, got {error:?}") };
+        assert_eq!(pointer, "/anyOf/1/properties/spec/default");
+    }
+
+    /// Schema-file arms each declaring `options.spec` from their own file:
+    /// the applied default's pointer lies under the selected file's arm, and
+    /// the contested-origin table picks that file.
+    #[cfg(feature = "file")]
+    #[test]
+    fn schema_file_arms_name_the_selected_files_declaration() {
+        use simplified_schema::SchemaSource;
+        use simplified_schema::resolve::{contested_default_at, resolve_yaml_schema};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["first", "second"] {
+            std::fs::write(
+                dir.path().join(format!("{name}.yaml")),
+                format!("$schema:\n  kind: literal({name})\n  options:\n    spec: string(default(./note.md))\n"),
+            )
+            .expect("write arm");
+        }
+        let root = dir.path().join("root.yaml");
+        std::fs::write(&root, "$schema:\n  - ./first.yaml\n  - ./second.yaml\n").expect("write root");
+        let context = biscuit_file::FileResolutionContext::new(dir.path());
+        let subject = SimplifiedSchema::try_from_yaml(SchemaSource::from(&root).bound(context.clone())).expect("schema");
+        let lowered = subject.to_json_schema().expect("lowers");
+        // Each arm's `default` keyword, read from the lowered schema by
+        // finding the arm whose `kind` is that literal.
+        let declared_under = |kind: &str| -> String {
+            let arms = lowered["anyOf"].as_array().expect("a root union");
+            let index = arms.iter().position(|arm| arm.to_string().contains(&format!("\"{kind}\""))).expect("arm");
+            format!("/anyOf/{index}")
+        };
+
+        let mut pointers = Vec::new();
+        for kind in ["first", "second"] {
+            let input = json!({ "kind": kind, "options": {} });
+            let (_, defaults) = owned(subject.validate_soft(&input));
+            assert_eq!(defaults.len(), 1, "{kind}: {defaults:?}");
+            let pointer = defaults[0].pointer.clone();
+            assert!(pointer.starts_with(&format!("{}/", declared_under(kind))), "{kind}: {pointer}");
+            assert!(pointer.ends_with("/spec/default"), "{kind}: {pointer}");
+            assert!(lowered.pointer(&pointer).is_some(), "{kind}: {pointer} names a keyword");
+            pointers.push(pointer);
+        }
+        assert_ne!(pointers[0], pointers[1]);
+
+        let declaration: serde_yaml_ng::Value = serde_yaml_ng::from_str("[./first.yaml, ./second.yaml]").expect("yaml");
+        let resolved =
+            resolve_yaml_schema(&declaration, dir.path(), &context, simplified_schema::embedded::ShippedSources::NONE).expect("resolves");
+        let path = ["options".to_string(), "spec".to_string()];
+        for kind in ["first", "second"] {
+            let value = json!({ "kind": kind, "options": { "spec": "./note.md" } });
+            let file = contested_default_at(&resolved.contested_defaults, &path, &value).flatten().expect("contested");
+            assert_eq!(file.file_name().and_then(|file| file.to_str()), Some(format!("{kind}.yaml").as_str()));
+        }
     }
 }

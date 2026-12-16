@@ -267,9 +267,18 @@ pub(crate) fn register_darkmatter_formats_with(
                 Ok(_) => context_free_path(value).is_none_or(|path| path.exists()),
                 Err(_) => false,
             },
+            // A supplied occurrence names its file from the context that
+            // wrote it ([`super::validate::CallerOrigins::judging`]).
             super::validate::FileValues::Resolved { base_dir, fallback, context, .. } => {
-                resolve_file_reference_in_context(value, base_dir.as_deref(), fallback.as_deref(), context)
-                    .is_ok()
+                match super::validate::text_occurrence(value) {
+                    super::validate::Occurrence::Supplied(origin) => {
+                        resolve_file_reference_in_context(value, None, None, &origin)
+                    }
+                    super::validate::Occurrence::Authored => {
+                        resolve_file_reference_in_context(value, base_dir.as_deref(), fallback.as_deref(), context)
+                    }
+                }
+                .is_ok()
             }
         })
         .with_format(DARKMATTER_FILE_REFERENCE_FORMAT, |value: &str| {

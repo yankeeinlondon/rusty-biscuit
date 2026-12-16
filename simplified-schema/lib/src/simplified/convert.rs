@@ -1704,6 +1704,13 @@ pub(crate) fn emitted_pattern_key(key: &PatternKey, literal_names: &[&str]) -> O
     Some(wrap_literal_exclusion(&core, literal_names))
 }
 
+/// An expression matching the keys a catch-all (`<string>`) pattern key
+/// covers in an object whose literal keys are `literal_names`, before any
+/// other pattern key claims one.
+pub(crate) fn catch_all_key_pattern(literal_names: &[&str]) -> String {
+    wrap_literal_exclusion("^", literal_names)
+}
+
 /// Refuses a shape that still carries its authored composition: its
 /// operands are expanded only by resolution, and lowering it as written
 /// would silently drop their members.
