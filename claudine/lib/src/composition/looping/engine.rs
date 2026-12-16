@@ -121,7 +121,7 @@ where
     // Emit initialize once before any iteration runs. It is inside the loop:
     // it reads pass 1's values.
     let init_timing = capture_loop_lifecycle_timing(loop_start);
-    let initialize_view = darkmatter::markdown::compose::SharedFrontmatter::from(initialize_frontmatter.clone());
+    let initialize_view = bound_view(initialize_frontmatter.clone(), sender);
     let initialize_live = std::sync::Mutex::new(initialize_view.clone());
     let entry_ambient = frame.ambient();
     let mut init_ctx = build_loop_stack_context(
@@ -409,14 +409,14 @@ where
         // state alone.
         let mut state = output.frontmatter.take().unwrap_or_default();
         state.extend(frontmatter.clone());
-        let state = darkmatter::markdown::compose::SharedFrontmatter::from(state);
-        let ambient = frame.ambient();
-        let timing = capture_loop_lifecycle_timing(loop_start);
         // The gate sends as the pass's preparation recorded it: the control
         // state was one of that preparation's layers and no action has
         // staged since, so only runtime and stack writes, which the call
         // capture layers itself, are newer.
         let gate_sender = output.sender.as_ref().or(sender);
+        let state = bound_view(state, gate_sender);
+        let ambient = frame.ambient();
+        let timing = capture_loop_lifecycle_timing(loop_start);
         let mut gate_ctx = build_loop_stack_context(
             LifecycleSignal::Loop,
             &state,
@@ -645,6 +645,23 @@ pub(crate) fn run_loop_gate(
         },
         _ => LoopGateOutcome::Proceed,
     }
+}
+
+/// `values` bound to the files `sender`'s preparation selected, for each key
+/// whose value is still the one that preparation held: an event reads the
+/// selected entry, never a lookup of its spelling from this document.
+fn bound_view(
+    values: Map<String, Value>,
+    sender: Option<&crate::composition::CallSender>,
+) -> darkmatter::markdown::compose::SharedFrontmatter {
+    let view = darkmatter::markdown::compose::SharedFrontmatter::from(values);
+    let Some(snapshot) = sender.map(crate::composition::CallSender::snapshot) else { return view };
+    let mut files = snapshot.file_values().clone();
+    files.retain(|path, _| match path.first() {
+        Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) => view.get(key) == snapshot.values().get(key),
+        _ => false,
+    });
+    view.with_bindings(files)
 }
 
 /// Build a stack execution context for loop lifecycle events.

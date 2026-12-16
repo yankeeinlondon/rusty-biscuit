@@ -223,7 +223,8 @@ pub(super) fn run_composition_body(
                         .invocation_context
                         .as_ref()
                         .map(claudine::invocation_context::InvocationContext::current_authority),
-                    &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
+                    &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+                    .with_bindings(request.prepared.file_values.clone()),
                     document_start,
                     claudine::composition::LifecycleErrorInfo::from_error_or_action(
                         "harness_plan",
@@ -298,7 +299,8 @@ pub(super) fn run_composition_body(
                     .invocation_context
                     .as_ref()
                     .map(claudine::invocation_context::InvocationContext::current_authority),
-                &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
+                &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+                    .with_bindings(request.prepared.file_values.clone()),
                 document_start,
                 claudine::composition::LifecycleErrorInfo::from_error_or_action(
                     "shell_approval",

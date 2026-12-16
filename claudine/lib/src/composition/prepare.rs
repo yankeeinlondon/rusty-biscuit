@@ -378,7 +378,7 @@ impl PrepareOptions {
     /// context these options held until now, so it is fixed here, before
     /// that context is replaced.
     #[must_use]
-    pub(crate) fn resolving_document_from(mut self, document: biscuit_file::FileResolutionContext) -> Self {
+    pub fn resolving_document_from(mut self, document: biscuit_file::FileResolutionContext) -> Self {
         if self.caller_input_records.is_empty() {
             self.caller_input_records = darkmatter::markdown::compose::caller_input_records_for_overrides(
                 self.set_overrides.as_ref(),

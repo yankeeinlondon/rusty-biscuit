@@ -1510,7 +1510,10 @@ impl Check {
             with_evaluated: Map::new(),
             with_source: None,
             with_late: Vec::new(),
-            caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref()),
+            // A nested body reads its container's call, an inline list's
+            // included, as the step's turn folds it.
+            caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref())
+                .or(task.body_call.as_ref()),
             step_agent: None,
             referenced_prompt: None,
             selection: self.body_hints(task),

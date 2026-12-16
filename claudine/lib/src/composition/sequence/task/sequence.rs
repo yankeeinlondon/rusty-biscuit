@@ -188,7 +188,7 @@ impl TaskExecution<'_> {
             let sequence = prepared.as_ref().unwrap_or(sequence);
             let (mutations, outputs) = runtime.mutations_and_outputs();
             let seq = SequenceBinding::container(run_id, outputs).to_value();
-            let event_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations);
+            let event_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations, &runtime.mutation_files());
             {
                 let mut live = own_live.lock().expect("sequence live frontmatter poisoned");
                 if refresh_live {
@@ -239,7 +239,7 @@ impl TaskExecution<'_> {
                         let (mutations, outputs) = runtime.mutations_and_outputs();
                         let seq = SequenceBinding::step(&overlay, outputs).to_value();
                         runtime.set_sequence_binding(seq.clone());
-                        let data = sequence_values_with_writes(&base, &prepared_writes, mutations);
+                        let data = sequence_values_with_writes(&base, &prepared_writes, mutations, &runtime.mutation_files());
                         let state = match self.sequence_state(data)
                         {
                             Ok(state) => state,
@@ -407,7 +407,7 @@ impl TaskExecution<'_> {
                     if let Some(frame) = frame.as_deref_mut() {
                         let ambient = frame.ambient();
                         let (mutations, outputs) = runtime.mutations_and_outputs();
-                        let gate_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations);
+                        let gate_frontmatter = sequence_values_with_writes(&base, &prepared_writes, mutations, &runtime.mutation_files());
                         layer_onto(&mut own_live.lock().expect("sequence live frontmatter poisoned"), &gate_frontmatter);
                         let gate_seq = SequenceBinding::container(run_id, outputs).to_value();
                         let gate_sender = own_sender(sequence, file_resolution_context, own_inputs(&called_inputs, &refreshed_inputs, &called), &gate_frontmatter);
@@ -622,7 +622,7 @@ impl TaskExecution<'_> {
         } else {
             self.graph.prepare_whole_document(&sequence.origin_path, options, self.document)?
         };
-        Ok(prepared.values.into())
+        Ok(SharedFrontmatter::from(prepared.values).with_bindings(prepared.file_values))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -646,8 +646,9 @@ impl TaskExecution<'_> {
         let values = super::super::document::prepare_sequence_document_values(
             source, options, sequence.markdown_action.unwrap_or(crate::composition::CompositionMode::ChainedDocument),
         )?;
+        let values = SharedFrontmatter::from(values.values).with_bindings(values.file_values);
         if let Some(frozen) = frozen {
-            return Ok((frozen.clone(), values.values.into(), layers));
+            return Ok((frozen.clone(), values, layers));
         }
         let approved = self.graph.approved_shell_commands();
         let run_shell = |command: &str, path: &std::path::Path| self.prompt.expand_sequence_source(command, path, approved.as_ref());
@@ -663,7 +664,7 @@ impl TaskExecution<'_> {
             }).collect();
             fresh.plan = plan;
         }
-        Ok((fresh, values.values.into(), layers))
+        Ok((fresh, values, layers))
     }
 
     pub(super) fn verify_nested_graph(&self, fresh: &crate::composition::sequence::preflight::PreflightGraph) -> Result<(), CompositionError> {
@@ -788,7 +789,7 @@ fn own_sender(
     super::super::caller_values::Sender {
         isolation: &sequence.own_isolation, context, received: Some(received), authored: sequence.frontmatter.as_ref(),
     }
-    .call_sender(values.iter())
+    .call_sender(values)
 }
 
 /// Rows stay frozen when a declaration is reread, but the current owner's
@@ -860,18 +861,24 @@ fn inline_sequence_values(
     called: &crate::composition::CallerInputLayers,
     writes: darkmatter::markdown::FrontmatterMap,
 ) -> SharedFrontmatter {
-    let mut values = called.folded_values(None);
+    let mut values = SharedFrontmatter::from(called.folded_values(None)).with_bindings(called.folded_files());
     values.extend(writes);
-    values.into()
+    values
 }
 
+/// `base` with the writes made since it was prepared, each keeping the files
+/// `files` (the runtime's, keyed from the mutation root) binds under it.
 fn sequence_values_with_writes(
     base: &SharedFrontmatter,
     prepared_writes: &darkmatter::markdown::FrontmatterMap,
     mutations: darkmatter::markdown::FrontmatterMap,
+    files: &darkmatter::markdown::compose::FileValueBindings,
 ) -> SharedFrontmatter {
     let mut values = base.clone();
-    values.extend(mutations.into_iter().filter(|(key, value)| prepared_writes.get(key) != Some(value)));
+    for (key, value) in mutations.into_iter().filter(|(key, value)| prepared_writes.get(key) != Some(value)) {
+        let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+        values.insert_evaluated(key, darkmatter::markdown::compose::EvaluatedValue::new(value, bound));
+    }
     values
 }
 

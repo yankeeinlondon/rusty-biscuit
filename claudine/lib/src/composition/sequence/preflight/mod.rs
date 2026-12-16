@@ -129,9 +129,10 @@ pub fn sequence_deferred_roots() -> DeferredShellRoots {
 /// closure can follow its reads in that view's owner.
 fn layer_prepared_values(
     mut view: Map<String, Value>,
-    prepared: &Map<String, Value>,
+    prepared: &super::document::OwnerValues,
     written: &HashSet<String>,
 ) -> LayeredView {
+    let (prepared, prepared_files) = (&prepared.values, &prepared.file_values);
     fn holds_template(value: &Value) -> bool {
         match value {
             Value::String(text) => text.contains("{{") || text.contains("$("),
@@ -180,22 +181,26 @@ fn layer_prepared_values(
         // with no template of its own is followed too.
         derived_deferred_keys(view.iter(), &roots, &unstable)
     };
+    let mut files = darkmatter::markdown::compose::FileValueBindings::default();
     for (key, value) in prepared {
         let keep = view.get(key).is_some_and(|authored| holds_template(authored) && kept_authored.contains(key));
         if !keep {
             view.insert(key.clone(), value.clone());
+            let path = [darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())];
+            files.replace(&path, prepared_files.select(&path));
         }
     }
     let (kept, replaced): (Map<String, Value>, Map<String, Value>) =
         templated.into_iter().partition(|(key, _)| kept_authored.contains(key));
     let late = kept.into_iter().filter(|(_, value)| !holds_shell(value)).map(|(key, _)| key).collect();
-    LayeredView { values: view, late, replaced }
+    LayeredView { values: SharedFrontmatter::from(view).with_bindings(files), late, replaced }
 }
 
 /// What [`layer_prepared_values`] produced.
 struct LayeredView {
-    /// The layered view.
-    values: Map<String, Value>,
+    /// The layered view, each prepared value bound to the file its
+    /// preparation selected.
+    values: SharedFrontmatter,
     /// The keys kept authored whose `{{ … }}` text early binding would
     /// otherwise read as their value: the caller adds them to the view's late
     /// keys, so a command reading one is approved by its shape and filled
@@ -321,6 +326,9 @@ pub struct PreflightGraph {
 struct PreparedWith {
     /// The entries that evaluated.
     evaluated: Map<String, Value>,
+    /// The files an entry that copied a bound value whole carries, keyed
+    /// from the root of `evaluated`, as the run's own call carries them.
+    evaluated_files: darkmatter::markdown::compose::FileValueBindings,
     /// The entries the document's shell discovery treats as late: those that
     /// read a late value, and every key of `failed`. Sorted.
     deferred: Vec<String>,
@@ -1771,7 +1779,7 @@ impl<'a> Loader<'a> {
         let root_view = authored.as_object().cloned().unwrap_or_default();
         let source_owner = self.source_path.clone();
         let (root_view, root_late, root_authored) = self.prepared_view(&source_owner, root_view);
-        self.step_frontmatter = root_view.into();
+        self.step_frontmatter = root_view;
         self.step_authored = Arc::new(root_authored);
         crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(self.step_frontmatter.iter()));
         crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(self.step_frontmatter.iter()));
@@ -1949,7 +1957,7 @@ impl<'a> Loader<'a> {
         let (seed, seed_late, seed_authored) = self.prepared_view(&owner, seed);
         seed_derived.extend(seed_late);
         self.seed_derived = seed_derived;
-        self.step_seed = seed.into();
+        self.step_seed = seed;
         self.seed_authored = Arc::new(seed_authored);
         Ok(())
     }
@@ -2116,7 +2124,7 @@ impl<'a> Loader<'a> {
                     reject_prompt_sequence_options(options, origin, property)?;
                     let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, guard.as_ref());
                     PreflightAction::Sequence(Box::new(self.load_markdown_sequence(
-                        source, origin, label, property, state, placement, &prepared.evaluated, defaults.clone(),
+                        source, origin, label, property, state, placement, &prepared.evaluated, &prepared.evaluated_files, defaults.clone(),
                     )?))
                 } else if field == ExecutableField::Prompt
                     && crate::composition::classify_document(&path, None) == Some(crate::composition::DocumentClass::DataSequence)
@@ -2143,7 +2151,7 @@ impl<'a> Loader<'a> {
                     let snapshot = sender.bound_snapshot(state.data());
                     let layers = sender.call(&snapshot, &Map::new(), &Default::default(), &defaults, &resolution);
                     provider = Some(self.predict_provider(&document, &with, &prepared, origin, property, &layers)?);
-                    let effective = sender.call(&snapshot, &prepared.evaluated, &Default::default(), &defaults, &resolution);
+                    let effective = sender.call(&snapshot, &prepared.evaluated, &prepared.evaluated_files, &defaults, &resolution);
                     prewarm_prompt_call = self.record_call_inputs(&document, placement, &effective);
                     PreflightAction::Prompt { path: document, reference }
                 }
@@ -2376,12 +2384,20 @@ impl<'a> Loader<'a> {
                     ))
                     .transpose()?;
                 let child_isolation = super::caller_values::inline_isolation(inline_schema.as_ref());
-                let explicit = if with.is_empty() {
-                    with
+                let recorded = !with.is_empty();
+                let explicit = if recorded {
+                    self.record_prompt_reference(origin, &with, origin, state, placement, None)
                 } else {
-                    self.record_prompt_reference(origin, &with, origin, state, placement, None).evaluated
+                    PreparedWith { evaluated: with, ..PreparedWith::default() }
                 };
-                called = Some(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution));
+                let layers = sender.call(&snapshot, &explicit.evaluated, &explicit.evaluated_files, &defaults, &resolution);
+                // The reference carries the call's layers, bindings included,
+                // so approval composes it as the run does rather than
+                // rebuilding its `with:` from text.
+                if recorded {
+                    let _ = self.record_call_inputs(origin, placement, &layers);
+                }
+                called = Some(layers);
                 let mut plan = match refresh {
                     // The reread rows as authored, for discovering their
                     // commands only: no template fill, no `$state`.
@@ -2433,6 +2449,17 @@ impl<'a> Loader<'a> {
                         recovered.plan
                     }
                 };
+                // A body step composes the list's own document, so approval
+                // discovers that document under the call's layers, as a
+                // `prompt:` task calling it would be discovered.
+                if plan.steps.iter().any(|step| step.executable.is_none())
+                    && self.register_body_document(origin)?
+                    && !recorded
+                    && let Some(layers) = &called
+                {
+                    self.record_prompt_reference(origin, &Map::new(), origin, state, placement, None);
+                    let _ = self.record_call_inputs(origin, placement, layers);
+                }
                 let child_authored = authored.child("sequence");
                 plan.authored = child_authored.order().clone();
                 (plan, origin.to_path_buf(), child_authored, options.clone(), false, None, inline_schema, child_isolation)
@@ -2461,7 +2488,7 @@ impl<'a> Loader<'a> {
                         self.leave();
                         let prepared = self.record_prompt_reference(&path, &with, origin, state, placement, None);
                         let defaults = self.call_defaults(state, options, &resolution);
-                        return self.load_markdown_sequence(source, origin, label, property, state, placement, &prepared.evaluated, defaults);
+                        return self.load_markdown_sequence(source, origin, label, property, state, placement, &prepared.evaluated, &prepared.evaluated_files, defaults);
                     }
                 }
                 let child_isolation = if source_resolution::is_whole_reference(&reference) && let Some(root) = document.value.as_object() {
@@ -2472,8 +2499,10 @@ impl<'a> Loader<'a> {
                 } else {
                     super::caller_values::inline_isolation(None)
                 };
-                let explicit = self.record_prompt_reference(&path, &with, origin, state, placement, None).evaluated;
-                called = Some(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution));
+                let explicit = self.record_prompt_reference(&path, &with, origin, state, placement, None);
+                let layers = sender.call(&snapshot, &explicit.evaluated, &explicit.evaluated_files, &defaults, &resolution);
+                let _ = self.record_call_inputs(&path, placement, &layers);
+                called = Some(layers);
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 // A list document is data its rows are read from, never a
                 // whole document with events and values of its own.
@@ -2629,6 +2658,7 @@ impl<'a> Loader<'a> {
                 derived.extend(late);
                 (values, Arc::new(authored))
             } else {
+                let values = SharedFrontmatter::from(values).with_bindings(layers.folded_files());
                 let inherited = |key: &String| values.contains_key(key) && !layers.caller_input_records.get(key)
                     .is_some_and(|record| record.is_explicit());
                 derived.extend(self.step_derived.iter().filter(|key| inherited(key)).cloned());
@@ -2636,7 +2666,7 @@ impl<'a> Loader<'a> {
                     .map(|(key, value)| (key.clone(), value.clone())).collect();
                 (values, Arc::new(authored))
             };
-            (std::mem::replace(&mut self.step_frontmatter, values.into()),
+            (std::mem::replace(&mut self.step_frontmatter, values),
              std::mem::replace(&mut self.step_derived, derived),
              std::mem::replace(&mut self.step_authored, authored),
              std::mem::replace(&mut self.owner, child_key.clone()),
@@ -2683,6 +2713,7 @@ impl<'a> Loader<'a> {
     fn load_markdown_sequence(
         &mut self, source: ResolvedCompositionSource, origin: &Path, label: &str, property: &str,
         state: &EffectiveState, placement: Placement, explicit: &Map<String, Value>,
+        explicit_files: &darkmatter::markdown::compose::FileValueBindings,
         defaults: darkmatter::markdown::compose::CallerInputRecords,
     ) -> Result<PreflightSequence, CompositionError> {
         let path = &source.resolved_path;
@@ -2715,7 +2746,7 @@ impl<'a> Loader<'a> {
         let owner_authored = self.owner_authored();
         let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: supplied.as_ref(), authored: owner_authored.as_deref() };
         let snapshot = sender.bound_snapshot(state.data());
-        let layers = sender.call(&snapshot, explicit, &Default::default(), &defaults, &parent);
+        let layers = sender.call(&snapshot, explicit, explicit_files, &defaults, &parent);
 
         self.enter(path)?;
         self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(source.original_text.as_bytes().to_vec()));
@@ -2788,7 +2819,7 @@ impl<'a> Loader<'a> {
         let prepared = super::document::prepare_sequence_document_values(
             &source, prepare, markdown_action.unwrap_or(crate::composition::CompositionMode::ChainedDocument),
         )?;
-        let prewarm_frontmatter = SharedFrontmatter::from(prepared.values);
+        let prewarm_frontmatter = SharedFrontmatter::from(prepared.values).with_bindings(prepared.file_values);
         let parent_values = std::mem::replace(&mut self.step_frontmatter, prewarm_frontmatter.clone());
         let parent_owner = std::mem::replace(&mut self.owner, canonical(path));
         let parent_shell_owner = self.shell_schema_owner.replace(canonical(path));
@@ -3423,6 +3454,38 @@ impl<'a> Loader<'a> {
         Ok(path)
     }
 
+    /// Register `path`, a Markdown document holding an inline list with a
+    /// body step (a `kind: task`, group, or catalog file), as the prompt
+    /// document that body step composes. `false` for the invocation's own
+    /// source, whose body steps the root's approval covers, and for a data
+    /// file, which has no body.
+    fn register_body_document(&mut self, path: &Path) -> Result<bool, CompositionError> {
+        if path == self.source_path || !super::data::is_markdown(path) {
+            return Ok(false);
+        }
+        if self.graph.prompt_document(path).is_some() {
+            return Ok(true);
+        }
+        let document = match self.memoized_prompt(path) {
+            Some(document) => document,
+            None => {
+                let loaded = self.graph.nested_sources.captured_document(path)?;
+                self.graph.authored_sources.entry(path.to_path_buf()).or_insert_with(|| Some(loaded.text.clone()));
+                let markdown = loaded.markdown.clone().expect("a Markdown source retains its document");
+                let frontmatter = markdown.frontmatter().as_map();
+                let inline_compose = frontmatter.get("prompt").is_some_and(Value::is_string);
+                let has_schema = frontmatter.contains_key("$schema");
+                PromptDocument { path: path.to_path_buf(), markdown, inline_compose, has_schema }
+            }
+        };
+        if let Some(memo) = &self.prompt_memo {
+            memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), document.clone());
+        }
+        self.capture_log.push(path.to_path_buf());
+        self.graph.push_prompt_document(document);
+        Ok(true)
+    }
+
     /// Refuse a loaded document whose class an explicit `compose:` or
     /// `inline-compose:` does not run; `prompt:` takes any prompt document.
     fn judge_prompt_class(field: ExecutableField, document: &PromptDocument, reference: &str, path: &Path) -> Result<(), CompositionError> {
@@ -3964,7 +4027,8 @@ impl<'a> Loader<'a> {
             Some(&self.context),
             &file_resolution_context,
             None,
-        )?;
+        )?
+        .with_file_values(self.step_frontmatter.bindings());
         // The authored value supplies the structure; the resolved one only its
         // bytes, so interpolation cannot change an executable or add a command.
         let value = darkmatter::markdown::compose::ResolvedShellValue::resolve(
@@ -4184,6 +4248,7 @@ impl<'a> Loader<'a> {
                 .filter(|key| with.contains_key(key))
                 .collect();
         let mut evaluated = Map::new();
+        let mut evaluated_files = darkmatter::markdown::compose::FileValueBindings::default();
         let mut failed = HashMap::new();
         // A check reads each value again with the files earlier tasks write
         // declared (`CheckedTask::turn_writes`): one that meets such a file
@@ -4220,7 +4285,12 @@ impl<'a> Loader<'a> {
                 .map(|walk| crate::composition::passive_scope::enter(walk.clone()));
             let recording = walk.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::recording_scope);
             let initial =
-                reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
+                reapproval::compose_approval_value_tracked(value, origin, state, &self.context, &file_resolution_context)
+                    .map(|result| result.map(|evaluated| {
+                        let (value, bound) = evaluated.into_parts();
+                        evaluated_files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
+                        value
+                    }));
             let initial_deferred = recording.is_some_and(|recording| recording.deferred());
             match initial {
                 // A whole value the task's guard proves present, but missing
@@ -4286,7 +4356,9 @@ impl<'a> Loader<'a> {
             bucket.push(self.graph.prompt_references.len());
             self.graph.prompt_references.push(reference);
         }
-        PreparedWith { evaluated, deferred, failed }
+        // Only an entry that evaluated keeps its files.
+        evaluated_files.retain(|path, _| matches!(path.first(), Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) if evaluated.contains_key(key)));
+        PreparedWith { evaluated, evaluated_files, deferred, failed }
     }
 
     fn record_call_inputs(&mut self, path: &Path, placement: Placement, layers: &crate::composition::CallerInputLayers) -> Option<usize> {
@@ -4658,6 +4730,16 @@ impl<'a> Loader<'a> {
     fn resolve_target_value(
         &mut self, value: &Value, state: &EffectiveState, origin: &Path,
     ) -> Result<Option<Value>, CompositionError> {
+        Ok(self.resolve_target_value_tracked(value, state, origin)?.map(darkmatter::markdown::compose::EvaluatedValue::into_value))
+    }
+
+    /// [`Self::resolve_target_value`], keeping the files a whole-value span
+    /// copies (a `with:` entry `'{{ spec }}'`) at their position in the
+    /// result, as the run's own evaluation does.
+    pub(super) fn resolve_target_value_tracked(
+        &mut self, value: &Value, state: &EffectiveState, origin: &Path,
+    ) -> Result<Option<darkmatter::markdown::compose::EvaluatedValue>, CompositionError> {
+        use darkmatter::markdown::compose::EvaluatedValue;
         if let Some(text) = value.as_str()
             && let Ok(reference) = biscuit_file::FileReference::new(text)
         {
@@ -4665,7 +4747,7 @@ impl<'a> Loader<'a> {
             if !variables.is_empty() && variables.iter().all(|name| self.file_resolution_context.env().contains_key(*name))
                 && simplified_schema::expression::scan::scan_plain(text).expressions.len() == variables.len()
             {
-                return Ok(Some(value.clone()));
+                return Ok(Some(EvaluatedValue::plain(value.clone())));
             }
         }
         let probe = Map::from_iter([("\0target".to_string(), value.clone())]);
@@ -4680,12 +4762,12 @@ impl<'a> Loader<'a> {
             || self.file_resolution_context.for_source(origin), |source| source.file_resolution_context().clone(),
         );
         let recording = crate::composition::passive_scope::current().map(|session| session.recording_scope());
-        let result = reapproval::compose_approval_value(value, origin, state, &self.context, &resolution)?;
+        let result = reapproval::compose_approval_value_tracked(value, origin, state, &self.context, &resolution)?;
         if recording.is_some_and(|recording| recording.deferred()) {
             return Ok(None);
         }
         match result {
-            Ok(Value::Null) => Ok(None),
+            Ok(value) if value.value().is_null() => Ok(None),
             Ok(value) => Ok(Some(value)),
             Err(error) if check::fails_whatever_it_reads(&error) => Err(CompositionError::SequenceTaskValueResolution {
                 task: "sequence task".into(), field: "target".into(),
@@ -4821,10 +4903,10 @@ impl<'a> Loader<'a> {
     /// caller installs with the view as [`Self::step_authored`].
     fn prepared_view(
         &mut self, owner: &Path, view: Map<String, Value>,
-    ) -> (Map<String, Value>, HashSet<String>, Map<String, Value>) {
+    ) -> (SharedFrontmatter, HashSet<String>, Map<String, Value>) {
         let prepared = match self.prepared_owner_values(owner) {
             Ok(prepared) => prepared,
-            Err(_) => return (view, HashSet::new(), Map::new()),
+            Err(_) => return (view.into(), HashSet::new(), Map::new()),
         };
         // The keys a runtime `set` may write before a command runs: any the
         // owner's own events and rows write, any the invoking document's
@@ -4837,7 +4919,7 @@ impl<'a> Loader<'a> {
             providers::collect_events_written_keys(&root, &self.source_path, &signals, &mut written);
             providers::collect_rows_written_keys(&root, &self.source_path, &mut written);
         }
-        let layered = layer_prepared_values(view, &prepared.values, &written);
+        let layered = layer_prepared_values(view, &prepared, &written);
         (layered.values, layered.late, layered.replaced)
     }
 

@@ -383,7 +383,7 @@ pub(crate) fn execute_sequence(
             user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
         ).called_with(shared.handed.as_deref());
         received.caller_input_records.clone_from(&caller_input_records);
-        composition::sequence::document::root_call_sender(source, &frontmatter_view.to_map(), &received, &file_resolution_context)
+        composition::sequence::document::root_call_sender(source, &frontmatter_view, &received, &file_resolution_context)
     };
     let stack = StackExecutionContext { sender: Some(&root_sender), seq: Some(&seq), signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &frontmatter_view, live_frontmatter: Some(&live), runtime_state: Some(&runtime), err: None,
@@ -561,7 +561,11 @@ fn root_event_values(
     let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone()).called_with(inputs.handed);
     layers.caller_input_records.extend(inputs.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
     layers.file_ref_fallback_dir = inputs.launch_area.map(std::path::Path::to_path_buf);
-    let mut options = layers.apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()));
+    // The root's own values resolve from its source, as the run prepares
+    // them; only the caller layers keep their launch origin.
+    let mut options = layers
+        .apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()))
+        .resolving_document_from(inputs.file_resolution_context.clone());
     let mut overrides = options.layered_overrides();
     for (key, value) in &inputs.runtime_writes {
         overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone(), composition::runtime_set_supplier());

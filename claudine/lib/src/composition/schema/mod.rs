@@ -497,9 +497,12 @@ fn post_shell_validate(
         && source.markdown.frontmatter().as_map().contains_key("$schema");
 
     let files = prepared.file_values.clone();
+    // A selected file is judged as the entry its preparation selected (its
+    // spelling looked up again from this document would name another), and
+    // its `match()` from the context that selected it: an imported default's
+    // glob reads its declaring file's folder.
+    let effective = effective.with_file_values(&files);
     let judge = |instance: &serde_json::Value| -> Result<ValidationReport, CompositionError> {
-        // A selected file is judged as the entry its preparation selected:
-        // its spelling looked up again from this document would name another.
         let instance = files.operands(instance);
         let instance = instance.as_ref();
         // The instance is completed; its lifecycle flags count as written
@@ -686,7 +689,10 @@ pub fn launch_control_refusal(
 ) -> Option<CompositionError> {
     let launch = prepared.launch_schema.as_ref()?;
     let instance = prepared.file_values.operands(&prepared.effective_frontmatter);
-    let report = match launch.effective.validate_completed(&instance, authored, launch.phase()) {
+    // Each bound leaf is judged as composition judged it: its entry, from
+    // the context that selected it.
+    let effective = launch.effective.clone().with_file_values(&prepared.file_values);
+    let report = match effective.validate_completed(&instance, authored, launch.phase()) {
         Ok(report) => report,
         Err(error) => {
             return Some(schema_error_to_composition_error(&prepared.resolved_path, error.to_string(), Some(&error)));

@@ -309,23 +309,16 @@ sequence:
 The command a row is approved with, the command it runs, and its `when:`
 guard all read these values.
 
-Two known limits apply to a file that has already been selected:
-
-- The rows of a document a root `sequence:` names read that document's
-  values, the files it selected and those it inherits from the root
-  included, as text without their bindings. A file operation in such a row,
-  or a task `with: { spec: "{{ spec }}" }` that copies one, finds the text by
-  ordinary lookup, so a same-named file can be chosen instead. A relative
-  path the row writes itself, such as `with: { spec: ./spec.md }`, still
-  resolves beside the referenced document as usual, and calling the
-  document as a task (`- { name: child, sequence: ./sub/child.yaml }`)
-  passes the bindings.
-- Pre-flight approval of the lifecycle shell commands of a document a task
-  references is computed without the bindings. A placeholder that reads a
-  passed file through a file operand, such as `{{ absolute(spec) }}`, is
-  approved as ordinary lookup from that document resolves it, which can
-  differ from the command its event runs when that document has a
-  same-named neighbor.
+A file a value has already selected stays that file in these rows. When the
+document's values include a file chosen by a schema or setter, or one it
+inherits from the root, each row reads that file wherever it is passed on:
+a file operation in a row, a task `with: { spec: "{{ spec }}" }`, a `when:`
+guard, a lifecycle event of a document the row calls, and the commands
+pre-flight approves. A same-named file beside the referenced document is
+never chosen in its place, so naming the document from the root and calling
+it as a task (`- { name: child, sequence: ./sub/child.yaml }`) open the same
+file. A relative path the row writes itself, such as
+`with: { spec: ./spec.md }`, still resolves beside the referenced document.
 
 This applies when the reference names a whole sequence document: a Markdown
 file with `sequence:`, or a `kind: sequence` YAML, JSON, or JSON5 file,
@@ -381,8 +374,11 @@ Declaring two is a typed error naming both fields.
 
 A step with **no** executable composes a prompt from its document. At the top
 level that is the invocation document, even when `sequence: ./tasks.yaml`
-loads the rows from a separate file. A nested body step uses its enclosing
-Markdown sequence document. Authored `prologue:` and `epilogue:` sections can supply
+loads the rows from a separate file. A nested body step uses the Markdown
+document that encloses its list: a sequence document, or a `kind: task`
+(group, catalog) file whose inline `sequence:` holds it. Pre-flight approves
+that document's commands as the step composes it, whether or not any
+`prompt:` task also calls it. Authored `prologue:` and `epilogue:` sections can supply
 the entire prompt, including for a top-level step in an invoked YAML document.
 The list file still owns its rows, schema, and sequence state. A dry run uses
 these same prompt and list boundaries. Body steps take caller setters and
@@ -1693,8 +1689,8 @@ including sources made available by `initialize`:
 - **Dynamic sources resolve exactly once.** The resulting step list is a
   snapshot; it never re-evaluates mid-run, even if the environment changes.
 - **Every referenced document loads transitively** — `kind: group` files,
-  `kind: group-catalog` entries, `kind: task` files, nested `sequence:` containers, and every `prompt:`
-  document. Reference cycles are rejected with the complete active chain. Reusing a
+  `kind: group-catalog` entries, `kind: task` files, nested `sequence:` containers, every `prompt:`
+  document, and every Markdown file a nested body step composes. Reference cycles are rejected with the complete active chain. Reusing a
   sequence later is legal, as is nesting distinct groups from the same catalog.
   Catalog entries appear as `catalog.json#group-name` in cycle diagnostics.
 - **Every task's provider is predicted** from the same call inputs used at

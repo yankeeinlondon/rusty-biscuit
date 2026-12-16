@@ -28,11 +28,11 @@ use super::super::schema::SchemaUse;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
 /// A root sequence document as the sender of the handoff its own lifecycle
-/// makes: `values` is the state its events read, and `received` the layers
-/// the command handed it.
+/// makes: `values` is the state its events read, with the files bound to it,
+/// and `received` the layers the command handed it.
 pub fn root_call_sender(
     source: &ResolvedCompositionSource,
-    values: &Map<String, Value>,
+    values: &darkmatter::markdown::compose::SharedFrontmatter,
     received: &CallerInputLayers,
     resolution: &biscuit_file::FileResolutionContext,
 ) -> crate::composition::CallSender {
@@ -41,7 +41,7 @@ pub fn root_call_sender(
     let authored: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), value.clone())).collect();
     super::caller_values::Sender { isolation: &isolation, context: &context, received: Some(received), authored: Some(&authored) }
-        .call_sender(values.iter())
+        .call_sender(values)
 }
 
 /// The whole sequence document that declared a plan's step list.

@@ -43,7 +43,11 @@ impl TaskExecution<'_> {
         let approved = self.authorized_template(site, late)?;
         let mut data = self.state.data().clone();
         if let Some(runtime) = self.runtime {
-            data.extend(runtime.mutations());
+            let files = runtime.mutation_files();
+            for (key, value) in runtime.mutations() {
+                let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+                data.insert_evaluated(key, darkmatter::markdown::compose::EvaluatedValue::new(value, bound));
+            }
         }
         let state = EffectiveStateBuilder::new().with_shared_frontmatter(data)
             .with_context(self.state.context().clone()).with_allow_ctx_override(true).build()
@@ -60,7 +64,7 @@ impl TaskExecution<'_> {
             seq: Some(&seq),
         }, self.stack.loop_values);
         let session = EvaluationSession::associate(view, &state, globals)
-            .expect("task bindings agree with their scope").with_resolution_context(resolution);
+            .expect("task bindings agree with their scope").with_resolution_context(resolution.with_file_values(state.data().bindings()));
         let context = biscuit_terminal::errors::SourceContext::new(site.source_file.clone(), site.source_file.clone(), site.authored.clone());
         let origin = ShellCommandOrigin::Frontmatter { key: site.property.clone(), line: None };
         let chain = fill_template(approved.template(), &LookupEvaluator::new(&session), approved.late_values())

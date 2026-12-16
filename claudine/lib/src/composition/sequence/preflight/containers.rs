@@ -104,7 +104,8 @@ impl Loader<'_> {
     ) -> Result<(), CompositionError> {
         let source_context = self.source_context_for(scope.origin);
         let files = source_context.as_ref().map(SourceContext::file_resolution_context).unwrap_or(&self.file_resolution_context).clone();
-        let resolution = crate::composition::document_expression_resolution_context(scope.origin, Some(&self.context), &files, None)?;
+        let resolution = crate::composition::document_expression_resolution_context(scope.origin, Some(&self.context), &files, None)?
+            .with_file_values(scope.state.data().bindings());
         let roots = sequence_deferred_roots();
         let bindings = crate::composition::preflight::ClaudineShellAuditBindings {
             enclosing_loop: crate::composition::lifecycle::bindings::EnclosingLoop::Outside,

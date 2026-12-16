@@ -822,3 +822,429 @@ fn file_value_a_sequence_binding_without_a_group_write_keeps_the_identity() {
 
     assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
 }
+
+/// The rows of `seq/tasks.yaml`, whose own eager `notes` is selected beside
+/// it; its folder holds the decoy a lookup of the spelling from there finds.
+/// `when` is the first row's guard, if any.
+fn write_owning_rows(fixture: &CliProcessFixture, when: &str) {
+    write_bound_receiver(fixture);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(
+        &fixture.cwd().join("seq/tasks.yaml"),
+        &format!(
+            "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: one\n{when}    prompt: ../prompts/target/bound.md\n"
+        ),
+    );
+    write(&fixture.cwd().join("sequence.yaml"), "kind: sequence\nsequence: seq/tasks.yaml\n");
+}
+
+/// Run the rows directly (`seq/tasks.yaml`) or through a root's whole
+/// reference (`sequence.yaml`); returns the prompt the provider received.
+fn owning_rows_prompt(name: &str, referenced: bool, when: &str) -> String {
+    let fixture = fixture(name);
+    write_owning_rows(&fixture, when);
+    let document = if referenced { "sequence.yaml" } else { "seq/tasks.yaml" };
+    run_sequence_prompt(&fixture, &fixture.cwd().join(document))
+}
+
+/// The rows' working state holds the file their document selected, whether
+/// the document is invoked or named by a root `sequence:`: the prompt reads
+/// that entry, never the decoy beside the rows.
+#[test]
+fn file_value_rows_owned_by_a_directly_invoked_document_keep_its_binding() {
+    let prompt = owning_rows_prompt("file-value-owning-direct", false, "");
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+#[test]
+fn file_value_rows_owned_by_a_root_reference_keep_the_documents_binding() {
+    let prompt = owning_rows_prompt("file-value-owning-referenced", true, "");
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A row's `when:` reads the same bound file as the row runs with: a guard
+/// that read the decoy would skip the row, and nothing would launch.
+#[test]
+fn file_value_a_referenced_rows_guard_reads_the_documents_binding() {
+    let when = "    when: \"frontmatter(notes, 'marker') == 'authoring'\"\n";
+    let prompt = owning_rows_prompt("file-value-owning-referenced-guard", true, when);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+#[test]
+fn file_value_a_direct_rows_guard_reads_the_documents_binding() {
+    let when = "    when: \"frontmatter(notes, 'marker') == 'authoring'\"\n";
+    let prompt = owning_rows_prompt("file-value-owning-direct-guard", false, when);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The same rows called as a nested `sequence:` task: the called document's
+/// own selection is the state its children run in.
+#[test]
+fn file_value_rows_owned_by_a_nested_document_keep_its_binding() {
+    let fixture = fixture("file-value-owning-nested");
+    write_owning_rows(&fixture, "");
+    let root = fixture.cwd().join("nested.yaml");
+    write(&root, "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/tasks.yaml\n");
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The rows of an inline nested list run in the enclosing document's bound
+/// state, as they do one level up.
+#[test]
+fn file_value_an_inline_nested_list_inherits_the_documents_binding() {
+    let fixture = fixture("file-value-owning-inline-nested");
+    write_owning_rows(&fixture, "");
+    write(
+        &fixture.cwd().join("seq/inline.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: outer\n    sequence:\n      - name: one\n        prompt: ../prompts/target/bound.md\n",
+    );
+
+    let prompt = run_sequence_prompt(&fixture, &fixture.cwd().join("seq/inline.yaml"));
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A Markdown sequence document called as a nested task prepares its own
+/// values; its container events read the file it selected, never the decoy
+/// beside it.
+#[test]
+fn file_value_a_nested_markdown_documents_events_keep_its_binding() {
+    let fixture = fixture("file-value-owning-nested-markdown");
+    write_owning_rows(&fixture, "");
+    write(
+        &fixture.cwd().join("seq/tasks.md"),
+        "---\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nstart:\n    - {append_line: ['events.log', \"start={{ frontmatter(notes, 'marker') }}\"]}\nsequence:\n  - name: one\n---\nBODY\n",
+    );
+    let root = fixture.cwd().join("nested.yaml");
+    write(&root, "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/tasks.md\n");
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    let events = std::fs::read_to_string(fixture.cwd().join("seq/events.log")).unwrap_or_default();
+    assert!(events.contains("start=authoring"), "events:\n{events}\nprompt:\n{prompt}");
+}
+
+/// A nested YAML document's container events read the file it selected.
+#[test]
+fn file_value_a_nested_documents_events_keep_its_binding() {
+    let fixture = fixture("file-value-owning-nested-events");
+    write_owning_rows(&fixture, "");
+    write(
+        &fixture.cwd().join("seq/events.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nstart:\n    - {append_line: ['events.log', \"start={{ frontmatter(notes, 'marker') }}\"]}\nsequence:\n  - name: one\n    prompt: ../prompts/target/bound.md\n",
+    );
+    let root = fixture.cwd().join("nested.yaml");
+    write(&root, "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/events.yaml\n");
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    let events = std::fs::read_to_string(fixture.cwd().join("seq/events.log")).unwrap_or_default();
+    assert!(events.contains("start=authoring"), "events:\n{events}\nprompt:\n{prompt}");
+}
+
+/// A nested document's container event copies its bound file whole into
+/// another key; a row that hands that key on passes the same entry.
+#[test]
+fn file_value_a_nested_containers_whole_value_set_keeps_the_identity() {
+    let fixture = fixture("file-value-owning-nested-set");
+    write_owning_rows(&fixture, "");
+    write(
+        &fixture.cwd().join("seq/copy.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nstart:\n    - {set: {other: '{{ notes }}'}}\nsequence:\n  - name: one\n    prompt: ../prompts/target/bound.md\n    with:\n      notes: '{{ other }}'\n",
+    );
+    let root = fixture.cwd().join("nested.yaml");
+    write(&root, "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/copy.yaml\n");
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A nested document's container `prep` hands its bound state on, as a
+/// document's own `prep` does: the target reads the entry the container
+/// selected.
+#[test]
+fn file_value_a_nested_containers_prep_hands_on_the_binding() {
+    let fixture = fixture("file-value-owning-nested-prep");
+    write_owning_rows(&fixture, "");
+    write(
+        &fixture.cwd().join("seq/prep.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nstart:\n    - {prep: '../prompts/target/bound.md'}\nsequence:\n  - name: noop\n    side_effect: {set: {done: true}}\n",
+    );
+    let root = fixture.cwd().join("nested.yaml");
+    write(&root, "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/prep.yaml\n");
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// The invoked root's own `prep` hands on the file the root selected.
+#[test]
+fn file_value_a_root_sequences_prep_hands_on_the_binding() {
+    let fixture = fixture("file-value-owning-root-prep");
+    write_owning_rows(&fixture, "");
+    let root = fixture.cwd().join("seq/prep.yaml");
+    write(
+        &root,
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nstart:\n    - {prep: '../prompts/target/bound.md'}\nsequence:\n  - name: noop\n    side_effect: {set: {done: true}}\n",
+    );
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A root in its own folder selects `notes` and names a whole document whose
+/// `template:` reads that file for every row: the template reads the entry
+/// the root selected, never a lookup of its spelling beside either document.
+#[test]
+fn file_value_a_referenced_documents_template_reads_the_roots_binding() {
+    let prompt = template_marker("file-value-owning-template", " ../seq/template.yaml\n");
+
+    assert!(prompt.contains("MARKER=authoring"), "prompt:\n{prompt}");
+}
+
+/// A receiving prompt that requires an existing file, with nothing beside it
+/// under the inherited spelling: pre-flight input discovery judges the entry
+/// the owning document selected, so the run launches.
+fn eager_receiver_prompt(name: &str, root: &str, rows: &str) -> String {
+    let fixture = fixture(name);
+    write(
+        &fixture.cwd().join("prompts/eager/eager.md"),
+        "---\n$schema:\n  notes: 'file(required; eager)'\nmarker: \"{{ frontmatter(notes, 'marker') }}\"\n---\nROUTE={{ marker }} NOTES={{ notes }}\n",
+    );
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(
+        &fixture.cwd().join("seq/eager.yaml"),
+        &format!("kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n{rows}"),
+    );
+    write(&fixture.cwd().join("root.yaml"), root);
+    run_sequence_prompt(&fixture, &fixture.cwd().join("root.yaml"))
+}
+
+const EAGER_ROW: &str = "  - name: one\n    prompt: ../prompts/eager/eager.md\n";
+
+#[test]
+fn file_value_an_eager_receiver_under_a_nested_document_reads_its_binding() {
+    let prompt = eager_receiver_prompt("file-value-eager-nested", "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/eager.yaml\n", EAGER_ROW);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+#[test]
+fn file_value_an_eager_receiver_under_a_root_reference_reads_its_binding() {
+    let prompt = eager_receiver_prompt("file-value-eager-referenced", "kind: sequence\nsequence: seq/eager.yaml\n", EAGER_ROW);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+#[test]
+fn file_value_an_eager_receiver_under_an_inline_list_reads_its_binding() {
+    let rows = "  - name: outer\n    sequence:\n      - name: one\n        prompt: ../prompts/eager/eager.md\n";
+    let prompt = eager_receiver_prompt("file-value-eager-inline", "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/eager.yaml\n", rows);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+#[test]
+fn file_value_an_eager_receiver_given_a_whole_value_with_reads_its_binding() {
+    let rows = "  - name: one\n    prompt: ../prompts/eager/eager.md\n    with:\n      notes: '{{ notes }}'\n";
+    let prompt = eager_receiver_prompt("file-value-eager-with", "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/eager.yaml\n", rows);
+
+    assert!(prompt.contains("ROUTE=authoring NOTES=prompts/router/notes.md"), "prompt:\n{prompt}");
+}
+
+/// A root in its own folder selects `notes`; a nested document's
+/// `template:` reads it for every row. Both the root's whole reference and a
+/// nested call hand the template the root's entry.
+fn template_marker(name: &str, root_list: &str) -> String {
+    let fixture = fixture(name);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(&fixture.cwd().join("a/prompts/router/notes.md"), "---\nmarker: sender-lookup\n---\n");
+    write(&fixture.cwd().join("prompts/target/marker.md"), "---\n$schema:\n  marker: string\n---\nMARKER={{ marker }}\n");
+    write(
+        &fixture.cwd().join("seq/template.yaml"),
+        "kind: sequence\n$schema:\n  notes: file\ntemplate:\n  prompt: ../prompts/target/marker.md\n  with:\n    marker: \"{{ frontmatter(notes, 'marker') }}\"\nsequence:\n  - name: one\n",
+    );
+    let root = fixture.cwd().join("a/root.yaml");
+    write(&root, &format!("kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:{root_list}"));
+    run_sequence_prompt(&fixture, &root)
+}
+
+#[test]
+fn file_value_a_nested_documents_template_reads_the_roots_binding() {
+    let prompt = template_marker("file-value-owning-nested-template", "\n  - name: outer\n    sequence: ../seq/template.yaml\n");
+
+    assert!(prompt.contains("MARKER=authoring"), "prompt:\n{prompt}");
+}
+
+/// A shell task under a prefix rule reads `absolute(notes)` from the
+/// document that selected `notes`: pre-flight stamps, and the task runs, the
+/// selected entry, whether the rows are run directly, named by a root, or
+/// called as a nested task.
+fn shell_task_argument(name: &str, root: &str) -> Vec<Vec<String>> {
+    shell_rows_argument(name, root, SHELL_ROW, "prefix argv-recorder\n")
+}
+
+const SHELL_ROW: &str = "  - name: one\n    shell: \"argv-recorder {{ absolute(notes) }}\"\n";
+
+fn shell_rows_argument(name: &str, root: &str, rows: &str, rules: &str) -> Vec<Vec<String>> {
+    use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
+    let fixture = fixture(name);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(
+        &fixture.cwd().join("seq/shell.yaml"),
+        &format!("kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n{rows}"),
+    );
+    write(&fixture.cwd().join("root.yaml"), root);
+    common::write_shell_permissions(fixture.home(), rules);
+    std::fs::copy(
+        biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
+        fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    let records = fixture.home().join("argv.bin");
+    let document = if root.is_empty() { fixture.cwd().join("seq/shell.yaml") } else { fixture.cwd().join("root.yaml") };
+    let output = fixture
+        .command()
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence", "--goose", document.to_str().unwrap()])
+        .output()
+        .expect("claudine runs");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let recorded = read_argv_records(&records).unwrap_or_else(|error| panic!("{error}; stderr:\n{stderr}"));
+    let expected = biscuit_file::canonicalize_simplified(&fixture.cwd().join("prompts/router/notes.md")).unwrap();
+    assert!(
+        recorded.iter().all(|run| biscuit_file::canonicalize_simplified(std::path::Path::new(&run[0])).unwrap() == expected),
+        "{recorded:?}\nstderr:\n{stderr}"
+    );
+    recorded
+}
+
+#[test]
+fn file_value_a_direct_shell_task_runs_the_selected_file() {
+    assert_eq!(shell_task_argument("file-value-shell-direct", "").len(), 1);
+}
+
+#[test]
+fn file_value_a_root_referenced_shell_task_runs_the_selected_file() {
+    assert_eq!(shell_task_argument("file-value-shell-referenced", "kind: sequence\nsequence: seq/shell.yaml\n").len(), 1);
+}
+
+#[test]
+fn file_value_a_nested_shell_task_runs_the_selected_file() {
+    let root = "kind: sequence\nsequence:\n  - name: outer\n    sequence: seq/shell.yaml\n";
+    assert_eq!(shell_task_argument("file-value-shell-nested", root).len(), 1);
+}
+
+/// A later task's command is approved by its shape and filled when it runs:
+/// the fill reads the selected entry too.
+#[test]
+fn file_value_a_later_template_shell_task_runs_the_selected_file() {
+    let rows = format!("  - name: zero\n    side_effect: {{set: {{done: true}}}}\n{SHELL_ROW}");
+    let recorded = shell_rows_argument("file-value-shell-template", "", &rows, "template argv-recorder {{ string }}\n");
+    assert_eq!(recorded.len(), 1);
+}
+
+/// R1-F2.40: a nested call's `with:` that copies the caller's bound file
+/// whole hands pre-flight (input discovery and the graph walk) the same entry
+/// the run hands the child. The child's shell under a prefix rule is stamped,
+/// and runs, with the selected file, never a same-named file beside the
+/// caller or the child; with none beside the caller, discovery does not
+/// refuse the value as missing.
+fn nested_with_argument(name: &str, sender_decoy: bool, opened_through_alias: bool) {
+    use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
+    let fixture = fixture(name);
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    if sender_decoy {
+        write(&fixture.cwd().join("a/prompts/router/notes.md"), "---\nmarker: sender-lookup\n---\n");
+    }
+    write(
+        &fixture.cwd().join("seq/shell.yaml"),
+        "kind: sequence\n$schema:\n  notes: 'file(required; eager)'\nsequence:\n  - name: one\n    shell: \"argv-recorder {{ absolute(notes) }}\"\n",
+    );
+    let root = fixture.cwd().join("a/root.yaml");
+    write(
+        &root,
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: outer\n    sequence: ../seq/shell.yaml\n    with:\n      notes: '{{ notes }}'\n",
+    );
+    common::write_shell_permissions(fixture.home(), "prefix argv-recorder\n");
+    std::fs::copy(
+        biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
+        fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+    // macOS opens a temporary checkout as `/var/...` while the process
+    // starts in `/private/var/...`: the same layout, through a symlink.
+    let opened = if opened_through_alias {
+        let alias = fixture.workspace_path().join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fixture.cwd(), &alias).unwrap();
+        alias.join("a/root.yaml")
+    } else {
+        root
+    };
+    let records = fixture.home().join("argv.bin");
+    let output = fixture
+        .command()
+        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence", "--goose", opened.to_str().unwrap()])
+        .output()
+        .expect("claudine runs");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let recorded = read_argv_records(&records).unwrap_or_else(|error| panic!("{error}; stderr:\n{stderr}"));
+    let expected = biscuit_file::canonicalize_simplified(&fixture.cwd().join("prompts/router/notes.md")).unwrap();
+    assert_eq!(recorded.len(), 1, "{recorded:?}\nstderr:\n{stderr}");
+    assert_eq!(biscuit_file::canonicalize_simplified(std::path::Path::new(&recorded[0][0])).unwrap(), expected, "stderr:\n{stderr}");
+}
+
+#[test]
+fn file_value_a_nested_calls_whole_value_with_runs_the_selected_file() {
+    nested_with_argument("file-value-nested-with-yaml", true, false);
+}
+
+/// Input discovery prepares the root's values from the root's own folder, as
+/// the run does, never from the launch directory's spelling of the checkout:
+/// otherwise approval stamps the child's command through one spelling and
+/// the run fills it through the other.
+#[cfg(unix)]
+#[test]
+fn file_value_a_nested_calls_whole_value_with_runs_the_approved_bytes_through_an_aliased_checkout() {
+    nested_with_argument("file-value-nested-with-alias", true, true);
+}
+
+/// A Markdown sequence document called with a whole-value `with:` copy
+/// requires the file as an eager input: input discovery judges the entry the
+/// caller selected (nothing shares its spelling beside the caller), and each
+/// state's prompt reads that entry, never the decoy beside the document.
+#[test]
+fn file_value_a_nested_markdown_calls_whole_value_with_reaches_input_discovery() {
+    let fixture = fixture("file-value-nested-with-markdown");
+    write(&fixture.cwd().join("seq/prompts/router/notes.md"), "---\nmarker: writer-lookup\n---\n");
+    write(
+        &fixture.cwd().join("seq/body.md"),
+        "---\n$schema:\n  notes: 'file(required; eager)'\nsequence:\n  - name: one\n---\nMARKER={{ frontmatter(notes, 'marker') }}\n",
+    );
+    let root = fixture.cwd().join("a/root.yaml");
+    write(
+        &root,
+        "kind: sequence\n$schema:\n  notes: 'file(eager)'\nnotes: ../prompts/router/notes.md\nsequence:\n  - name: outer\n    sequence: ../seq/body.md\n    with:\n      notes: '{{ notes }}'\n",
+    );
+
+    let prompt = run_sequence_prompt(&fixture, &root);
+
+    assert!(prompt.contains("MARKER=authoring"), "prompt:\n{prompt}");
+}

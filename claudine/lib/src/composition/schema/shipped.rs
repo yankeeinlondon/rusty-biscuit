@@ -444,6 +444,7 @@ fn accept_registered(
                 pending: None,
                 digest: Some(digest),
                 default_files: payload.default_files.into_iter().map(|entry| (entry.property, native_path(&entry.file))).collect(),
+                contested_defaults: Default::default(),
             };
             Ok((path, Some(resolved)))
         })
@@ -628,6 +629,9 @@ pub fn prepare_registered() -> Result<Vec<RegisteredTriggerRecord>, String> {
                 .ok_or_else(|| format!("`{path}` is not a schema trigger"))?;
             if !payload.advisories.is_empty() {
                 return Err(format!("`{path}` prepares with advisories, which the artifact does not record: {:?}", payload.advisories));
+            }
+            if !payload.contested_defaults.is_empty() {
+                return Err(format!("`{path}` defaults a path from different files per union arm, which the artifact does not record"));
             }
             let default_files = payload
                 .default_files

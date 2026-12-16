@@ -75,9 +75,10 @@ impl Sender<'_> {
     }
 
     /// The scope as the sender of the `proxy` and `prep` calls its own
-    /// lifecycle makes, holding `values`: its state at the event.
-    pub(super) fn call_sender<'v>(&self, values: impl Iterator<Item = (&'v String, &'v Value)>) -> CallSender {
-        CallSender::new(self.snapshot(values), self.invocation())
+    /// lifecycle makes, holding `state`: its state at the event, with the
+    /// files its values are bound to.
+    pub(super) fn call_sender(&self, state: &darkmatter::markdown::compose::SharedFrontmatter) -> CallSender {
+        CallSender::new(self.bound_snapshot(state), self.invocation())
     }
 
     /// The invocation's own inputs, as the layers the scope was handed
@@ -132,12 +133,12 @@ pub(super) fn whole_reference_layers(
         true => super::document::prepared_owner_values(options, None, || Ok(std::borrow::Cow::Borrowed(referrer)))?,
         false => None,
     };
-    let values = match prepared {
-        Some(prepared) => prepared.values,
-        None => received.map_or_else(|| authored.clone(), |layers| layers.folded_values(Some(&authored))),
+    let (values, files) = match prepared {
+        Some(prepared) => (prepared.values, prepared.file_values),
+        None => (received.map_or_else(|| authored.clone(), |layers| layers.folded_values(Some(&authored))), Default::default()),
     };
     let isolation = Arc::new(super::source::caller_isolated_keys(&referrer.resolved_path, context));
     let sender = Sender { isolation: &isolation, context, received, authored: Some(&authored) };
-    let snapshot = sender.snapshot(values.iter());
+    let snapshot = sender.snapshot(values.iter()).with_file_values(files);
     Ok(sender.call(&snapshot, &Map::new(), &Default::default(), &CallerInputRecords::default(), context))
 }

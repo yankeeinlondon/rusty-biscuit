@@ -150,11 +150,10 @@ A file a schema already selected (a setter, or a document value typed
 `file`) reads as its path from the repository root and passes to a task as
 that file: `with: {spec: "{{{ spec }}}"}` or plain inheritance opens the
 same file even when a same-named file sits beside the task's prompt, in an
-inline list and the same list moved into its own file alike. Known limits:
-the rows of a document a root `sequence:` names read its values as text
-without that binding, and
-pre-flight approval of a referenced document's lifecycle shell commands
-resolves `{{{ absolute(spec) }}}` without it.
+inline list and the same list moved into its own file alike. The same holds
+for the rows of a document a root `sequence:` names, its `when:` guards,
+loop conditions, and the shell commands pre-flight approves, such as one
+that reads `{{{ absolute(spec) }}}`.
 
 A task can use an expression such as `sequence: "{{{ fm.next }}}"` for its
 target. A path known only at the task’s turn is reported as unchecked in a

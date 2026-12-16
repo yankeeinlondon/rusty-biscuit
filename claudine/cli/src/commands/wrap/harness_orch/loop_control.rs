@@ -2774,19 +2774,20 @@ fn classify_attempt_phase(
     let verdict_error = match completion_mode(prompt_state.mode) {
         None => None,
         Some(mode) => {
-            let instance = serde_json::Value::Object(
-                materialized
+            let (instance, file_values) = {
+                let live = materialized
                     .live_frontmatter
                     .lock()
-                    .expect("live frontmatter mutex poisoned by a panicking lifecycle action")
-                    .to_map(),
-            );
+                    .expect("live frontmatter mutex poisoned by a panicking lifecycle action");
+                (serde_json::Value::Object(live.to_map()), live.bindings().clone())
+            };
             let completed = claudine::composition::complete_active_document(
                 claudine::composition::CompletionContext {
                     mode,
                     active_path: &prompt_state.source_path,
                     launch_schema: materialized.launch_schema.as_ref(),
                     live_frontmatter: &instance,
+                    file_values: &file_values,
                     inline_guard: inline.as_ref().map(|operation| &operation.guard),
                     prior_body_change: inline
                         .as_ref()

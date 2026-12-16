@@ -1478,7 +1478,7 @@ impl TaskExecution<'_> {
         );
         let session = EvaluationSession::associate(view, self.state, globals)
             .expect("the task scope's view and its runtime entries agree")
-            .with_resolution_context(resolution);
+            .with_resolution_context(resolution.with_file_values(self.state.data().bindings()));
         super::preflight::resolve_task_late_values(self.task, &LookupEvaluator::new(&session))
     }
 

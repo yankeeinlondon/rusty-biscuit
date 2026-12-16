@@ -2307,11 +2307,30 @@ selected file. Bindings cross a call through
 fresh read keeps the entry), and `LayeredOverrides::insert_bound` for a
 runtime write that copied a file whole, surfaced to preparation as
 `PrepareOptions::override_files`. A plain write replaces the binding, so a
-string that merely equals a spelling has none. Two known gaps:
-`cli/src/commands/wrap/sequence/task_run.rs::run_step_task` binds nothing for
-the rows of a root `sequence:` reference (the `referenced` values arrive
-without files), and `preflight.rs::resolve_graph_shell_approvals` stamps a
-referenced document's lifecycle shell commands with empty bindings. User
+string that merely equals a spelling has none. Within a sequence the
+carriers are: `run_step_task`/`root_step_guard` take the referenced root's
+`OwnerValues` (values and files); `CallerInputLayers::folded_files` is the
+binding twin of `folded_values` (inline lists, container `prep`/whole-value
+sets, preflight `selection_scope`); `caller_values::Sender::call_sender`
+takes a bound `SharedFrontmatter`; preflight's `LayeredView` and
+`step_frontmatter`/`step_seed` are bound views; `sequence_values_with_writes`
+binds runtime writes from `RuntimeState::mutation_files`;
+`resolve_graph_shell_approvals` stamps with the passive compose report's
+`file_values`; preflight evaluates a task's `with:` tracked
+(`reapproval::compose_approval_value_tracked`,
+`resolve_target_value_tracked`) into `PreparedWith::evaluated_files`, which
+every `Sender::call` of the graph walk (`record_prompt_reference` callers,
+`load_sequence_with`, `load_markdown_sequence`) and input discovery's
+`inputs.rs::call_layers` pass on, so a nested child's exact shell stamp names
+the caller's file; the loop engine's `bound_view` keeps a sender binding only for
+keys whose value is unchanged. Darkmatter's evaluator reads a file operand's
+binding from the `ResolutionContext`, not from the state, so every
+`EvaluationSession`/`SubtreeCompose` over a bound state also passes
+`resolution.with_file_values(state.data().bindings())`
+(`reapproval::compose_approval_value`, `templates.rs`, late values,
+`containers.rs::prepare_shell_call`), and `SharedFrontmatter`'s
+`DocumentFrontmatter::file_values` feeds `LoopExpressionLookup` and the
+sequence lookup. User
 docs: [Composition → Spelling and identity](claudine/docs/topics/composition.md#spelling-and-identity).
 Tests: `cli/tests/l1/{file_value_contract,with_file_provenance,compose_caller_file_provenance}.rs`.
 

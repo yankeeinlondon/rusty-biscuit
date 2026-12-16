@@ -420,3 +420,36 @@ fn a_lifecycle_no_error_shell_does_not_absorb_an_unapproved_command() {
     // bytes are matched with every space removed.
     assert!(collapsed.replace(' ', "").contains("made-1"), "{}", result.output);
 }
+
+/// A Markdown `kind: task` file whose inline list holds a body step, and
+/// which no task calls with `prompt:`: the body step composes the task file,
+/// so pre-flight discovers its `::shell` as the run composes it (R1-F2.43).
+/// The `$schema` keeps the run's `agent` setter a declared input of the file.
+const TASK_FILE_BODY: [(&str, &str); 2] = [
+    ("seq.yaml", "kind: sequence\nsequence:\n  - name: list\n    task: ./box.md\n"),
+    (
+        "box.md",
+        "---\nkind: task\n$schema:\n  note: string\nsequence:\n  - name: inner\n---\nBODY\n\n::shell git check-ref-format --branch ran/literal\n",
+    ),
+];
+
+#[test]
+fn a_task_files_inline_body_step_runs_its_approved_command() {
+    let fixture = fixture("preflight-parity-task-file-body");
+    let result = run(&fixture, &TASK_FILE_BODY, &[command_for("literal")], &["sequence", "--claude", "seq.yaml"]);
+    assert_eq!(result.code, Some(0), "{}", result.output);
+    assert!(result.output.contains("ran/literal"), "{}", result.output);
+    assert!(!result.output.contains("pre-approved"), "{}", result.output);
+}
+
+#[test]
+fn a_task_files_inline_body_step_refuses_an_unapproved_command_before_the_run() {
+    let fixture = fixture("preflight-parity-task-file-body-refused");
+    let result = run(&fixture, &TASK_FILE_BODY, &[], &["sequence", "--claude", "seq.yaml"]);
+    assert_ne!(result.code, Some(0), "{}", result.output);
+    let collapsed = result.collapsed();
+    assert!(collapsed.contains("needs approval, and this run could not ask for it"), "{}", result.output);
+    assert!(collapsed.contains("ran/literal"), "{}", result.output);
+    assert!(!result.output.contains("pre-approved") && !result.output.contains("internal"), "{}", result.output);
+}
+

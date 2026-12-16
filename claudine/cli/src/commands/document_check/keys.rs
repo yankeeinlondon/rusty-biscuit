@@ -497,6 +497,7 @@ mod key_owner_tests {
             with_evaluated: Map::new(),
             with_late: Vec::new(),
             reference: None,
+            body_call: None,
             provider: None,
             agent_advisory: None,
             deferred_target: false,

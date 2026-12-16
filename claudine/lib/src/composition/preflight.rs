@@ -247,8 +247,8 @@ pub fn resolve_graph_shell_approvals(
         let passive = options.clone().map_options(|options| options.only(
             &[darkmatter::markdown::compose::ComposeOperation::FrontmatterInterpolation])
             .with_exclude_keys(excluded));
-        let composed = document.markdown.compose_with(&passive)
-            .map_err(|error| discovery_failed(&document.path, error))?.0;
+        let (composed, report) = document.markdown.compose_with(&passive)
+            .map_err(|error| discovery_failed(&document.path, error))?;
         let effective = super::prepare::frontmatter_to_value(composed.frontmatter());
         // The document as written is the authored source of its composed
         // frontmatter: a `no_error` a schema filled is not authored.
@@ -263,7 +263,7 @@ pub fn resolve_graph_shell_approvals(
         let enclosing = if effective.get("loop").is_some_and(serde_json::Value::is_object) { EnclosingLoop::Pending } else { EnclosingLoop::Outside };
         resolve_lifecycle_shell_commands_in_sequence(
             &mut lifecycle, &effective, options.context(), &document.path,
-            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options), &Default::default(),
+            options.resolution_context(), None, enclosing, schema.as_ref(), Some(&lifecycle_options), &report.file_values,
         )?;
         let audit = collect_lifecycle_shell_audit(&lifecycle, &LifecycleSignal::ALL, &document.path);
         // The occurrence runs these bytes when its task prepares, whatever

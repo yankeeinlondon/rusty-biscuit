@@ -496,7 +496,7 @@ fn run_one_step(
     // is decided against that document's prepared values, below.
     let task = run.graph.steps.get(step_index).and_then(|s| s.task.as_ref());
     if let Some(task) = task.filter(|_| root_writes.is_none()) {
-        match task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &set_overrides, runtime_state) {
+        match task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &Default::default(), &set_overrides, runtime_state) {
             Ok(true) => {}
             Ok(false) => return StepOutcome::Skipped,
             Err(error) => return StepOutcome::failed(&error),
@@ -518,7 +518,7 @@ fn run_one_step(
         Err(error) => return StepOutcome::failed(&error),
     };
     if let (Some(task), Some(values)) = (task, &referenced_values) {
-        match task_run::root_step_guard(run, task, values, &composition::LayeredOverrides::new(), runtime_state) {
+        match task_run::root_step_guard(run, task, values.values.iter(), &values.file_values, &composition::LayeredOverrides::new(), runtime_state) {
             Ok(true) => {}
             Ok(false) => return StepOutcome::Skipped,
             Err(error) => return StepOutcome::failed(&error),
@@ -696,7 +696,7 @@ fn judge_referenced_root_document(
     prepared: &claudine::composition::PreparedComposition,
     step_index: usize,
     runtime_state: &RuntimeState,
-) -> Result<Option<serde_json::Map<String, Value>>, CompositionError> {
+) -> Result<Option<claudine::composition::sequence::document::OwnerValues>, CompositionError> {
     use darkmatter::markdown::compose::SourceTier;
     let Some(declaring) = referenced_root_document(run, live) else { return Ok(None) };
     let sender = claudine::composition::CallSender::from_prepared(prepared);
@@ -730,7 +730,7 @@ fn judge_referenced_root_document(
     options.defer_schema_verdict = false;
     run.graph
         .prepare_whole_document(declaring, options, Some(&run.prep_context.invocation))
-        .map(|prepared| Some(prepared.values))
+        .map(|prepared| Some(prepared.into()))
 }
 
 /// Compose a step, prompting once for required properties an earlier step was

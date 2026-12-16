@@ -366,6 +366,15 @@ struct Scope<'s> {
     isolation: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
+impl Scope<'_> {
+    /// The scope's values with the files their preparation selected, so a
+    /// target or `with:` template reads the same file the run will.
+    fn bound_values(&self) -> darkmatter::markdown::compose::SharedFrontmatter {
+        darkmatter::markdown::compose::SharedFrontmatter::from(self.values.values.clone())
+            .with_bindings(self.values.file_values.clone())
+    }
+}
+
 struct Discovery<'a> {
     loader: Loader<'a>,
     options: InputDiscoveryOptions<'a>,
@@ -386,7 +395,9 @@ impl Discovery<'_> {
     fn options_for(&self, defer: bool) -> PrepareOptions {
         let mut prepare = PrepareOptions::new(self.options.file_resolution_context.clone());
         if let Some(layers) = self.options.caller_layers {
-            prepare = layers.apply_to(prepare);
+            // `apply_to` installs the layers' (launch) context; the root's
+            // own values still resolve from the caller's context.
+            prepare = layers.apply_to(prepare).resolving_document_from(self.options.file_resolution_context.clone());
         }
         prepare.prepared_context = Some(self.options.compose_context.clone());
         prepare.defer_schema_verdict = defer;
@@ -627,7 +638,7 @@ impl Discovery<'_> {
                     return Ok(());
                 }
                 let reference = if reads_template(&reference) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
                     expect_reference(&value, field, property, origin, action_property)?
                 } else { reference };
@@ -655,7 +666,7 @@ impl Discovery<'_> {
             ExecutableField::Sequence => {
                 let resolved;
                 let value = if value.as_str().is_some_and(reads_template) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(target) = self.loader.resolve_target_value(value, &state, origin)? else { return Ok(()) };
                     resolved = target;
                     &resolved
@@ -697,7 +708,7 @@ impl Discovery<'_> {
                     return Ok(());
                 }
                 let reference = if reads_template(&reference) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
                     expect_reference(&value, field, property, origin, action_property)?
                 } else { reference };
@@ -859,10 +870,14 @@ impl Discovery<'_> {
         defaults.extend(super::super::caller_values::defaults_at(options.get("default-values"), &resolution));
         let with = option_map(options, "with");
         let mut explicit = Map::new();
+        // A whole-value copy keeps the file it copied, as the run's call does.
+        let mut with_files = darkmatter::markdown::compose::FileValueBindings::default();
         if !with.is_empty() {
-            let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+            let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
             for (key, value) in with {
-                if let Some(value) = self.loader.resolve_target_value(&value, &state, origin)? {
+                if let Some(value) = self.loader.resolve_target_value_tracked(&value, &state, origin)? {
+                    let (value, bound) = value.into_parts();
+                    with_files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
                     explicit.insert(key, value);
                 } else if value.is_null() {
                     explicit.insert(key, Value::Null);
@@ -877,8 +892,8 @@ impl Discovery<'_> {
         let sender = super::super::caller_values::Sender {
             isolation: &isolation, context: &sender_context, received: upstream, authored: Some(&parent.authored),
         };
-        let snapshot = sender.snapshot(scope.values.values.iter());
-        Ok(sender.call(&snapshot, &explicit, &Default::default(), &defaults, &resolution))
+        let snapshot = sender.snapshot(scope.values.values.iter()).with_file_values(scope.values.file_values.clone());
+        Ok(sender.call(&snapshot, &explicit, &with_files, &defaults, &resolution))
     }
 
     fn selection_scope<'s>(
@@ -888,8 +903,8 @@ impl Discovery<'_> {
     ) -> Result<Scope<'s>, CompositionError> {
         let isolation = super::super::caller_values::inline_isolation(check);
         let layers = self.call_layers(origin, scope, options)?;
-        let values = layers.folded_values(None);
-        Ok(Scope { owner: scope.owner, template, values: Arc::new(super::super::document::OwnerValues::authored(values)), layers: Some(Arc::new(layers)), isolation: Some(isolation) })
+        let values = super::super::document::OwnerValues { values: layers.folded_values(None), file_values: layers.folded_files() };
+        Ok(Scope { owner: scope.owner, template, values: Arc::new(values), layers: Some(Arc::new(layers)), isolation: Some(isolation) })
     }
 
     fn walk_markdown_call(

@@ -273,6 +273,11 @@ pub struct CheckedTask {
     /// walks its document ([`super::PromptReference`]); `None` for any other
     /// task.
     pub reference: Option<super::PromptReference>,
+    /// The inputs a nested body step's container hands the document the
+    /// step composes (an inline list's call layers included), as the
+    /// step's turn folds them; `None` for any other task and a body step
+    /// whose call the walk did not record.
+    pub body_call: Option<super::PromptCallInputs>,
     /// A `prompt:` task's provider prediction, as the real run's selector
     /// reads it.
     pub provider: Option<super::providers::ProviderPrediction>,
@@ -769,6 +774,7 @@ impl CheckState {
             with_evaluated: Map::new(),
             with_late: Vec::new(),
             reference: None,
+            body_call: None,
             provider: None,
             agent_advisory: None,
             deferred_target: false,
@@ -1559,6 +1565,9 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         findings: completion == super::CompletionCheck::Findings,
     }); }
     state.root_ordinals = root_ordinals;
+    for (slot, call) in body_calls {
+        state.tasks[slot].body_call = Some(call);
+    }
     let mut check = finish(state, list, inventory, &|path| {
         root_text(source, path).or_else(|| loader.graph.captured_text(path))
     });

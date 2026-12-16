@@ -238,6 +238,28 @@ pub(super) fn compose_approval_value(
     runtime_context: &ComposeContext,
     file_resolution_context: &biscuit_file::FileResolutionContext,
 ) -> Result<Result<Value, darkmatter::markdown::MarkdownError>, CompositionError> {
+    Ok(approval_subtree(value, origin, state, runtime_context, file_resolution_context)?.compose())
+}
+
+/// [`compose_approval_value`], keeping the files a whole-value span copies
+/// (`'{{ spec }}'`) at their position in the result, as the run does.
+pub(super) fn compose_approval_value_tracked(
+    value: &Value,
+    origin: &Path,
+    state: &EffectiveState,
+    runtime_context: &ComposeContext,
+    file_resolution_context: &biscuit_file::FileResolutionContext,
+) -> Result<Result<darkmatter::markdown::compose::EvaluatedValue, darkmatter::markdown::MarkdownError>, CompositionError> {
+    Ok(approval_subtree(value, origin, state, runtime_context, file_resolution_context)?.compose_tracked())
+}
+
+fn approval_subtree<'a>(
+    value: &'a Value,
+    origin: &Path,
+    state: &'a EffectiveState,
+    runtime_context: &ComposeContext,
+    file_resolution_context: &biscuit_file::FileResolutionContext,
+) -> Result<darkmatter::markdown::compose::subtree::SubtreeCompose<'a>, CompositionError> {
     let resolution_ctx = super::super::super::document_expression_resolution_context(
         origin,
         Some(runtime_context),
@@ -246,11 +268,12 @@ pub(super) fn compose_approval_value(
     )?;
     let (view, globals) =
         runtime_bindings(LifecycleScope::SequenceShellApproval, LifecycleValues::default());
+    // A value the state holds bound reads its selected file, not a lookup
+    // of its spelling from `origin`.
     Ok(darkmatter::markdown::compose::subtree::SubtreeCompose::new(value, state)
-        .with_resolution_context(resolution_ctx)
+        .with_resolution_context(resolution_ctx.with_file_values(state.data().bindings()))
         .with_globals(globals)
-        .with_binding_view(view)
-        .compose())
+        .with_binding_view(view))
 }
 
 /// Name the environment variables and runtime values the command mentions

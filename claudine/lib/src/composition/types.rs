@@ -971,6 +971,41 @@ impl CallerInputLayers {
         fold_child_values(authored, self.inherited.as_ref(), lexical.as_ref().or(supplied), &self.data_defaults)
     }
 
+    /// The files bound to [`Self::folded_values`]`(None)`, keyed from the
+    /// frontmatter root: each value keeps the binding of the layer it won
+    /// from, so a list with no frontmatter of its own reads the entries its
+    /// sender, the call, or a fallback selected.
+    pub fn folded_files(&self) -> darkmatter::markdown::compose::FileValueBindings {
+        use darkmatter::markdown::compose::ValuePathSegment;
+        let mut files = self.inherited.as_ref().map(|inherited| inherited.files.as_ref().clone()).unwrap_or_default();
+        let held = self.inherited.as_ref();
+        let supplied = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        for key in supplied.into_iter().flatten().map(|(key, _)| key) {
+            let lexical = held.is_some_and(|held| held.values.contains_key(key))
+                && self.value_tiers.get(key) == Some(&darkmatter::markdown::compose::SourceTier::Invocation);
+            if lexical {
+                continue;
+            }
+            let path = [ValuePathSegment::Key(key.clone())];
+            let mut bound = self.override_files.select(&path);
+            if bound.is_empty() {
+                bound = self.caller_input_records.get(key).map(|record| record.file_values().clone()).unwrap_or_default();
+            }
+            files.replace(&path, bound);
+        }
+        let values = self.folded_values(None);
+        for (key, fallback) in &self.data_defaults {
+            let filled = values.get(key) == Some(fallback.raw())
+                && !fallback.raw().is_null()
+                && supplied.is_none_or(|supplied| !supplied.contains_key(key))
+                && held.is_none_or(|held| held.values.get(key).is_none_or(serde_json::Value::is_null));
+            if filled {
+                files.replace(&[ValuePathSegment::Key(key.clone())], fallback.file_values().clone());
+            }
+        }
+        files
+    }
+
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::LayeredOverrides) {
         self.override_files = overrides.files().clone();

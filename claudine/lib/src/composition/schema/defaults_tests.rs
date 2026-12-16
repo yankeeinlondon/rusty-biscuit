@@ -286,3 +286,235 @@ mod launch {
         assert_eq!(missing_names(err), ["count"]);
     }
 }
+
+/// R3-F1.15/.16: an imported eager default, a plain leaf or one arm of a
+/// union, is judged as the file it selects beside the type file that
+/// declares it, the only folder holding it: launch pre-validation passes,
+/// the status report does not call it invalid, and the launch-control
+/// verdict keeps it as a default no problem holds.
+#[test]
+fn an_imported_file_default_is_judged_from_its_declaring_file() {
+    for spec in ["file(eager; default(./note.md))", "\"file(eager; default(./note.md)) | literal(none)\""] {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("types")).unwrap();
+        fs::write(
+            dir.path().join("types/types.yaml"),
+            format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"),
+        )
+        .unwrap();
+        fs::write(dir.path().join("types/note.md"), "the declaration's note\n").unwrap();
+        let source = make_source(&dir, "---\n$schema:\n  paths: Paths@./types/types.yaml\npaths:\n  label: the note\n---\nbody\n");
+
+        for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+            let validated = pre_validate(&source, mode).unwrap_or_else(|err| panic!("{spec} {mode:?}: {err:?}"));
+            assert!(validated.dropped_optionals.is_empty(), "{spec} {mode:?}");
+            assert_ne!(state(&status(&source, mode), "paths"), PropertyState::Invalid, "{spec} {mode:?}");
+            let options = PrepareOptions::new(crate::test_support::context());
+            let controls = authored_launch_controls(&source, &options, mode, &["paths"], |_| true).unwrap();
+            assert!(controls.refusals.is_empty(), "{spec} {mode:?}");
+            assert!(
+                controls.defaults.iter().any(|applied| applied.path.segments() == ["paths", "spec"]),
+                "{spec} {mode:?}: {:?}",
+                controls.defaults
+            );
+        }
+    }
+}
+
+/// R4-F1.17–.19: an imported eager default that selects nothing beside its
+/// declaring type file is not judged valid because a `note.md` sits beside
+/// the document: pre-validation does not accept it, the status report calls
+/// it invalid, and the launch-control verdict keeps no valid default.
+#[test]
+fn an_imported_file_default_missing_beside_its_declaring_file_is_not_accepted() {
+    for spec in ["file(eager; default(./note.md))", "\"file(eager; default(./note.md)) | literal(none)\""] {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("types")).unwrap();
+        fs::write(
+            dir.path().join("types/types.yaml"),
+            format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"),
+        )
+        .unwrap();
+        fs::write(dir.path().join("note.md"), "the receiver's note\n").unwrap();
+        let source = make_source(&dir, "---\n$schema:\n  paths: Paths@./types/types.yaml\npaths:\n  label: the note\n---\nbody\n");
+
+        for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+            // `paths` is optional, so pre-validation drops it, as it drops
+            // the same default when no note exists anywhere.
+            match pre_validate(&source, mode) {
+                Ok(validated) => assert!(
+                    validated.dropped_optionals.iter().any(|dropped| dropped.property == "paths"
+                        && dropped.pointer.as_deref() == Some("/paths/spec")),
+                    "{spec} {mode:?}: {:?}",
+                    validated.dropped_optionals
+                ),
+                Err(err) => panic!("{spec} {mode:?}: an optional is dropped, not refused: {err:?}"),
+            }
+            assert_eq!(state(&status(&source, mode), "paths"), PropertyState::Invalid, "{spec} {mode:?}");
+            let options = PrepareOptions::new(crate::test_support::context());
+            let controls = authored_launch_controls(&source, &options, mode, &["paths"], |_| true).unwrap();
+            assert!(
+                !controls.defaults.iter().any(|applied| applied.path.segments() == ["paths", "spec"]),
+                "{spec} {mode:?}: {:?}",
+                controls.defaults
+            );
+        }
+    }
+}
+
+/// R4-F2.10–.12: a text arm an object-union discriminator selects takes its
+/// imported default as the string `./note.md`, though the declaring folder
+/// holds `note.md` and the unselected arm types the same position an eager
+/// file: pre-validation keeps it, the status report does not call it
+/// invalid, and the launch-control verdict keeps it as a default.
+#[test]
+fn an_imported_text_default_under_a_selected_text_arm_stays_a_string() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("types")).unwrap();
+    fs::write(
+        dir.path().join("types/types.yaml"),
+        "kind: schema\ntypes:\n  Tagged:\n    kind: literal(text)\n    spec: string(max(12); default(./note.md))\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("types/note.md"), "the declaration's note\n").unwrap();
+    let source = make_source(
+        &dir,
+        "---\n$schema:\n  paths: \"{ kind: literal(file), spec: file(eager) } | Tagged@./types/types.yaml\"\npaths:\n  kind: text\n---\nbody\n",
+    );
+
+    for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+        let validated = pre_validate(&source, mode).unwrap_or_else(|err| panic!("{mode:?}: {err:?}"));
+        assert!(validated.dropped_optionals.is_empty(), "{mode:?}");
+        assert_ne!(state(&status(&source, mode), "paths"), PropertyState::Invalid, "{mode:?}");
+        let options = PrepareOptions::new(crate::test_support::context());
+        let controls = authored_launch_controls(&source, &options, mode, &["paths"], |_| true).unwrap();
+        assert!(controls.refusals.is_empty(), "{mode:?}: {:?}", controls.refusals);
+        assert!(
+            controls.defaults.iter().any(|applied| applied.path.segments() == ["paths", "spec"]
+                && applied.value == serde_json::json!("./note.md")),
+            "{mode:?}: {:?}",
+            controls.defaults
+        );
+    }
+}
+
+/// A union of two types of one name, each beside its own `note.md`
+/// default; the document selects the second. `present` names the folders
+/// whose note exists.
+fn tagged_union_source(dir: &TempDir, present: &[&str]) -> ResolvedCompositionSource {
+    for folder in ["first", "second"] {
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        fs::write(
+            dir.path().join(folder).join("types.yaml"),
+            format!("kind: schema\ntypes:\n  Tagged:\n    kind: literal({folder})\n    spec: file(eager; default(./note.md))\n"),
+        )
+        .unwrap();
+        if present.contains(&folder) {
+            fs::write(dir.path().join(folder).join("note.md"), format!("the {folder} note\n")).unwrap();
+        }
+    }
+    make_source(
+        dir,
+        "---\n$schema:\n  paths: \"Tagged@./first/types.yaml | Tagged@./second/types.yaml\"\npaths:\n  kind: second\n---\nbody\n",
+    )
+}
+
+/// R5-F1.18–.20: with only the selected (second) arm's note present, the
+/// `spec` default is judged beside the second declaration: pre-validation
+/// keeps it, the status report does not call it invalid, and the
+/// launch-control verdict keeps it as a default.
+#[test]
+fn a_union_default_is_judged_beside_the_matched_arm() {
+    let dir = TempDir::new().unwrap();
+    let source = tagged_union_source(&dir, &["second"]);
+
+    for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+        let validated = pre_validate(&source, mode).unwrap_or_else(|err| panic!("{mode:?}: {err:?}"));
+        assert!(validated.dropped_optionals.is_empty(), "{mode:?}: {:?}", validated.dropped_optionals);
+        let state = state(&status(&source, mode), "paths");
+        assert!(matches!(state, PropertyState::Valid | PropertyState::Defaulted), "{mode:?}: {state:?}");
+        let options = PrepareOptions::new(crate::test_support::context());
+        let controls = authored_launch_controls(&source, &options, mode, &["paths"], |_| true).unwrap();
+        assert!(controls.refusals.is_empty(), "{mode:?}: {:?}", controls.refusals);
+        assert!(
+            controls.defaults.iter().any(|applied| applied.path.segments() == ["paths", "spec"]),
+            "{mode:?}: {:?}",
+            controls.defaults
+        );
+    }
+}
+
+/// R5-F1.18 control: with only the unselected (first) arm's note present,
+/// the selected default selects nothing; pre-validation drops the optional
+/// `paths` and attributes the miss to the second declaration's folder.
+#[test]
+fn a_union_default_missing_beside_the_matched_arm_is_dropped_and_names_it() {
+    let dir = TempDir::new().unwrap();
+    let source = tagged_union_source(&dir, &["first"]);
+
+    for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+        let validated = pre_validate(&source, mode).unwrap_or_else(|err| panic!("{mode:?}: {err:?}"));
+        let dropped = validated
+            .dropped_optionals
+            .iter()
+            .find(|dropped| dropped.property == "paths" && dropped.pointer.as_deref() == Some("/paths/spec"))
+            .unwrap_or_else(|| panic!("{mode:?}: {:?}", validated.dropped_optionals));
+        match &dropped.file_reference {
+            Some(simplified_schema::FileReferenceDiagnostic::NoMatch { resolved_from: Some(from), .. }) => {
+                assert!(from.ends_with("second"), "{mode:?}: resolved from {}", from.display());
+            }
+            other => panic!("{mode:?}: expected a no-match beside the second declaration, got {other:?}"),
+        }
+        assert_eq!(state(&status(&source, mode), "paths"), PropertyState::Invalid, "{mode:?}");
+    }
+}
+
+/// R6-F1.26/.27: a default two alternatives declare one object below `kind`,
+/// each beside its own `note.md`, is accepted beside the selected
+/// alternative, and the launch-control default record pairs that
+/// alternative's schema location with its type file, in prompt and
+/// container modes.
+#[test]
+fn a_nested_union_default_record_names_the_selected_alternative() {
+    for (kind, definition) in [("first", "Nested"), ("second", "Nested-2")] {
+        let dir = TempDir::new().unwrap();
+        for folder in ["first", "second"] {
+            fs::create_dir_all(dir.path().join(folder)).unwrap();
+            fs::write(
+                dir.path().join(folder).join("types.yaml"),
+                format!(
+                    "kind: schema\ntypes:\n  Nested:\n    kind: literal({folder})\n    options:\n      spec: file(eager; default(./note.md))\n"
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(dir.path().join(kind).join("note.md"), "the selected note\n").unwrap();
+        let source = make_source(
+            &dir,
+            &format!(
+                "---\n$schema:\n  paths: \"Nested@./first/types.yaml | Nested@./second/types.yaml\"\npaths:\n  kind: {kind}\n  options: {{}}\n---\nbody\n"
+            ),
+        );
+        let declaring = biscuit_file::canonicalize_simplified(&dir.path().join(kind).join("types.yaml")).unwrap();
+
+        for mode in [SchemaUse::Prompt, SchemaUse::Container] {
+            let validated = pre_validate(&source, mode).unwrap_or_else(|err| panic!("{kind}, {mode:?}: {err:?}"));
+            assert!(validated.dropped_optionals.is_empty(), "{kind}, {mode:?}: {:?}", validated.dropped_optionals);
+            let options = PrepareOptions::new(crate::test_support::context());
+            let controls = authored_launch_controls(&source, &options, mode, &["paths"], |_| true).unwrap();
+            assert!(controls.refusals.is_empty(), "{kind}, {mode:?}: {:?}", controls.refusals);
+            let default = controls
+                .defaults
+                .iter()
+                .find(|applied| applied.path.segments() == ["paths", "options", "spec"])
+                .unwrap_or_else(|| panic!("{kind}, {mode:?}: {:?}", controls.defaults));
+            let origin = default.origin.as_ref().and_then(|origin| origin.source.clone());
+            assert_eq!(origin, Some(simplified_schema::SchemaSourceId::File(declaring.clone())), "{kind}, {mode:?}: {default:?}");
+            assert_eq!(
+                default.pointer,
+                format!("/$defs/{definition}/properties/options/anyOf/1/properties/spec/default"),
+                "{kind}, {mode:?}"
+            );
+        }
+    }
+}

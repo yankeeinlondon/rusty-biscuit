@@ -71,8 +71,9 @@ pub(super) fn run_step_task(
     task: &PreflightTask,
     prepared: &PreparedComposition,
     // The prepared values of the whole document a root `sequence:` reference
-    // names, which its rows run in instead of the invoked document's.
-    referenced: Option<serde_json::Map<String, Value>>,
+    // names, with the files its preparation selected: its rows run in them
+    // instead of the invoked document's.
+    referenced: Option<claudine::composition::sequence::document::OwnerValues>,
     overlay: &Value,
     env_overrides: &BTreeMap<String, String>,
     target: Option<&ResolvedExecutionTarget>,
@@ -81,10 +82,10 @@ pub(super) fn run_step_task(
     // The step's composition run, which the task and its prompt document join.
     step_run: &RunEvidence,
 ) -> StepOutcome {
-    // A referenced document's values arrive without the files its
-    // preparation selected, so only the invoked document's are bound.
-    let files = if referenced.is_none() { prepared.file_values.clone() } else { Default::default() };
-    let frontmatter = referenced.unwrap_or_else(|| effective_frontmatter(prepared));
+    let (frontmatter, files) = match referenced {
+        Some(referenced) => (referenced.values, referenced.file_values),
+        None => (effective_frontmatter(prepared), prepared.file_values.clone()),
+    };
     let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()).with_bindings(files);
     let state = match EffectiveStateBuilder::new()
         .with_shared_frontmatter(frontmatter_view.clone())
@@ -265,20 +266,32 @@ pub(super) fn run_step_task(
 /// own list passes that document's authored frontmatter under the step's
 /// override layers (caller setters, runtime writes, the reserved overlay),
 /// before the step composes; a row of a document a root `sequence:`
-/// reference names passes that document's prepared values and no overrides.
+/// reference names passes that document's prepared values, with the files
+/// its preparation selected (`files`), and no overrides. A file an override
+/// copied whole keeps its binding over the authored text.
 #[allow(clippy::result_large_err)]
 pub(super) fn root_step_guard<'a>(
     run: &SequenceRunContext<'_>,
     task: &PreflightTask,
     authored: impl IntoIterator<Item = (&'a String, &'a Value)>,
+    files: &darkmatter::markdown::compose::FileValueBindings,
     overrides: &composition::LayeredOverrides,
     runtime_state: &std::sync::Arc<RuntimeState>,
 ) -> Result<bool, CompositionError> {
     if task.when.is_none() {
         return Ok(true);
     }
-    let frontmatter: darkmatter::markdown::compose::SharedFrontmatter =
-        claudine::composition::sequence::task::step_guard_frontmatter(authored, overrides.values()).into();
+    let mut bindings = files.clone();
+    for key in overrides.values().keys() {
+        bindings.remove_subtree(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+    }
+    for (path, file) in overrides.files().iter() {
+        bindings.insert(path.to_vec(), file.clone());
+    }
+    let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(
+        claudine::composition::sequence::task::step_guard_frontmatter(authored, overrides.values()),
+    )
+    .with_bindings(bindings);
     let source_context = run
         .prep_context
         .invocation

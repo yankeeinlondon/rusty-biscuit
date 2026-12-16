@@ -144,7 +144,7 @@ const SUBTREE_COMPOSE_BASELINE: &[AllowedSite] = &[
                  before any event fires",
     },
     AllowedSite {
-        site: "preflight::reapproval::compose_approval_value",
+        site: "preflight::reapproval::approval_subtree",
         calls: 1,
         reason: "Sequence Plus static approval reads — early-binding only: a \
                  first-task command's resolved bytes, every approval-time \

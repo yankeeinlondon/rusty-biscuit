@@ -252,6 +252,10 @@ impl DocumentFrontmatter for SharedFrontmatter {
     fn to_object(&self) -> Map<String, Value> {
         self.to_map()
     }
+
+    fn file_values(&self) -> Option<&darkmatter::markdown::compose::FileValueBindings> {
+        Some(self.bindings())
+    }
 }
 
 /// Evaluate one whole expression, preserving its typed result.
