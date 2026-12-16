@@ -126,6 +126,7 @@ pub(crate) fn link_resolve_with_edits(
                     range: start..end,
                     replacement_len: abs_path_str.len(),
                     origin: EditOrigin::Inherit,
+                    bound: None,
                 });
                 applied_count += 1;
             }

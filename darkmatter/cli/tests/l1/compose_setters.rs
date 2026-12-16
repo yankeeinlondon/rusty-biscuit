@@ -532,7 +532,9 @@ mod origins {
         let launch = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().join("assets").join("avatar.png");
         let (avatar, cover) = out.split_once(' ').unwrap();
         assert_eq!(avatar, biscuit_file::to_forward_slash_string(&launch));
-        assert!(!cover.contains(fixture.cwd().to_str().unwrap()) && cover.ends_with("mine.png"), "{out}");
+        // The authored cover is the document's file; with no checkout it shows its absolute path.
+        let mine = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().join("sub").join("assets").join("mine.png");
+        assert_eq!(cover, biscuit_file::to_forward_slash_string(&mine), "{out}");
     }
 
     #[test]
@@ -546,6 +548,30 @@ mod origins {
 
 mod pending_values {
     use super::*;
+
+    /// R1-F1.19: a templated setter for an eager file is evaluated, then
+    /// selects its file from the launch directory at any depth, never the
+    /// document's same-named neighbor.
+    #[test]
+    fn a_templated_file_setter_selects_from_the_launch_directory() {
+        let fixture = CliProcessFixture::named("setters-template-file");
+        fixture.write_file(
+            "cwd/sub/doc.md",
+            "---\n$schema:\n  spec: file(required; eager)\n  meta:\n    spec: file(eager)\n---\n{{ absolute(spec) }} {{ absolute(meta.spec) }}\n",
+        );
+        fixture.write_file("cwd/mod.md", "launch");
+        fixture.write_file("cwd/sub/mod.md", "neighbor");
+        let launch = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().join("mod.md");
+        let launch = biscuit_file::to_forward_slash_string(&launch);
+        for setters in [
+            ["spec={{ 'mod' + '.md' }}", "meta.spec={{ 'mod' + '.md' }}"],
+            ["spec={{ 'mod' + '.md' }}", "meta={spec: \"{{ 'mod.md' }}\"}"],
+        ] {
+            let out = composed(&fixture, &["sub/doc.md", setters[0], setters[1]]);
+            let shown: Vec<String> = out.split(' ').map(|path| path.replace('\\', "/")).collect();
+            assert_eq!(shown, [launch.clone(), launch.clone()], "{setters:?}: {out}");
+        }
+    }
 
     #[test]
     fn a_template_in_a_setter_is_authored_at_any_depth() {
@@ -804,4 +830,21 @@ mod set_parity {
         both_read("other", "1.10", &json!(1.1));
         both_read("other", r#""5""#, &json!("5"));
     }
+}
+
+/// R4-F2.18: a setter's string below a union whose text arm the
+/// discriminator selects stays that string, though a file it could name
+/// exists and an unselected arm types the same position an eager file.
+#[test]
+fn a_setter_string_under_a_selected_text_arm_stays_a_string() {
+    const DOCUMENT: &str = "---\n$schema:\n  paths: \"{ kind: literal(file), spec: file(eager) } | { kind: literal(text), spec: string(max(12)) }\"\npaths:\n  kind: text\n---\n[{{ paths.spec }}]\n";
+    let fixture = with_document("setters-text-arm", DOCUMENT);
+    fixture.write_file("cwd/note.md", "the caller's note\n");
+    assert_eq!(composed(&fixture, &["doc.md", "paths.spec=./note.md"]), "[./note.md]");
+    assert_eq!(composed(&fixture, &["doc.md", "paths={kind: text, spec: ./note.md}"]), "[./note.md]");
+    assert_eq!(composed(&fixture, &["doc.md", "--set", r#"{"paths":{"kind":"text","spec":"./note.md"}}"#]), "[./note.md]");
+    // Control: once the discriminator selects the file arm, the same setter
+    // names the caller's file.
+    let selected = composed(&fixture, &["doc.md", "paths.kind=file", "paths.spec=./note.md"]);
+    assert!(selected.ends_with("note.md]") && selected != "[./note.md]", "{selected}");
 }

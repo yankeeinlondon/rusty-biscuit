@@ -773,7 +773,7 @@ fn build_node(
     let when_origin = body_origin.as_ref().filter(|origin| origin.describes(&prepared_content));
 
     // Block directives
-    let directives = parsed_inclusions(
+    let mut directives = parsed_inclusions(
         options,
         // A dry run's directive whose line holds a value it left as written
         // names no target, as composition leaves it unresolved.
@@ -787,6 +787,9 @@ fn build_node(
         .map(|(directives, _)| directives)
         .map_err(|error| error.at_authored_directive(&prepared_document, body_origin.as_ref(), 0).into()),
     )?;
+    // A setter that copies a bound value hands the child its file, as in
+    // composition.
+    crate::markdown::compose::transclusion::bind_setter_files(&mut directives, &prepared_content, body_data);
     let pending_body_targets = options.compose.pending_shell_inputs.as_ref()
         .filter(|pending| !pending.is_empty())
         .zip(authored_body.as_ref())
@@ -1345,6 +1348,23 @@ fn build_node(
         let is_literal = frontmatter_value_is_inline(prologue);
         let location = value_location("prologue", idx, prologue);
         let inclusion = || InclusionSite::of_section_value(&prepared_document, "prologue", idx, prologue);
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = if is_literal {
+            std::borrow::Cow::Borrowed(prologue.as_str())
+        } else {
+            crate::markdown::compose::transclusion::section_target_text(
+                &prepared_document,
+                &options.compose.file_values,
+                "prologue",
+                idx,
+                prologue,
+            )
+            .map_err(|error| {
+                let supplier = crate::markdown::compose::transclusion::section_supplier(&prepared_document, "prologue");
+                MarkdownError::from(error.in_section(crate::findings::SectionKey::Prologue, supplier).at_inclusion(inclusion()))
+            })?
+        };
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
@@ -1371,7 +1391,7 @@ fn build_node(
                 target: if is_literal {
                     ReferenceTarget::Inline
                 } else {
-                    opened_target(prologue)
+                    opened_target(&target)
                 },
                 origin: ReferenceOrigin {
                     source: source.clone(),
@@ -1386,7 +1406,7 @@ fn build_node(
         }
 
         if !is_literal
-            && let Some(child_path) = resolve_local_target(prologue, source, &options.compose)
+            && let Some(child_path) = resolve_local_target(&target, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
             && admits_markdown_child(&child_path, options, inclusion())?
         {
@@ -1408,7 +1428,7 @@ fn build_node(
                             &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
-                            crate::markdown::compose::transclusion::source_opening(prologue, &child_path),
+                            crate::markdown::compose::transclusion::source_opening(&target, &child_path),
                         ),
                         runtime,
                         extract_references,
@@ -1445,6 +1465,23 @@ fn build_node(
         let is_literal = frontmatter_value_is_inline(epilogue);
         let location = value_location("epilogue", idx, epilogue);
         let inclusion = || InclusionSite::of_section_value(&prepared_document, "epilogue", idx, epilogue);
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = if is_literal {
+            std::borrow::Cow::Borrowed(epilogue.as_str())
+        } else {
+            crate::markdown::compose::transclusion::section_target_text(
+                &prepared_document,
+                &options.compose.file_values,
+                "epilogue",
+                idx,
+                epilogue,
+            )
+            .map_err(|error| {
+                let supplier = crate::markdown::compose::transclusion::section_supplier(&prepared_document, "epilogue");
+                MarkdownError::from(error.in_section(crate::findings::SectionKey::Epilogue, supplier).at_inclusion(inclusion()))
+            })?
+        };
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
@@ -1471,7 +1508,7 @@ fn build_node(
                 target: if is_literal {
                     ReferenceTarget::Inline
                 } else {
-                    opened_target(epilogue)
+                    opened_target(&target)
                 },
                 origin: ReferenceOrigin {
                     source: source.clone(),
@@ -1486,7 +1523,7 @@ fn build_node(
         }
 
         if !is_literal
-            && let Some(child_path) = resolve_local_target(epilogue, source, &options.compose)
+            && let Some(child_path) = resolve_local_target(&target, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
             && admits_markdown_child(&child_path, options, inclusion())?
         {
@@ -1508,7 +1545,7 @@ fn build_node(
                             &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
-                            crate::markdown::compose::transclusion::source_opening(epilogue, &child_path),
+                            crate::markdown::compose::transclusion::source_opening(&target, &child_path),
                         ),
                         runtime,
                         extract_references,

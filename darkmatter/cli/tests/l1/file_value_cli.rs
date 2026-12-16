@@ -433,3 +433,392 @@ fn file_value_windows_drive_letter_reference_is_a_git_list_member() {
         assert_eq!(frontmatter["dirty"], true, "{reference}: {printed}");
     }
 }
+
+// ── An imported default under an enforcing root-union `match()` ─────────────
+
+/// The root-union `$schema` whose first arm holds `arm` at `spec`.
+fn root_union_prompt(arm: &str) -> String {
+    format!("---\n$schema:\n  - spec: {arm}\n  - spec: number(required)\n---\nSPEC={{{{ spec }}}}\n")
+}
+
+/// Writes `types/types.yaml` (its globs `match(glob)`), `types/schema.yaml`,
+/// and both notes into a checkout holding `prompt`.
+fn match_checkout(process: &CliProcessFixture, prompt: &str, glob: &str) -> Option<PathBuf> {
+    let repo = checkout(process, prompt)?;
+    process.write_file(repo.join("types/note.md"), "the declaration's note\n");
+    process.write_file(repo.join("docs/note.md"), "the receiver's note\n");
+    process.write_file(
+        repo.join("types/types.yaml"),
+        &format!(
+            "kind: schema\ntypes:\n  Note: file(eager; match({glob}); default(./note.md))\n  Notes: \"file(eager; match({glob}))[](default([\\\"./note.md\\\"]))\"\n"
+        ),
+    );
+    process.write_file(
+        repo.join("types/schema.yaml"),
+        &format!("$schema:\n  - spec: file(eager; match({glob}); default(./note.md))\n  - spec: number(required)\n"),
+    );
+    Some(repo)
+}
+
+/// `md schema validate docs/prompt.md` and `md compose docs/prompt.md`, run
+/// from the checkout root, accept `prompt`; composition prints `printed`.
+fn assert_match_accepted(name: &str, prompt: &str, printed: &str) {
+    let process = CliProcessFixture::named(name);
+    let Some(repo) = match_checkout(&process, prompt, "./*.md") else {
+        return;
+    };
+    let validated = process
+        .command_builder()
+        .ambient_context(&repo)
+        .build()
+        .args(["schema", "validate", "docs/prompt.md"])
+        .output()
+        .expect("md runs");
+    assert!(validated.status.success(), "{name}: {}{}", stdout(&validated), stderr(&validated));
+    let output = compose_printed(&process, &repo, "", &[]);
+    assert!(output.status.success(), "{name}: {}", stderr(&output));
+    assert!(stdout(&output).contains(printed), "{name}: {}", stdout(&output));
+}
+
+macro_rules! match_accepted {
+    ($($test:ident => ($prompt:expr, $printed:literal),)*) => {
+        $(
+            #[test]
+            fn $test() {
+                assert_match_accepted(stringify!($test), &$prompt, $printed);
+            }
+        )*
+    };
+}
+
+// R3-F1.17/.24/.25 (enforcing root unions; .28 their schema validation),
+// R3-F1.29 (inline default beside the receiver), R3-F1.30 (single schema).
+match_accepted! {
+    file_value_enforced_match_imported_scalar_default => (root_union_prompt("Note@../types/types.yaml"), "SPEC=types/note.md"),
+    file_value_enforced_match_imported_list_default => (root_union_prompt("Notes@../types/types.yaml"), "types/note.md"),
+    file_value_enforced_match_referenced_root_union => ("---\n$schema: ../types/schema.yaml\n---\nSPEC={{ spec }}\n", "SPEC=types/note.md"),
+    file_value_enforced_match_inline_default => (root_union_prompt("file(eager; match(./*.md); default(./note.md))"), "SPEC=docs/note.md"),
+    file_value_single_schema_imported_default => ("---\n$schema:\n  spec: Note@../types/types.yaml\n---\nSPEC={{ spec }}\n", "SPEC=types/note.md"),
+}
+
+/// R3-F1.31: a declaring note outside the enforcing glob is refused by
+/// validation and composition alike.
+#[test]
+fn file_value_enforced_match_refuses_a_declaring_note_outside_its_glob() {
+    let process = CliProcessFixture::named("file-value-match-outside");
+    let Some(repo) = match_checkout(&process, &root_union_prompt("Note@../types/types.yaml"), "./*.txt") else {
+        return;
+    };
+    let validated = process
+        .command_builder()
+        .ambient_context(&repo)
+        .build()
+        .args(["schema", "validate", "docs/prompt.md"])
+        .output()
+        .expect("md runs");
+    assert!(!validated.status.success(), "{}", stdout(&validated));
+    let output = compose_printed(&process, &repo, "", &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+}
+
+/// R3-F1.27: `md validate refs` accepts the imported scalar default an
+/// enforcing root union judges.
+#[test]
+fn file_value_enforced_match_default_passes_reference_validation() {
+    let process = CliProcessFixture::named("file-value-match-refs");
+    let Some(repo) = match_checkout(&process, &root_union_prompt("Note@../types/types.yaml"), "./*.md") else {
+        return;
+    };
+    let output = process
+        .command_builder()
+        .ambient_context(&repo)
+        .build()
+        .args(["validate", "refs", "docs/prompt.md"])
+        .output()
+        .expect("md runs");
+    assert!(output.status.success(), "{}{}", stdout(&output), stderr(&output));
+}
+
+// ── A default two union arms declare beside different files ─────────────────
+
+/// A prompt whose `paths` is one of two `Tagged` types, each declared beside
+/// its own `note.md`, selecting the second with `kind: second`.
+const TAGGED_PROMPT: &str = "---\n$schema:\n  paths: \"Tagged@../first/types.yaml | Tagged@../second/types.yaml\"\npaths:\n  kind: second\n---\nSPEC={{ paths.spec }}\n::file {{ paths.spec }}\n";
+
+/// A checkout holding [`TAGGED_PROMPT`], both `Tagged` declarations, and the
+/// note beside each of `notes`, whose body names its folder.
+fn tagged_checkout(process: &CliProcessFixture, notes: &[&str]) -> Option<PathBuf> {
+    let repo = checkout(process, TAGGED_PROMPT)?;
+    for folder in ["first", "second"] {
+        process.write_file(
+            repo.join(folder).join("types.yaml"),
+            &format!("kind: schema\ntypes:\n  Tagged:\n    kind: literal({folder})\n    spec: file(eager; default(./note.md))\n"),
+        );
+    }
+    for folder in notes {
+        process.write_file(repo.join(folder).join("note.md"), &format!("THE-{folder}-NOTE\n"));
+    }
+    Some(repo)
+}
+
+/// `md schema validate docs/prompt.md --output json`, from the checkout root.
+fn validate_json(process: &CliProcessFixture, repo: &Path) -> std::process::Output {
+    process
+        .command_builder()
+        .ambient_context(repo)
+        .build()
+        .args(["schema", "validate", "docs/prompt.md", "--output", "json"])
+        .output()
+        .expect("md runs")
+}
+
+/// Whether `text` names `folder/types.yaml` with either separator.
+fn names_declaration(text: &str, folder: &str) -> bool {
+    text.contains(&format!("{folder}/types.yaml")) || text.contains(&format!("{folder}\\\\types.yaml"))
+}
+
+/// R5-F1.13: validation judges the matched arm's note only: a missing note of
+/// the other arm is no problem, and a missing matched note names its own
+/// declaration.
+#[test]
+fn file_value_union_default_validation_judges_the_matched_arms_note() {
+    let process = CliProcessFixture::named("file-value-union-validate");
+    let Some(repo) = tagged_checkout(&process, &["second"]) else {
+        return;
+    };
+    let output = validate_json(&process, &repo);
+    assert_eq!(output.status.code(), Some(0), "{}{}", stdout(&output), stderr(&output));
+
+    std::fs::remove_file(repo.join("second/note.md")).unwrap();
+    process.write_file(repo.join("first/note.md"), "THE-first-NOTE\n");
+    let output = validate_json(&process, &repo);
+    let printed = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{printed}{}", stderr(&output));
+    assert!(names_declaration(&printed, "second"), "{printed}");
+    assert!(!names_declaration(&printed, "first"), "{printed}");
+}
+
+/// R5-F1.14: composition shows and transcludes the matched arm's note.
+#[test]
+fn file_value_union_default_composition_reads_the_matched_arms_note() {
+    let process = CliProcessFixture::named("file-value-union-compose");
+    let Some(repo) = tagged_checkout(&process, &["first", "second"]) else {
+        return;
+    };
+    let output = process
+        .command_builder()
+        .ambient_context(&repo)
+        .build()
+        .args(["compose", "docs/prompt.md"])
+        .output()
+        .expect("md runs");
+    let printed = stdout(&output);
+    assert!(output.status.success(), "{printed}{}", stderr(&output));
+    assert!(printed.contains("SPEC=second/note.md"), "{printed}");
+    assert!(printed.contains("THE-second-NOTE") && !printed.contains("THE-first-NOTE"), "{printed}");
+}
+
+// ── A default two union alternatives declare below their discriminator ─────
+
+/// R6-F1: the equal `options.spec` default two alternatives declare one
+/// object below `kind` is reported at the alternative `kind` selects, with
+/// that alternative's file, by every reader and container shape.
+mod nested_union_defaults {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const NESTED: &str = "Nested@../first/types.yaml | Nested@../second/types.yaml";
+
+    /// The schema location of the default under the `kind` alternative when
+    /// it is a stored `Nested` definition (`named`), else a root-union
+    /// alternative.
+    fn location(named: bool, kind: &str) -> String {
+        let alternative = match (named, kind) {
+            (true, "first") => "/$defs/Nested".to_string(),
+            (true, _) => "/$defs/Nested-2".to_string(),
+            (false, kind) => format!("/anyOf/{}", usize::from(kind == "second")),
+        };
+        format!("{alternative}/properties/options/anyOf/1/properties/spec/default")
+    }
+
+    /// A repository holding both `Nested` declarations as imported types and
+    /// as whole schema files, a union file of the whole files, a referenced
+    /// root schema of the imported union, and every note.
+    fn nested_checkout(process: &CliProcessFixture) -> Option<PathBuf> {
+        let repo = process.cwd().to_path_buf();
+        if !process.initialize_repository_at(&repo) {
+            return None;
+        }
+        for folder in ["first", "second"] {
+            process.write_file(
+                repo.join(folder).join("types.yaml"),
+                &format!(
+                    "kind: schema\ntypes:\n  Nested:\n    kind: literal({folder})\n    options:\n      spec: file(eager; default(./note.md))\n"
+                ),
+            );
+            process.write_file(
+                repo.join(folder).join("nested.yaml"),
+                &format!("$schema:\n  kind: literal({folder})\n  options:\n    spec: file(eager; default(./note.md))\n"),
+            );
+            process.write_file(repo.join(folder).join("note.md"), &format!("THE-{folder}-NOTE\n"));
+        }
+        process.write_file(repo.join("docs/note.md"), "THE-docs-NOTE\n");
+        process.write_file(
+            repo.join("types/nested-union.yaml"),
+            "kind: schema\n$schema:\n  - ../first/nested.yaml\n  - ../second/nested.yaml\n",
+        );
+        process.write_file(repo.join("types/nested-schema.yaml"), &format!("$schema:\n  paths: \"{NESTED}\"\n"));
+        Some(repo)
+    }
+
+    /// One shape selecting `kind`: its frontmatter, the default's path,
+    /// whether the alternatives are stored definitions, and the file
+    /// declaring the selected alternative (`None` for the document's own).
+    struct Shape {
+        frontmatter: String,
+        path: &'static str,
+        named: bool,
+        file: Option<String>,
+    }
+
+    fn shape(name: &str, kind: &str) -> Shape {
+        let options = "options: {}";
+        let import = Some(format!("{kind}/types.yaml"));
+        let whole = Some(format!("{kind}/nested.yaml"));
+        let inline_first = "  - kind: literal(first)\n    options:\n      spec: file(eager; default(./note.md))\n";
+        let (frontmatter, path, named, file) = match name {
+            "object" => (format!("$schema:\n  paths: \"{NESTED}\"\npaths:\n  kind: {kind}\n  {options}"), "paths.options.spec", true, import),
+            "list" => (format!("$schema:\n  paths: \"({NESTED})[]\"\npaths:\n  - kind: {kind}\n    {options}"), "paths.0.options.spec", true, import),
+            "dictionary" => (
+                format!("$schema:\n  paths:\n    <string>: \"{NESTED}\"\npaths:\n  main:\n    kind: {kind}\n    {options}"),
+                "paths.main.options.spec",
+                true,
+                import,
+            ),
+            "root_pattern" => (format!("$schema:\n  <string>: \"{NESTED}\"\nmain:\n  kind: {kind}\n  {options}"), "main.options.spec", true, import),
+            "tuple" => {
+                (format!("$schema:\n  paths: \"tuple([{NESTED}])\"\npaths:\n  - kind: {kind}\n    {options}"), "paths.0.options.spec", true, import)
+            }
+            "referenced_root" => {
+                (format!("$schema: ../types/nested-schema.yaml\npaths:\n  kind: {kind}\n  {options}"), "paths.options.spec", true, import)
+            }
+            "inline_arms" => (
+                format!(
+                    "$schema:\n{inline_first}  - kind: literal(second)\n    options:\n      spec: file(eager; default(./note.md))\nkind: {kind}\n{options}"
+                ),
+                "options.spec",
+                false,
+                None,
+            ),
+            "whole_files" => {
+                (format!("$schema:\n  - ../first/nested.yaml\n  - ../second/nested.yaml\nkind: {kind}\n{options}"), "options.spec", false, whole)
+            }
+            "mixed" => (
+                format!("$schema:\n{inline_first}  - ../second/nested.yaml\nkind: {kind}\n{options}"),
+                "options.spec",
+                false,
+                if kind == "first" { None } else { whole },
+            ),
+            "union_file" => (format!("$schema: ../types/nested-union.yaml\nkind: {kind}\n{options}"), "options.spec", false, whole),
+            other => panic!("unknown shape {other}"),
+        };
+        Shape { frontmatter, path, named, file }
+    }
+
+    /// `value`'s text with forward slashes.
+    fn slashed(value: &Value) -> String {
+        value.as_str().unwrap_or_default().replace('\\', "/")
+    }
+
+    /// Asserts `record` names `location` and the declaring `file` (or no
+    /// file for the document's own declaration).
+    #[track_caller]
+    fn assert_names(record: &Value, location: &str, file: Option<&str>, case: &str) {
+        assert_eq!(record["schema_location"], json!(location), "{case}: {record:#}");
+        match file {
+            Some(file) => assert!(slashed(&record["schema_file"]).ends_with(&format!("/{file}")), "{case}: {record:#}"),
+            None => assert!(record.get("schema_file").is_none_or(Value::is_null), "{case}: {record:#}"),
+        }
+    }
+
+    /// R6-F1.19/.23 (notes present: exit 0, one default record) and .20
+    /// (the selected note missing: exit 1, the problem's default record and
+    /// message name the same location and file) for both alternatives.
+    fn reports_the_selected_alternative(name: &str) {
+        let process = CliProcessFixture::named("file-value-nested-union");
+        let Some(repo) = nested_checkout(&process) else {
+            return;
+        };
+        for kind in ["first", "second"] {
+            let case = format!("{name}/{kind}");
+            let Shape { frontmatter, path, named, file } = shape(name, kind);
+            let expected = location(named, kind);
+            process.write_file(repo.join("docs/prompt.md"), &format!("---\n{frontmatter}\n---\nbody\n"));
+
+            let output = validate_json(&process, &repo);
+            assert_eq!(output.status.code(), Some(0), "{case}: {}{}", stdout(&output), stderr(&output));
+            let value: Value = serde_json::from_slice(&output.stdout).expect("JSON report");
+            let defaults = value["files"][0]["defaults"].as_array().cloned().unwrap_or_default();
+            let [default] = defaults.as_slice() else { panic!("{case}: one default: {value:#}") };
+            assert_eq!((&default["path"], &default["value"]), (&json!(path), &json!("./note.md")), "{case}: {value:#}");
+            assert_names(default, &expected, file.as_deref(), &case);
+
+            let note = repo.join(file.as_deref().map_or("docs", |file| file.split('/').next().unwrap())).join("note.md");
+            std::fs::remove_file(&note).unwrap();
+            let output = validate_json(&process, &repo);
+            assert_eq!(output.status.code(), Some(1), "{case}: {}{}", stdout(&output), stderr(&output));
+            let value: Value = serde_json::from_slice(&output.stdout).expect("JSON report");
+            let pointer = format!("/{}", path.replace('.', "/"));
+            let problems = value["files"][0]["problems"].as_array().cloned().unwrap_or_default();
+            let problem = problems.iter().find(|problem| problem["path"] == json!(pointer)).unwrap_or_else(|| panic!("{case}: {value:#}"));
+            assert_names(&problem["default"], &expected, file.as_deref(), &case);
+            let message = slashed(&problem["message"]);
+            assert!(message.contains(&expected), "{case}: {message}");
+            if let Some(file) = &file {
+                assert!(message.contains(&format!("/{file}")), "{case}: {message}");
+            }
+            let other = if kind == "first" { "second" } else { "first" };
+            assert!(!message.contains(&format!("/{other}/")), "{case}: {message}");
+
+            // R6-F1.28: composition's event detail carries the same pair.
+            let output = process
+                .command_builder()
+                .ambient_context(&repo)
+                .build()
+                .args(["compose", "docs/prompt.md", "--output", "json"])
+                .output()
+                .expect("md runs");
+            assert_eq!(output.status.code(), Some(1), "{case}: {}{}", stdout(&output), stderr(&output));
+            let value: Value = serde_json::from_slice(&output.stdout).expect("JSON report");
+            let diagnostics = value["diagnostics"].as_array().cloned().unwrap_or_default();
+            let diagnostic = diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic["detail"]["schema_default"].is_object())
+                .unwrap_or_else(|| panic!("{case}: {value:#}"));
+            assert_names(&diagnostic["detail"]["schema_default"], &expected, file.as_deref(), &case);
+            process.write_file(&note, "THE-NOTE\n");
+        }
+    }
+
+    macro_rules! nested_shapes {
+        ($($shape:ident,)+) => {$(
+            #[test]
+            fn $shape() {
+                reports_the_selected_alternative(stringify!($shape));
+            }
+        )+};
+    }
+
+    nested_shapes! {
+        object,
+        list,
+        dictionary,
+        root_pattern,
+        tuple,
+        referenced_root,
+        inline_arms,
+        whole_files,
+        mixed,
+        union_file,
+    }
+}

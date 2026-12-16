@@ -768,9 +768,9 @@ mod schema_validation_integration {
         )
         .unwrap();
 
-        projection.install(&mut markdown, &options);
+        projection.install(&mut markdown);
         let once = markdown.frontmatter().as_map().clone();
-        projection.install(&mut markdown, &options);
+        projection.install(&mut markdown);
         assert_eq!(markdown.frontmatter().as_map(), &once);
         assert_eq!(
             markdown.frontmatter().as_map()["spec"],

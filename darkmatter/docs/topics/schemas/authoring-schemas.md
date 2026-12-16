@@ -119,7 +119,9 @@ Say {{ greeting }}
 composes to `Say hello`. The default is applied only to the composed result;
 the source file is never edited. An explicit `greeting: null` takes the default
 too; any other written value, including `""` or `false`, wins. A default
-inside an object applies only when that object is present. Expressions treat
+inside an object applies only when that object is present; when an expression
+or a `$(...)` command produces the object, the default is filled as soon as it
+does, before the values that read it. Expressions treat
 the property as present, so no null guard is needed. A default that does not
 satisfy its own definition is reported as a problem at the schema's
 `default(...)`, with no line or column in the document. See

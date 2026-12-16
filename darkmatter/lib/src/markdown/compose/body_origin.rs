@@ -21,6 +21,9 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
+
+use super::EvaluatedValue;
 
 use crate::markdown::Markdown;
 use crate::markdown::types::{MarkdownError, MarkdownResult};
@@ -47,17 +50,26 @@ pub(crate) struct TextEdit {
     pub replacement_len: usize,
     /// Whether the written text is data.
     pub origin: EditOrigin,
+    /// The value an expression evaluated to, when it wrote exactly that
+    /// value's text and a file is bound to it ([`DataRanges::bound_at`]).
+    pub bound: Option<Arc<EvaluatedValue>>,
 }
 
 impl TextEdit {
     /// An edit that writes produced text.
     pub(crate) fn data(range: Range<usize>, replacement_len: usize) -> Self {
-        Self { range, replacement_len, origin: EditOrigin::Data }
+        Self { range, replacement_len, origin: EditOrigin::Data, bound: None }
+    }
+
+    /// An edit that writes produced text: the text of `value`, which holds
+    /// a bound file.
+    pub(crate) fn bound(range: Range<usize>, replacement_len: usize, value: EvaluatedValue) -> Self {
+        Self { range, replacement_len, origin: EditOrigin::Data, bound: Some(Arc::new(value)) }
     }
 
     /// An edit that writes authored text, or deletes.
     pub(crate) fn authored(range: Range<usize>, replacement_len: usize) -> Self {
-        Self { range, replacement_len, origin: EditOrigin::Authored }
+        Self { range, replacement_len, origin: EditOrigin::Authored, bound: None }
     }
 }
 
@@ -359,11 +371,19 @@ impl BodyOrigin {
 /// guards every scanner that reads it, and a mismatch is an error, never a
 /// fallback to "all authored".
 ///
+/// It also keeps, beside the data, the value each bound expression result
+/// was evaluated to ([`Self::bound_at`]): a reader of that text, such as a
+/// transclusion setter, takes the files of the one evaluation that wrote
+/// it instead of evaluating the expression again.
+///
 /// [`ensure_describes`]: Self::ensure_describes
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DataRanges {
     /// Sorted, non-overlapping, non-adjacent, non-empty.
     ranges: Vec<Range<usize>>,
+    /// The runs an expression wrote whose value holds a bound file, sorted
+    /// and non-overlapping. A run any later edit touches is dropped.
+    bound: Vec<(Range<usize>, Arc<EvaluatedValue>)>,
     text_len: usize,
     text_hash: u64,
 }
@@ -385,6 +405,7 @@ impl DataRanges {
         }
         Self {
             ranges: merged,
+            bound: Vec::new(),
             text_len: text.len(),
             text_hash: hash_text(text),
         }
@@ -394,7 +415,28 @@ impl DataRanges {
     pub(crate) fn with_data(&self, text: &str, ranges: &[Range<usize>]) -> Self {
         let mut all: Vec<Range<usize>> = self.ranges.iter().chain(ranges).cloned().collect();
         all.sort_by_key(|range| range.start);
-        Self::covering(text, all)
+        Self { bound: self.bound.clone(), ..Self::covering(text, all) }
+    }
+
+    /// Whether any run holds a bound value ([`Self::bound_at`]).
+    pub(crate) fn has_bound(&self) -> bool {
+        !self.bound.is_empty()
+    }
+
+    /// The bound runs lying inside `range`, in order.
+    pub(crate) fn bound_within<'a>(&'a self, range: &'a Range<usize>) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.bound
+            .iter()
+            .map(|(bound, _)| bound)
+            .filter(|bound| range.start <= bound.start && bound.end <= range.end)
+            .cloned()
+    }
+
+    /// The value the expression that wrote exactly `range` evaluated to,
+    /// when a file is bound to it and no later edit touched that text.
+    pub(crate) fn bound_at(&self, range: &Range<usize>) -> Option<&EvaluatedValue> {
+        let index = self.bound.partition_point(|(bound, _)| bound.start < range.start);
+        self.bound.get(index).filter(|(bound, _)| bound == range).map(|(_, value)| value.as_ref())
     }
 
     /// Whether this map was built for exactly `text`.
@@ -466,7 +508,16 @@ impl DataRanges {
                 }
             }
         }
-        Self::covering(output, ranges)
+        let mut bound = Vec::new();
+        for splice in splices {
+            let end = splice.input.end;
+            for (range, value) in self.bound.iter().filter(|(range, _)| splice.input.start <= range.start && range.end <= end) {
+                let at = splice.output + (range.start - splice.input.start);
+                bound.push((at..at + range.len(), Arc::clone(value)));
+            }
+        }
+        bound.sort_by_key(|(range, _)| range.start);
+        Self { bound, ..Self::covering(output, ranges) }
     }
 
     /// The map for `output`, the text a stage produced by applying `edits`
@@ -488,9 +539,22 @@ impl DataRanges {
                 next += 1;
             }
         };
+        let mut bound = Vec::new();
+        let mut kept = self.bound.iter().peekable();
+        // Carries each bound run inside the kept input run `from` to `to`,
+        // and drops one an edit touches.
+        let mut keep = |from: Range<usize>, to: usize, bound: &mut Vec<(Range<usize>, Arc<EvaluatedValue>)>| {
+            while let Some((range, value)) = kept.next_if(|(range, _)| range.start < from.end) {
+                if from.start <= range.start && range.end <= from.end {
+                    let at = to + (range.start - from.start);
+                    bound.push((at..at + range.len(), Arc::clone(value)));
+                }
+            }
+        };
         let (mut input, mut written) = (0, 0);
         for edit in edits {
             copy(input..edit.range.start, written, &mut ranges);
+            keep(input..edit.range.start, written, &mut bound);
             written += edit.range.start - input;
             let is_data = match edit.origin {
                 EditOrigin::Authored => false,
@@ -500,11 +564,15 @@ impl DataRanges {
             if is_data {
                 ranges.push(written..written + edit.replacement_len);
             }
+            if let Some(value) = &edit.bound {
+                bound.push((written..written + edit.replacement_len, Arc::clone(value)));
+            }
             written += edit.replacement_len;
             input = edit.range.end;
         }
         copy(input..self.text_len, written, &mut ranges);
-        Self::covering(output, ranges)
+        keep(input..self.text_len, written, &mut bound);
+        Self { bound, ..Self::covering(output, ranges) }
     }
 }
 
@@ -1183,10 +1251,10 @@ pub(crate) fn apply_replacements_with_edits(
             && text.ends_with('\n')
             && content[range.clone()].ends_with('\n');
         if keeps_terminator {
-            edits.push(TextEdit { range: range.start..range.end - 1, replacement_len: text.len() - 1, origin });
+            edits.push(TextEdit { range: range.start..range.end - 1, replacement_len: text.len() - 1, origin, bound: None });
             edits.push(TextEdit::authored(range.end - 1..range.end, 1));
         } else {
-            edits.push(TextEdit { range: range.clone(), replacement_len: text.len(), origin });
+            edits.push(TextEdit { range: range.clone(), replacement_len: text.len(), origin, bound: None });
         }
     }
     for (range, text) in replacements.into_iter().rev() {
@@ -1310,7 +1378,7 @@ mod tests {
                 output.push_str(&text[cursor..start]);
                 output.push_str(replacement);
                 cursor = start + needle.len();
-                applied.push(TextEdit { range: start..cursor, replacement_len: replacement.len(), origin: *kind });
+                applied.push(TextEdit { range: start..cursor, replacement_len: replacement.len(), origin: *kind, bound: None });
             }
             output.push_str(&text[cursor..]);
             (origin.after_edits(&applied, &output), output)
@@ -1536,7 +1604,7 @@ mod tests {
                     let end = (start + width).min(len);
                     if start < cursor || start > len { continue; }
                     let origin = [EditOrigin::Authored, EditOrigin::Data, EditOrigin::Inherit][origin as usize];
-                    edits.push(TextEdit { range: start..end, replacement_len, origin });
+                    edits.push(TextEdit { range: start..end, replacement_len, origin, bound: None });
                     cursor = end.max(start + 1);
                 }
                 let mut output = String::new();

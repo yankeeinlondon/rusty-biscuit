@@ -17,8 +17,8 @@ pub use code::{ensure_vertical_spacing, generate_safe_fence, infer_language, wra
 pub use conditions::evaluate_condition;
 pub use engine::{find_preceding_heading_level, relevel_with_overflow};
 pub(crate) use engine::{
-    ApplyTarget, PreparedTransclusion, ResolvedTransclusion, SectionSlot, TransclusionEngine, apply_directive_set_overlay,
-    build_resolution_cache, changed_before_read, created_before_read, ignores_invalid, inherited_child_options, markdown_child_options, remote_child_options, skips_unresolved,
+    ApplyTarget, PreparedTransclusion, ResolvedTransclusion, SectionSlot, TransclusionEngine, apply_directive_set_overlay, bind_setter_files,
+    build_resolution_cache, changed_before_read, created_before_read, ignores_invalid, inherited_child_options, markdown_child_options, remote_child_options, section_target_text, skips_unresolved,
 };
 pub use parser::{parse_directives, parse_frontmatter_refs};
 pub use resolver::frontmatter_value_is_inline;

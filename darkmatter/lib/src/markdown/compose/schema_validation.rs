@@ -158,7 +158,7 @@ pub(crate) fn run(markdown: &mut Markdown, options: &crate::markdown::compose::C
     let mut prepared = prepare_schemas(markdown, options, &mut trigger_registry)?;
     let data = DataPaths::default();
     let projection = prepare_caller_projection(markdown, options, &prepared, &data)?;
-    projection.install(markdown, options);
+    projection.install(markdown);
     prepared.adopt_supplied_values(&projection);
     let consumer = source_path(markdown, options);
     let mut report = ComposeReport::new();
@@ -175,6 +175,7 @@ pub(crate) fn run(markdown: &mut Markdown, options: &crate::markdown::compose::C
         &consumer,
         &mut report,
         &mut Vec::new(),
+        &mut Default::default(),
     )
     .map(drop)
 }
@@ -244,7 +245,7 @@ impl PreparedSchemas {
             return;
         }
         if let Some(schemas) = self.schemas.take() {
-            let origins = schemas.caller_origins().clone().with_supplied_values(projection.supplied.iter().cloned());
+            let origins = schemas.caller_origins().clone().with_supplied_occurrences(projection.supplied.iter().cloned());
             self.schemas = Some(schemas.with_caller_origins(origins));
         }
     }
@@ -358,15 +359,14 @@ pub(crate) struct CallerProjection {
     classified: HashSet<String>,
     /// The files bound to the projected leaves, keyed from the frontmatter root.
     files: crate::markdown::compose::FileValueBindings,
-    /// Top-level keys a schema default filled before the first pass, so a
-    /// dependent expression reads the selected file.
-    defaulted: Vec<String>,
     /// File values supplied below a top-level property, as native paths. Each is
     /// written over the value at its own path, so what is authored beside it stays.
     nested_native: Vec<(Vec<ValuePathSegment>, serde_json::Value)>,
     /// [`Self::nested_native`] as the run shows them.
     nested_spelled: Vec<(Vec<ValuePathSegment>, serde_json::Value)>,
-    /// Each projected path of `nested_native` and the context that authored it.
+    /// The occurrence (JSON pointer) of each projected `nested_native` value and
+    /// the context that authored it: a validator judges that value, and only
+    /// that one, in that context.
     supplied: Vec<(String, biscuit_file::FileResolutionContext)>,
     /// Why a caller's file value had no projection when no union arm applied. The
     /// value was never projected, so the final verdict would judge it from the
@@ -382,23 +382,12 @@ enum CallerFileMode {
 
 impl CallerProjection {
     /// Writes each projected value's spelling into `markdown`.
-    pub(crate) fn install(&self, markdown: &mut Markdown, options: &crate::markdown::compose::ComposeRequest) {
+    pub(crate) fn install(&self, markdown: &mut Markdown) {
         let frontmatter = markdown.frontmatter_mut().as_map_mut();
         for (key, value) in &self.spelled {
             frontmatter.insert(key.clone(), value.clone());
         }
         self.install_nested(markdown);
-        if !self.defaulted.is_empty() {
-            use crate::markdown::compose::value_origin::{SourceTier, Supplier, SupplySite, ValueSource};
-            let source = ValueSource::new(
-                SourceTier::SchemaDefault,
-                Supplier::new("a default of the document's schema").with_site(SupplySite::Default),
-                options.source_file_resolution_context(),
-            );
-            for key in &self.defaulted {
-                markdown.record_value_source(vec![ValuePathSegment::Key(key.clone())], source.clone());
-            }
-        }
     }
 
     fn install_nested(&self, markdown: &mut Markdown) {
@@ -406,9 +395,8 @@ impl CallerProjection {
     }
 
     /// `markdown` with each projected value as its selected path's native
-    /// text, for a validator: a file check, a `match()`, and an origin keyed
-    /// by that text judge the entry the caller's reference selected. `None`
-    /// when nothing was projected.
+    /// text, for a validator: a file check and a `match()` judge the entry the
+    /// caller's reference selected. `None` when nothing was projected.
     fn operand_view(&self, markdown: &Markdown) -> Option<Markdown> {
         if self.native == self.spelled && self.nested_native == self.nested_spelled {
             return None;
@@ -444,49 +432,6 @@ impl CallerProjection {
             }
         }
         value
-    }
-
-
-    /// The pointers of authored strings spelling a value supplied below a
-    /// top-level property.
-    fn authored_copies(
-        &self,
-        frontmatter: &crate::markdown::types::FrontmatterMap,
-        options: &crate::markdown::compose::ComposeRequest,
-    ) -> HashSet<String> {
-        let mut copies = HashSet::new();
-        if self.supplied.is_empty() {
-            return copies;
-        }
-        for (key, value) in frontmatter {
-            if !self.native.contains_key(key) && !options.exclude_keys.contains(key) {
-                self.collect_authored_copies(value, caller_occurrence(key), &mut copies);
-            }
-        }
-        copies
-    }
-
-    fn collect_authored_copies(&self, value: &serde_json::Value, pointer: String, copies: &mut HashSet<String>) {
-        match value {
-            serde_json::Value::String(text) => {
-                if self.supplied.iter().any(|(supplied, _)| supplied == text)
-                    && !self.nested_native.iter().any(|(path, _)| nested_occurrence(path) == pointer)
-                {
-                    copies.insert(pointer);
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    self.collect_authored_copies(item, format!("{pointer}/{index}"), copies);
-                }
-            }
-            serde_json::Value::Object(members) => {
-                for (key, member) in members {
-                    self.collect_authored_copies(member, format!("{pointer}{}", caller_occurrence(key)), copies);
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Binds the projected files on `options`, for every lookup of the
@@ -829,8 +774,10 @@ pub(crate) fn prepare_schemas(
 ///    compiled JSON Schema when the baseline is the Darkmatter default (F9),
 ///    else `.with_baseline(...)` for a caller-supplied `SchemaRoot`.
 /// 3. Resolves the effective schema once.
-/// 4. Inserts every default the schema's default preparation applies
-///    ([`EffectiveSchema::applied_defaults`]) into the frontmatter
+/// 4. Inserts every default the schema's default preparation still applies
+///    ([`EffectiveSchema::applied_defaults`]; most were filled before their
+///    readers by [`DocumentFiles`](super::document_files::DocumentFiles))
+///    into the frontmatter
 ///    (never into the source file, never into a composition-pending or
 ///    caller-owned key), so conversion, every later stage, and the composed
 ///    output see it.
@@ -879,6 +826,7 @@ pub(crate) fn run_with_registry(
     consumer: &Path,
     compose_report: &mut ComposeReport,
     filled: &mut Vec<FilledDefault>,
+    files: &mut crate::markdown::compose::FileValueBindings,
 ) -> MarkdownResult<Vec<Vec<ValuePathSegment>>> {
     let mut inserted = Vec::new();
     let Some(schemas) = prepared.schemas.as_ref() else {
@@ -924,10 +872,11 @@ pub(crate) fn run_with_registry(
         // Conversion picks arms (a `match()`, a file check) by the entry a
         // projected value selected, so it reads the operand view.
         let instance_of = |markdown: &Markdown| {
-            let operands = projection.operand_view(markdown);
-            build_validation_instance(operands.as_ref().unwrap_or(markdown), options, data)
+            let operands = operand_view(markdown, projection, files);
+            let (instance, pending) = build_validation_instance(operands.view.as_ref().unwrap_or(markdown), options, data);
+            (instance, pending, operands.bound)
         };
-        let (mut instance, mut composition_pending) = instance_of(markdown);
+        let (mut instance, mut composition_pending, mut bound) = instance_of(markdown);
         composition_pending.extend(deferral.later_resolved_keys(markdown, data));
         // Defaults go in before conversion: conversion commits only a value
         // the whole schema accepts, which an absent required property would
@@ -936,8 +885,12 @@ pub(crate) fn run_with_registry(
         if let Ok(defaults) = effective.applied_defaults(&instance)
             && insert_defaults(markdown, &defaults, &composition_pending, options, &mut inserted, filled)
         {
-            instance = instance_of(markdown).0;
+            (instance, _, bound) = instance_of(markdown);
         }
+        // A bound leaf picks its arm as the verdict judges it: from the
+        // context its file was selected in.
+        let judged = (!bound.is_empty()).then(|| effective.clone().with_supplied_occurrences(bound));
+        let effective = judged.as_ref().unwrap_or(effective);
         let outcome = if prompt_launch(options) {
             effective.coerce_prompt_launch(&instance, &document_keys(markdown), &composition_pending)
         } else {
@@ -955,7 +908,7 @@ pub(crate) fn run_with_registry(
                 if composition_pending.contains(&key) {
                     continue;
                 }
-                let value = projection.respell(&key, value);
+                let value = respell_bound(options, files, &key, projection.respell(&key, value));
                 fm_map.insert(key, value);
             }
         }
@@ -973,20 +926,16 @@ pub(crate) fn run_with_registry(
     // keeps the unphased authoring verdict. An agent prompt's launch also
     // treats the document's own placeholders as absent.
     let judge = |schemas: &DarkmatterSchemas, markdown: &Markdown, filled: &[FilledDefault]| {
-        // A caller's file is judged as the entry its reference selected; the
-        // document shows its spelling, which names that entry only from the
-        // launch checkout.
-        let operands = projection.operand_view(markdown);
-        let markdown = operands.as_ref().unwrap_or(markdown);
-        let authored = authored_view(markdown, options, filled);
-        let judged = if prompt_launch(options) {
-            schemas
-                .validate_prompt_launch_with_authored(markdown, &authored, &document_keys(markdown))
-                .map(|(report, _)| report)
-        } else {
-            schemas.validate_with_authored(markdown, options.schema_phase, &authored)
-        };
-        judged
+        verdict_view(schemas, markdown, projection, files, filled, |schemas, markdown| {
+            let authored = authored_view(markdown, options, filled);
+            if prompt_launch(options) {
+                schemas
+                    .validate_prompt_launch_with_authored(markdown, &authored, &document_keys(markdown))
+                    .map(|(report, _)| report)
+            } else {
+                schemas.validate_with_authored(markdown, options.schema_phase, &authored)
+            }
+        })
             .map_err(|err| MarkdownError::SchemaValidationFailed {
                 path: path.clone(),
                 problems: Vec::new(),
@@ -1143,67 +1092,181 @@ pub(crate) fn run_with_registry(
             expression_origins: problem_origins(markdown, Default::default(), options, std::slice::from_ref(problem)),
         });
     }
-    // The verdict above recognized a supplied value by its text, so it also took
-    // the caller's origin for a copy the document authors. Such a copy is the
-    // document's, so a `match()` it fails from there still refuses it.
-    let authored_copies = projection.authored_copies(fm_map, options);
-    if !authored_copies.is_empty() {
-        let origins = schemas.caller_origins().clone().without_supplied_values();
-        let mut problems: Vec<_> = judge(&schemas.clone().with_caller_origins(origins), markdown, filled)?
-            .problems
-            .into_iter()
-            .filter(|problem| authored_copies.contains(&problem.path))
-            .collect();
-        simplified_schema::defaults::attribute_problems(&mut problems, &applied_defaults(filled));
-        if !problems.is_empty() {
-            return Err(MarkdownError::SchemaValidationFailed {
-                path,
-                expression_origins: problem_origins(markdown, Default::default(), options, &problems),
-                problems,
-                summary: "frontmatter did not satisfy the schema".to_string(),
-                description,
-                source: None,
-            });
-        }
-    }
-
     // Eager-`file` normalization (Decision #4: "a document with final
     // validation problems is never rewritten"). We only reach here when the
-    // composition-independent gate passed, so it is safe to rewrite present
-    // document-authored eager-`file` values to resolved repo-relative paths.
-    // Caller-originated overrides are restored as their projected spelling,
-    // which the binding the projection recorded pairs with the selected
-    // entry; one the projection left unclassified is never rewritten. The rewrite shares
-    // the same instance-construction loop as coercion, so `$schema` and
-    // `options.exclude_keys` stay outside the write-back; pending keys are
-    // skipped the same way.
-    if let Some(effective) = effective.as_ref() {
-        let (instance, mut composition_pending) = build_validation_instance(markdown, options, data);
+    // composition-independent gate passed. Every eager leaf holding final
+    // text is bound ([`super::document_files::DocumentFiles`]): one bound
+    // before (a caller's projected value, a document value bound before it
+    // was read) shows its binding's spelling, and one not yet bound (a
+    // default this pass inserted) is selected from the context that wrote
+    // it. A caller value the projection could not classify is never
+    // resolved from the document. Pending keys are left for a later pass.
+    let document = super::document_files::DocumentFiles::new(effective, options).map(|document| {
+        document.with_defaults(filled.iter().filter_map(|default| {
+            let origin = default.applied.origin.as_ref()?.source.as_ref()?;
+            let simplified_schema::SchemaSourceId::File(declared) = origin else {
+                return None;
+            };
+            Some((default.path.clone(), options.local_expression_resolution_context().file_context().for_source(declared)))
+        }))
+    });
+    if let Some(document) = document {
+        let (_, mut composition_pending) = build_validation_instance(markdown, options, data);
         composition_pending.extend(deferral.later_resolved_keys(markdown, data));
-        let outcome = effective.normalize_frontmatter(&instance, &composition_pending);
-        if outcome.changed
-            && let serde_json::Value::Object(rewritten) = outcome.value
-        {
-            let records = caller_input_records(options);
-            let fm_map = markdown.frontmatter_mut().as_map_mut();
-            for (key, value) in rewritten {
-                if composition_pending.contains(&key) {
-                    continue;
-                }
-                let value = match projection.spelled.get(&key) {
-                    Some(spelled) => spelled.clone(),
-                    // A caller value the projection could not classify keeps its
-                    // raw form: the rewrite would re-anchor it on the document.
-                    None if records.contains_key(&key) => continue,
-                    None => value,
-                };
-                fm_map.insert(key, value);
-            }
-            projection.install_nested(markdown);
+        document.materialize(markdown.frontmatter_mut().as_map_mut(), files, &composition_pending);
+        for default in document.record_defaults(markdown) {
+            inserted.push(default.path().to_vec());
+            filled.push(default);
         }
     }
 
     Ok(inserted)
+}
+
+/// `markdown` with each bound file leaf as its selected entry's path, for a
+/// validator: a file check, a `match()`, and a union arm judge the entry the
+/// value selected, never its spelling looked up from the document. `None`
+/// when nothing is bound.
+///
+/// Also returns each bound leaf's occurrence (JSON pointer) in that view and
+/// the context its file was selected in: a `match()` glob is judged from
+/// there ([`OperandView::judged`]). An absolute operand names the entry but
+/// not the folder a relative glob reads from, and a verdict that judges an
+/// already filled default (a later pass, or pre-flight's nested composition)
+/// has nothing else that remembers its declaring file.
+fn operand_view(
+    markdown: &Markdown,
+    projection: &CallerProjection,
+    files: &crate::markdown::compose::FileValueBindings,
+) -> OperandView {
+    let view = projection.operand_view(markdown);
+    if files.is_empty() {
+        return OperandView { view, bound: Vec::new() };
+    }
+    let mut view = view.unwrap_or_else(|| markdown.clone());
+    let mut occurrences = Vec::new();
+    for (key, value) in view.frontmatter_mut().as_map_mut().iter_mut() {
+        let top = [ValuePathSegment::Key(key.clone())];
+        let bound = files.select(&top);
+        if bound.is_empty() {
+            continue;
+        }
+        *value = bound.operands(value).into_owned();
+        for (below, file) in bound.iter() {
+            let pointer = crate::markdown::compose::file_values::pointer_of(below);
+            if value.pointer(&pointer).is_some_and(serde_json::Value::is_string) {
+                let at: Vec<ValuePathSegment> = top.iter().chain(below).cloned().collect();
+                occurrences.push((crate::markdown::compose::file_values::pointer_of(&at), file.context().clone()));
+            }
+        }
+    }
+    OperandView { view: Some(view), bound: occurrences }
+}
+
+/// What [`operand_view`] gives a validator.
+struct OperandView {
+    /// The document with each bound leaf as its entry's path; `None` when
+    /// nothing changed.
+    view: Option<Markdown>,
+    /// Each bound leaf's occurrence in [`Self::view`] and the context its
+    /// file was selected in.
+    bound: Vec<(String, biscuit_file::FileResolutionContext)>,
+}
+
+impl OperandView {
+    /// `schemas` judging each bound leaf from the context its file was
+    /// selected in; `None` when nothing is bound.
+    fn judged(&self, schemas: &DarkmatterSchemas) -> Option<DarkmatterSchemas> {
+        (!self.bound.is_empty()).then(|| {
+            let origins = schemas.caller_origins().clone().with_supplied_occurrences(self.bound.iter().cloned());
+            schemas.clone().with_caller_origins(origins)
+        })
+    }
+}
+
+/// Runs `judge` over `schemas` and `markdown` as a verdict reads them: a
+/// caller's file as the entry its reference selected (the document shows its
+/// spelling, which names that entry only from the launch checkout), each
+/// bound leaf as its entry judged from the context that selected it
+/// ([`operand_view`]), and a default a schema file declared as the file it
+/// selects from that file's folder, bound or not
+/// ([`declared_default_view`]).
+fn verdict_view<T>(
+    schemas: &DarkmatterSchemas,
+    markdown: &Markdown,
+    projection: &CallerProjection,
+    files: &crate::markdown::compose::FileValueBindings,
+    filled: &[FilledDefault],
+    judge: impl FnOnce(&DarkmatterSchemas, &Markdown) -> T,
+) -> T {
+    let operands = operand_view(markdown, projection, files);
+    let markdown = operands.view.as_ref().unwrap_or(markdown);
+    let bound = operands.judged(schemas);
+    let schemas = bound.as_ref().unwrap_or(schemas);
+    let declared = declared_default_view(schemas, markdown, filled);
+    let (schemas, markdown) = declared.as_ref().map_or((schemas, markdown), |(schemas, view)| (schemas, view));
+    judge(schemas, markdown)
+}
+
+/// `markdown` with each eager `file` leaf of a default in `filled` that a
+/// schema file declared replaced by the entry it selects from that file's
+/// folder, and `schemas` judging each such leaf's `match()` from there
+/// ([`EffectiveSchema::select_default_files`]). `None` when no such leaf
+/// selects a file.
+fn declared_default_view(
+    schemas: &DarkmatterSchemas,
+    markdown: &Markdown,
+    filled: &[FilledDefault],
+) -> Option<(DarkmatterSchemas, Markdown)> {
+    let declared: Vec<(Vec<ValuePathSegment>, PathBuf)> = filled
+        .iter()
+        .filter_map(|default| match default.applied.origin.as_ref()?.source.as_ref()? {
+            simplified_schema::SchemaSourceId::File(declared) => Some((default.path.clone(), declared.clone())),
+            _ => None,
+        })
+        .collect();
+    if declared.is_empty() {
+        return None;
+    }
+    // The schema the verdict judges, which a trigger the defaults newly
+    // match may extend.
+    let effective = schemas.effective_for(markdown).ok().flatten()?;
+    let mut instance = crate::markdown::schemas::frontmatter_as_json(markdown);
+    let occurrences = effective.select_default_files(&mut instance, &declared);
+    if occurrences.is_empty() {
+        return None;
+    }
+    let mut view = markdown.clone();
+    if let serde_json::Value::Object(selected) = instance {
+        let map = view.frontmatter_mut().as_map_mut();
+        for (key, value) in selected {
+            if let Some(slot) = map.get_mut(&key) {
+                *slot = value;
+            }
+        }
+    }
+    let origins = schemas.caller_origins().clone().with_supplied_occurrences(occurrences);
+    Some((schemas.clone().with_caller_origins(origins), view))
+}
+
+/// `value`, converted from [`operand_view`] for top-level `key`, with each
+/// bound leaf that still holds its entry's path shown in its spelling again.
+fn respell_bound(
+    options: &crate::markdown::compose::ComposeRequest,
+    files: &crate::markdown::compose::FileValueBindings,
+    key: &str,
+    mut value: serde_json::Value,
+) -> serde_json::Value {
+    for (path, file) in files.select(&[ValuePathSegment::Key(key.to_string())]).iter() {
+        let native = biscuit_file::faithful_path_text(file.path()).unwrap_or_else(|| file.path().to_string_lossy().into_owned());
+        if let Some(slot) = slot_below(&mut value, path)
+            && slot.as_str() == Some(native.as_str())
+            && let Ok(text) = spell_file_value(options, file, options.is_dry_run())
+        {
+            *slot = serde_json::Value::String(text);
+        }
+    }
+    value
 }
 
 /// Whether `options` judges its launch as an agent prompt's
@@ -1254,6 +1317,17 @@ pub(crate) struct FilledDefault {
     /// The default itself, which a later verdict's problem with it is
     /// attributed to.
     applied: simplified_schema::AppliedDefault,
+}
+
+impl FilledDefault {
+    pub(crate) fn new(path: Vec<ValuePathSegment>, replaced_null: bool, applied: simplified_schema::AppliedDefault) -> Self {
+        Self { path, replaced_null, applied }
+    }
+
+    /// Where it stands in the frontmatter, with list indexes as indexes.
+    pub(crate) fn path(&self) -> &[ValuePathSegment] {
+        &self.path
+    }
 }
 
 /// The defaults in `filled` that filled a missing key, which
@@ -1464,6 +1538,7 @@ pub(crate) fn validate_typed_shell_values(
     markdown: &Markdown,
     options: &crate::markdown::compose::ComposeRequest,
     prepared: &PreparedSchemas,
+    projection: &CallerProjection,
     keys: &HashSet<String>,
     filled: &[FilledDefault],
     origins: &HashMap<String, ExpressionOrigin>,
@@ -1480,8 +1555,11 @@ pub(crate) fn validate_typed_shell_values(
         .as_map()
         .get("description")
         .and_then(|v| v.as_str().map(Box::from));
-    let report = schemas
-        .validate_with_authored(markdown, options.schema_phase, &authored_view(markdown, options, filled))
+    // The other values are judged as the verdict judges them, so a bound
+    // default selects the root-union arm that types these values.
+    let report = verdict_view(schemas, markdown, projection, &options.file_values, filled, |schemas, view| {
+        schemas.validate_with_authored(view, options.schema_phase, &authored_view(view, options, filled))
+    })
     .map_err(|err| MarkdownError::SchemaValidationFailed {
         path: path.clone(),
         problems: Vec::new(),
@@ -1689,13 +1767,11 @@ pub(crate) fn prepare_caller_projection(
         }
     };
     let (instance, composition_pending) = caller_classification_instance(markdown, options, data);
-    let document = document_keys(markdown);
     resolve_caller_file_overrides(
         effective.as_ref(),
         options,
         &instance,
         &composition_pending,
-        &document,
     )
     .map_err(|failure| {
         MarkdownError::SchemaValidationFailed {
@@ -1711,6 +1787,74 @@ pub(crate) fn prepare_caller_projection(
             expression_origins: Default::default(),
         }
     })
+}
+
+/// Fills the document's schema defaults and binds its own eager `file`
+/// leaves that already hold final text, after the caller's values are
+/// projected and bound on `options` ([`CallerProjection::install_files`]):
+/// each default a value not still pending takes is written into `markdown`,
+/// and each literal leaf, whatever its siblings hold, is spelled in
+/// `markdown` and bound on `options`, so the first interpolation pass reads
+/// both. See [`DocumentFiles`](super::document_files::DocumentFiles).
+///
+/// ## Returns
+///
+/// The defaults it wrote, which the caller marks as data and keeps with the
+/// ones the schema stage inserts.
+pub(crate) fn materialize_document_files(
+    markdown: &mut Markdown,
+    options: &mut crate::markdown::compose::ComposeRequest,
+    prepared: &PreparedSchemas,
+    data: &DataPaths,
+) -> Vec<FilledDefault> {
+    let (_, pending) = build_validation_instance(markdown, options, data);
+    let mut files = options.file_values.clone();
+    let Some(document) = super::document_files::DocumentFiles::new(prepared.effective_for(markdown), options) else {
+        return Vec::new();
+    };
+    document.materialize(markdown.frontmatter_mut().as_map_mut(), &mut files, &pending);
+    let filled = document.record_defaults(markdown);
+    drop(document);
+    options.file_values = files;
+    filled
+}
+
+/// The paths of the values a caller supplied: each whole top-level key, and
+/// each leaf supplied below a document's property. Only the caller
+/// projection binds a file there.
+pub(crate) fn caller_owned_paths(options: &crate::markdown::compose::ComposeRequest) -> Vec<Vec<ValuePathSegment>> {
+    let records = caller_input_records(options);
+    let input = CallerInput::new(options, &records);
+    records
+        .keys()
+        .map(|key| vec![ValuePathSegment::Key(key.clone())])
+        .chain(input.leaves.iter().map(|leaf| leaf.path.clone()))
+        .collect()
+}
+
+/// Each caller-supplied value that is itself a template (`spec='{{ … }}'`),
+/// with the context it was supplied from and who supplied it. Composition
+/// evaluates it like any frontmatter template; the eager file its result
+/// names is then selected from this origin, never from the document's folder
+/// ([`DocumentFiles`](super::document_files::DocumentFiles)).
+pub(crate) fn caller_template_origins(
+    options: &crate::markdown::compose::ComposeRequest,
+) -> Vec<(Vec<ValuePathSegment>, biscuit_file::FileResolutionContext, crate::markdown::compose::Supplier)> {
+    let records = caller_input_records(options);
+    let input = CallerInput::new(options, &records);
+    let supplier = |key: &str| {
+        options.value_suppliers.get(key).cloned().unwrap_or_else(|| crate::markdown::compose::Supplier::new("the caller"))
+    };
+    records
+        .iter()
+        .filter(|(key, record)| {
+            !options.exclude_keys.contains(*key) && composed_template(record.raw())
+        })
+        .map(|(key, record)| (vec![ValuePathSegment::Key(key.clone())], record.origin().clone(), supplier(key)))
+        .chain(input.leaves.iter().filter(|leaf| composed_template(&leaf.raw)).filter_map(|leaf| {
+            Some((leaf.path.clone(), leaf.origin.clone(), supplier(leaf.top_level_key()?)))
+        }))
+        .collect()
 }
 
 fn ensure_projection_stable(
@@ -1758,18 +1902,18 @@ fn caller_classification_instance(
 /// Resolve schema-selected file values from immutable caller records before
 /// frontmatter interpolation.
 ///
-/// A value authored in the document resolves from the document. A value passed
-/// by a caller is a different provenance class: it resolves from the caller's
-/// captured base and remains absolute in the effective frontmatter so later
-/// consumers do not reinterpret it as document-authored. The schema tells us
-/// which override strings are file references; ordinary string overrides are
-/// never probed.
+/// A value passed by a caller resolves from the caller's captured base: the
+/// effective frontmatter shows its spelling and the projection binds the
+/// entry it selected, so later consumers never reinterpret it as
+/// document-authored. The schema tells us which override strings are file
+/// references; ordinary string overrides are never probed. The document's own
+/// values and the schema's defaults are bound by
+/// [`materialize_document_files`].
 fn resolve_caller_file_overrides(
     effective: Option<&crate::markdown::schemas::EffectiveSchema>,
     options: &crate::markdown::compose::ComposeRequest,
     instance: &serde_json::Value,
     composition_pending: &HashSet<String>,
-    document_keys: &std::collections::BTreeSet<String>,
 ) -> Result<CallerProjection, CallerProjectionFailure> {
     let records = caller_input_records(options);
     let input = CallerInput::new(options, &records);
@@ -1815,6 +1959,12 @@ fn resolve_caller_file_overrides(
         }
         let mode = selections[0];
         resolved.modes.insert(key.clone(), mode);
+        // A template names no file until composition evaluates it; the
+        // document's files then select its result from this record's origin
+        // ([`caller_template_origins`]).
+        if composition_pending.contains(key) && composed_template(record.raw()) {
+            continue;
+        }
         for fragment in fragments {
             if select_file_mode(&record.operand(), fragment, root, record.origin()) != Some(mode) {
                 continue;
@@ -1834,63 +1984,11 @@ fn resolve_caller_file_overrides(
             }
         }
     }
-    resolve_supplied_leaves(&input, root, &fragments_by_property, &mut resolved, &mut projected)?;
+    resolve_supplied_leaves(&input, root, instance, &fragments_by_property, composition_pending, &mut resolved, &mut projected)?;
     let callers: HashSet<String> = projected.iter().filter_map(|(path, _)| match path.first() {
         Some(ValuePathSegment::Key(key)) => Some(key.clone()),
         _ => None,
     }).collect();
-    let document_context = document_context.file_context();
-    for key in document_keys {
-        let Some(value) = instance.get(key) else {
-            continue;
-        };
-        if records.contains_key(key)
-            || callers.contains(key)
-            || options.exclude_keys.contains(key)
-            || composition_pending.contains(key)
-            || holds_template(value)
-        {
-            continue;
-        }
-        let Some(fragments) = fragments_by_property.get(key) else {
-            continue;
-        };
-        // Only an eager document value is bound before it is used: a lazy one
-        // keeps its authored text and resolves where it is used.
-        let modes: Vec<_> =
-            fragments.iter().filter_map(|fragment| select_file_mode(value, fragment, root, &document_context)).collect();
-        if modes != [CallerFileMode::Eager] {
-            continue;
-        }
-        for fragment in fragments {
-            if select_file_mode(value, fragment, root, &document_context) != Some(CallerFileMode::Eager) {
-                continue;
-            }
-            // A document value the run cannot resolve is the verdict's to report.
-            if let Ok(Some(resolved_value)) = resolve_caller_file_value(
-                value,
-                fragment,
-                root,
-                &document_context,
-                key,
-                &[ValuePathSegment::Key(key.clone())],
-                CallerFileMode::Eager,
-            ) {
-                projected.push((vec![ValuePathSegment::Key(key.clone())], resolved_value));
-                break;
-            }
-        }
-    }
-    bind_file_defaults(
-        effective,
-        options,
-        instance,
-        &fragments_by_property,
-        &document_context,
-        |key| records.contains_key(key) || callers.contains(key) || composition_pending.contains(key),
-        &mut resolved,
-        &mut projected,
-    );
     let passive = options.is_dry_run();
     resolved.spell(
         |file| spell_file_value(options, file, passive),
@@ -1904,70 +2002,9 @@ fn resolve_caller_file_overrides(
     Ok(resolved)
 }
 
-/// Binds the eager file each absent top-level property's schema default
-/// selects, so the first interpolation pass reads it. A default resolves from
-/// the schema file that declares it, else from the document. A default the
-/// run cannot resolve is left to the verdict, which inserts and reports it.
-#[allow(clippy::too_many_arguments)]
-fn bind_file_defaults(
-    effective: &crate::markdown::schemas::EffectiveSchema,
-    options: &crate::markdown::compose::ComposeRequest,
-    instance: &serde_json::Value,
-    fragments_by_property: &HashMap<String, Vec<&serde_json::Value>>,
-    document_context: &biscuit_file::FileResolutionContext,
-    supplied: impl Fn(&str) -> bool,
-    resolved: &mut CallerProjection,
-    projected: &mut Vec<(Vec<ValuePathSegment>, ResolvedCallerFileValue)>,
-) {
-    let Ok(defaults) = effective.applied_defaults(instance) else {
-        return;
-    };
-    let root = effective.json_schema.as_ref();
-    for applied in defaults {
-        let [key] = applied.path.segments() else {
-            continue;
-        };
-        if key == "$schema"
-            || supplied(key)
-            || options.exclude_keys.contains(key)
-            || instance.get(key).is_some_and(|value| !value.is_null())
-            || holds_template(&applied.value)
-        {
-            continue;
-        }
-        let Some(fragments) = fragments_by_property.get(key) else {
-            continue;
-        };
-        let context = match applied.origin.as_ref().and_then(|origin| origin.source.as_ref()) {
-            Some(simplified_schema::SchemaSourceId::File(declared)) => document_context.for_source(declared),
-            _ => document_context.clone(),
-        };
-        let eager: Vec<&serde_json::Value> = fragments
-            .iter()
-            .copied()
-            .filter(|fragment| select_file_mode(&applied.value, fragment, root, &context) == Some(CallerFileMode::Eager))
-            .collect();
-        let [fragment] = eager.as_slice() else {
-            continue;
-        };
-        if let Ok(Some(value)) = resolve_caller_file_value(
-            &applied.value,
-            fragment,
-            root,
-            &context,
-            key,
-            &[ValuePathSegment::Key(key.clone())],
-            CallerFileMode::Eager,
-        ) {
-            resolved.defaulted.push(key.clone());
-            projected.push((vec![ValuePathSegment::Key(key.clone())], value));
-        }
-    }
-}
-
 /// Whether any string in `value` still holds a template or a shell
 /// substitution, which a later stage resolves.
-fn holds_template(value: &serde_json::Value) -> bool {
+pub(crate) fn holds_template(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::String(text) => text.contains("{{") || text.contains("$("),
         serde_json::Value::Array(items) => items.iter().any(holds_template),
@@ -2010,6 +2047,12 @@ fn spell_file_value(
             )
             .at(&nested_occurrence(file.property()))
         })
+}
+
+/// [`spell_file_value`] for a host that leaves an unrepresentable path as it
+/// was: `None` when the selected path has no faithful text.
+pub(crate) fn file_spelling(options: &crate::markdown::compose::ComposeRequest, file: &crate::markdown::compose::FileValue) -> Option<String> {
+    spell_file_value(options, file, options.is_dry_run()).ok()
 }
 
 /// The steps of a JSON pointer from the frontmatter root, each a mapping key.
@@ -2059,7 +2102,9 @@ fn attributed_to_supplier(
 fn resolve_supplied_leaves(
     input: &CallerInput<'_>,
     root: &serde_json::Value,
+    instance: &serde_json::Value,
     fragments_by_property: &HashMap<String, Vec<&serde_json::Value>>,
+    composition_pending: &HashSet<String>,
     resolved: &mut CallerProjection,
     projected: &mut Vec<(Vec<ValuePathSegment>, ResolvedCallerFileValue)>,
 ) -> Result<(), CallerProjectionFailure> {
@@ -2070,14 +2115,17 @@ fn resolve_supplied_leaves(
         if resolved.modes.contains_key(key) {
             continue;
         }
-        let Some((mode, fragments)) = leaf.selection(root, fragments_by_property) else {
+        let Some((mode, fragments)) = leaf.selection(root, fragments_by_property, instance) else {
             continue;
         };
         let occurrence = nested_occurrence(&leaf.path);
         resolved.modes.insert(occurrence.clone(), mode);
+        if composition_pending.contains(key) && composed_template(&leaf.raw) {
+            continue;
+        }
         if let Some(value) = leaf.project(&fragments, root, mode)? {
-            if let Some(text) = value.native.as_str() {
-                resolved.supplied.push((text.to_string(), leaf.origin.clone()));
+            if value.native.is_string() {
+                resolved.supplied.push((occurrence, leaf.origin.clone()));
             }
             projected.push((leaf.path.clone(), value));
         }
@@ -2246,17 +2294,26 @@ impl SuppliedLeaf {
 
     /// The file mode the fragments at this path agree on, and those that name it.
     /// `None` when this value is no file there, or they name different modes.
+    ///
+    /// A union above the value contributes only the arms that accept the
+    /// value it holds in `instance` (all of them when none does), judged
+    /// from this leaf's origin, so an arm a discriminator rules out never
+    /// makes the value a file.
     fn selection<'r>(
         &self,
         root: &'r serde_json::Value,
         fragments_by_property: &HashMap<String, Vec<&'r serde_json::Value>>,
+        instance: &serde_json::Value,
     ) -> Option<(CallerFileMode, Vec<&'r serde_json::Value>)> {
         let [_, below @ ..] = self.path.as_slice() else {
             return None;
         };
+        let key = self.top_level_key()?;
+        let held = instance.get(key);
+        let applies = |arm: &serde_json::Value, value: &serde_json::Value| arm_accepts_in(arm, root, value, &self.origin);
         let mut fragments = Vec::new();
-        for fragment in fragments_by_property.get(self.top_level_key()?).into_iter().flatten() {
-            fragments_below(fragment, root, below, &[], &mut fragments);
+        for fragment in fragments_by_property.get(key).into_iter().flatten() {
+            applicable_fragments_below(fragment, root, below, held, Some(&applies), &[], &mut fragments);
         }
         let mut selected = fragments
             .into_iter()
@@ -2293,10 +2350,29 @@ impl SuppliedLeaf {
 
 /// Every schema fragment that can describe the value `steps` below `schema`,
 /// through references and combinators, which a path alone cannot choose among.
-fn fragments_below<'r>(
+pub(crate) fn fragments_below<'r>(
     schema: &'r serde_json::Value,
     root: &'r serde_json::Value,
     steps: &[ValuePathSegment],
+    entered: &[&'r serde_json::Value],
+    found: &mut Vec<&'r serde_json::Value>,
+) {
+    applicable_fragments_below(schema, root, steps, None, None, entered, found);
+}
+
+/// Judges whether a union arm accepts the value a path reaches.
+type ArmApplies<'f> = dyn Fn(&serde_json::Value, &serde_json::Value) -> bool + 'f;
+
+/// [`fragments_below`], where `value` is the value `schema` describes: an
+/// `anyOf`/`oneOf` above the last step contributes only the arms `applies`
+/// accepts that value under, or every arm when it accepts none (or there is
+/// no value or judge).
+fn applicable_fragments_below<'r>(
+    schema: &'r serde_json::Value,
+    root: &'r serde_json::Value,
+    steps: &[ValuePathSegment],
+    value: Option<&serde_json::Value>,
+    applies: Option<&ArmApplies<'_>>,
     entered: &[&'r serde_json::Value],
     found: &mut Vec<&'r serde_json::Value>,
 ) {
@@ -2305,11 +2381,17 @@ fn fragments_below<'r>(
         return;
     };
     if let Ok(Some(target)) = caller_reference_target(schema, root, entered) {
-        fragments_below(target, root, steps, &[entered, &[target]].concat(), found);
+        applicable_fragments_below(target, root, steps, value, applies, &[entered, &[target]].concat(), found);
     }
     for combinator in ["allOf", "anyOf", "oneOf"] {
-        for arm in schema.get(combinator).and_then(serde_json::Value::as_array).into_iter().flatten() {
-            fragments_below(arm, root, steps, entered, found);
+        let arms: Vec<&'r serde_json::Value> =
+            schema.get(combinator).and_then(serde_json::Value::as_array).into_iter().flatten().collect();
+        let accepted: Vec<&'r serde_json::Value> = match (combinator, value, applies) {
+            ("anyOf" | "oneOf", Some(value), Some(applies)) => arms.iter().copied().filter(|arm| applies(arm, value)).collect(),
+            _ => Vec::new(),
+        };
+        for arm in if accepted.is_empty() { arms } else { accepted } {
+            applicable_fragments_below(arm, root, steps, value, applies, entered, found);
         }
     }
     let mut children = Vec::new();
@@ -2336,9 +2418,32 @@ fn fragments_below<'r>(
                 .or_else(|| schema.get("items").filter(|fragment| fragment.is_object())),
         ),
     }
+    let below = value.and_then(|value| match step {
+        ValuePathSegment::Key(key) => value.get(key),
+        ValuePathSegment::Index(index) => value.get(index),
+    });
     for child in children {
-        fragments_below(child, root, rest, &[], found);
+        applicable_fragments_below(child, root, rest, below, applies, &[], found);
     }
+}
+
+/// Whether union `arm` of `root` accepts `value` judged from `context`,
+/// whatever a contested `match` says: an arm a glob rules out is still the
+/// arm that types the value. The arm compiles alone, so it takes its
+/// root's definitions, whose enforcing copies carry `match` too.
+fn arm_accepts_in(
+    arm: &serde_json::Value,
+    root: &serde_json::Value,
+    value: &serde_json::Value,
+    context: &biscuit_file::FileResolutionContext,
+) -> bool {
+    simplified_schema::validate::build_validator_in_context(
+        &without_match_keyword(&simplified_schema::scope::with_root_definitions(arm, root)),
+        Some(context.cwd()),
+        None,
+        context,
+    )
+    .is_ok_and(|validator| validator.is_valid(value))
 }
 
 fn nested_occurrence(path: &[ValuePathSegment]) -> String {
@@ -2391,7 +2496,7 @@ fn classify_caller_overrides(
         if leaf.top_level_key().is_some_and(|key| modes.contains_key(key)) {
             continue;
         }
-        if let Some((mode, _)) = leaf.selection(root, &fragments_by_property) {
+        if let Some((mode, _)) = leaf.selection(root, &fragments_by_property, instance) {
             modes.insert(nested_occurrence(&leaf.path), mode);
         }
     }
@@ -2529,22 +2634,7 @@ fn select_file_mode_on_path<'r>(
     }
     for combinator in ["allOf", "anyOf", "oneOf"] {
         if let Some(arms) = schema.get(combinator).and_then(serde_json::Value::as_array) {
-            let applicable: Vec<_> = arms
-                .iter()
-                .filter(|arm| {
-                    // Which file mode applies is independent of a contested
-                    // `match`: an arm that glob rules out is still a file arm.
-                    // The arm compiles alone, so it takes its root's
-                    // definitions, whose enforcing copies carry `match` too.
-                    simplified_schema::validate::build_validator_in_context(
-                        &without_match_keyword(&simplified_schema::scope::with_root_definitions(arm, root)),
-                        Some(context.cwd()),
-                        None,
-                        context,
-                    )
-                    .is_ok_and(|validator| validator.is_valid(value))
-                })
-                .collect();
+            let applicable: Vec<_> = arms.iter().filter(|arm| arm_accepts_in(arm, root, value, context)).collect();
             let pending = value.as_str().is_some_and(crate::markdown::literal_token::holds_pending_syntax);
             if applicable.is_empty() && combinator != "allOf" && !pending {
                 // The file does not exist where the caller named it, which rules
@@ -2624,6 +2714,9 @@ fn collect_applicable_root_schema_fragments<'a>(
                 composition_pending,
                 &arm_fragments,
             );
+            // An arm of an `allOf` applies whatever the document authored, so
+            // a problem with an authored value alone leaves it typing the
+            // caller's values; the verdict reports that problem.
             if applicability == RootArmApplicability::None {
                 if let Some(failure) = failure {
                     input.note_unprojected(failure);
@@ -2670,16 +2763,23 @@ fn collect_applicable_root_schema_fragments<'a>(
                 .map(|(_, _, fragments)| fragments)
                 .collect()
         };
+        // With no arm accepting the instance, the one arm refused only for a
+        // document's value outside its glob types the caller's values, so they
+        // are judged as supplied rather than reported for the document's mistake.
+        let authored = with(RootArmApplicability::Authored);
         let exact = with(RootArmApplicability::Exact);
         let pending = with(RootArmApplicability::Pending);
         let contending = match (exact.len(), pending.len()) {
             (1, _) | (0, 1) => exact.into_iter().chain(pending).take(1).collect(),
-            (0, 0) => {
-                if let Some(failure) = judged.iter().find_map(|(_, failure, _)| failure.clone()) {
-                    input.note_unprojected(failure);
+            (0, 0) => match authored.as_slice() {
+                [fragments] => vec![*fragments],
+                _ => {
+                    if let Some(failure) = judged.iter().find_map(|(_, failure, _)| failure.clone()) {
+                        input.note_unprojected(failure);
+                    }
+                    judged.iter().map(|(_, _, fragments)| fragments).collect()
                 }
-                judged.iter().map(|(_, _, fragments)| fragments).collect()
-            }
+            },
             (0, _) => pending,
             _ => exact,
         };
@@ -2687,7 +2787,7 @@ fn collect_applicable_root_schema_fragments<'a>(
         let selected_arm = match contending.as_slice() {
             [fragments] => *fragments,
             arms => {
-                undecided = caller_file_fragments_shared_by(arms, root, input);
+                undecided = caller_file_fragments_shared_by(arms, root, instance, input);
                 &undecided
             }
         };
@@ -2716,6 +2816,7 @@ fn collect_applicable_root_schema_fragments<'a>(
 fn caller_file_fragments_shared_by<'a>(
     arms: &[&HashMap<String, Vec<&'a serde_json::Value>>],
     root: &'a serde_json::Value,
+    instance: &serde_json::Value,
     input: &CallerInput<'_>,
 ) -> HashMap<String, Vec<&'a serde_json::Value>> {
     let Some((first, rest)) = arms.split_first() else {
@@ -2745,7 +2846,7 @@ fn caller_file_fragments_shared_by<'a>(
         let Some(key) = leaf.top_level_key() else {
             continue;
         };
-        let leaf_mode = |arm: &HashMap<String, Vec<&'a serde_json::Value>>| leaf.selection(root, arm).map(|(mode, _)| mode);
+        let leaf_mode = |arm: &HashMap<String, Vec<&'a serde_json::Value>>| leaf.selection(root, arm, instance).map(|(mode, _)| mode);
         if let Some(mode) = leaf_mode(first)
             && rest.iter().all(|arm| leaf_mode(arm) == Some(mode))
             && let Some(fragments) = first.get(key)
@@ -2760,6 +2861,9 @@ fn caller_file_fragments_shared_by<'a>(
 enum RootArmApplicability {
     Exact,
     Pending,
+    /// Accepted once `match()` judges only the caller's values: refused only
+    /// for a value the document authored outside its glob.
+    Authored,
     None,
 }
 
@@ -2790,34 +2894,31 @@ fn root_schema_arm_applies(
         Err(failure) => return (RootArmApplicability::None, Some(failure.problem)),
     };
     let wrapped = simplified_schema::validate::wrap_arm_as_root_schema(arm, root);
+    let origins = caller_origins(input.records).with_supplied_occurrences(supplied);
     let Ok(validator) = simplified_schema::validate::build_validator_with_callers(
         &wrapped,
         Some(&document_context.cwd),
         None,
         &document_context.file_resolution_context,
-        caller_origins(input.records).with_supplied_values(supplied),
+        origins.clone(),
     ) else {
         return (RootArmApplicability::None, None);
     };
-    if validator.is_valid(&candidate) {
+    if origins.judging(&candidate, || validator.is_valid(&candidate)) {
         return (RootArmApplicability::Exact, None);
     }
-    if composition_pending.is_empty() {
-        return (RootArmApplicability::None, None);
-    }
-    let applicability = if validator.iter_errors(&candidate).all(|error| {
-        error
-            .instance_path()
-            .iter()
-            .next()
-            .is_some_and(|segment| match segment {
-                jsonschema::paths::LocationSegment::Property(property) => {
-                    composition_pending.contains(property.as_ref())
-                }
-                jsonschema::paths::LocationSegment::Index(_) => false,
-            })
-    }) {
+    let names_pending = |error: &jsonschema::ValidationError<'_>| {
+        error.instance_path().iter().next().is_some_and(|segment| match segment {
+            jsonschema::paths::LocationSegment::Property(property) => composition_pending.contains(property.as_ref()),
+            jsonschema::paths::LocationSegment::Index(_) => false,
+        })
+    };
+    let applicability = if !composition_pending.is_empty()
+        && origins.judging(&candidate, || validator.iter_errors(&candidate).all(|error| names_pending(&error)))
+    {
         RootArmApplicability::Pending
+    } else if origins.judging_supplied_alone(&candidate, || validator.is_valid(&candidate)) {
+        RootArmApplicability::Authored
     } else {
         RootArmApplicability::None
     };
@@ -2825,7 +2926,8 @@ fn root_schema_arm_applies(
 }
 
 /// Writes each caller file value this arm types into `candidate`, as projected
-/// from its own origin, and returns those written below a top-level property.
+/// from its own origin, and returns the occurrence (JSON pointer) and origin of
+/// each one written below a top-level property.
 fn project_root_arm_caller_values(
     candidate: &mut serde_json::Value,
     root: &serde_json::Value,
@@ -2866,14 +2968,14 @@ fn project_root_arm_caller_values(
         if leaf.top_level_key().is_some_and(|key| projected_keys.contains(key)) {
             continue;
         }
-        let Some((mode, fragments)) = leaf.selection(root, fragments_by_property) else {
+        let Some((mode, fragments)) = leaf.selection(root, fragments_by_property, candidate) else {
             continue;
         };
         if let Some(projected) = leaf.project(&fragments, root, mode)?
             && let Some(slot) = slot_below(candidate, &leaf.path)
         {
-            if let Some(text) = projected.native.as_str() {
-                supplied.push((text.to_string(), leaf.origin.clone()));
+            if projected.native.is_string() {
+                supplied.push((nested_occurrence(&leaf.path), leaf.origin.clone()));
             }
             *slot = projected.native;
         }
@@ -3278,6 +3380,16 @@ fn holds_template_syntax(value: &serde_json::Value) -> bool {
         serde_json::Value::Object(map) => map.values().any(holds_template_syntax),
         _ => false,
     }
+}
+
+/// Whether a caller's file value is a template composition evaluates: a
+/// string holding `{{ … }}` that is not a file reference. A reference's own
+/// `{{VAR}}` environment interpolation is resolved by the caller projection,
+/// from the request's environment, before anything is evaluated.
+fn composed_template(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        crate::markdown::literal_token::holds_pending_syntax(text) && biscuit_file::FileReference::new(text).is_err()
+    })
 }
 
 fn holds_pending_syntax(value: &serde_json::Value) -> bool {

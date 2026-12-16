@@ -256,7 +256,7 @@ pub(crate) fn pointer_of(path: &[ValuePathSegment]) -> String {
 /// [`value`](Self::value) is what text and serialization read: a file's
 /// spelling is an ordinary string there. [`binding_at`](Self::binding_at) is
 /// what a file operand reads.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvaluatedValue {
     value: Value,
     bindings: FileValueBindings,

@@ -164,15 +164,22 @@ fn a_caller_file_through_a_root_union_match_copy_names_the_launch_file() {
         let error = layout.compose(&schema, json!("notes/notes.md")).expect_err("no arm applies");
         // Which arm the verdict reports is closest-arm policy; only the
         // projected identity matters here.
-        // `compose` renders the error with `{:?}`. The `match` verdict names
-        // the path as written, while the `anyOf` verdict quotes the instance
-        // as JSON, so on Windows its separators are escaped twice.
-        let launch_notes = layout.launch.join("notes").join("notes.md").to_string_lossy().into_owned();
+        // A verdict names the entry as the validator judged it: a bound
+        // file's faithful text (`C:/…` on Windows), or a projection's native
+        // text. `compose` renders the error with `{:?}`, and an `anyOf`
+        // verdict quotes the instance as JSON, so a native Windows path's
+        // separators may be escaped twice.
+        let notes = layout.launch.join("notes").join("notes.md");
+        let faithful = biscuit_file::faithful_path_text(&notes).expect("utf-8 path");
+        let launch_notes = notes.to_string_lossy().into_owned();
         let as_written = format!("{launch_notes:?}");
         let as_json = format!("{:?}", serde_json::to_string(&launch_notes).expect("json path"));
         let as_written = as_written.trim_matches('"');
         let as_json = as_json.trim_matches('"').trim_start_matches("\\\"").trim_end_matches("\\\"");
-        assert!(error.contains(as_written) || error.contains(as_json), "{spelling}: {error}");
+        assert!(
+            error.contains(&faithful) || error.contains(as_written) || error.contains(as_json),
+            "{spelling}: {error}"
+        );
     }
 }
 

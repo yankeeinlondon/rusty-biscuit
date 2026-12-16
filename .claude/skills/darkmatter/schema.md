@@ -324,12 +324,27 @@ default's pointer, no line/column (`default_problem`). Composition
 conversion in every pass (skipping composition-pending, `exclude_keys`, and
 present paths), then loops verdict → insert while a re-matched trigger reports
 more; it returns the inserted paths and the pipeline marks them data in
-`FrontmatterProvenance`. Pass 1 interpolation runs before this, so only pass 2
-and later see a default. Preparation runs on every value, valid or not; never
+`FrontmatterProvenance`. Most defaults are already in place by then:
+`compose/document_files.rs::DocumentFiles` prepares every default through the
+same `applied_defaults` as soon as its container holds final text (before
+pass 1, when the key holding it resolves, after shell output) so every reader
+sees it, and returns what it wrote (`record_defaults`) for the same data
+marking and `filled_defaults`; it binds an eager `file` default too, and leaves
+one whose eager leaf selects no file to `run_with_registry` (see
+[compose.md](compose.md), "Document values"). Preparation runs on every value, valid or not; never
 reintroduce an "accepted as written" shortcut before it.
 Provenance of an inserted default: `complete` fills each `AppliedDefault::origin`
-from `default_files` (a `Name@file` import's declaring file), else `origins`
-(top-level key); `validate_instance` calls `defaults::attribute_problems` after
+through `DefaultSites::origin`: from `default_files` (a `Name@file` import's
+declaring file, looked up with `simplified_schema::resolve::default_file_at`
+so a list item or pattern key finds it), else `origins` (top-level key). A
+top-level key one layer (or root-union arm) declares literally and another's
+root pattern also matches takes the layer the default's `pointer` names
+(`top_level_declaration`: `properties` or `patternProperties` past at most
+one root `anyOf` arm, so the arm the value selects decides); when the pointer
+says neither, the literal declaration's file and layer only when the literal
+declares a default at that path (`literal_declares_default` over the merged
+schema), else the pattern's entries and the highest layer whose root pattern
+matches; `validate_instance` calls `defaults::attribute_problems` after
 `locate_all`, and composition, whose verdicts see defaults already inserted,
 keeps every default it inserted across both passes (`filled_defaults` in the
 pipeline, each `FilledDefault` carrying its `AppliedDefault`) and attributes the

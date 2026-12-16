@@ -14,7 +14,7 @@
 use crate::common;
 
 use common::CliProcessFixture;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CHILD: &str = "# Child\n\n[gone](./child-gone.md)\n";
 const ROOT: &str = "# Root\n\n[gone](./gone.md)\n\n::file child.md\n\n![image](./image.png)\n[mail](mailto:a@example.com)\n";
@@ -43,26 +43,27 @@ fn observe(name: &str, args: &[&str]) -> String {
         })
         .collect();
     let output = fixture.command_builder().plain_terminal(80, 40).build().args(&resolved).output().unwrap();
+    let spellings = workspace_spellings(fixture.workspace_path());
     format!(
         "exit: {}\n--- stdout\n{}--- stderr\n{}",
         output.status.code().map_or_else(|| "signal".to_string(), |code| code.to_string()),
-        normalize(&String::from_utf8_lossy(&output.stdout), fixture.workspace_path()),
-        normalize(&String::from_utf8_lossy(&output.stderr), fixture.workspace_path()),
+        normalize(&String::from_utf8_lossy(&output.stdout), &spellings),
+        normalize(&String::from_utf8_lossy(&output.stderr), &spellings),
     )
 }
 
 /// Public event clocks vary per observation; native reference data is retained.
-fn normalize(text: &str, workspace: &Path) -> String {
+fn normalize(text: &str, spellings: &[PathBuf]) -> String {
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
-        normalize_json(&mut value, workspace);
+        normalize_json(&mut value, spellings);
         let mut normalized = serde_json::to_string_pretty(&value).unwrap();
         if text.ends_with('\n') { normalized.push('\n'); }
         return normalized;
     }
-    normalize_text(text, workspace)
+    normalize_text(text, spellings)
 }
 
-fn normalize_json(value: &mut serde_json::Value, workspace: &Path) {
+fn normalize_json(value: &mut serde_json::Value, spellings: &[PathBuf]) {
     match value {
         serde_json::Value::Object(object) => {
             if object.contains_key("subtype") && object.contains_key("title") && object.contains_key("message") {
@@ -79,29 +80,45 @@ fn normalize_json(value: &mut serde_json::Value, workspace: &Path) {
                 {
                     *value = format!("<HASH>{}", &id[16..]).into();
                 }
-                normalize_json(value, workspace);
+                normalize_json(value, spellings);
             }
         }
         serde_json::Value::Array(values) => {
-            for value in values { normalize_json(value, workspace); }
+            for value in values { normalize_json(value, spellings); }
         }
-        serde_json::Value::String(text) => *text = normalize_text(text, workspace),
+        serde_json::Value::String(text) => *text = normalize_text(text, spellings),
         _ => {}
     }
 }
 
-/// Fixture-qualified paths become portable without changing Markdown escapes.
-fn normalize_text(text: &str, workspace: &Path) -> String {
+/// The workspace as given and canonicalized, in the order `normalize_text`
+/// must replace them.
+fn workspace_spellings(workspace: &Path) -> Vec<PathBuf> {
     let mut spellings = vec![workspace.to_path_buf()];
     if let Ok(canonical) = biscuit_file::canonicalize_simplified(workspace) {
         spellings.push(canonical);
     }
+    longest_first(spellings)
+}
+
+/// One spelling can contain another (macOS's `/var/...` inside
+/// `/private/var/...`); replacing the shorter first would leave
+/// `/private<WS>`.
+fn longest_first(mut spellings: Vec<PathBuf>) -> Vec<PathBuf> {
+    spellings.sort_by(|a, b| b.as_os_str().len().cmp(&a.as_os_str().len()).then_with(|| a.cmp(b)));
+    spellings.dedup();
+    spellings
+}
+
+/// Fixture-qualified paths become portable without changing Markdown escapes.
+/// `spellings` come from `workspace_spellings`, longest first.
+fn normalize_text(text: &str, spellings: &[PathBuf]) -> String {
     let mut normalized = text.to_string();
     let escape_counts: std::collections::BTreeSet<_> = text.split(|character| character != '\\')
         .map(str::len).filter(|count| *count > 0).collect();
     for spelling in spellings {
-        let forward = biscuit_file::to_forward_slash_string(&spelling);
-        if let Ok(uri) = url::Url::from_file_path(&spelling) {
+        let forward = biscuit_file::to_forward_slash_string(spelling);
+        if let Ok(uri) = url::Url::from_file_path(spelling) {
             normalized = normalized.replace(uri.as_str(), "file://<WS>");
         }
         normalized = normalized.replace(&spelling.display().to_string(), "<WS>").replace(&forward, "<WS>");
@@ -153,7 +170,27 @@ fn quoted_windows_fixture_paths_normalize_each_escape_layer_without_touching_oth
         let separator = "\\".repeat(count);
         let prefix = workspace.display().to_string().replace('\\', &separator);
         let message = format!("Failed to load file: \"{prefix}{separator}cwd{separator}docs{separator}missing.md\"; keep \\_literal\\* and C:\\outside\\file.md");
-        assert_eq!(normalize_text(&message, workspace), "Failed to load file: \"<WS>/cwd/docs/missing.md\"; keep \\_literal\\* and C:\\outside\\file.md", "{count} backslashes per separator");
+        assert_eq!(normalize_text(&message, &workspace_spellings(workspace)), "Failed to load file: \"<WS>/cwd/docs/missing.md\"; keep \\_literal\\* and C:\\outside\\file.md", "{count} backslashes per separator");
+    }
+}
+
+#[test]
+fn a_canonical_spelling_that_contains_the_workspace_normalizes_without_its_prefix() {
+    let workspace = std::env::temp_dir().join("dm-alias-probe").join("ws");
+    let canonical = Path::new("/private").join(workspace.strip_prefix("/").unwrap_or(&workspace));
+    let child = |root: &Path| root.join("cwd").join("docs").join("child.md");
+    let uri = |root: &Path| url::Url::from_file_path(child(root)).map(String::from).unwrap_or_default();
+    let text = format!(
+        "{} {} {} {}",
+        child(&workspace).display(),
+        child(&canonical).display(),
+        uri(&workspace),
+        uri(&canonical),
+    );
+    for spellings in [vec![workspace.clone(), canonical.clone()], vec![canonical.clone(), workspace.clone()]] {
+        let normalized = normalize_text(&text, &longest_first(spellings));
+        assert!(!normalized.contains("/private"), "{normalized}");
+        assert_eq!(normalized.matches("<WS>/cwd/docs/child.md").count(), 4, "{normalized}");
     }
 }
 

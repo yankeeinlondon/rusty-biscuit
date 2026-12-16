@@ -11,7 +11,7 @@
 use crate::common;
 
 use common::CliProcessFixture;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One `md` run: exit status and both streams, the workspace written `<WS>`.
 #[derive(Debug)]
@@ -60,10 +60,7 @@ fn observed(fixture: &CliProcessFixture, output: &std::process::Output) -> Run {
 fn normalize(text: &str, workspace: &Path) -> String {
     let mut roots = vec![workspace.to_path_buf()];
     if let Ok(canonical) = biscuit_file::canonicalize_simplified(workspace) { roots.push(canonical); }
-    let spellings: Vec<String> = roots.iter().flat_map(|root| {
-        let native = root.display().to_string();
-        [native.replace('\\', "\\\\"), native, biscuit_file::to_forward_slash_string(root)]
-    }).collect();
+    let spellings = spellings_of(&roots);
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text)
         && value["diagnostics"].is_array()
     {
@@ -72,6 +69,19 @@ fn normalize(text: &str, workspace: &Path) -> String {
     }
     normalize_path_text(text, &spellings)
         .replace("\\\\", "/").replace("\\\"", "\u{0}").replace('\\', "/").replace('\u{0}', "\\\"")
+}
+
+/// Every spelling of `roots`, longest first: one root can contain another
+/// (macOS's `/var/...` inside `/private/var/...`), and replacing the shorter
+/// first would leave `/private<WS>`.
+fn spellings_of(roots: &[PathBuf]) -> Vec<String> {
+    let mut spellings: Vec<String> = roots.iter().flat_map(|root| {
+        let native = root.display().to_string();
+        [native.replace('\\', "\\\\"), native, biscuit_file::to_forward_slash_string(root)]
+    }).collect();
+    spellings.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    spellings.dedup();
+    spellings
 }
 
 fn normalize_json_paths(value: &mut serde_json::Value, spellings: &[String]) {
@@ -97,6 +107,19 @@ fn snapshot_normalizes_mixed_fixture_separators_without_changing_message_escapes
     let workspace = [r"C:\workspace".to_owned()];
     let text = r"C:\workspace\cwd/notes.md; C:\workspace/cwd\notes.md; leave \`draft\` quoted";
     assert_eq!(normalize_path_text(text, &workspace), r"<WS>/cwd/notes.md; <WS>/cwd/notes.md; leave \`draft\` quoted");
+}
+
+#[test]
+fn a_canonical_root_that_contains_the_workspace_normalizes_without_its_prefix() {
+    let workspace = std::env::temp_dir().join("dm-alias-probe").join("ws");
+    let canonical = Path::new("/private").join(workspace.strip_prefix("/").unwrap_or(&workspace));
+    let child = |root: &Path| root.join("cwd").join("notes.md").display().to_string();
+    let text = format!("{} {}", child(&workspace), child(&canonical));
+    for roots in [[workspace.clone(), canonical.clone()], [canonical.clone(), workspace.clone()]] {
+        let normalized = normalize_path_text(&text, &spellings_of(&roots));
+        assert!(!normalized.contains("/private"), "{normalized}");
+        assert_eq!(normalized.matches("<WS>").count(), 2, "{normalized}");
+    }
 }
 
 /// `notes.md` with `draft` set to `value`.

@@ -914,6 +914,7 @@ pub(crate) fn interpolate_frontmatter_located(
     name_coercion_keys: &[String],
     before_eval: BeforeEval<'_>,
     members: Option<std::sync::Arc<MemberCandidates>>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, LocatedFrontmatterError> {
     interpolate_frontmatter_impl(
         frontmatter,
@@ -927,6 +928,7 @@ pub(crate) fn interpolate_frontmatter_located(
         name_coercion_keys,
         before_eval,
         members,
+        document_files,
     )
 }
 
@@ -955,6 +957,7 @@ pub(crate) fn interpolate_frontmatter(
         name_coercion_keys,
         None,
         None,
+        None,
     )
     .map_err(|failure| *failure.error)
 }
@@ -981,6 +984,7 @@ pub(crate) fn interpolate_frontmatter(
 /// Mixed text is rewritten leniently too: a bad span stays in place and the
 /// key's other spans still resolve, so discovery sees the most concrete
 /// command text available.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn interpolate_frontmatter_best_effort(
     frontmatter: &mut Frontmatter,
     provenance: &mut FrontmatterProvenance,
@@ -989,6 +993,7 @@ pub(crate) fn interpolate_frontmatter_best_effort(
     resolution_context: Option<ResolutionContext>,
     exclude_keys: &HashSet<String>,
     name_coercion_keys: &[String],
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, MarkdownError> {
     interpolate_frontmatter_impl(
         frontmatter,
@@ -1002,6 +1007,7 @@ pub(crate) fn interpolate_frontmatter_best_effort(
         name_coercion_keys,
         None,
         None,
+        document_files,
     )
     .map_err(|failure| *failure.error)
 }
@@ -1042,6 +1048,7 @@ fn interpolate_frontmatter_impl(
     name_coercion_keys: &[String],
     mut before_eval: BeforeEval<'_>,
     members: Option<std::sync::Arc<MemberCandidates>>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
 ) -> Result<FrontmatterInterpolationReport, LocatedFrontmatterError> {
     // A `$schema` subtree is schema syntax, and its `{{ … }}` are slots that
     // only the slot resolver evaluates, after their reads are approved;
@@ -1358,6 +1365,8 @@ fn interpolate_frontmatter_impl(
 
             // Scope the evaluator so its `&state` borrow ends before we mutate
             // `state.data` below.
+            let prior = bound_files(&state);
+            let scanned_from = scanned_leaves.len();
             let outcome = {
                 let evaluator = evaluator_for(&state, best_effort, members.as_ref());
                 let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
@@ -1386,10 +1395,18 @@ fn interpolate_frontmatter_impl(
                 w.message = format!("key '{}': {}", key, w.message);
             }
 
-            frontmatter
-                .as_map_mut()
-                .insert(key.clone(), new_value.clone());
-            state.data.insert_evaluated(key.clone(), rewritten_value(key, new_value, &rewritten_files));
+            let pending = still_pending(&templated_keys, &resolved, key, &unexpanded_shell_keys);
+            store_resolved(
+                key,
+                new_value,
+                &prior,
+                &scanned_leaves[scanned_from..],
+                frontmatter,
+                &mut state,
+                &mut rewritten_files,
+                document_files,
+                &pending,
+            );
             total_replacements += count;
             all_warnings.extend(warnings);
             mark_resolved(key, &mut resolved, &mut dep_count, &dependents);
@@ -1441,6 +1458,8 @@ fn interpolate_frontmatter_impl(
             continue;
         }
 
+        let prior = bound_files(&state);
+        let scanned_from = scanned_leaves.len();
         let outcome = {
             let evaluator = evaluator_for(&state, best_effort, members.as_ref());
             let outcome = rewrite_key(key, original, &evaluator, &mut scanned_leaves, &mut origins, &mut rewritten_files, reborrow(&mut before_eval));
@@ -1464,10 +1483,19 @@ fn interpolate_frontmatter_impl(
             w.message = format!("key '{}': {}", key, w.message);
         }
 
-        frontmatter
-            .as_map_mut()
-            .insert(key.clone(), new_value.clone());
-        state.data.insert_evaluated(key.clone(), rewritten_value(key, new_value, &rewritten_files));
+        let pending = still_pending(&templated_keys, &resolved, key, &unexpanded_shell_keys);
+        store_resolved(
+            key,
+            new_value,
+            &prior,
+            &scanned_leaves[scanned_from..],
+            frontmatter,
+            &mut state,
+            &mut rewritten_files,
+            document_files,
+            &pending,
+        );
+        resolved.insert(key.clone());
         total_replacements += count;
         all_warnings.extend(warnings);
     }
@@ -1499,6 +1527,76 @@ fn interpolate_frontmatter_impl(
         provisional_keys,
         rewritten_files,
     })
+}
+
+/// Every file bound in `state`: the document's (its resolution context's),
+/// each key this pass rewrote holding its rewrite's instead.
+fn bound_files(state: &FrontmatterSeedState) -> crate::markdown::compose::FileValueBindings {
+    let mut files =
+        state.resolution_context.as_ref().map(|context| context.file_values.clone()).unwrap_or_default();
+    for (key, _) in state.data.owned() {
+        let at = [ValuePathSegment::Key(key.clone())];
+        files.replace(&at, state.data.bindings().select(&at));
+    }
+    files
+}
+
+/// The top-level keys still awaiting this pass or a command, besides `key`.
+fn still_pending(
+    templated: &[String],
+    resolved: &HashSet<String>,
+    key: &str,
+    shell: &HashSet<String>,
+) -> HashSet<String> {
+    templated
+        .iter()
+        .filter(|templated| templated.as_str() != key && !resolved.contains(*templated))
+        .chain(shell.iter())
+        .cloned()
+        .collect()
+}
+
+/// Stores `key`'s rewritten `value` in `frontmatter` and `state`.
+///
+/// A leaf the rewrite did not scan (one of `scanned`, paths from the root)
+/// keeps the file `prior` (keyed from the root) bound to it: a literal
+/// beside a template is still the value it was. Then `document_files` binds
+/// each eager file the resolved value, or a root-union arm it selected,
+/// newly holds, so a key read next sees the file; each key that binds one is
+/// recorded in `rewritten` too.
+#[allow(clippy::too_many_arguments)]
+fn store_resolved(
+    key: &str,
+    value: Value,
+    prior: &crate::markdown::compose::FileValueBindings,
+    scanned: &[Vec<ValuePathSegment>],
+    frontmatter: &mut Frontmatter,
+    state: &mut FrontmatterSeedState,
+    rewritten: &mut Vec<(String, crate::markdown::compose::FileValueBindings)>,
+    document_files: Option<&super::document_files::DocumentFiles<'_>>,
+    pending: &HashSet<String>,
+) {
+    let at = [ValuePathSegment::Key(key.to_string())];
+    if let Some((_, files)) = rewritten.iter_mut().rev().find(|(rewritten, _)| rewritten == key) {
+        for (path, file) in prior.select(&at).prefixed(&at).iter() {
+            if files.get(path).is_none() && !scanned.iter().any(|leaf| path.starts_with(leaf)) {
+                files.insert(path.to_vec(), file.clone());
+            }
+        }
+    }
+    frontmatter.as_map_mut().insert(key.to_string(), value.clone());
+    state.data.insert_evaluated(key.to_string(), rewritten_value(key, value, rewritten));
+    let Some(document_files) = document_files else {
+        return;
+    };
+    let mut files = bound_files(state);
+    for changed in document_files.materialize(frontmatter.as_map_mut(), &mut files, pending) {
+        let at = [ValuePathSegment::Key(changed.clone())];
+        let bound = files.select(&at);
+        let value = frontmatter.as_map().get(&changed).cloned().unwrap_or(Value::Null);
+        state.data.insert_evaluated(changed.clone(), crate::markdown::compose::EvaluatedValue::new(value, bound.clone()));
+        rewritten.push((changed, bound.prefixed(&at)));
+    }
 }
 
 /// `key`'s rewritten `value` with the files its rewrite bound, the last
@@ -2017,6 +2115,7 @@ mod tests {
             resolution_context,
             exclude_keys,
             name_coercion_keys,
+            None,
         )
     }
 

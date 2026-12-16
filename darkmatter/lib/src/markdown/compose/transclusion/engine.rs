@@ -54,6 +54,48 @@ pub(crate) fn build_resolution_cache(
         .collect()
 }
 
+/// The target text of entry `index` of `document`'s `key` section value
+/// (`prologue` or `epilogue`; `index` is ignored for a scalar), reading
+/// `reference`.
+///
+/// A value bound to a selected file (`files`, the document's bindings at
+/// that leaf, as a direct copy of a bound value holds them) is that file's
+/// entry ([`bound_target_text`](crate::markdown::compose::directive_targets::bound_target_text)),
+/// as a body directive's bound target is, so composition, its pre-flight
+/// walk, and the reference graph all select it through their ordinary
+/// lookup and admission checks. Any other value is `reference` itself.
+///
+/// ## Errors
+///
+/// The bound entry's boundary failure.
+pub(crate) fn section_target_text<'r>(
+    document: &Markdown,
+    files: &crate::markdown::compose::FileValueBindings,
+    key: &str,
+    index: usize,
+    reference: &'r str,
+) -> Result<std::borrow::Cow<'r, str>, transclusion::TransclusionError> {
+    use crate::markdown::compose::ValuePathSegment;
+    if files.is_empty() || transclusion::frontmatter_value_is_inline(reference) {
+        return Ok(std::borrow::Cow::Borrowed(reference));
+    }
+    let (path, held) = match document.frontmatter().as_map().get(key) {
+        Some(Value::Array(items)) => (
+            vec![ValuePathSegment::Key(key.to_string()), ValuePathSegment::Index(index)],
+            items.get(index),
+        ),
+        value => (vec![ValuePathSegment::Key(key.to_string())], value),
+    };
+    match files.get(&path) {
+        Some(file) if held.and_then(Value::as_str) == Some(reference) => {
+            crate::markdown::compose::directive_targets::bound_target_text(file, reference)
+                .map(std::borrow::Cow::Owned)
+                .map_err(transclusion::TransclusionError::from)
+        }
+        _ => Ok(std::borrow::Cow::Borrowed(reference)),
+    }
+}
+
 /// The leading whitespace of the line a directive at `span` occupies, when a
 /// collection body repeated it; empty otherwise.
 ///
@@ -1273,7 +1315,9 @@ impl<'a> TransclusionEngine<'a> {
             *next_order += 1;
             return Ok(());
         }
-        let file_ref = match transclusion::classify_frontmatter_reference(reference) {
+        let target = section_target_text(self.markdown, &options.file_values, key, index, reference)
+            .map_err(|error| crate::markdown::types::MarkdownError::from(at_value(error)))?;
+        let file_ref = match transclusion::classify_frontmatter_reference(&target) {
             transclusion::FrontmatterReference::Inline => {
                 prepared.push(PreparedTransclusion::FixedSection {
                     order: *next_order,
@@ -2340,6 +2384,182 @@ pub(crate) fn apply_directive_set_overlay(
     }
 }
 
+/// Records on each directive of `current` the files its setters hand the
+/// child ([`transclusion::BlockOptions::set_files`]): each `set.NAME`, and
+/// each string at any depth of the object form `set='{ … }'`.
+///
+/// A setter carries a file when its value is exactly the text one `{{ … }}`
+/// wrote and that expression's value held a bound file: a copy of a bound
+/// value, however it was selected (a computed or negative index, a function
+/// call in the index, a condition, `||`, a `ctx` read, a `::map`/`::filter`
+/// item), or a list or object holding one. The files are the ones that
+/// evaluation tracked (`data`'s [`DataRanges::bound_at`]): nothing is
+/// evaluated again. Text a setter builds anew, such as a concatenation,
+/// carries none, and neither does a value that is not the evaluated one
+/// (a template inside other text, or one the parser read differently). A
+/// `set.NAME` wins its key over the object form, as it does for the value,
+/// so it replaces the object's files under that key.
+///
+/// Composition, its pre-flight walk, and the reference graph each call this
+/// with the data map of the body they parse, so all three hand a child the
+/// same files.
+///
+/// [`DataRanges::bound_at`]: crate::markdown::compose::body_origin::DataRanges::bound_at
+pub(crate) fn bind_setter_files(
+    directives: &mut [transclusion::BlockDirective],
+    current: &str,
+    data: Option<&crate::markdown::compose::body_origin::DataRanges>,
+) {
+    use crate::markdown::compose::ValuePathSegment;
+    let Some(data) = data.filter(|data| data.has_bound() && data.describes(current)) else {
+        return;
+    };
+    for directive in directives.iter_mut() {
+        if (directive.options.set_properties.is_empty() && directive.options.set_object.is_none())
+            || directive.options.values_origin != crate::markdown::compose::OverrideOrigin::Data
+        {
+            continue;
+        }
+        let line = current[directive.span.clone()].trim_end_matches(['\n', '\r']);
+        let Some(scanned) = crate::markdown::compose::directives_api::scan_darkmatter_directives(line).into_iter().next()
+        else {
+            continue;
+        };
+        // An option's value in `current`, without the quotes that delimit it.
+        let value_range = |option: &crate::markdown::compose::directives_api::DirectiveOption| {
+            let span = option.value.as_ref()?.span.clone();
+            let raw = &line[span.clone()];
+            let quoted = raw.len() >= 2 && (raw.starts_with('\'') || raw.starts_with('"')) && raw.ends_with(&raw[..1]);
+            let inner = if quoted { span.start + 1..span.end - 1 } else { span };
+            Some(directive.span.start + inner.start..directive.span.start + inner.end)
+        };
+        // The files the evaluation that wrote exactly `range` bound, when the
+        // directive holds that evaluation's value (`held`).
+        let carried_by = |range: &std::ops::Range<usize>, held: Option<&Value>| {
+            data.bound_at(range).filter(|value| Some(value.value()) == held).map(|value| value.bindings().clone())
+        };
+        let mut carried = crate::markdown::compose::FileValueBindings::default();
+        // The object form first: every `set.NAME` outranks it, wherever written.
+        if let Some(object) = &directive.options.set_object
+            && let Some(range) =
+                scanned.options.iter().find(|option| option.key.value == "set").and_then(&value_range)
+        {
+            let held = Value::Object(object.clone());
+            if let Some(files) = carried_by(&range, Some(&held)) {
+                carried = files;
+            } else {
+                for (at, leaf) in object_leaves(current, &range, data) {
+                    let value = at.iter().try_fold(&held, |value, step| match step {
+                        ValuePathSegment::Key(key) => value.get(key),
+                        ValuePathSegment::Index(index) => value.get(index),
+                    });
+                    if let Some(files) = carried_by(&leaf, value) {
+                        carried.replace(&at, files);
+                    }
+                }
+            }
+        }
+        for option in &scanned.options {
+            let Some(name) = option.key.value.strip_prefix("set.") else {
+                continue;
+            };
+            let at = [ValuePathSegment::Key(name.to_string())];
+            // A later setter of the same name replaces an earlier one's file.
+            carried.remove_subtree(&at);
+            let held = directive.options.set_properties.iter().rev().find(|(set, _)| set == name).map(|(_, value)| value);
+            if let Some(files) = value_range(option).and_then(|range| carried_by(&range, held)) {
+                carried.replace(&at, files);
+            }
+        }
+        directive.options.set_files = carried;
+    }
+}
+
+/// Opens a token standing for one bound run in [`object_leaves`];
+/// [`TOKEN_CLOSE`] ends it.
+const TOKEN_OPEN: char = '\u{E000}';
+const TOKEN_CLOSE: char = '\u{E001}';
+
+/// Each member of the object-form setter value at `range` of `current`
+/// whose whole value is one bound run of `data`, with its path in the
+/// object and the run.
+///
+/// Each run is replaced by a token before the value is parsed: inside the
+/// string literal whose quotes delimit it exactly, or quoted itself where a
+/// list item or member value stands bare (`{ a: {{ [spec] }} }`). A member
+/// whose parsed value is a token is that run's. A run inside other text
+/// stays as written, so its member carries nothing.
+fn object_leaves(
+    current: &str,
+    range: &std::ops::Range<usize>,
+    data: &crate::markdown::compose::body_origin::DataRanges,
+) -> Vec<(Vec<crate::markdown::compose::ValuePathSegment>, std::ops::Range<usize>)> {
+    let text = &current[range.clone()];
+    let runs: Vec<std::ops::Range<usize>> = data.bound_within(range).collect();
+    if runs.is_empty() || text.contains([TOKEN_OPEN, TOKEN_CLOSE]) {
+        return Vec::new();
+    }
+    let mut masked = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (index, run) in runs.iter().enumerate() {
+        let (start, end) = (run.start - range.start, run.end - range.start);
+        let before = text[..start].chars().next_back();
+        let after = text[end..].chars().next();
+        let token = format!("{TOKEN_OPEN}{index}{TOKEN_CLOSE}");
+        masked.push_str(&text[cursor..start]);
+        if before.is_some_and(|quote| matches!(quote, '"' | '\'')) && before == after {
+            masked.push_str(&token);
+        } else if text[..start].trim_end().ends_with([':', '[', ','])
+            && text[end..].trim_start().starts_with([',', ']', '}'])
+        {
+            masked.push_str(&format!("\"{token}\""));
+        } else {
+            masked.push_str(&text[start..end]);
+        }
+        cursor = end;
+    }
+    masked.push_str(&text[cursor..]);
+    let Ok(parsed) = super::parser::parse_json5_value(&masked) else {
+        return Vec::new();
+    };
+    let mut leaves = Vec::new();
+    string_leaves(&parsed, &mut Vec::new(), &mut leaves);
+    leaves
+        .into_iter()
+        .filter_map(|(at, leaf)| {
+            let index = leaf.strip_prefix(TOKEN_OPEN)?.strip_suffix(TOKEN_CLOSE)?.parse::<usize>().ok()?;
+            Some((at, runs.get(index)?.clone()))
+        })
+        .collect()
+}
+
+/// Each string below `value`, with its path from `value`.
+fn string_leaves<'v>(
+    value: &'v Value,
+    path: &mut Vec<crate::markdown::compose::ValuePathSegment>,
+    leaves: &mut Vec<(Vec<crate::markdown::compose::ValuePathSegment>, &'v str)>,
+) {
+    use crate::markdown::compose::ValuePathSegment;
+    match value {
+        Value::String(text) => leaves.push((path.clone(), text)),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                path.push(ValuePathSegment::Index(index));
+                string_leaves(item, path, leaves);
+                path.pop();
+            }
+        }
+        Value::Object(members) => {
+            for (key, member) in members {
+                path.push(ValuePathSegment::Key(key.clone()));
+                string_leaves(member, path, leaves);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The options a local Markdown child composes with, given its parent's
 /// options and the parent's effective state (`parent_data`).
 ///
@@ -2518,6 +2738,8 @@ fn directive_child_request(
         // its parent passes ([`passed_file_values`]).
         options.file_values = Default::default();
         options.inherited_file_values = Default::default();
+        // A setter's files are this inclusion's alone.
+        options.directive_file_values = directive_options.set_files.clone();
         // A fragment is not the prompt being launched.
         options.prompt_launch_validation = false;
         options

@@ -419,7 +419,7 @@ pub(crate) fn interpolate_text_deferring<L: EvaluationLookup>(
                     warnings.append(&mut ctx_warnings);
                     show_new_warnings(&mut before_eval, &warnings, &mut shown)?;
                     let mark = evaluator.missing_root_mark();
-                    let evaluated = evaluator.eval(&expr);
+                    let (evaluated, bound) = evaluator.eval_bound(&expr);
                     evaluator.locate_missing_roots(mark, Some(loc.start..loc.end));
                     // Reversed with the rest below, so they end in authored order.
                     let mut members = evaluator.member_warnings(&loc.expression, &(loc.start..loc.end));
@@ -427,6 +427,9 @@ pub(crate) fn interpolate_text_deferring<L: EvaluationLookup>(
                     warnings.append(&mut members);
                     match evaluated {
                         EvalResult::Value(replacement) => {
+                            // A reindented value is no longer the text its
+                            // evaluation produced, so it carries no file.
+                            let bound = bound.filter(|_| !replacement.contains('\n'));
                             // Inherit line indentation for multiline replacements
                             let replacement = if replacement.contains('\n') {
                                 let line_start =
@@ -444,7 +447,10 @@ pub(crate) fn interpolate_text_deferring<L: EvaluationLookup>(
                                 replacement
                             };
                             charge(site, loc.start, replacement.len(), Some(loc.start..loc.end))?;
-                            edits.push(TextEdit::data(loc.start..loc.end, replacement.len()));
+                            edits.push(match bound {
+                                Some(value) => TextEdit::bound(loc.start..loc.end, replacement.len(), value),
+                                None => TextEdit::data(loc.start..loc.end, replacement.len()),
+                            });
                             output.replace_range(loc.start..loc.end, &replacement);
                             count += 1;
                         }
@@ -822,7 +828,7 @@ mod tests {
     /// at its input range, in input order.
     #[test]
     fn replacements_report_one_data_edit_each() {
-        use crate::markdown::compose::body_origin::{EditOrigin, TextEdit};
+        use crate::markdown::compose::body_origin::TextEdit;
         let state = make_state(json!({"name": "Alice"}));
         let evaluator = Evaluator::new(&state);
         let result = interpolate_text(
@@ -837,8 +843,8 @@ mod tests {
         assert_eq!(
             result.edits,
             vec![
-                TextEdit { range: 2..12, replacement_len: 5, origin: EditOrigin::Data },
-                TextEdit { range: 15..26, replacement_len: 9, origin: EditOrigin::Data },
+                TextEdit::data(2..12, 5),
+                TextEdit::data(15..26, 9),
             ]
         );
     }

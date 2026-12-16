@@ -155,10 +155,18 @@ time (`file_match::definition_error`). A context-bound validator judges each
 value from its own `cwd`: the document's folder for frontmatter, the caller's
 origin for a caller-supplied value (`validate::CallerOrigins`: a top-level
 property from the schema stage's `caller_input_records`, found through the
-keyword's schema location; a value below a top-level property by its projected
-absolute text, `with_supplied_values`, since a keyword sees no instance path;
-`run_with_registry` then judges an authored copy of that exact absolute path
-again, `without_supplied_values`). Never judge `match()` from the process directory or
+keyword's schema location; a value below a top-level property by its
+occurrence, `with_supplied_occurrences(pointer, origin)`, which takes effect only
+inside `CallerOrigins::judging(instance, …)`: the scope binds the node at each
+pointer of that one instance, since a keyword sees no instance path, so an
+authored value of the same text stays the document's. Every validation of a
+projected instance runs in that scope: `EffectiveSchema::validate_instance`
+and `accepts_as_is`, `rewrite_for_effective` (and its root-arm copy), and
+`schema_validation.rs::root_schema_arm_applies`, whose
+`judging_supplied_alone` marks an arm refused only for an authored value
+outside its glob (`RootArmApplicability::Authored`), which still types the
+caller's values when no arm accepts). Never key an origin by a value's text.
+Never judge `match()` from the process directory or
 from "any containing root". `find_files()` and `::file-links <glob>` call
 `list_files` in the document's context and report skipped out-of-tree file
 symlinks as `dm.glob.skipped_symlink` (`compose/glob_listing.rs`).

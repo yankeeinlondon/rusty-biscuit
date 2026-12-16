@@ -478,10 +478,33 @@ impl Markdown {
             &prepared_schemas,
             provenance.data(),
         )?;
-        caller_projection.install(self, options);
+        caller_projection.install(self);
         caller_projection.install_files(options);
         options.adopt_inherited_file_values(self);
         options.adopt_caller_file_values(self);
+        // The pre-approval gate collects from the document as prepared,
+        // before any scan: after frontmatter pass 1 a produced value (an
+        // expression result, a decoded literal token) would read as
+        // authored text, and a `$( … )` it holds as a command to approve.
+        // It is taken before schema defaults are filled too: the gate's own
+        // composition fills and binds them again, each from the file that
+        // declared it, where a filled copy would be judged as text the
+        // document wrote.
+        let preflight_source = (preflight_gate_applies(options, runtime)
+            && !runtime
+                .preflight_validated()
+                .load(std::sync::atomic::Ordering::Acquire))
+        .then(|| self.clone());
+        // Every default composition fills: the schema verdicts tell a filled
+        // lifecycle flag from a written one by it, and attribute a problem
+        // with one to its default.
+        let mut filled_defaults =
+            schema_validation::materialize_document_files(self, options, &prepared_schemas, provenance.data());
+        // A schema default is the schema's value, not authored text: no
+        // stage scans it for `{{ … }}` or `$( … )`.
+        for default in &filled_defaults {
+            provenance.data_mut().mark(default.path().to_vec());
+        }
         prepared_schemas.adopt_supplied_values(&caller_projection);
         options.list_isolated_keys = Some(prepared_schemas.list_isolated_keys(self));
 
@@ -518,16 +541,6 @@ impl Markdown {
         let shell_expansion_enabled =
             options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
 
-        // The pre-approval gate collects from the document as prepared,
-        // before any scan: after frontmatter pass 1 a produced value (an
-        // expression result, a decoded literal token) would read as
-        // authored text, and a `$( … )` it holds as a command to approve.
-        let preflight_source = (preflight_gate_applies(options, runtime)
-            && !runtime
-                .preflight_validated()
-                .load(std::sync::atomic::Ordering::Acquire))
-        .then(|| self.clone());
-
         // Frontmatter Interpolation: resolve {{ }} in frontmatter values
         // before EffectiveState is built, since it mutates frontmatter
         // inputs that drive later stages.
@@ -543,9 +556,11 @@ impl Markdown {
                 &mut provenance,
                 options,
                 report,
+                &prepared_schemas,
                 frontmatter_interpolation::FrontmatterPass::First {
                     defer_shell_pending: shell_expansion_enabled,
                 },
+                &mut filled_defaults,
             )?;
             report.frontmatter_interpolations_applied = fm_report.replacements;
             bind_rewritten_files(options, fm_report.rewritten_files);
@@ -618,10 +633,6 @@ impl Markdown {
         // disk; the post-shell pass below reuses that registry instead of
         // re-walking it (F8). Matching is re-evaluated against the current
         // frontmatter in each pass regardless.
-        // Every default both passes insert: their verdicts tell a filled
-        // lifecycle flag from a written one by it, and the later pass
-        // attributes a problem with one to its default.
-        let mut filled_defaults = Vec::new();
         {
             let sv_start = perf.is_enabled().then(std::time::Instant::now);
             let schema_consumer = runtime
@@ -629,6 +640,7 @@ impl Markdown {
                 .root_path()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| schema_validation::source_path(self, options));
+            let mut files = options.file_values.clone();
             let defaulted = schema_validation::run_with_registry(
                 self,
                 options,
@@ -643,7 +655,9 @@ impl Markdown {
                 &schema_consumer,
                 report,
                 &mut filled_defaults,
+                &mut files,
             )?;
+            options.file_values = files;
             // A schema default is the schema's value, not authored text:
             // later stages never scan it for `{{ … }}` or `$( … )`.
             for path in defaulted {
@@ -726,6 +740,22 @@ impl Markdown {
             })?;
             report.frontmatter_shell_expansions_applied = fse_report.replacements;
             report.shell_approvals_used += fse_report.approvals_used;
+            // A command's output is final text: an eager file it names is
+            // bound before the keys deferred until it ran read it.
+            if fse_report.replacements > 0 {
+                let pending: std::collections::HashSet<String> = deferred_keys.iter().cloned().collect();
+                let mut files = options.file_values.clone();
+                if let Some(document) =
+                    super::document_files::DocumentFiles::new(prepared_schemas.effective_for(self), options)
+                {
+                    document.materialize(self.frontmatter_mut().as_map_mut(), &mut files, &pending);
+                    for default in document.record_defaults(self) {
+                        provenance.data_mut().mark(default.path().to_vec());
+                        filled_defaults.push(default);
+                    }
+                }
+                options.file_values = files;
+            }
             report.add_warnings(fse_warnings);
             add_frontmatter_candidates(
                 report,
@@ -754,7 +784,9 @@ impl Markdown {
                     &mut provenance,
                     options,
                     report,
+                    &prepared_schemas,
                     frontmatter_interpolation::FrontmatterPass::Deferred(&deferred_keys),
+                    &mut filled_defaults,
                 )?;
                 report.frontmatter_interpolations_applied += fm_report.replacements;
                 bind_rewritten_files(options, fm_report.rewritten_files);
@@ -786,6 +818,7 @@ impl Markdown {
                     .root_path()
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| schema_validation::source_path(self, options));
+                let mut files = options.file_values.clone();
                 let defaulted = schema_validation::run_with_registry(
                     self,
                     options,
@@ -801,7 +834,9 @@ impl Markdown {
                     &schema_consumer,
                     report,
                     &mut filled_defaults,
+                    &mut files,
                 )?;
+                options.file_values = files;
                 for path in defaulted {
                     provenance.data_mut().mark(path);
                 }
@@ -817,6 +852,7 @@ impl Markdown {
                     self,
                     options,
                     &prepared_schemas,
+                    &caller_projection,
                     &fse_report.typed_keys,
                     &filled_defaults,
                     provenance.expression_origins(),
@@ -1153,8 +1189,12 @@ fn interpolate_frontmatter_pass(
     provenance: &mut super::value_origin::FrontmatterProvenance,
     options: &crate::markdown::compose::ComposeRequest,
     report: &mut ComposeReport,
+    prepared_schemas: &schema_validation::PreparedSchemas,
     pass: frontmatter_interpolation::FrontmatterPass<'_>,
+    filled_defaults: &mut Vec<schema_validation::FilledDefault>,
 ) -> MarkdownResult<frontmatter_interpolation::FrontmatterInterpolationReport> {
+    // Each eager file a resolved key holds is bound before its dependents read it.
+    let document_files = super::document_files::DocumentFiles::new(prepared_schemas.effective_for(markdown), options);
     // Capture the on-disk locus before borrowing frontmatter so a failure can
     // render an OSC8 link, its authored span, and a focused excerpt instead of
     // the late-binding fallback.
@@ -1172,8 +1212,15 @@ fn interpolate_frontmatter_pass(
         &options.name_coercion_keys,
         guard.as_deref_mut().map(|guard| guard as &mut dyn FnMut(&[ComposeWarning]) -> MarkdownResult<()>),
         (!options.defer_expression_failures).then(|| report.member_candidates.clone()),
+        document_files.as_ref(),
     );
     drop(guard);
+    if let Some(document_files) = &document_files {
+        for default in document_files.record_defaults(markdown) {
+            provenance.data_mut().mark(default.path().to_vec());
+            filled_defaults.push(default);
+        }
+    }
     interpolated.map_err(|mut failure| {
         // The failed document keeps what the pass reported before failing.
         report.add_warnings(std::mem::take(&mut failure.warnings));

@@ -47,6 +47,48 @@ same file through its own `::file {{ spec }}` or `absolute(spec)`. An explicit
 value rather than reusing the parent's file. An `isolated` property stays with
 the parent unless `set=` supplies it.
 
+A value that only copies a file value keeps its file wherever the copy goes.
+A copy is one `{{ … }}` that reads a property, a member, or a list item and
+changes nothing. The item may be selected any way an expression can select
+it: a literal, computed, or negative index (`files[0]`, `files[index]`,
+`files[-1]`), an index a function computes (`files[length(files) - 1]`), a
+computed key (`dict[chosen]`, `dict[chosen].path`), the arm a condition picks
+(`ok ? spec : other`, `file_exists(spec) ? spec : other`,
+`ctx.repo_root != null ? spec : other`), either side of `||`
+(`spec || absolute(other)`), or a leaf of a list or object the expression
+builds (`[spec]`, `{a: spec}`). Each of these includes
+`/work/repo/sub/mod.md` in the example above:
+
+```md
+---
+prologue: "{{ spec }}"        # or a list item: prologue: ["{{ spec }}"]; epilogue alike
+files: "{{ [spec] }}"
+---
+::map files "item => item"
+::file {{ item }}
+::end-map
+
+::file ./child.md set.copy='{{ spec }}'
+::file ./child.md set.copy='{{ files[length(files) - 1] }}'
+::file ./child.md set='{ copy: "{{ spec }}", meta: { deep: "{{ spec }}" } }'
+```
+
+In the last three lines, `child.md` reads `absolute(copy)` and `::file {{ copy }}` as
+the parent's file; the object form carries it at every depth (`meta.deep`), and
+a `set.NAME=` given beside it for the same member wins. The same holds for the `value` of a dictionary entry
+(`::map table` with `::file {{ i.value }}`), for filter and sort callbacks,
+and for `as_markdown('::file {{ spec }}')` in the frontmatter. The reference
+check and the pre-flight approval walk follow the same file. A value that
+builds new text, such as `{{ spec + '' }}`, `"item => item + '.md'"`, or
+`set.copy='{{ dirname(spec) }}/mod.md'`, is looked up as written from the
+receiving document. A setter's value must be exactly the text its one
+`{{ … }}` wrote: `set.copy='./{{ spec }}'` is built text too. The file a
+setter hands on is the one the expression selected when the document's body
+was interpolated, so the expression runs once and a setter that waits for an
+earlier `::shell` command carries the file it selects after that command
+runs. A setter's file reaches only the child it sets, and a
+`key=value` setter or `--set` given for the same key still wins over it.
+
 ```mermaid
 flowchart LR
     S["caller, document, or with: value<br/>spec=sub/mod.md"] --> B["selected file<br/>spelling: sub/mod.md<br/>identity: /work/repo/sub/mod.md"]

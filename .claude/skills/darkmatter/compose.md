@@ -59,6 +59,10 @@ schema, then each value is read once through its declared type. A setter is not 
 `NestedSetterRecord`, so an authored sibling keeps its own origin. The schema stage
 walks both into `SuppliedLeaf`s (`schema_validation::CallerInput`, every string below
 a top-level property), which arm selection, classification, and projection share;
+`SuppliedLeaf::selection` follows a union above the leaf only into the arms that
+accept the value the instance holds there, judged from the leaf's origin (every
+arm when none does), so a discriminator that rules out a file arm leaves the
+leaf a string;
 `PreparedSchemas::adopt_supplied_values` carries their origins to later validation,
 and `reported_from_caller_origin` rewrites a no-match verdict on a value no union arm
 projected, which the validator looked for in the document's folder.
@@ -71,7 +75,7 @@ The receiving document supplies the file when known. The displaced value
 supplies no coordinates.
 
 1. **Frontmatter Interpolation (pass 1)** - `{{ variable }}` in frontmatter resolves before effective state is built; materialized caller-file parameters already expose their spelling and bound identity, and keys referencing an authored whole-value `$(...)` are deferred to pass 2; each string is scanned once (see [Inserted Text Is Data](#inserted-text-is-data))
-2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
+2. **Schema Validation** - Validate frontmatter against `$schema` or `ComposeOptions::baseline_schema`. Runs after `--set` / `--state` overrides and frontmatter interpolation, but before shell expansion. **Converts** values to their declared types at every declared depth through the shared coercion engine (default-on, e.g. the string `"true"` → real boolean; each top-level property commits on its own) and writes the converted values back into frontmatter, skipping pending values. Before converting it inserts the default of every missing or `null` property, required or optional, that `DocumentFiles` has not already filled before pass 1 or as its container resolved (never into the source file; inserted paths become data; a declared but unwritten property without a default gains no key; see schema.md "Composition and validation"). The passive call check (`call_precheck.rs`) runs before this stage and before frontmatter interpolation. Each pass gets a `schema_validation::PendingDeferral` saying what a later stage will resolve: `BeforeShell` defers an authored whole-value `$(...)` key (even after pass 1 interpolated its arguments), a problem whose own path (or nearest existing ancestor) holds an authored `{{ }}` template the schema did not already accept as `deferred` (`schemas::awaits_rendering`, shared with `validate_with_options(Defer)` and Claudine's launch pre-validation; a literal sibling's problem, and an unknown or missing key on a collection, are always reported; `PendingDeferral::defers_problem`), and the `provisional_keys` a non-deferring pass 1 (shell discovery) resolved from a command's unexpanded text; `$(...)` text anywhere else is never expanded and is judged now. Other data (a data override, an expression result, a decoded literal token) is never pending. Deferral applies only when frontmatter shell expansion is enabled (or `defer_shell_pending_schema_problems`); when it is disabled every problem fails fast. After shell expansion and interpolation pass 2, `run_with_registry` runs again against the same effective schema (document, baseline, matched triggers) and judges the resolved values with `PendingDeferral::Final` (nothing deferred). The only opt-out is `ComposeOptions::with_caller_owned_post_shell_verdict(true)` (set by Claudine's `canonical_compose_options`, whose `prepare_*_with_schema` re-validates and drops invalid optionals): then, unless `trigger_schemas` is on, compose runs only `verify_projection_stability` and `validate_typed_shell_values`. **Trap:** never gate this pass on `trigger_schemas` alone — `--disable schema-triggers` removes trigger schemas, not the document/baseline verdict on resolved values
 3. **Frontmatter Shell Expansion** - top-level frontmatter values whose *authored source* is a whole-value `$(cmd)` execute after interpolation and write trimmed `stdout` back into frontmatter. Tokens in executed position follow the `$()` token-resolution ladder (literal → `name(...)` safe function → executable → frontmatter property → null); an all-expression `$()` is rejected with a `{{ }}` suggestion
 4. **Frontmatter Interpolation (pass 2)** - resolves the keys deferred in pass 1 against the now-concrete shell-expanded values
 5. **Text Replacement** - `replace:` frontmatter replaces literal strings
@@ -637,12 +641,105 @@ frontmatter; never merged from a child), `ComposeOptions::file_values` /
 `adopt_inherited_file_values`; the transclusion engine's `passed_file_values`
 drops `isolated` keys and swaps in the bindings of keys the parent's live state
 rewrote, and `adopt_inherited_file_values` binds only where the child took the
-inherited value, so a `set=` overlay leaves it unbound),
+inherited value, so a literal `set=` overlay leaves it unbound;
+`directive_file_values` holds a `set.NAME` setter's copied files and the
+whole-value copies at any depth of an object `set=` (a `set.NAME` wins its
+subtree), filled per directive by `transclusion::bind_setter_files` from the
+body interpolation's own evaluation, never a second one: `Evaluator::eval_bound`
+returns the `EvaluatedValue` of each `{{ … }}` holding a bound file,
+`interpolate_text_deferring` puts it on its `TextEdit::bound` edit, and
+`DataRanges` keeps it beside the data run (`bound_at`, carried and dropped by
+`after_edits`/`after_splices` like the data, so `resolve_pending` and the
+`::map` item frames come for free, and `ComposeReport::body_data` hands it to
+pre-flight and the reference graph). A setter carries the run's bindings when
+its value (option quotes stripped) is exactly one bound run and the run's
+value equals what the directive holds; an object-form leaf is found by
+replacing each bound run with a token and parsing the value with
+`parser::parse_json5_value`. So any selection (a call in the index, a
+condition calling a function, an unused arm, `ctx`) carries the file, and
+concatenation, text around a template, and a `{{{ … }}}` literal do not.
+Adopted only where the `Input`/`DirectiveSet` source won the path
+(`util::prepare_frontmatter_for_compose` records that source at every nested
+overlay path too); it and `inherited_file_values` are in the child cache
+fingerprint, so equal state text with different files is never shared),
 `SharedFrontmatter`'s bindings for lifecycle state (only `insert_evaluated`
 binds; every other write drops the bindings under the key), and
 `ResolutionContext::{file_values, active_file_value}` for expressions.
 Claudine reads `prepared.file_values` and passes them on with
 `with_bindings(...)`.
+
+**Document values.** `compose/document_files.rs::DocumentFiles` binds the
+document's own eager leaves (and defaults, selected from their declaring
+file's context) at every point a leaf gains final text, so no reader runs
+first: after caller adoption (`schema_validation::materialize_document_files`),
+after each key the interpolation fixpoint stores
+(`frontmatter_interpolation::store_resolved`), in `run_with_registry`, and
+after frontmatter shell expansion; pre-flight
+(`preflight/collect.rs::scan_one_frontmatter`) uses the same hook, so it
+approves the bytes composition runs. Each call first prepares the schema's
+defaults for the values it sees (`DocumentFiles::prepare_defaults`: the one
+engine, `EffectiveSchema::applied_defaults`, on the current frontmatter, so a
+default below a list item keeps its index, a container an expression or command
+just produced exposes its defaults, and a root-union arm a resolved
+discriminator selects supplies its own); one under a key still `pending`, or
+whose value is a template, waits. Every prepared default is written, so pass 1
+readers see it, except one holding an eager leaf that selects no file, which
+is left to `run_with_registry` to insert and attribute; an eager leaf a
+default holds resolves from its `AppliedDefault::origin` (the declaring schema
+file through `simplified_schema::resolve::default_file_at`, list items and
+pattern keys included, else the document). Before the walk judges any arm,
+`DocumentFiles::select_default_leaves` selects each such leaf
+(`rewrite::eager_leaves_below`: a string leaf some path-reachable fragment,
+through references and every union arm, types eager) from that file and puts
+its absolute path in the judged instance, with its JSON Pointer bound to the
+declaring context in a `CallerOrigins::judging` scope for `match()`, then
+`rewrite::retain_selected_defaults` gives back its text to every such leaf the
+arm walk (`eager_leaf_changes`, tuple positions included) reaches through no
+selected eager `file` arm, repeating until nothing changes, so a string an
+unselected file arm types stays a string; the
+verdict's judge does the same for its `filled` defaults
+(`schema_validation::declared_default_view`), and
+`EffectiveSchema::validate_instance` for the defaults it applies itself
+(`select_default_files`, so `md schema validate`, DMLS, and Claudine's
+pre-validation and status agree). A default leaf whose local reference
+selects no regular file from its declaring file (`default_file_operand` →
+`DefaultFile::Unselected`: missing, a folder, a resolution failure; a
+template or URL is `NotLocal` and judged as any value) keeps its text but its
+pointer is still bound to the declaring context, unconditionally (it is not
+subject to `retain_selected_defaults`, since a string arm reads only the
+text): Simplified Schema's eager `darkmatter-file` format resolves a bound
+occurrence from that context (`validate::text_occurrence`, the node's text
+address; `reported_occurrence` adds pointer + text for an error holding a
+copy), so it fails there and a receiver-side neighbor never satisfies it.
+`DocumentFiles` leaves such a default unwritten; the verdict refuses it, so
+graph preparation and shell pre-flight stop before following it. `DocumentFiles::record_defaults`
+records each as `SourceTier::SchemaDefault` and returns them as
+`FilledDefault`s, which the caller marks as data and appends to the
+pipeline's `filled_defaults` (the verdict's `authored_view` and default
+attribution read them). `DocumentFiles::new` is `None` unless the effective
+schema selects an eager file or declares a `default`
+(`rewrite::declares_defaults`), so a schema without either pays nothing. A default path is the schema's even
+below a container a caller supplied, so it is exempt from the caller-owned
+skip. It walks with
+`schemas::rewrite::eager_leaf_changes`, which judges arms on the original
+instance under `CallerOrigins::judging`. A bound leaf reuses its binding's
+spelling (never respelled from text); caller-owned paths, pending syntax,
+deferred values, and URLs are skipped, except a caller value that was itself a
+template (`schema_validation::caller_template_origins`: holds `{{ … }}` and is
+not a `FileReference`, so a `{{VAR}}` reference stays the projection's): the
+projection records its mode but resolves nothing, and its evaluated result is
+selected here from the caller's origin. The public
+`EffectiveSchema::normalize_frontmatter` shares the walk but is text-only
+(`make_portable_relative_in_context`) and binds nothing.
+
+**Handoffs.** Every consumer of an already selected value hands on the
+binding, never the text: a bound body target and a bound `prologue`/`epilogue`
+entry (`transclusion::section_target_text`) are rewritten to the entry's
+absolute path in composition, pre-flight, and the reference graph alike;
+collection callbacks evaluate tracked (`collection_blocks/engine.rs::call_tracked`,
+a dictionary entry's files under `value`); `set.NAME` and object `set=` copies go through
+`bind_setter_files` (all three walkers, the body interpolation's bound runs); `as_markdown` before the state is
+built seeds the caller-supplied bindings (`NestedComposeSlot::evaluate`).
 
 **Invariant.** Identity belongs to one occurrence, never to a string. Every
 move of a value moves its bindings (`select`, `prefixed`, `replace`,

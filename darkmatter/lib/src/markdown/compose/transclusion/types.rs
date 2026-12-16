@@ -125,6 +125,13 @@ pub struct BlockOptions {
     /// equal. A `false` here can only disable the child's prose
     /// interpolation; `true` never re-enables what an ancestor disabled.
     pub interpolate: bool,
+
+    /// The files bound to the `set.NAME` values, and the object-form
+    /// members, that copy a bound value whole, keyed from the child's
+    /// frontmatter root
+    /// ([`bind_setter_files`](super::engine::bind_setter_files)). The child
+    /// binds one where the setter's value won the key.
+    pub(crate) set_files: crate::markdown::compose::FileValueBindings,
 }
 
 // Hand-written because `interpolate` defaults to `true`: the prologue and
@@ -144,6 +151,7 @@ impl Default for BlockOptions {
             deferred_set_errors: Vec::new(),
             values_origin: crate::markdown::compose::OverrideOrigin::default(),
             interpolate: true,
+            set_files: Default::default(),
         }
     }
 }

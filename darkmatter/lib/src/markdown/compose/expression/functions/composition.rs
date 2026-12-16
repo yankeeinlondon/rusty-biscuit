@@ -14,7 +14,7 @@ fn as_markdown_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Result<V
     let Some(content) = call.args().text(0) else {
         return Ok(Value::Null);
     };
-    context.nested_compose.evaluate(content).map(Value::String)
+    context.nested_compose.evaluate(content, &context.file_values).map(Value::String)
 }
 
 #[cfg(test)]

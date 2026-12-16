@@ -409,6 +409,13 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
     /// - Comparison expressions (`a == b`, `a > b`, etc.)
     /// - Function calls (`length()`, `number()`, `round()`)
     pub fn eval(&self, expr: &Expr) -> EvalResult {
+        self.eval_bound(expr).0
+    }
+
+    /// [`Self::eval`], with the evaluated value when a file is bound to any
+    /// of its string leaves: the files the text it returns carries, from
+    /// this one evaluation.
+    pub(crate) fn eval_bound(&self, expr: &Expr) -> (EvalResult, Option<crate::markdown::compose::EvaluatedValue>) {
         trace!(expr = ?expr, "interpolation: evaluating expression");
         // The variable fast path below reads the lookup without going through
         // `evaluate`, so this surface opens the expression scope itself (Q2).
@@ -428,39 +435,35 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
             let binding = match self.state.resolve(name) {
                 Ok(binding) => binding,
                 Err(error) => {
-                    return EvalResult::Error {
-                        error,
-                        original: expr.to_string(),
-                    };
+                    return (EvalResult::Error { error, original: expr.to_string() }, None);
                 }
             };
             if let Err(error) = crate::markdown::compose::passive::check_read(self.state, name, &binding) {
-                return EvalResult::Error {
-                    error,
-                    original: expr.to_string(),
-                };
+                return (EvalResult::Error { error, original: expr.to_string() }, None);
             }
             if let Some(roots) = &self.missing_roots {
                 observe_missing(name, &binding, AbsenceScope::default(), &mut *roots.borrow_mut());
             }
-            let value = binding
-                .into_value()
-                .map(|value| self.state.format_resolved(name, &value))
-                .unwrap_or_default();
+            let raw = binding.into_value();
+            let value = raw.as_ref().map(|value| self.state.format_resolved(name, value)).unwrap_or_default();
+            let bound = raw
+                .filter(|raw| matches!(raw, Value::String(_) | Value::Array(_) | Value::Object(_)))
+                .map(|raw| crate::markdown::compose::EvaluatedValue::new(raw, self.state.file_bindings(name)))
+                .filter(|bound| !bound.bindings().is_empty());
             if value.is_empty() {
                 debug!(variable = %name, "interpolation: unresolved variable");
             } else {
                 trace!(result = %value, "interpolation: resolved");
             }
-            return EvalResult::Value(value);
+            return (EvalResult::Value(value), bound);
         }
 
-        match self.evaluate(expr) {
-            Ok(value) => EvalResult::Value(scalar_string(&value)),
-            Err(error) => EvalResult::Error {
-                error,
-                original: expr.to_string(),
-            },
+        match self.evaluate_tracked(expr) {
+            Ok(value) => {
+                let text = scalar_string(value.value());
+                (EvalResult::Value(text), (!value.bindings().is_empty()).then_some(value))
+            }
+            Err(error) => (EvalResult::Error { error, original: expr.to_string() }, None),
         }
     }
 

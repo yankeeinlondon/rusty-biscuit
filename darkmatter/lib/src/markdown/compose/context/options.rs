@@ -435,6 +435,12 @@ pub struct ComposeOptions {
     /// took the inherited value ([`Self::adopt_inherited_file_values`]).
     pub(crate) inherited_file_values: crate::markdown::compose::FileValueBindings,
 
+    /// The files bound to the values the including directive's `set` option
+    /// copied ([`BlockOptions::set_files`](crate::markdown::compose::transclusion::BlockOptions)),
+    /// keyed from the frontmatter root. The document binds one where that
+    /// setter's value won the key ([`Self::adopt_inherited_file_values`]).
+    pub(crate) directive_file_values: crate::markdown::compose::FileValueBindings,
+
     // ── Transclusion ───────────────────────────────────────────────
     /// Maximum recursive transclusion depth before the pipeline
     /// returns an error. Prevents infinite `::file` chains.
@@ -1289,6 +1295,7 @@ impl ComposeOptions {
             data_default_winners: CallerInputRecords::new(),
             file_values: Default::default(),
             inherited_file_values: Default::default(),
+            directive_file_values: Default::default(),
             max_transclusion_depth: 16,
             allow_remote_transclusion: false,
             allow_local_markdown: true,
@@ -4078,7 +4085,9 @@ fn shell_permissions_identity(snapshot: Option<&crate::config::load::ConfigSnaps
 }
 
 impl ComposeOptions {
-    /// Binds each file the including document passed down
+    /// Binds each file the including directive's setter copied
+    /// ([`Self::directive_file_values`]) where that setter won the key, and
+    /// each file the including document passed down
     /// ([`Self::inherited_file_values`]) where `markdown` holds the very value
     /// it was bound to: the leaf's recorded source is the inherited tier, or
     /// it is the invocation tier and a caller supplied the including
@@ -4093,13 +4102,22 @@ impl ComposeOptions {
     /// made for that leaf; an invocation input is bound the same way here as
     /// there, so a binding the projection made stays.
     pub(crate) fn adopt_inherited_file_values(&mut self, markdown: &crate::markdown::Markdown) {
-        use crate::markdown::compose::value_origin::SourceTier;
-        if self.inherited_file_values.is_empty() {
+        use crate::markdown::compose::value_origin::{SourceTier, SupplySite};
+        if self.inherited_file_values.is_empty() && self.directive_file_values.is_empty() {
             return;
         }
         let Some(sources) = markdown.value_sources() else {
             return;
         };
+        // A value the including directive's setter copied, where that setter
+        // won the key, keeps the file the copied value selected.
+        for (path, file) in self.directive_file_values.iter() {
+            if sources.source_at(path).is_some_and(|source| {
+                source.tier() == SourceTier::Input && source.supplier().site() == SupplySite::DirectiveSet
+            }) {
+                self.file_values.insert(path.to_vec(), file.clone());
+            }
+        }
         for (path, file) in self.inherited_file_values.iter() {
             let Some(source) = sources.source_at(path) else {
                 continue;
@@ -4194,6 +4212,7 @@ impl ComposeOptions {
             data_default_winners: _,
             file_values,
             inherited_file_values,
+            directive_file_values,
             max_transclusion_depth,
             allow_remote_transclusion,
             allow_local_markdown,
@@ -4408,6 +4427,9 @@ impl ComposeOptions {
         // identity it had before they existed.
         if !inherited_file_values.is_empty() {
             encode_file_values(&mut enc, "inherited_file_values", inherited_file_values);
+        }
+        if !directive_file_values.is_empty() {
+            encode_file_values(&mut enc, "directive_file_values", directive_file_values);
         }
 
         enc.field("max_transclusion_depth");
@@ -4969,6 +4991,16 @@ impl ComposeOptions {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
+        }
+        // Two inclusions whose setters, or whose including documents' state,
+        // hold the same text can hand their children different files. Encoded
+        // only when present, so a request without them keeps the identity it
+        // had before they existed.
+        if !inherited_file_values.is_empty() {
+            encode_file_values(&mut cenc, "inherited_file_values", inherited_file_values);
+        }
+        if !directive_file_values.is_empty() {
+            encode_file_values(&mut cenc, "directive_file_values", directive_file_values);
         }
         cenc.field("baseline_schema");
         match &baseline_canonical {
@@ -5859,10 +5891,14 @@ mod tests {
         let mut in_docs = fixed_opts();
         in_docs.inherited_file_values.insert(spec, bound("repo/docs"));
 
-        // The same inherited text selecting another entry is another child.
+        // The same inherited text selecting another entry is another child,
+        // to the reference graph and to the composed-child cache alike.
         assert_ne!(id(&at_root), id(&in_docs));
         assert_ne!(id(&plain), id(&at_root));
         assert_eq!(id(&at_root), id(&at_root.clone()));
+        assert_ne!(fp(&at_root), fp(&in_docs));
+        assert_ne!(fp(&plain), fp(&at_root));
+        assert_eq!(fp(&plain), fp(&fixed_opts()));
     }
 
     #[test]

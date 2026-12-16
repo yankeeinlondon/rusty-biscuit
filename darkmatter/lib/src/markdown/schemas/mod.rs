@@ -582,6 +582,7 @@ struct TriggerLayer {
     advisories: Vec<SchemaAdvisory>,
     /// The files declaring the payload's imported defaults.
     default_files: simplified_schema::resolve::DefaultFiles,
+    contested_defaults: simplified_schema::resolve::ContestedDefaults,
     /// The registered host that supplied this trigger; `None` for a schema
     /// root or bundle trigger.
     registered: Option<Arc<crate::config::registration::RegisteredHostProfile>>,
@@ -1869,6 +1870,7 @@ impl DarkmatterSchemas {
                 dependencies: payload.dependencies.clone(),
                 advisories: payload.advisories.clone(),
                 default_files: payload.default_files.clone(),
+                contested_defaults: payload.contested_defaults.clone(),
                 registered: None,
                 isolated_keys,
             });
@@ -1949,6 +1951,7 @@ impl DarkmatterSchemas {
                 dependencies: payload.dependencies.clone(),
                 advisories: payload.advisories.clone(),
                 default_files: payload.default_files.clone(),
+                contested_defaults: payload.contested_defaults.clone(),
                 registered: Some(Arc::clone(profile)),
                 // The unpruned payload: the checked layer removes the
                 // declarations another payload won.
@@ -2322,11 +2325,8 @@ pub struct EffectiveSchema {
     /// source (R-5 Priority 2). For a root union, each key any arm declares,
     /// attributed to the highest layer declaring it in any arm.
     pub origins: SchemaOriginMap,
-    /// The schema file declaring each default a `Name@file` import brought
-    /// into the layer that won its top-level property, from that layer's
-    /// [`simplified_schema::resolve::ResolvedSchema::default_files`]; a default
-    /// absent here is declared by the file [`Self::origins`] names.
-    default_files: Arc<simplified_schema::resolve::DefaultFiles>,
+    /// Where each default is declared: see [`DefaultSites`].
+    default_files: Arc<DefaultSites>,
     validators: CompiledValidators,
     /// Prompt document directory used to reproduce the validator's
     /// document-first, then repository-relative candidate plan in diagnostics.
@@ -2445,10 +2445,37 @@ impl EffectiveSchema {
         simplified_schema::coerce::coerce_with_plan(self.conversion(), &self.json_schema, instance, composition_pending)
     }
 
+    /// This schema judging each value at an occurrence (JSON pointer) of the
+    /// judged instance from the paired context
+    /// ([`validate::CallerOrigins::with_supplied_occurrences`]).
+    #[must_use]
+    pub(crate) fn with_supplied_occurrences(
+        mut self,
+        occurrences: impl IntoIterator<Item = (String, biscuit_file::FileResolutionContext)>,
+    ) -> Self {
+        self.caller_origins = self.caller_origins.with_supplied_occurrences(occurrences);
+        self
+    }
+
+    /// This schema judging each leaf `files` binds (keyed from the
+    /// frontmatter root) from the context that selected its file, as
+    /// composition judges it. Pair it with
+    /// [`FileValueBindings::operands`](crate::markdown::compose::FileValueBindings::operands):
+    /// an absolute operand names the entry, but a relative `match()` glob
+    /// still needs the folder of the file that wrote the reference, such as
+    /// the schema file that declared a default.
+    #[must_use]
+    pub fn with_file_values(self, files: &crate::markdown::compose::FileValueBindings) -> Self {
+        if files.is_empty() {
+            return self;
+        }
+        self.with_supplied_occurrences(files.pointers().map(|(pointer, file)| (pointer, file.context().clone())))
+    }
+
     /// Whether this schema's own compiled validators accept `instance`
     /// unchanged: such a value is kept, so conversion needs nothing else.
     fn accepts_as_is(&self, instance: &Value) -> bool {
-        self.validators.accepts(instance)
+        self.caller_origins.judging(instance, || self.validators.accepts(instance))
     }
 
     /// Whether this schema declares the top-level frontmatter property `name`:
@@ -2690,13 +2717,18 @@ impl EffectiveSchema {
     ) -> Result<simplified_schema::DefaultPreparation<'a>, SchemaError> {
         let mut prepared = simplified_schema::defaults::prepare_defaults(self.default_plan()?, instance, templates)?;
         // A problem with the inserted value names the schema file whose text
-        // holds the default: the file a `Name@file` import read it from, else
-        // the layer that declared its top-level property.
+        // holds the default: where union arms declare it from different
+        // files, the one the arm the completed value matches read it from;
+        // else the file a `Name@file` import read it from; else the layer
+        // that declared its top-level property.
         for applied in &mut prepared.defaults {
-            applied.origin = match self.default_files.get(applied.path.segments()) {
-                Some(file) => Some(SchemaOrigin::referenced_file(file)),
-                None => applied.path.segments().first().and_then(|key| self.origins.get(key)).cloned(),
-            };
+            applied.origin = self.default_files.origin(
+                &self.json_schema,
+                &self.origins,
+                applied.path.segments(),
+                &applied.pointer,
+                &prepared.candidate,
+            );
         }
         Ok(prepared)
     }
@@ -2721,6 +2753,23 @@ impl EffectiveSchema {
             simplified_schema::coerce::validation_copy_with_plan(self.conversion(), &self.json_schema, &before.candidate, templates);
         let after = self.complete(std::borrow::Cow::Owned(converted), templates)?;
         let mut defaults = before.defaults;
+        if !defaults.is_empty() {
+            // Conversion can change the union arm the value matches (a
+            // discriminator `"2"` becoming `2`), and with it the declaration
+            // an early default is attributed to, so the early defaults are
+            // placed again in the converted value to be attributed there.
+            let mut bare = after.candidate.clone().into_owned();
+            for early in &defaults {
+                remove_value_at(&mut bare, early.path.segments());
+            }
+            let placed = self.complete(std::borrow::Cow::Owned(bare), templates)?;
+            for early in &mut defaults {
+                if let Some(again) = placed.defaults.iter().find(|again| again.path == early.path) {
+                    early.pointer.clone_from(&again.pointer);
+                    early.origin.clone_from(&again.origin);
+                }
+            }
+        }
         for late in after.defaults {
             if !defaults.iter().any(|early| early.path == late.path) {
                 defaults.push(late);
@@ -2776,7 +2825,11 @@ impl EffectiveSchema {
             json_schema,
             digest: None,
             origins,
-            default_files: Arc::new(resolved.default_files),
+            default_files: Arc::new(DefaultSites {
+                files: resolved.default_files,
+                contested: resolved.contested_defaults,
+                root_patterns: Vec::new(),
+            }),
             validators,
             base_dir: Some(base_dir),
             file_ref_fallback_dir: schemas.cache.file_ref_fallback_dir().map(Path::to_path_buf),
@@ -3282,6 +3335,97 @@ impl EffectiveSchema {
         coerce::nested_templates(self.conversion(), &self.json_schema, authored)
     }
 
+    /// `instance` with each eager `file` leaf at or below one of `defaults`
+    /// (a filled default's path in `instance` and the schema file that
+    /// declared it) replaced by the absolute path of the entry it selects
+    /// from that file's folder, the entry composition binds it to. Every
+    /// arm, file check, and `match()` then judges that entry, never the
+    /// default's text looked up from the document. A leaf no selected eager
+    /// `file` alternative reaches ([`rewrite::retain_selected_defaults`])
+    /// keeps its text and stays a string.
+    ///
+    /// A leaf whose text selects no regular file from that folder (nothing
+    /// there, or a directory) keeps its text too, but is still judged from
+    /// the declaring file: its eager `file` check fails there, so the
+    /// verdict reports it at its default, and a same-named file beside the
+    /// document never stands in for it. A string alternative judges the
+    /// text as written. A template or a URL is not a local selection and is
+    /// judged as any value is.
+    ///
+    /// ## Returns
+    ///
+    /// Each replaced or failed leaf's JSON Pointer with the declaring
+    /// file's context, for a [`validate::CallerOrigins::judging`] scope over
+    /// `instance` that judges its file check and `match()` from there.
+    pub(crate) fn select_default_files(
+        &self,
+        instance: &mut Value,
+        defaults: &[(Vec<crate::markdown::compose::ValuePathSegment>, PathBuf)],
+    ) -> Vec<(String, biscuit_file::FileResolutionContext)> {
+        let mut selected = Vec::new();
+        let mut failed: Vec<(String, biscuit_file::FileResolutionContext)> = Vec::new();
+        for (at, declared) in defaults {
+            let context = self.file_resolution_context.for_source(declared);
+            for leaf in rewrite::eager_leaves_below(&self.json_schema, instance, at) {
+                let pointer = crate::markdown::compose::file_values::pointer_of(&leaf);
+                if selected.iter().any(|written: &rewrite::SelectedDefault| written.path == leaf)
+                    || failed.iter().any(|(held, _)| *held == pointer)
+                {
+                    continue;
+                }
+                let Some(slot) = instance.pointer_mut(&pointer) else {
+                    continue;
+                };
+                match slot.as_str().map(|raw| default_file_operand(raw, &context)) {
+                    Some(DefaultFile::Selected(entry)) => {
+                        let original = std::mem::replace(slot, Value::String(entry));
+                        selected.push(rewrite::SelectedDefault { path: leaf, original, context: context.clone() });
+                    }
+                    Some(DefaultFile::Unselected) => failed.push((pointer, context.clone())),
+                    Some(DefaultFile::NotLocal) | None => {}
+                }
+            }
+        }
+        rewrite::retain_selected_defaults(self, instance, self.base_dir.as_deref(), &mut selected);
+        selected
+            .into_iter()
+            .map(|leaf| (crate::markdown::compose::file_values::pointer_of(&leaf.path), leaf.context))
+            .chain(failed)
+            .collect()
+    }
+
+    /// Each of `defaults` a schema file declared, as the path it filled in
+    /// `instance` and that file.
+    fn declared_default_files(
+        &self,
+        instance: &Value,
+        defaults: &[AppliedDefault],
+    ) -> Vec<(Vec<crate::markdown::compose::ValuePathSegment>, PathBuf)> {
+        use crate::markdown::compose::ValuePathSegment;
+        defaults
+            .iter()
+            .filter_map(|default| {
+                let Some(simplified_schema::SchemaSourceId::File(declared)) = default.origin.as_ref()?.source.as_ref() else {
+                    return None;
+                };
+                let mut node = instance;
+                let mut at = Vec::new();
+                for segment in default.path.segments() {
+                    let step = match node {
+                        Value::Array(_) => ValuePathSegment::Index(segment.parse().ok()?),
+                        _ => ValuePathSegment::Key(segment.clone()),
+                    };
+                    node = match &step {
+                        ValuePathSegment::Key(key) => node.get(key)?,
+                        ValuePathSegment::Index(index) => node.get(index)?,
+                    };
+                    at.push(step);
+                }
+                Some((at, declared.clone()))
+            })
+            .collect()
+    }
+
     /// Shared validation body over an already-prepared candidate. Callers
     /// choose the preparation: [`Self::validate_with_positions`] passes a
     /// coerced working copy, the `validate_raw` pair passes the instance as
@@ -3335,7 +3479,20 @@ impl EffectiveSchema {
                 };
             }
         };
-        let instance = candidate.as_ref();
+        // A default a schema file declared is judged as the file it selects
+        // from that file's folder, as composition binds it.
+        let declared = self.declared_default_files(candidate.as_ref(), &defaults);
+        let mut judged = None;
+        let mut default_origins = validate::CallerOrigins::default();
+        if !declared.is_empty() {
+            let mut selected = candidate.as_ref().clone();
+            let occurrences = self.select_default_files(&mut selected, &declared);
+            if !occurrences.is_empty() {
+                default_origins = default_origins.with_supplied_occurrences(occurrences);
+                judged = Some(selected);
+            }
+        }
+        let instance = judged.as_ref().unwrap_or(candidate.as_ref());
         let bound = self
             .conversion()
             .marks_operands(&self.json_schema)
@@ -3358,7 +3515,12 @@ impl EffectiveSchema {
             context: &self.file_resolution_context,
             excused: (!templates.is_empty()).then_some(&excused as &validate::Excused<'_>),
         };
-        let mut problems = self.validators.collect_problems(&self.json_schema, instance, anchors);
+        // Each value a caller supplied below a property is judged in its own
+        // origin, as an occurrence of this instance.
+        let mut problems =
+            default_origins.judging(instance, || {
+                self.caller_origins.judging(instance, || self.validators.collect_problems(&self.json_schema, instance, anchors))
+            });
         simplified_schema::coerce::annotate_problems(self.conversion(), &self.json_schema, instance, templates, &mut problems);
         simplified_schema::prepared::describe_problems_with_authored(&self.json_schema, instance, authored, &mut problems);
         // After the enrichment: a binder's problem names its call, and the
@@ -3442,14 +3604,28 @@ impl EffectiveSchema {
         }
     }
 
-    /// Normalizes eager-`file`-typed frontmatter values to their resolved
-    /// document-relative paths.
+    /// Normalizes eager-`file`-typed frontmatter values to portable text.
     ///
     /// Walks the compiled schema for every present, non-null value under an
-    /// eager `format: darkmatter-file` marker and rewrites it to the same
-    /// projection `relative(value)` / `dirname(value)` already produce, using
-    /// the request-scoped resolution context this schema was built with. Pure:
-    /// the caller's `frontmatter` is never mutated.
+    /// eager `format: darkmatter-file` marker, resolves it from the document,
+    /// and rewrites it to the same projection `relative(value)` /
+    /// `dirname(value)` produce, using the request-scoped resolution context
+    /// this schema was built with. Pure: the caller's `frontmatter` is never
+    /// mutated.
+    ///
+    /// The result is text only. Composition binds each eager value to the
+    /// file it selected and spells it from the launch checkout; this method
+    /// keeps no such identity and spells differently in one case:
+    ///
+    /// - inside the context's repository the text is checkout-relative
+    ///   (`sub/mod.md`), the spelling composition shows;
+    /// - outside it, the text is relative to the document's directory or the
+    ///   home (`~/…`), where composition shows the absolute path.
+    ///
+    /// Read back, the text is resolved again from the document, not from the
+    /// file it named; a checkout-relative text a document-relative file
+    /// shadows names that other file. Use the composed report's
+    /// `file_values` when the selected file matters.
     ///
     /// ## Precondition
     ///
@@ -3471,8 +3647,7 @@ impl EffectiveSchema {
     /// ## Examples
     ///
     /// A raw caller-supplied reference under an eager `file(eager)` property is
-    /// rewritten to its document-relative resolved path — the same projection
-    /// `relative(value)` / `dirname(value)` already produce:
+    /// rewritten to the portable text of the file it resolves to:
     ///
     /// ```no_run
     /// use std::collections::HashSet;
@@ -3495,8 +3670,8 @@ impl EffectiveSchema {
     ///
     /// let input = serde_json::json!({ "spec": "./spec.md" });
     /// let outcome = effective.normalize_frontmatter(&input, &HashSet::new());
-    /// // Raw `./spec.md` -> document-relative `spec.md`.
-    /// assert_eq!(outcome.value["spec"], serde_json::json!("spec.md"));
+    /// // Raw `./spec.md` -> checkout-relative `area/spec.md`.
+    /// assert_eq!(outcome.value["spec"], serde_json::json!("area/spec.md"));
     /// // The caller's input is never mutated.
     /// assert_eq!(input["spec"], serde_json::json!("./spec.md"));
     /// ```
@@ -3523,6 +3698,12 @@ impl EffectiveSchema {
             };
         };
         rewrite::rewrite_for_effective(self, frontmatter, base_dir, composition_pending)
+    }
+
+    /// The document directory this schema's eager `file` values resolve
+    /// from; `None` when no document anchor was threaded.
+    pub(crate) fn document_base_dir(&self) -> Option<PathBuf> {
+        self.base_dir.clone()
     }
 }
 
@@ -3737,6 +3918,39 @@ fn withdraw_default(copy: &mut Value, segments: &[String], written: bool) {
         } else {
             map.shift_remove(last);
         }
+    }
+}
+
+/// What a default's text selects from its declaring file's context
+/// ([`default_file_operand`]).
+enum DefaultFile {
+    /// The absolute path of the existing regular file it selects.
+    Selected(String),
+    /// A local reference that selects no regular file there: nothing at
+    /// its target, a directory, or a resolution failure.
+    Unselected,
+    /// A template, a URL, or text that is no file reference: not a local
+    /// selection at all.
+    NotLocal,
+}
+
+/// What a default's `raw` text selects from `context`, its declaring file's.
+fn default_file_operand(raw: &str, context: &biscuit_file::FileResolutionContext) -> DefaultFile {
+    if crate::markdown::literal_token::holds_pending_syntax(raw) {
+        return DefaultFile::NotLocal;
+    }
+    let normalized = crate::markdown::compose::expression::resolve_ctx::normalize_path_arg(raw);
+    let Ok(reference) = biscuit_file::FileReference::new(&normalized) else {
+        return DefaultFile::NotLocal;
+    };
+    if reference.class().kind == biscuit_file::FileReferenceKind::Url {
+        return DefaultFile::NotLocal;
+    }
+    match reference.resolve_detailed(context).selected_local_target() {
+        Some(target) => DefaultFile::Selected(
+            biscuit_file::faithful_path_text(target.path()).unwrap_or_else(|| target.path().to_string_lossy().into_owned()),
+        ),
+        None => DefaultFile::Unselected,
     }
 }
 
@@ -4486,6 +4700,19 @@ fn build_origin_map_with_triggers(
 
 /// Whether `schema` declares the top-level property `key`, in its own
 /// properties or in a root-union arm's.
+/// Removes the value at `path` (keys, and list indices as digits), if any.
+fn remove_value_at(value: &mut Value, path: &[String]) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let holder = parents.iter().try_fold(value, |node, step| match node {
+        Value::Array(items) => items.get_mut(step.parse::<usize>().ok()?),
+        Value::Object(object) => object.get_mut(step),
+        _ => None,
+    });
+    if let Some(Value::Object(object)) = holder {
+        object.remove(last);
+    }
+}
+
 fn declares_property(schema: &Value, key: &str) -> bool {
     let declares = |schema: &Value| schema.get("properties").and_then(Value::as_object).is_some_and(|p| p.contains_key(key));
     match schema.get("anyOf").and_then(Value::as_array) {
@@ -4514,24 +4741,38 @@ fn top_level_keys(schema: &Value) -> Vec<String> {
 
 /// The imported-default files of the layer that won each top-level property
 /// (`origins`, see [`build_origin_map_with_triggers`]): the document's, or
-/// the last trigger's that declares it. The baseline imports no file.
+/// the last trigger's that declares it. A root pattern or catch-all key
+/// (`<pattern::RE>`, `<string::RE>`), which `origins` cannot name, keeps the
+/// document's entry, else the last trigger's, so
+/// [`simplified_schema::resolve::default_file_at`] finds it for a key the
+/// pattern matches; each layer's root patterns are kept with the layer, for
+/// a default no import brought. The baseline imports no file.
 fn build_default_files(
     resolved: Option<&simplified_schema::resolve::ResolvedSchema>,
     trigger_layers: &[TriggerLayer],
     origins: &SchemaOriginMap,
-) -> simplified_schema::resolve::DefaultFiles {
+) -> DefaultSites {
     let mut out = simplified_schema::resolve::DefaultFiles::new();
+    let mut contested = simplified_schema::resolve::ContestedDefaults::new();
     for (key, origin) in origins {
         let files = match origin.kind {
-            simplified_schema::SchemaOriginKind::Document | simplified_schema::SchemaOriginKind::ReferencedFile => resolved.map(|document| &document.default_files),
+            simplified_schema::SchemaOriginKind::Document | simplified_schema::SchemaOriginKind::ReferencedFile => {
+                resolved.map(|document| (&document.default_files, &document.contested_defaults))
+            }
             simplified_schema::SchemaOriginKind::Trigger => trigger_layers
                 .iter()
                 .rev()
                 .find(|layer| declares_property(&layer.json_schema, key))
-                .map(|layer| &layer.default_files),
+                .map(|layer| (&layer.default_files, &layer.contested_defaults)),
             simplified_schema::SchemaOriginKind::Baseline => None,
         };
-        let Some(files) = files else { continue };
+        let Some((files, sites)) = files else { continue };
+        contested.extend(
+            sites
+                .iter()
+                .filter(|(path, _)| path.first() == Some(key))
+                .map(|(path, sites)| (path.clone(), sites.clone())),
+        );
         out.extend(
             files
                 .iter()
@@ -4539,7 +4780,208 @@ fn build_default_files(
                 .map(|(path, file)| (path.clone(), file.clone())),
         );
     }
-    out
+    let layers = resolved.map(|document| &document.default_files).into_iter().chain(trigger_layers.iter().rev().map(|layer| &layer.default_files));
+    for files in layers {
+        for (path, file) in files {
+            if path.first().is_some_and(|segment| segment.starts_with('<')) {
+                out.entry(path.clone()).or_insert_with(|| file.clone());
+            }
+        }
+    }
+    let layers = resolved
+        .map(|document| &document.contested_defaults)
+        .into_iter()
+        .chain(trigger_layers.iter().rev().map(|layer| &layer.contested_defaults));
+    for sites in layers {
+        for (path, sites) in sites {
+            if path.first().is_some_and(|segment| segment.starts_with('<')) {
+                contested.entry(path.clone()).or_insert_with(|| sites.clone());
+            }
+        }
+    }
+    let mut root_patterns = Vec::new();
+    let layers = resolved
+        .map(|document| (&document.json_schema, document.origin.clone()))
+        .into_iter()
+        .chain(trigger_layers.iter().rev().map(|layer| (&*layer.json_schema, SchemaOrigin::for_trigger(&layer.source))));
+    for (schema, origin) in layers {
+        let arms: Vec<&Value> = match schema.get("anyOf").and_then(Value::as_array) {
+            Some(arms) => arms.iter().collect(),
+            None => vec![schema],
+        };
+        for arm in arms {
+            for pattern in arm.get("patternProperties").and_then(Value::as_object).into_iter().flat_map(serde_json::Map::keys) {
+                root_patterns.push((pattern.clone(), origin.clone()));
+            }
+        }
+    }
+    DefaultSites { files: out, contested, root_patterns }
+}
+
+/// Where the defaults of an effective schema are declared: the files of
+/// imported defaults ([`build_default_files`]) and, for a default no import
+/// brought, the layer declaring it.
+///
+/// A top-level key one layer (or root-union alternative) declares literally
+/// can also match another's root pattern. Its default is the declaration
+/// the default's schema location names (the alternative the value selects);
+/// when that location does not say, the literal declaration's if it declares
+/// a default at that path, as validation prefers a literal key, and
+/// otherwise the pattern's. Only that declaration's files and layer are
+/// consulted.
+#[derive(Debug, Default)]
+struct DefaultSites {
+    files: simplified_schema::resolve::DefaultFiles,
+    /// The paths union arms default from different files.
+    contested: simplified_schema::resolve::ContestedDefaults,
+    /// Each layer's root pattern expressions with the layer's origin, the
+    /// document's first, then the triggers', last first.
+    root_patterns: Vec<(String, SchemaOrigin)>,
+}
+
+impl DefaultSites {
+    /// The origin of the default at `path`, declared at `pointer`, of the
+    /// effective `schema`, whose top-level literal keys are `origins`'.
+    fn origin(
+        &self,
+        schema: &Value,
+        origins: &SchemaOriginMap,
+        path: &[String],
+        pointer: &str,
+        completed: &Value,
+    ) -> Option<SchemaOrigin> {
+        let first = path.first()?;
+        let literal = origins.get(first);
+        let pattern_declares = literal.is_some()
+            && self.matching_root_pattern(first).is_some()
+            && top_level_declaration(pointer).unwrap_or_else(|| !literal_declares_default(schema, path));
+        let kept = |key: &str| if pattern_declares { key.starts_with('<') } else { literal.is_none() || key == first };
+        let found = match self.contested_among(path, kept, completed) {
+            Some(file) => file,
+            None if pattern_declares || literal.is_some() => self.file_among(path, kept),
+            None => simplified_schema::resolve::default_file_at(&self.files, path).cloned(),
+        };
+        match found {
+            Some(file) => Some(SchemaOrigin::referenced_file(file)),
+            None if pattern_declares || literal.is_none() => {
+                self.matching_root_pattern(first).cloned().or_else(|| literal.cloned())
+            }
+            None => literal.cloned(),
+        }
+    }
+
+    /// [`simplified_schema::resolve::default_file_at`] among the entries
+    /// whose top-level segment `keep` accepts.
+    fn file_among(&self, path: &[String], keep: impl Fn(&str) -> bool) -> Option<PathBuf> {
+        let kept = |key: &Vec<String>| key.first().is_some_and(|segment| keep(segment));
+        if self.files.keys().all(kept) {
+            return simplified_schema::resolve::default_file_at(&self.files, path).cloned();
+        }
+        let kept: simplified_schema::resolve::DefaultFiles =
+            self.files.iter().filter(|(key, _)| kept(key)).map(|(key, file)| (key.clone(), file.clone())).collect();
+        simplified_schema::resolve::default_file_at(&kept, path).cloned()
+    }
+
+    /// [`simplified_schema::resolve::contested_default_at`] among the entries
+    /// whose top-level segment `keep` accepts.
+    fn contested_among(&self, path: &[String], keep: impl Fn(&str) -> bool, completed: &Value) -> Option<Option<PathBuf>> {
+        if self.contested.is_empty() {
+            return None;
+        }
+        let kept: simplified_schema::resolve::ContestedDefaults = self
+            .contested
+            .iter()
+            .filter(|(key, _)| key.first().is_some_and(|segment| keep(segment)))
+            .map(|(key, sites)| (key.clone(), sites.clone()))
+            .collect();
+        simplified_schema::resolve::contested_default_at(&kept, path, completed)
+    }
+
+    /// The origin of the highest layer whose root pattern matches `key`.
+    fn matching_root_pattern(&self, key: &str) -> Option<&SchemaOrigin> {
+        self.root_patterns
+            .iter()
+            .find(|(pattern, _)| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(key).unwrap_or(false)))
+            .map(|(_, origin)| origin)
+    }
+}
+
+/// Whether the `default` keyword at `pointer` of an effective schema lies
+/// under a root pattern (`true`) or a literal top-level property (`false`),
+/// past at most one root-union alternative; `None` when the location says
+/// neither (a definition reached through a reference).
+fn top_level_declaration(pointer: &str) -> Option<bool> {
+    let mut segments = pointer.strip_prefix('/')?.split('/');
+    let mut keyword = segments.next()?;
+    if keyword == "anyOf" {
+        segments.next()?.parse::<usize>().ok()?;
+        keyword = segments.next()?;
+    }
+    match keyword {
+        "patternProperties" => Some(true),
+        "properties" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the literal top-level property `path[0]` of `schema` (or of one
+/// of its root-union arms) declares a default at `path`.
+fn literal_declares_default(schema: &Value, path: &[String]) -> bool {
+    let Some((first, rest)) = path.split_first() else { return false };
+    let arms: Vec<&Value> = match schema.get("anyOf").and_then(Value::as_array) {
+        Some(arms) => arms.iter().collect(),
+        None => vec![schema],
+    };
+    arms.iter()
+        .filter_map(|arm| arm.get("properties").and_then(|properties| properties.get(first)))
+        .any(|node| declares_default_at(schema, node, rest, 0))
+}
+
+/// Whether `node` of the lowered `root` declares a default at `rest`,
+/// following local references and `allOf`/`anyOf`/`oneOf` members.
+fn declares_default_at(root: &Value, node: &Value, rest: &[String], depth: usize) -> bool {
+    const MAX_DEPTH: usize = 64;
+    let Some(map) = node.as_object() else { return false };
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let referenced = map
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| root.pointer(pointer));
+    let members = ["allOf", "anyOf", "oneOf"]
+        .into_iter()
+        .filter_map(|keyword| map.get(keyword).and_then(Value::as_array))
+        .flatten();
+    if referenced.into_iter().chain(members).any(|member| declares_default_at(root, member, rest, depth + 1)) {
+        return true;
+    }
+    let Some((step, more)) = rest.split_first() else { return map.contains_key("default") };
+    let mut children: Vec<&Value> = Vec::new();
+    if let Some(child) = map.get("properties").and_then(|properties| properties.get(step)) {
+        children.push(child);
+    } else {
+        let patterns: Vec<&Value> = map
+            .get("patternProperties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(pattern, _)| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(step).unwrap_or(false)))
+            .map(|(_, child)| child)
+            .collect();
+        if patterns.is_empty() {
+            children.extend(map.get("additionalProperties").filter(|child| child.is_object()));
+        }
+        children.extend(patterns);
+    }
+    if let Ok(index) = step.parse::<usize>() {
+        match map.get("prefixItems").and_then(Value::as_array).and_then(|items| items.get(index)) {
+            Some(item) => children.push(item),
+            None => children.extend(map.get("items").filter(|child| child.is_object())),
+        }
+    }
+    children.into_iter().any(|child| declares_default_at(root, child, more, depth + 1))
 }
 
 /// Collects all dependency edges for an effective schema: the document

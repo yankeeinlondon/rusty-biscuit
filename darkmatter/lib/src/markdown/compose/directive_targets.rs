@@ -456,7 +456,7 @@ pub(crate) fn evaluate_inclusion_target<L: EvaluationLookup>(
 /// ([`SelectedLocalTarget::check_containment`](biscuit_file::SelectedLocalTarget::check_containment)):
 /// an absolute path carries no boundary of its own, so a bound entry that
 /// now leads outside the tree that selected it is refused here.
-fn bound_target_text(
+pub(crate) fn bound_target_text(
     file: &crate::markdown::compose::FileValue,
     spelling: &str,
 ) -> Result<String, biscuit_file::FileReferenceError> {

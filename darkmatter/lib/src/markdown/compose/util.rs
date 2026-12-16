@@ -184,6 +184,22 @@ pub(crate) fn prepare_frontmatter_for_compose(
         let source = ValueSource::new(SourceTier::Input, Supplier::directive_set(), document.clone());
         markdown.record_value_source(vec![ValuePathSegment::Key(key.clone())], source);
     }
+    // A leaf the `set` wrote below a key the child also writes is its too,
+    // so a file the setter copied there reaches the child.
+    let nested: Vec<Vec<ValuePathSegment>> = options
+        .inherited_origin
+        .frontmatter_data
+        .paths()
+        .filter(|path| match path.first() {
+            Some(ValuePathSegment::Key(key)) => path.len() > 1 && !overlaid.contains(key),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    for path in nested {
+        let source = ValueSource::new(SourceTier::Input, Supplier::directive_set(), document.clone());
+        markdown.record_value_source(path, source);
+    }
 
     // A caller's live state, then the state of the including document (or
     // `--state`): the nearer source fills a gap first.

@@ -1049,9 +1049,12 @@ fn collect_document(
     // produce as written, as composition does: its target is no path.
     let session = options.passive_session();
     let deferred = |line: &str| session.and_then(|session| session.deferred_span_in(line));
-    let (directives, set_aside) =
+    let (mut directives, set_aside) =
         transclusion::parse_directives_deferring(scan_content, Some(scan_data), scan_ctx.clone(), line_offset, &deferred)
             .map_err(|error| error.at_authored_directive(scan_document, scan_origin, line_offset))?;
+    // A setter that copies a bound value hands the child its file, as in
+    // composition.
+    transclusion::bind_setter_files(&mut directives, scan_content, Some(scan_data));
     if let Some(session) = session {
         for directive in set_aside {
             session.record(crate::markdown::compose::passive::Deferral {
@@ -1349,7 +1352,11 @@ fn collect_document(
             });
             continue;
         }
-        let file_ref = match transclusion::classify_frontmatter_reference(reference) {
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = transclusion::section_target_text(&prepared, &options.file_values, key, index, reference)
+            .map_err(at_value)?;
+        let file_ref = match transclusion::classify_frontmatter_reference(&target) {
             transclusion::FrontmatterReference::Inline => continue,
             transclusion::FrontmatterReference::Parsed(file_ref) => file_ref,
             transclusion::FrontmatterReference::ParseError(error) => {
@@ -1562,17 +1569,19 @@ fn fetch_remote_child_body(
     })
 }
 
-/// `options` with the caller's selected files projected into `markdown` as
-/// the compose pass projects them: each value spelled and bound, so a
-/// command reading `{{ spec }}` or `{{ absolute(spec) }}` is approved as the
-/// bytes it executes. `None` when the schema cannot be prepared:
+/// `options` with the caller's selected files, and the document's own eager
+/// files, projected into `markdown` as the compose pass projects them: each
+/// value spelled and bound, so a command reading `{{ spec }}` or
+/// `{{ absolute(spec) }}` is approved as the bytes it executes. The effective
+/// schema comes with it, for binding the eager files the frontmatter's
+/// expressions produce. `None` when the schema cannot be prepared:
 /// composition reports that failure at its own stage.
 fn project_caller_files(
     markdown: &mut Markdown,
     options: &crate::markdown::compose::ComposeRequest,
-    provenance: &FrontmatterProvenance,
+    provenance: &mut FrontmatterProvenance,
     data_default_winners: crate::markdown::compose::CallerInputRecords,
-) -> Option<crate::markdown::compose::ComposeRequest> {
+) -> Option<(crate::markdown::compose::ComposeRequest, Option<crate::markdown::schemas::EffectiveSchema>)> {
     use crate::markdown::compose::schema_validation;
     let mut projected = options.clone();
     projected.data_default_winners = data_default_winners;
@@ -1580,11 +1589,15 @@ fn project_caller_files(
     let mut prepared = schema_validation::prepare_schemas(markdown, &projected, &mut None).ok()?;
     prepared.adopt_data_defaults(&projected);
     let projection = schema_validation::prepare_caller_projection(markdown, &projected, &prepared, provenance.data()).ok()?;
-    projection.install(markdown, &projected);
+    projection.install(markdown);
     projection.install_files(&mut projected);
     projected.adopt_inherited_file_values(markdown);
     projected.adopt_caller_file_values(markdown);
-    Some(projected)
+    for default in schema_validation::materialize_document_files(markdown, &mut projected, &prepared, provenance.data()) {
+        provenance.data_mut().mark(default.path().to_vec());
+    }
+    let effective = prepared.effective_for(markdown);
+    Some((projected, effective))
 }
 
 /// Collects the frontmatter `$(...)` commands for a single document.
@@ -1603,8 +1616,12 @@ fn scan_one_frontmatter(
     let mut provenance = prepare_frontmatter_for_compose(&mut fm_clone, options);
     crate::markdown::compose::setters::apply_setter_plan_for_preflight(&mut fm_clone, options, &mut provenance)?;
     let data_default_winners = crate::markdown::compose::util::apply_data_defaults(&mut fm_clone, options, &mut provenance);
-    let projected = project_caller_files(&mut fm_clone, options, &provenance, data_default_winners);
+    let (projected, effective) = match project_caller_files(&mut fm_clone, options, &mut provenance, data_default_winners) {
+        Some((projected, effective)) => (Some(projected), effective),
+        None => (None, None),
+    };
     let options = projected.as_ref().unwrap_or(options);
+    let document_files = crate::markdown::compose::document_files::DocumentFiles::new(effective, options);
     let mut preflight_exclude_keys = options.exclude_keys.clone();
     preflight_exclude_keys.insert("$schema".to_string());
     let mut best_effort_missing_context = None;
@@ -1633,6 +1650,7 @@ fn scan_one_frontmatter(
             Some(options.frontmatter_resolution_context()),
             &preflight_exclude_keys,
             &options.name_coercion_keys,
+            document_files.as_ref(),
         )
         .ok()
         .and_then(|report| report.missing_runtime_context);

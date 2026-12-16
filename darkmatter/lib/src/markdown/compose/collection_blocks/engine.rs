@@ -29,7 +29,7 @@ use super::scopes::authored_origin;
 use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::call_precheck::condition_start;
 use crate::markdown::compose::expression::absence::Observation;
-use crate::markdown::compose::expression::evaluate_observed;
+use crate::markdown::compose::expression::{evaluate_observed_with_bindings, evaluate_with_bindings};
 use crate::markdown::compose::member_sites::BodyMembers;
 use super::types::{CollectionKind, CollectionRegion, QuotedExpression, SortOrder};
 use crate::markdown::compose::body_origin::{ExpansionWriter, ScopeRanges, Splice};
@@ -732,15 +732,23 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             None => ValuePathSegment::Index(entry.index()),
         };
         let files = self.source_files.select(std::slice::from_ref(&item));
+        // A dictionary entry is the object `{key, value}`: the files bound to
+        // the source's value sit under its `value` member, and its `key`
+        // binds none.
+        let value_member = [ValuePathSegment::Key("value".to_string())];
+        let item_files = match entry.key() {
+            Some(_) => files.prefixed(&value_member),
+            None => files,
+        };
         let bindings: Vec<(String, EvaluatedValue)> = match pattern {
-            BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(entry.retained(), files))],
+            BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(entry.retained(), item_files))],
             BindingPattern::Fields(fields) => fields
                 .iter()
                 .map(|name| {
                     let at = [ValuePathSegment::Key(name.clone())];
                     entry
                         .field(name)
-                        .map(|value| (name.clone(), EvaluatedValue::new(value.into_owned(), files.select(&at))))
+                        .map(|value| (name.clone(), EvaluatedValue::new(value.into_owned(), item_files.select(&at))))
                         .ok_or_else(|| self.missing_field("item", name, span, path))
                 })
                 .collect::<Result<_, _>>()?,
@@ -755,15 +763,40 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         })
     }
 
-    /// Binds `pattern` to a computed value (a map result).
+    /// Binds `pattern` to a computed value (a map result), with the files
+    /// its leaves are bound to.
     fn bind_value(
         &self,
         parent: Option<&Arc<LexicalScope>>,
         pattern: &BindingPattern,
-        value: Value,
+        mapped: crate::markdown::compose::EvaluatedValue,
         span: &Range<usize>,
         path: &IterationPath,
     ) -> Result<Arc<LexicalScope>, Halt> {
+        use crate::markdown::compose::{EvaluatedValue, ValuePathSegment};
+        let (value, files) = mapped.into_parts();
+        if !files.is_empty() {
+            let tracked: Vec<(String, EvaluatedValue)> = match pattern {
+                BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(value, files))],
+                BindingPattern::Fields(fields) => match value.as_object() {
+                    Some(object) => fields
+                        .iter()
+                        .map(|name| {
+                            let at = [ValuePathSegment::Key(name.clone())];
+                            object
+                                .get(name)
+                                .map(|found| (name.clone(), EvaluatedValue::new(found.clone(), files.select(&at))))
+                                .ok_or_else(|| self.missing_field("body", name, span, path))
+                        })
+                        .collect::<Result<_, _>>()?,
+                    None => return self.bind_value(parent, pattern, EvaluatedValue::plain(value), span, path),
+                },
+            };
+            return Ok(match parent {
+                Some(parent) => parent.child_tracked(tracked),
+                None => LexicalScope::new_tracked(tracked),
+            });
+        }
         let bindings = match pattern {
             BindingPattern::Identifier(name) => vec![(name.clone(), value, OverrideOrigin::Data)],
             BindingPattern::Fields(fields) => {
@@ -813,12 +846,25 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         entry: &SourceEntry<'_>,
         path: &IterationPath,
     ) -> Result<Value, Halt> {
+        self.call_tracked(located, parent, entry, path).map(crate::markdown::compose::EvaluatedValue::into_value)
+    }
+
+    /// [`Self::call`], keeping the files the result's leaves are bound to:
+    /// a mapper that returns its item, or a member of it, unchanged keeps
+    /// the item's files; one that builds new text binds none.
+    fn call_tracked(
+        &self,
+        located: &Located,
+        parent: Option<&Arc<LexicalScope>>,
+        entry: &SourceEntry<'_>,
+        path: &IterationPath,
+    ) -> Result<crate::markdown::compose::EvaluatedValue, Halt> {
         let frame = self.bind_entry(parent, &located.callback.pattern, entry, &located.span, path)?;
         let lookup = ScopedLookup::new(self.lookup, frame);
         let value = match &self.members {
             Some(members) => {
                 let mut observation = Observation::default();
-                let value = evaluate_observed(&located.callback.body, &lookup, &mut observation);
+                let value = evaluate_observed_with_bindings(&located.callback.body, &lookup, &mut observation);
                 let mut pending = self.member_warnings.borrow_mut();
                 // Every item reaches the same sites; keep each warning once.
                 for warning in members.warnings(located.start, &located.text, &mut observation) {
@@ -828,7 +874,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 }
                 value
             }
-            None => evaluate(&located.callback.body, &lookup),
+            None => evaluate_with_bindings(&located.callback.body, &lookup),
         };
         value.map_err(|cause| self.callback_failure(located.span.clone(), path, cause))
     }
@@ -989,7 +1035,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         };
         let bound = match (region.kind, positional) {
             (CollectionKind::Map, Some(mapper)) => self
-                .call(mapper, scope, entry, item)
+                .call_tracked(mapper, scope, entry, item)
                 .and_then(|mapped| self.bind_value(scope, &plan.body_pattern, mapped, &pattern_span, item)),
             _ => self.bind_entry(scope, &plan.body_pattern, entry, &pattern_span, item),
         };

@@ -310,3 +310,172 @@ fn a_required_default_beneath_a_pattern_key_is_present() {
     assert_eq!(missing, [("\"r\" is a required property", &json!(""))], "the default answers `x-build.retries`: {diagnostics:#?}");
     session.shutdown();
 }
+
+/// R3-F1.14: an imported eager default, a plain leaf or one arm of a union,
+/// is judged as the file it selects beside the type file that declares it,
+/// the only folder holding it, so the editor reports nothing for it.
+#[test]
+fn an_imported_file_default_is_judged_from_the_type_file_that_declares_it() {
+    for spec in ["file(eager; default(./note.md))", "\"file(eager; default(./note.md)) | literal(none)\""] {
+        let workspace = LspWorkspace::new();
+        std::fs::create_dir_all(workspace.path().join("types")).unwrap();
+        std::fs::write(
+            workspace.path().join("types").join("types.yaml"),
+            format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"),
+        )
+        .unwrap();
+        std::fs::write(workspace.path().join("types").join("note.md"), "the declaration's note\n").unwrap();
+        let text = "---\n$schema:\n  paths: Paths@./types/types.yaml\npaths:\n  label: the note\n---\n\nbody\n";
+        let mut session = Session::open(&workspace, text);
+        let diagnostics = session.diagnostics();
+
+        assert!(
+            diagnostics.iter().all(|diagnostic| !diagnostic["data"]["schema_default"].is_object()
+                && !diagnostic["data"]["instance_path"].as_str().is_some_and(|path| path.starts_with("/paths"))),
+            "{spec}: {diagnostics:#?}"
+        );
+        session.shutdown();
+    }
+}
+
+/// R4-F2.9: a text arm a root-union discriminator selects judges its
+/// imported default as the string `./note.md`, though the declaring folder
+/// holds `note.md` and the unselected arm types the same position an eager
+/// file, so the editor reports nothing for it.
+#[test]
+fn an_imported_text_default_under_a_selected_text_arm_stays_a_string() {
+    let workspace = LspWorkspace::new();
+    std::fs::create_dir_all(workspace.path().join("types")).unwrap();
+    std::fs::write(
+        workspace.path().join("types").join("types.yaml"),
+        "kind: schema\ntypes:\n  Text:\n    spec: string(max(12); default(./note.md))\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path().join("types").join("note.md"), "the declaration's note\n").unwrap();
+    let text = "---\n$schema:\n  - kind: literal(file)\n    paths:\n      spec: file(eager)\n  - kind: literal(text)\n    paths: Text@./types/types.yaml\nkind: text\npaths: {}\n---\n\nbody\n";
+    let mut session = Session::open(&workspace, text);
+    let diagnostics = session.diagnostics();
+
+    assert!(
+        diagnostics.iter().all(|diagnostic| !diagnostic["data"]["schema_default"].is_object()
+            && !diagnostic["data"]["instance_path"].as_str().is_some_and(|path| path.starts_with("/paths"))),
+        "{diagnostics:#?}"
+    );
+    session.shutdown();
+}
+
+/// R4-F1.16: an imported eager default that selects nothing beside the type
+/// file that declares it is diagnosed exactly as when no note exists
+/// anywhere, though `note.md` sits beside the document: a union leaf's
+/// refusal is reported at the importing declaration as the default's, and a
+/// plain leaf's missing file stays the value hover's to explain, as any
+/// missing eager file is in the editor.
+#[test]
+fn an_imported_file_default_missing_beside_its_type_file_ignores_the_receivers_note() {
+    for (spec, reported) in [("file(eager; default(./note.md))", 0), ("\"file(eager; default(./note.md)) | literal(none)\"", 1)] {
+        for receiver_note in [false, true] {
+            let workspace = LspWorkspace::new();
+            std::fs::create_dir_all(workspace.path().join("types")).unwrap();
+            std::fs::write(
+                workspace.path().join("types").join("types.yaml"),
+                format!("kind: schema\ntypes:\n  Paths:\n    spec: {spec}\n    label: string\n"),
+            )
+            .unwrap();
+            if receiver_note {
+                std::fs::write(workspace.path().join("note.md"), "the receiver's note\n").unwrap();
+            }
+            let text = "---\n$schema:\n  paths: Paths@./types/types.yaml\npaths:\n  label: the note\n---\n\nbody\n";
+            let mut session = Session::open(&workspace, text);
+            let diagnostics = session.diagnostics();
+
+            let attributed: Vec<&Value> =
+                diagnostics.iter().filter(|diagnostic| diagnostic["data"]["schema_default"].is_object()).collect();
+            assert_eq!(attributed.len(), reported, "{spec}, receiver note {receiver_note}: {diagnostics:#?}");
+            for diagnostic in attributed {
+                let (line, start) = position(text, "Paths@./types/types.yaml", 0);
+                assert_eq!(diagnostic["range"]["start"], json!({ "line": line, "character": start }), "{diagnostic:#?}");
+                assert_eq!(diagnostic["data"]["schema_default"]["path"], "paths.spec", "{diagnostic:#?}");
+            }
+            session.shutdown();
+        }
+    }
+}
+
+/// R5-F1.17: a file-or-literal default two union arms declare beside
+/// different type files is judged beside the arm `kind` selects: the other
+/// arm's missing note is no problem, and the selected arm's missing note is
+/// attributed to its own declaration.
+#[test]
+fn a_union_file_default_is_judged_beside_the_selected_arms_type_file() {
+    for (present, missing) in [("second", "first"), ("first", "second")] {
+        let workspace = LspWorkspace::new();
+        for folder in ["first", "second"] {
+            std::fs::create_dir_all(workspace.path().join(folder)).unwrap();
+            std::fs::write(
+                workspace.path().join(folder).join("types.yaml"),
+                format!(
+                    "kind: schema\ntypes:\n  Tagged:\n    kind: literal({folder})\n    spec: \"file(eager; default(./note.md)) | literal(none)\"\n"
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(workspace.path().join(present).join("note.md"), "the declaration's note\n").unwrap();
+        let text = "---\n$schema:\n  paths: \"Tagged@./first/types.yaml | Tagged@./second/types.yaml\"\npaths:\n  kind: second\n---\n\nbody\n";
+        let mut session = Session::open(&workspace, text);
+        let diagnostics = session.diagnostics();
+
+        let attributed: Vec<&Value> =
+            diagnostics.iter().filter(|diagnostic| diagnostic["data"]["schema_default"].is_object()).collect();
+        if missing == "first" {
+            assert!(attributed.is_empty(), "{diagnostics:#?}");
+        } else {
+            let [diagnostic] = attributed.as_slice() else { panic!("one refusal expected: {diagnostics:#?}") };
+            let named = diagnostic.to_string().replace("\\\\", "/");
+            assert!(named.contains("second/types.yaml") && !named.contains("first/types.yaml"), "{diagnostic:#?}");
+        }
+        session.shutdown();
+    }
+}
+
+/// R6-F1.21: a file-or-literal default two union alternatives declare one
+/// object below `kind`, beside different type files, is attributed to the
+/// alternative `kind` selects: with its note missing, `data.schema_default`
+/// pairs that alternative's schema location with its type file.
+#[test]
+fn a_nested_union_file_default_names_the_selected_alternatives_location_and_file() {
+    for (kind, definition) in [("second", "Nested-2"), ("first", "Nested")] {
+        let workspace = LspWorkspace::new();
+        for folder in ["first", "second"] {
+            std::fs::create_dir_all(workspace.path().join(folder)).unwrap();
+            std::fs::write(
+                workspace.path().join(folder).join("types.yaml"),
+                format!(
+                    "kind: schema\ntypes:\n  Nested:\n    kind: literal({folder})\n    options:\n      spec: \"file(eager; default(./note.md)) | literal(none)\"\n"
+                ),
+            )
+            .unwrap();
+            if folder != kind {
+                std::fs::write(workspace.path().join(folder).join("note.md"), "the other declaration's note\n").unwrap();
+            }
+        }
+        let text = format!(
+            "---\n$schema:\n  paths: \"Nested@./first/types.yaml | Nested@./second/types.yaml\"\npaths:\n  kind: {kind}\n  options: {{}}\n---\n\nbody\n"
+        );
+        let mut session = Session::open(&workspace, &text);
+        let diagnostics = session.diagnostics();
+
+        let attributed: Vec<&Value> =
+            diagnostics.iter().filter(|diagnostic| diagnostic["data"]["schema_default"].is_object()).collect();
+        let [diagnostic] = attributed.as_slice() else { panic!("{kind}: one refusal expected: {diagnostics:#?}") };
+        let default = &diagnostic["data"]["schema_default"];
+        assert_eq!(default["path"], "paths.options.spec", "{kind}: {diagnostic:#?}");
+        assert_eq!(
+            default["schema_location"],
+            json!(format!("/$defs/{definition}/properties/options/anyOf/1/properties/spec/default")),
+            "{kind}: {diagnostic:#?}"
+        );
+        let file = default["schema_file"].as_str().unwrap_or_default().replace('\\', "/");
+        assert!(file.ends_with(&format!("/{kind}/types.yaml")), "{kind}: {diagnostic:#?}");
+        session.shutdown();
+    }
+}

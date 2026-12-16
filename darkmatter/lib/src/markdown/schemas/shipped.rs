@@ -561,6 +561,7 @@ fn accept_kind_definitions(
                 searched: Vec::new(),
                 advisories: Vec::new(),
                 default_files: simplified_schema::resolve::DefaultFiles::new(),
+                contested_defaults: simplified_schema::resolve::ContestedDefaults::new(),
             };
             Ok(ShippedDefinition::accepted(document.path, resolved, record.kinds))
         })

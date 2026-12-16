@@ -1300,18 +1300,36 @@ fn entry_path(list: &str, index: usize) -> Vec<String> {
 }
 
 /// Inserts each default at its path, parents first.
+///
+/// A segment below an array is an element index, as the validator wrote it;
+/// a path whose parent is missing, names no element, or meets a scalar
+/// places nothing.
 fn apply_defaults(document: &mut Value, defaults: &[AppliedDefault]) {
     for default in defaults {
         let Some((last, parents)) = default.path.segments().split_last() else {
             continue;
         };
-        let mut target = &mut *document;
+        let mut target = Some(&mut *document);
         for segment in parents {
-            target = &mut target[segment.as_str()];
+            target = target.and_then(|value| default_parent(value, segment));
         }
-        if let Value::Object(map) = target {
+        if let Some(Value::Object(map)) = target {
             map.insert(last.clone(), default.value.clone());
         }
+    }
+}
+
+/// The child `segment` of `value` for [`apply_defaults`], which places
+/// parents first, so every parent of a default is already in place.
+fn default_parent<'a>(value: &'a mut Value, segment: &str) -> Option<&'a mut Value> {
+    match value {
+        Value::Object(map) => map.get_mut(segment),
+        Value::Array(items) => segment
+            .parse::<usize>()
+            .ok()
+            .filter(|index| index.to_string() == segment)
+            .and_then(|index| items.get_mut(index)),
+        _ => None,
     }
 }
 
@@ -1468,6 +1486,43 @@ fn problem_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn placed(path: &str, value: Value) -> AppliedDefault {
+        AppliedDefault {
+            path: simplified_schema::PropertyPath::parse(path).expect("a path"),
+            value,
+            pointer: String::new(),
+            origin: None,
+        }
+    }
+
+    /// The shipped configuration schema puts no default below a list, but
+    /// a default whose path crosses one goes into the indexed element and
+    /// never panics on a string index.
+    #[test]
+    fn a_default_below_an_array_goes_into_its_element() {
+        use serde_json::json;
+        let mut document = serde_json::json!({ "rules": [{ "name": "a" }, { "name": "b" }] });
+        apply_defaults(
+            &mut document,
+            &[
+                placed("rules.1.network", Value::from("deny")),
+                placed("rules.7.network", Value::from("deny")),
+                placed("rules.x.network", Value::from("deny")),
+                placed("rules.0.name.inner", Value::from("deny")),
+                placed("fresh.network", Value::from("ask")),
+                placed("top", json!({})),
+                placed("top.network", Value::from("ask")),
+            ],
+        );
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "rules": [{ "name": "a" }, { "name": "b", "network": "deny" }],
+                "top": { "network": "ask" },
+            })
+        );
+    }
 
     #[test]
     fn line_and_column_count_characters_and_skip_a_byte_order_mark() {

@@ -615,8 +615,16 @@ fn conforms_validate_and_compose_complete_an_entry_a_pattern_key_selects() {
 
         let record = &validated["files"][0];
         assert_eq!(record["valid"], true, "{selector}: {validated:#}");
+        let mut defaults = record["defaults"].clone();
+        // The default names the referenced schema file that declares it, as a
+        // literal key's does.
+        let schema_file = defaults[0].as_object_mut().and_then(|default| default.remove("schema_file"));
+        assert!(
+            schema_file.as_ref().and_then(Value::as_str).is_some_and(|file| file.ends_with("defaults.yaml")),
+            "{selector}: {validated:#}"
+        );
         assert_eq!(
-            record["defaults"],
+            defaults,
             serde_json::json!([{ "path": "x-build.retries", "value": 3, "schema_location": pointer }]),
             "{selector}: {validated:#}"
         );

@@ -140,8 +140,10 @@ dirty: "{{ contains(ctx.dirty_files, spec) }}"   # true when Git lists sub/mod.m
   `::code {{{ spec }}}` use the file that was selected, so a document with its
   own `sub/mod.md` beside it still reads the caller's file. A plain string
   with the same text follows ordinary lookup.
-- A copy (`set`, `with:`, a nested member, a child that inherits the value)
-  keeps the selected file. Text you build is new: write
+- A copy (`set`, a directive's `set.copy='{{{ spec }}}'`, `with:`, a nested
+  member, a `prologue`/`epilogue` entry, a `::map` item or a mapper that
+  returns it unchanged, a child that inherits the value) keeps the selected
+  file. Text you build is new: write
   `{{{ dirname(absolute(spec)) + '/log.md' }}}`, not
   `{{{ dirname(spec) + '/log.md' }}}`, to stay beside the selected file.
 - A shell command that may run below the checkout root takes

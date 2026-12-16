@@ -141,7 +141,11 @@ pub struct ComposeReport {
     /// Which bytes of the composed body are data, when the compose ended
     /// before the transclusion directive parse (an inline-pre-only compose,
     /// such as preflight discovery). A caller that scans that body for
-    /// instructions must skip them. Never merged from a child report.
+    /// instructions must skip them; a directive's setters take the files
+    /// of the bound runs it records ([`DataRanges::bound_at`]). Never merged
+    /// from a child report.
+    ///
+    /// [`DataRanges::bound_at`]: crate::markdown::compose::body_origin::DataRanges::bound_at
     pub(crate) body_data: Option<crate::markdown::compose::body_origin::DataRanges>,
 
     /// Where each byte of the composed body came from, under the same

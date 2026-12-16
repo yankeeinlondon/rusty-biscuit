@@ -486,6 +486,27 @@ fn a_root_union_payload_is_not_mergeable_and_a_valid_neighbor_installs() {
     assert_eq!(file_sources(&registry), [repo.path("schemas/b-good.yaml")]);
 }
 
+/// A payload root, or a root-union arm, declaring a pattern key or catch-all
+/// is not mergeable, so a trigger layer never holds a root-pattern default:
+/// only the document's own schema supplies one (see
+/// `build_default_files` in `markdown/schemas/mod.rs`).
+#[test]
+fn a_root_pattern_payload_is_not_mergeable() {
+    for payload in [
+        "$schema:\n  \"<string>\": \"{ spec: file(default(./note.md)) }\"\n",
+        "$schema:\n  \"<starting::m>\": \"{ spec: file(default(./note.md)) }\"\n",
+        "$schema:\n  - \"<string>\": \"{ spec: file(default(./note.md)) }\"\n  - title: string\n",
+    ] {
+        let repo = Repo::new(&[("schemas/a-pattern.yaml", &trigger_with_payload("./pattern.yaml")), ("schemas/pattern.yaml", payload)]);
+
+        let registry = repo.scan();
+
+        let finding = the_finding(registry.findings());
+        assert!(matches!(finding.cause(), SchemaError::TriggerPayloadNotMergeable { .. }), "{payload}: {finding:?}");
+        assert!(file_sources(&registry).is_empty(), "{payload}");
+    }
+}
+
 #[test]
 fn a_payload_cycle_is_a_finding_and_a_valid_neighbor_installs() {
     let repo = Repo::new(&[

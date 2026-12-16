@@ -375,6 +375,8 @@ impl Markdown {
                     });
                 }
             }
+            let mut directives = directives;
+            transclusion::bind_setter_files(&mut directives, &self.content, data);
             Some(directives)
         } else {
             None
