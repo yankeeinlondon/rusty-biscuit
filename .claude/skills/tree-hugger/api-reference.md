@@ -286,14 +286,22 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `occurrence_resolutions`, `reexport_extractions`, `base_source_reads`,
 `base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`,
 `live_config_reads`, `manifest_reads`, `index_rebuilds`,
-`name_index_fallbacks`, `package_occurrence_loads`); diff two snapshots with
+`name_index_fallbacks`, `package_occurrence_loads`, `name_match_queries`,
+`name_lookup_keys_checked`, `package_evidence_index_entries`,
+`package_evidence_match_entries`); diff two snapshots with
 `WorkCounters::since`. `index_rebuilds` counts cache name indexes rebuilt
 from a served analysis's sections (one per projection),
 `name_index_fallbacks` the package-search candidates whose use/import index
 could not answer (analyzed instead of excluded), `package_occurrence_loads`
 the files a package search loaded with occurrences (candidates and the file
 `package_targets` was asked about; never a judged target, hop or consulted
-file). `base_source_reads`, `base_inventory_walks` and
+file). `name_match_queries` counts executed set-based name-index
+statements (per projection, key batch and name batch),
+`name_lookup_keys_checked` the distinct analysis keys whose index trust a
+lookup decided, and `package_evidence_index_entries` /
+`package_evidence_match_entries` the evidence a package search indexed per
+eligible file and visited while matching seeds; the last two grow with the
+files' evidence, not with the number of absent seeds. `base_source_reads`, `base_inventory_walks` and
 `current_comparison_captures` count changed-source capture I/O:
 base entries read for candidate paths (ignore files excluded), base tree
 inventories (`PackageInventory::capture_base`, one per blast-radius run

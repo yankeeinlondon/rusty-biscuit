@@ -48,6 +48,20 @@ checkout, and linked worktrees without host signing or credentials. The
 `libgit2-sys >=0.18.3, <0.18.6` constraint matches sniff's Windows MSVC
 compatibility pin. Neither is a production Git backend.
 
+Blast-radius test discovery emits nextest selectors. An `rstest` family's
+test matcher is a regular expression, so the library escapes the family name
+with `regex-syntax` 0.8 (`regex_syntax::escape`), the escaping the `regex`
+engine behind nextest's matcher defines. It was already in the workspace
+graph, so it adds no package.
+
+The library's tests parse every emitted selector with `nextest-filtering`
+`=0.21.3`, a dev-dependency pinned to the parser shipped by nextest 0.9.140,
+and evaluate it against a frozen `cargo nextest list` of a fixture package, so
+no L1 test compiles a nested Cargo package. It adds `guppy`,
+`nextest-metadata`, `target-spec`, `miette` and their dependencies to the
+lockfile for tests only, and raises the workspace's `regex` to 1.12.4,
+`regex-syntax` to 0.8.11 and `winnow` to 1.0.3, the minimums it declares.
+
 The CLI uses `pulldown-cmark` 0.13 as a dev-dependency to parse Markdown export
 output in integration tests. Runtime Markdown writing uses the CLI's escaping
 adapter and adds no parser dependency to the shipped binary.

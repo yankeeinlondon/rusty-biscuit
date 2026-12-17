@@ -506,14 +506,22 @@ configuration file's outcome (bytes or read failure) to
 `PackageConfig::read_live_with`, so `Package.swift` is one snapshot for
 source and resolver (`live_config_reads` counts only unlisted configuration),
 and `classify_package_root` reads only `Cargo.toml`/`package.json`
-(`manifest_reads`). Candidate files come from
-`SymbolCache::indexed_name_matches` (the store's use-name and import
-indexes), plus `loader_mentions`: a JS/TS file using `require` (or whose text
+(`manifest_reads`). Candidate files come from one
+`SymbolCache::indexed_name_matches` lookup per level (the store's use-name
+and import indexes, read together), judged by `LanguageSeeds::eligible`:
+a file names a seed, or it is a JS/TS file using `require` (or whose text
 writes `import(`, which no index records; `ecma::writes_dynamic_import`)
 whose text spells a seed name, since a local destructured from a loaded
 module has no import record (the resolver's `PackageResolver::module_locals` then names those
 locals and their members, `None` for a computed key, which aliases every seed, so `collect_sites` and `file_targets` look up
-uses the file's scoping binds locally); with the cache disabled every
+uses the file's scoping binds locally). The same rule judges a freshly
+analyzed file's occurrence and import names. Every candidate is judged in
+inventory order before `FileEvidence` indexes each eligible clean file's
+evidence by name and `collect_sites` resolves the matched seeds; the
+`name_match_queries`, `name_lookup_keys_checked`,
+`package_evidence_index_entries` and `package_evidence_match_entries`
+counters bound that work (`package/references/search/tests.rs` proves that
+absent seeds add none). With the cache disabled every
 related file is analyzed, and the report must stay byte-identical. `cli/src/blast_radius.rs` only
 writes the report (listing, `--json` envelope with
 `BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit

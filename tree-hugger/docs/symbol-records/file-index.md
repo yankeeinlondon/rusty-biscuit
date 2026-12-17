@@ -21,7 +21,7 @@ export function run() { return p.join("a"); }
 
 ```json
 {
-  "schema_version": { "major": 5, "minor": 3 },
+  "schema_version": { "major": 5, "minor": 4 },
   "file": "m.ts",
   "language": "TypeScript",
   "file_hash": "…",
@@ -142,7 +142,7 @@ resolution. Asking for a capability adds its prerequisites:
 | `Semantics` | Occurrences | the semantic pass |
 | `StructuredDocs` | Documentation | the docs pass |
 | `Diagnostics` | Reexports | the diagnostics pass |
-| `Flags` | Declarations | `visibility.is_test` and `is_deprecated`, read while records are built (no extra pass) |
+| `Flags` | Declarations | `visibility.is_test`, `is_runnable_test` and `is_deprecated`, read while records are built (no extra pass) |
 | `Metrics` | Declarations | the `metrics` facet, read while records are built (no extra pass) |
 | `Reexports` | Imports | `reexports` and the imports' `reexported` markers, over the whole file; no reference captures |
 | `Comparison` | Declarations | `comparison`: the file's comparison facts, over the whole file; never serialized |

@@ -241,6 +241,16 @@
   library). See
   [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
 
+- `tree-hugger` adds a direct `regex-syntax = "0.8"` edge (2026-12-16) to
+  escape `rstest` family names in the nextest selectors blast radius emits
+  (already in the graph; no new package), and `nextest-filtering = "=0.21.3"`
+  as a **dev-dependency**, the filterset parser of nextest 0.9.140, to check
+  those selectors against a frozen nextest listing. The dev-dependency adds
+  `guppy`, `nextest-metadata`, `target-spec`, `miette` and their dependencies
+  to the lockfile, and raises the workspace's `regex` (1.12.4),
+  `regex-syntax` (0.8.11) and `winnow` (1.0.3) to the patch releases it
+  requires. See `tree-hugger/docs/dependencies.md`.
+
 - `tree-hugger` adds a direct `unicode-normalization = "0.1"` edge for Rust
   identifier NFC comparison. It was already present in the workspace graph;
   this adds no new package. JS/TS identity decodes Unicode escapes without

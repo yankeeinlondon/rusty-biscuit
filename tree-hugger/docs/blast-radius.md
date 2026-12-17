@@ -1061,17 +1061,51 @@ repository or file is read.
 
 The search reads the persistent database (`~/.tree-hugger.db`, or the path
 in `TREE_HUGGER_DB`). Each stored analysis keeps an index of the names its
-file uses and imports. Those indexes, looked up for the exact bytes the
-report captured, tell which files can mention a changed name, and only
-those files are decoded. A JavaScript or TypeScript file that calls
-`require`, or writes a dynamic `import(`, is also decoded when its text
-spells a changed name, because a local destructured from a loaded module
-(`const { read: parse } = require("./api")`) is neither an import nor a use
-of `read`. A file the database cannot answer for is analyzed,
-which fills its indexes for the next run. An index that was damaged while
-its analysis stayed sound is rebuilt from the stored analysis the first time
-it is served, so the next run can rely on it again. With `--no-cache`, every file is
-analyzed and judged by the same rule, so the report is identical. See
+file uses and an index of the names it imports. The database answers which
+files can mention a changed name, and only those files are analyzed for
+their uses.
+
+The search runs once for the changed declarations and once more for each
+deeper level of `--depth`. Each run asks the database one question for all
+of its files and all of their names together: the names come from every
+declaration being searched at that level, normalized the way each file's
+language compares identifiers. The database reads both indexes from one
+consistent snapshot, so a concurrent writer cannot make the two indexes of
+one file disagree. Each file gets one of two answers:
+
+- **Known.** Both of the file's indexes are complete, and the answer lists
+  the requested names they hold, possibly none. A file whose known answer
+  holds none of its language's searched names is skipped without analyzing
+  its uses, unless the loader rule below applies. When every file is
+  skipped this way, the level analyzes no file at all.
+- **Unknown.** The file has no stored analysis, or one of its indexes is
+  missing or incomplete. The file takes the full-analysis path: a stored
+  analysis that covers its uses is read, and repairs a damaged index on the
+  way; otherwise the file is analyzed and stored with fresh indexes for the
+  next run. Either way the result is judged by the same name rule as a
+  known answer.
+
+Searching for more names only makes the question longer; names that no
+file holds add no work per file.
+
+**The loader exception.** A JavaScript or TypeScript file can bind a
+changed declaration without importing or using its name. In
+
+```js
+const { read: parse } = require("./api");
+```
+
+the file's indexes hold `require` and `parse`, never `read`. So a file
+whose known answer holds `require`, or whose text writes a dynamic
+`import(` (which no index records), is analyzed whenever its text spells a
+searched name, here `read`. The resolver then decides whether `parse` is
+`read`, exactly as without the cache.
+
+An index that was damaged while its analysis stayed sound therefore costs
+one run its shortcut, not its correctness: the next run can rely on the
+rebuilt index again. With
+`--no-cache`, every file is analyzed and judged by the same rule, so the
+report is identical. See
 [The Persistent Symbol Cache](./cache-design.md).
 
 A database that cannot be used (corrupt, of another application or an

@@ -133,7 +133,7 @@ file is the implementation map and the invariants.
   `PROJECTION_REVISION`, generation, cardinality, BLAKE3 digest of a
   canonical row encoding). Triggers delete the marker on any row
   insert/update/delete, so the writer must insert the marker **after** the
-  rows; `lookup_*_names` answers `NameMatch::Unknown` for any missing,
+  rows; a lookup answers `NameMatch::Unknown` for any missing,
   stale or mismatched marker. `import_name` holds the *original* name of a
   renamed import (`package::references::imported_name`), so blast radius
   can follow aliases; changing what a projection holds means raising
@@ -158,6 +158,28 @@ file is the implementation map and the invariants.
   (`SymbolCache::indexed_name_matches`). Tests: `lib/tests/l1/cache_index_repair.rs`
   (5 projections × 5 damage states), `store/tests.rs`
   `a_repair_rebuilds_the_untrusted_projections_of_the_read_generation_only`.
+- **Reference-name lookup.** The package search sends one
+  `ReadJob::Lookup` per level: `SymbolCache::indexed_name_matches(sources,
+  names)` → `stored_name_matches` → `Store::lookup_reference_names`
+  (`LookupProjections::References` = `used_name` + `import_name`). `Store::lookup`
+  deduplicates keys and maps the answers back to input order (duplicates
+  repeat; a source whose `analysis_key` fails consumes no answer and is
+  `None`). In `reader::lookup`, inside `serve`'s one transaction, each
+  distinct key reads its generation once and must pass `marker_trusted` for
+  *every* requested projection, else `Unknown` (rows never matched). Trusted
+  keys are matched by `match_names` in `LOOKUP_KEY_BATCH` (128) ×
+  `LOOKUP_NAME_BATCH` (768) chunks, ≤ 896 binds, `SELECT analysis_key, name
+  FROM {table} INDEXED BY {table}_key WHERE analysis_key IN (…) AND +name IN
+  (…)` (`+name` keeps the name a row filter; `store/tests.rs` checks the plan
+  is key-constrained). `Known` is the sorted, distinct union across
+  projections. Empty `names` → trust only, no match statement; empty keys →
+  no job. A SQL error fails the whole request (`note_unavailable`, every
+  source `None`). The single-projection `lookup_used_names` /
+  `lookup_imported_names` / `lookup_declared_names` go through the same
+  reader code (`LookupProjections::One`) and serve only the store tests.
+  Counters: `name_lookup_keys_checked` (one per distinct key per request),
+  `name_match_queries` (one per executed match statement), both incremented
+  in `reader::lookup`.
 - **Database identity before change.** `connect_verified` checks
   `application_id` and `user_version` before WAL or any write; a foreign,
   unknown-layout, corrupt or locked file is a `StoreError` and stays
@@ -186,11 +208,11 @@ file is the implementation map and the invariants.
   read, changed or deleted.
 - **Planned, unwired**: `begin_scope`/`reconcile_scope` (path mappings in
   `package`/`file`), `collect_if_due` (24 h claim, 1 h lease, 30-day idle
-  roots and unreferenced analyses), `lookup_declared_names` and `keys` are
-  exercised only by `store/tests.rs`
-  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_used_names` and
-  `lookup_imported_names` are wired: `SymbolCache::indexed_name_matches`
-  serves the package search. Docs mark collection **planned**.
+  roots and unreferenced analyses), the single-projection lookups and
+  `keys` are exercised only by `store/tests.rs`
+  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_reference_names` is
+  wired: `SymbolCache::indexed_name_matches` serves the package search.
+  Docs mark collection **planned**.
 - Query text is injectable for tests (`SymbolCache::with_query_text`).
   Assert `CacheLookup::Hit` (not just equal output) in any warm-run test: an
   undecodable analysis still produces equal output.

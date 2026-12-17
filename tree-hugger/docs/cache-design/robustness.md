@@ -108,7 +108,7 @@ A query reads the section rows of the analysis's current
 [generation](./entry-format.md#generations) only. Each row that is read
 must:
 
-- carry the current section wire version (`3`), or the analysis is
+- carry the current section wire version (`4`), or the analysis is
   `Mismatched("section wire version")`: a section written by another format
   is never decoded, served or widened;
 - be a section the coverage implies (`Inconsistent`): a Metrics row

@@ -6,7 +6,7 @@ post-lookup predicates.
 
 ## Schema
 
-- **Schema v2 module, schema version 5.3**: `shared/schema_v2` with facet-based
+- **Schema v2 module, schema version 5.4**: `shared/schema_v2` with facet-based
   `SymbolRecord` and staged `FileSymbolIndex`; records, file indexes, CLI
   envelopes and analyzer fingerprints emit `SchemaVersion::CURRENT` (the module
   keeps its historical `v2` name). Records carry no timestamps, so output and

@@ -369,7 +369,7 @@ for `--callees`, holding a resolved target); `errors` comes last. For
 `src/app.ts` declaring `parse` and `src/other.ts` above:
 
 ```json
-{"report_schema_version":2,"schema_version":{"major":5,"minor":3},
+{"report_schema_version":2,"schema_version":{"major":5,"minor":4},
  "root_dir":"/work/repo",
  "boundary":"References are resolved within the declaration's package: …",
  "selector":{"name":"parse"},"direction":"references",

@@ -276,6 +276,7 @@ syntax tree rather than either text.
   "is_exported": true,
   "is_deprecated": false,
   "is_test": false,
+  "is_runnable_test": false,
   …
 }
 ```
@@ -286,6 +287,7 @@ syntax tree rather than either text.
 | `is_exported` | the declaration is exported by export syntax (`export` in JavaScript and TypeScript, a `pub` Rust item; never a member) |
 | `is_deprecated` | the declaration is marked deprecated (an attribute, annotation or doc tag) |
 | `is_test` | test-only code: a declaration in a recognized test file, with a test attribute, or inside a Rust `#[cfg(test)]` item |
+| `is_runnable_test` | a test entry point, which a test runner calls as a test: in Rust, a module-level function marked `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[rstest::rstest]`; `false` in every other language |
 
 `level` is the access written at the declaration, not the effective access
 through enclosing modules or types. `Unknown` covers declarations without
@@ -296,8 +298,9 @@ cannot establish.
 export: a public Java class or a public TypeScript class method has
 `is_exported: false`.
 
-`is_test` and `is_deprecated` are computed only when the flags are requested
-(every `hug` JSON report requests them). Without them both are `false`,
+`is_test`, `is_runnable_test` and `is_deprecated` are computed only when the
+flags are requested (every `hug` JSON report requests them). Without them all
+three are `false`,
 meaning "not computed"; with them a `false` means "computed and not set".
 The rules for each language, and for each level, are in
 [Symbol Kinds, Visibility and `static`](../symbol-kinds-and-visibility.md).

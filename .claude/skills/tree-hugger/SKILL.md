@@ -98,6 +98,7 @@ Field, Property, Macro, Constant, Unknown.
 - **Extraction** (`lib/src/file/extract/`): kinds, containers, visibility and `static` flags are decided once, from each declaration node
 - **Analysis** (`lib/src/analysis/`, `lib/src/file/query.rs`): one planner runs only the passes a `SymbolQuery` needs
 - **Cache** (`lib/src/cache/`): one SQLite database of content-addressed, sectioned, strictly validated analyses, shared by every scan root and checkout
+- **Package reference search** (`lib/src/package/references/search.rs::search_level`, shared by `hug blast-radius` and incoming `hug refs`): per level, `LevelNames` maps each inventory language to its compatible seeds' normalized names; one `SymbolCache::indexed_name_matches` lookup answers every file; a coverage pass in inventory order applies one eligibility rule (`LanguageSeeds::eligible`, with the JS/TS `require`/`import(` loader exception) to stored and analyzed names, and records failures and recovered parses, before any site is resolved; each eligible clean file is then indexed once by name (`FileEvidence`) and only the seeds it names are dispatched to `collect_sites`, in ordinal order, so absent seeds add no per-file work (see [cache.md](./cache.md), [cli-architecture.md](./cli-architecture.md))
 - **CLI** (`cli/src/`): parallel scan with an ordered sliding window; workers analyze and render, one thread writes
 
 ## Rules that are easy to miss

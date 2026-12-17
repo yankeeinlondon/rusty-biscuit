@@ -371,12 +371,37 @@ unknown, never as "no such name", and is rebuilt the next time its analysis
 is served (see
 [Damaged name indexes](./robustness.md#damaged-name-indexes)). An index
 with no rows and a marker that counts none is a complete, empty index: the
-file declares, imports or uses no such name. `hug blast-radius` reads the
-use-name and import indexes to learn which files can mention a changed
-declaration's name, and analyzes only those; a file whose index is unknown
-is analyzed instead (see [Blast Radius](../blast-radius.md#cache)). The
-declared-name, export-name and member indexes are not looked up by any
-command yet, but their markers are checked and repaired the same way.
+file declares, imports or uses no such name.
+
+`hug blast-radius` and incoming `hug refs` read the use-name and import
+indexes to learn which files can mention a searched declaration's name.
+One lookup answers a whole set of files and names:
+
+- **One snapshot.** Every marker and row the lookup reads comes from one
+  read transaction, so the answer cannot mix two generations of an
+  analysis or catch a writer half-way.
+- **Completeness first.** For each distinct analysis, the lookup reads its
+  stored generation once and checks both markers (revision, generation and
+  actual row count). The analysis's answer is *known* only when both are
+  trusted; a missing analysis or one untrusted index makes it *unknown*.
+  The rows of an unknown analysis are never matched.
+- **Combined names.** A known answer is the union of the requested names
+  found in either index, sorted and without duplicates: the caller does
+  not learn which index held a name. Rows are matched with set-based
+  statements over batches of analyses and batches of names, constrained by
+  each index's key, so a requested name that no analysis holds costs no
+  per-name work. A lookup that requests no names still decides each
+  analysis's completeness and matches nothing.
+- **Repair elsewhere.** The lookup never writes. An unknown answer makes
+  the caller analyze the file the ordinary way, and serving that analysis
+  rebuilds a damaged index (see
+  [Damaged name indexes](./robustness.md#damaged-name-indexes)). A database
+  error fails the whole lookup, and every file is then treated as unknown.
+
+See [Blast Radius](../blast-radius.md#cache) for how the search uses the
+answers. The declared-name, export-name and member indexes are not looked
+up by any command yet, but their markers are checked and repaired the same
+way.
 
 ## Inspecting a stored analysis
 
