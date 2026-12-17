@@ -16,6 +16,8 @@ pub mod resolver;
 pub mod rule_registry;
 pub mod scanner;
 pub mod shared;
+#[doc(hidden)]
+pub mod symbol_index_trial;
 
 // Re-export query subsystem for consumers
 pub use queries::{
