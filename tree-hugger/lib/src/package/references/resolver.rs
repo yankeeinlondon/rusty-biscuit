@@ -256,8 +256,35 @@ pub(crate) struct PlacedEdge {
 pub(crate) struct LookupResult {
     pub lookup: Lookup,
     pub edges: Vec<PlacedEdge>,
+    /// The use placements whose own module context binds nothing
+    /// ([`Lookup::Missing`] there), whatever the other contexts answer.
+    pub absent: Vec<PlacementKey>,
+    /// The use placements whose own module context the resolver could not
+    /// decide (a [`Lookup::Limited`] answer there, or a declaration it
+    /// cannot place), whatever the other contexts answer.
+    pub undecided: Vec<PlacementKey>,
     pub unresolved: Vec<UnresolvedContext>,
 }
+
+/// What a module placement is, comparable across the resolvers of two
+/// checkouts of one package (a [`PlacementKey`] is not): the Cargo target
+/// (kind, name, root file) and the authored route from its crate root,
+/// as each module's declared name, file and, where its parent declares
+/// that name more than once (`cfg` twins), the declaration's written
+/// attributes and position among the same-named declarations with those
+/// attributes. Nothing in it is a file-wide index, so editing an unrelated
+/// module keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacementIdentity {
+    pub kind: crate::package::manifest::CargoTargetKind,
+    pub name: Option<String>,
+    pub root: PathBuf,
+    pub route: Vec<(String, PathBuf, Option<Twin>)>,
+}
+
+/// The written attributes of one of several same-named `mod` declarations
+/// in one module, and its position among those with the same attributes.
+pub(crate) type Twin = (String, usize);
 
 /// The one unknown context of every use in a language without a placement
 /// model.
@@ -328,7 +355,13 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// resolver without a placement model proves no edge, and every use it
     /// answers is in an unknown placement.
     fn resolve_capturing(&self, _site: &UseSite<'_>, lookup: &mut dyn FnMut() -> Lookup) -> LookupResult {
-        LookupResult { lookup: lookup(), edges: Vec::new(), unresolved: unsupported_language() }
+        LookupResult {
+            lookup: lookup(),
+            edges: Vec::new(),
+            absent: Vec::new(),
+            undecided: Vec::new(),
+            unresolved: unsupported_language(),
+        }
     }
 
     /// The placements of the code at `byte` of `site`: one key per definite
@@ -352,6 +385,12 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// package library's crate name.
     fn name_only_compatible(&self, _using: PlacementKey, _endpoint: PlacementKey) -> bool {
         false
+    }
+
+    /// The identity of `key`, one of this resolver's placements; `None`
+    /// for a resolver without a placement model.
+    fn placement_identity(&self, _key: PlacementKey) -> Option<PlacementIdentity> {
+        None
     }
 
     /// Whether two placements of code in one file are the same authored

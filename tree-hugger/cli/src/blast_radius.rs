@@ -810,6 +810,7 @@ fn reason_name(reason: UnplacedReason) -> &'static str {
         UnplacedReason::ConditionalModulePath => "conditional_module_path",
         UnplacedReason::AmbiguousModuleRoute => "ambiguous_module_route",
         UnplacedReason::IncompleteModuleGraph => "incomplete_module_graph",
+        UnplacedReason::UnprovenModuleRoute => "unproven_module_route",
         UnplacedReason::MissingPackageName => "missing_package_name",
         UnplacedReason::BuildScript => "build_script",
         UnplacedReason::UnsupportedHarness => "unsupported_harness",

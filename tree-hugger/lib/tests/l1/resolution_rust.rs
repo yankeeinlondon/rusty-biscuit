@@ -481,6 +481,34 @@ fn a_child_module_glob_of_its_parent_is_established_in_the_same_file() {
     assert_eq!(dependents(&report, "parse"), ["Established src/lib.rs#tests::parses — Call parse@11:9"]);
 }
 
+/// A named import of a same-file declaration into an inline module is the
+/// resolver's to judge: it proves the import of `parse`, and excludes one
+/// of a same-named declaration elsewhere in the file.
+#[test]
+fn a_child_module_named_import_of_its_parent_is_established_in_the_same_file() {
+    for (import, call) in [
+        ("use super::parse;", "parse"),
+        ("use crate::parse;", "parse"),
+        ("use super::parse as p;", "p"),
+        ("use super::{parse};", "parse"),
+    ] {
+        let repo = package(&[(
+            "src/lib.rs",
+            &format!("pub fn parse() -> u8 {{\n    1\n}}\n\n#[cfg(test)]\nmod tests {{\n    {import}\n\n    #[test]\n    fn parses() {{\n        {call}();\n    }}\n}}\n"),
+        )]);
+        repo.edit("src/lib.rs", "1\n", "2\n");
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "parse"), [format!("Established src/lib.rs#tests::parses — Call {call}@11:9")], "{import}");
+        assert_eq!(route(&report, "parse", "src/lib.rs", "tests::parses"), ["Import src/lib.rs:7"], "{import}");
+    }
+    let repo = package(&[(
+        "src/lib.rs",
+        "pub fn parse() -> u8 {\n    1\n}\n\npub mod other {\n    pub fn parse() -> u8 {\n        0\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use crate::other::parse;\n\n    #[test]\n    fn parses() {\n        parse();\n    }\n}\n",
+    )]);
+    repo.edit("src/lib.rs", "    1\n", "    2\n");
+    assert!(dependents(&run(repo.path()), "parse").is_empty());
+}
+
 #[test]
 fn a_block_scoped_import_and_a_typed_method_receiver_are_resolved() {
     let repo = package(&[

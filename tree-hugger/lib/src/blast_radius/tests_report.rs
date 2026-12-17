@@ -149,6 +149,13 @@ pub enum UnplacedReason {
     /// The module graph was not fully expanded (a limit, a macro-generated
     /// module, an unreadable source).
     IncompleteModuleGraph,
+    /// A reference is proven, but not in this module route: a removed
+    /// declaration's use whose pinned-base proof was made in a route the
+    /// working tree no longer has (another target, a renamed or remounted
+    /// module), or a binding proven without its module contexts. A route
+    /// whose own binding the resolver cannot decide is not unplaced: beside
+    /// a proven route it stays a placed `name_only` candidate.
+    UnprovenModuleRoute,
     /// The package has no name to place its targets under.
     MissingPackageName,
     /// A build script, which is never a test target.
@@ -231,6 +238,7 @@ mod tests {
             UnplacedReason::ConditionalModulePath,
             UnplacedReason::AmbiguousModuleRoute,
             UnplacedReason::IncompleteModuleGraph,
+            UnplacedReason::UnprovenModuleRoute,
             UnplacedReason::MissingPackageName,
             UnplacedReason::BuildScript,
             UnplacedReason::UnsupportedHarness,
@@ -245,6 +253,7 @@ mod tests {
                 "conditional_module_path",
                 "ambiguous_module_route",
                 "incomplete_module_graph",
+                "unproven_module_route",
                 "missing_package_name",
                 "build_script",
                 "unsupported_harness",

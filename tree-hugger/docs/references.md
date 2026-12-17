@@ -56,7 +56,7 @@ Asking for the function by its qualified name finds only the first call in
 ```text
 $ hug refs 'src/lib.rs#parse' 'src/**'
 References to private function parse(text: &str) -> usize src/lib.rs:3:1
-References are resolved within the declaration's package: its own file by file-local lookup and written types, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
+References are resolved within the declaration's package: its own file by file-local lookup, written types and its own imports, and the package's other files by its language's import, include and path rules. A same-named use another file does not prove is never listed.
 Directory searched: . (no enclosing package).
 
 Established (Scoped to this declaration)

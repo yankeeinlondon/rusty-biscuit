@@ -2414,6 +2414,75 @@ fn reached_tests_are_identical_across_workers_and_cache_states() {
     assert_eq!(warm, uncached);
 }
 
+/// An unrelated inline module inserted before the one that mounts a shared
+/// test file leaves the route of a removed declaration's use unchanged, so
+/// uncached and warm runs select the same historical test.
+#[test]
+fn an_inserted_sibling_keeps_a_removed_declarations_test_uncached_and_warm() {
+    let mount = "mod checks {\n    #[path = \"../common/mod.rs\"]\n    mod common;\n}\n";
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub fn value() -> u32 {\n    1\n}\n"),
+        ("tests/a.rs", mount),
+        ("tests/common/mod.rs", "#[test]\nfn t() {\n    demo::value();\n}\n"),
+    ]);
+    std::fs::create_dir_all(repo.dir.path().join("tests/checks")).unwrap();
+    repo.write("src/lib.rs", "");
+    repo.write("tests/a.rs", &format!("mod unrelated {{}}\n\n{mount}"));
+    let args = ["blast-radius", "--json", "--depth", "3"];
+    let uncached = repo.json(&[args.as_slice(), &["--no-cache"]].concat());
+    repo.json(&args);
+    let warm = repo.json(&args);
+    let expected = [(
+        "tests/common/mod.rs".to_string(),
+        "t".to_string(),
+        "reference_path".to_string(),
+        1,
+        "resolved".to_string(),
+        "package(=demo) & kind(test) & binary(=a) & test(=checks::common::t)".to_string(),
+    )];
+    assert_eq!(test_rows(change(&uncached, "value")), expected);
+    assert_eq!(warm, uncached);
+}
+
+/// `tests/common/mod.rs` is mounted by targets `a` and `b`. Target `a`
+/// proves its `crate::value()`; target `b` binds it only with a feature, so
+/// with `--include name-only-test-paths` its tests are `name_only`
+/// candidates beside `a`'s proven ones, uncached and warm alike.
+#[test]
+fn an_uncertain_target_beside_a_proven_one_keeps_its_name_only_tests_uncached_and_warm() {
+    let call = "#[test]\nfn {name}_test() {\n    common::shared();\n}\n";
+    let test = |name: &str| call.replace("{name}", name);
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n\n[features]\nuse-demo = []\n"),
+        ("src/lib.rs", "pub fn value() -> u32 {\n    1\n}\n"),
+        ("tests/a.rs", &format!("mod common;\n\npub use demo::value;\n\n{}", test("a"))),
+        (
+            "tests/b.rs",
+            &format!(
+                "mod common;\n\n#[cfg(feature = \"use-demo\")]\npub use demo::value;\n#[cfg(not(feature = \"use-demo\"))]\npub fn value() -> u32 {{\n    7\n}}\n\n{}",
+                test("b")
+            ),
+        ),
+        ("tests/common/mod.rs", "pub fn shared() -> u32 {\n    crate::value()\n}\n\n#[test]\nfn in_common() {\n    shared();\n}\n"),
+    ]);
+    repo.write("src/lib.rs", "pub fn value() -> u32 {\n    2\n}\n");
+    let args = ["blast-radius", "--json", "--depth", "3", "--include", "name-only-test-paths"];
+    let uncached = repo.json(&[args.as_slice(), &["--no-cache"]].concat());
+    repo.json(&args);
+    let warm = repo.json(&args);
+    let row = |file: &str, name: &str, tier: &str, filter: &str| {
+        (file.to_string(), name.to_string(), "reference_path".to_string(), 2, tier.to_string(), filter.to_string())
+    };
+    assert_eq!(test_rows(change(&uncached, "value")), [
+        row("tests/a.rs", "a_test", "resolved", "package(=demo) & kind(test) & binary(=a) & test(=a_test)"),
+        row("tests/common/mod.rs", "in_common", "resolved", "package(=demo) & kind(test) & binary(=a) & test(=common::in_common)"),
+        row("tests/b.rs", "b_test", "name_only", "package(=demo) & kind(test) & binary(=b) & test(=b_test)"),
+        row("tests/common/mod.rs", "in_common", "name_only", "package(=demo) & kind(test) & binary(=b) & test(=common::in_common)"),
+    ]);
+    assert_eq!(warm, uncached);
+}
+
 /// `parse` has two candidate module files, so every use of it is
 /// `name_only`: `direct` uses it, `via` only through `helper`; two ownerless
 /// sites in `table.rs` and a test in `orphan.rs`, outside the module tree,

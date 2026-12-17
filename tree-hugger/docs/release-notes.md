@@ -12,12 +12,54 @@ the output changed; the linked pages describe the current behavior.
   test is placed in its Cargo target with a nextest filter, or listed as
   unplaced with a reason. A searched change with no tests says
   `(no tests found)` and the limits that may hide one.
+- **An import in the declaration's own file is judged by the package
+  resolver.** It was dropped as naming something elsewhere, so in
+  `src/lib.rs` a `mod tests { use super::helper; … }` that called `helper`
+  was neither a dependent of a change to `helper` nor a reason to select its
+  test, and no limit said so. It is now `established` when the import binds
+  the declaration, `name_only` when the resolver cannot tell, and still
+  excluded when it names another declaration. `hug refs` lists such a use
+  as resolved.
+- **A removed declaration's tests are proven per placement.** In a file
+  shared by several Cargo targets, a surviving use of a declaration only
+  one target removed starts a test path in that target alone, where
+  nothing binds it now and the pinned base bound it in the same placement;
+  tests in a target where the use still binds its own declaration are not
+  selected, even with `--include name-only-test-paths`. Base proof made in
+  a placement the working tree no longer has (a module moved to another
+  target, or renamed) gives no selector: such a test is listed unplaced
+  with the new reason `unproven_module_route`, and the site counts under
+  `unresolved_placement_sites`. Editing unrelated modules in the same
+  file keeps a placement's history. A proven reference without a proven
+  placement is no longer widened to every placement of its file's targets.
+  Beside a proven placement, a placement of the same reference that the
+  resolver cannot decide (an ambiguous glob import or a feature-gated
+  import in one target, for example) keeps its tests as `name_only`
+  candidates with their selectors, for a changed declaration as well as a
+  removed one: a test using it directly is listed, and a helper using it
+  is followed with `--include name-only-test-paths` and otherwise counted
+  under `name_only_helper_sites_unfollowed`. The proven placement's
+  strength is never lent to it. The dependent lists are unchanged.
 - **`--include name-only-test-paths`** also follows name-only references
   through helpers, for the test lists only.
 - **JSON report version 2.** Each symbol change gains `tests` and
   `test_discovery`, a file-level change gains `"tests": null` and its
   `test_discovery`, the envelope's `coverage` gains `test_search`, and every
   `owner` gains `is_test` and `is_runnable_test`.
+- **`hug refs --json` owners carry the same two flags.** Every `owner` of an
+  `occurrences`, `name_only_suggestions` or `resolved` row and of a
+  `coverage` region gains `is_test` and `is_runnable_test`, and the
+  `declaration`'s `visibility` holds their computed values (both were
+  always `false`); the declaration's file lists `flags` among its
+  `completed_capabilities`. Targets and candidates are unchanged, and the
+  refs report stays at version 2.
+
+  ```text
+  hug --json refs helper    # src/lib.rs: #[test] fn local() { helper(); }
+  before: "owner":{"id":"d459…","name":"local","qualified_name":"src/lib.rs#local"}
+  after:  "owner":{"id":"d459…","name":"local","qualified_name":"src/lib.rs#local",
+                   "is_test":true,"is_runnable_test":true}
+  ```
 - **Symbol schema 5.4.** Records gain the required
   `visibility.is_runnable_test` flag. Analyses stored by earlier versions
   are recomputed on first use.

@@ -256,6 +256,8 @@ fn name_only_suggestions_stay_separate_and_an_id_cannot_upgrade_them() {
     assert_eq!(rows(&json, "name_only_suggestions"), vec![row("Call", "x.run", "4:23", "NameOnly")]);
     let suggestion = &json["files"][0]["name_only_suggestions"][0];
     assert_eq!(suggestion["absent_id"], "name_only");
+    assert_eq!(suggestion["owner"]["name"], "go");
+    assert_eq!((&suggestion["owner"]["is_test"], &suggestion["owner"]["is_runnable_test"]), (&Value::Bool(false), &Value::Bool(false)));
     assert!(suggestion["target"].get("id").is_none());
     let candidates: Vec<&str> = suggestion["candidates"]
         .as_array()
@@ -491,6 +493,25 @@ fn a_cross_file_call_is_listed_only_when_its_import_proves_it() {
     assert!(callers.contains("Resolved (proven by package resolution)"), "{callers}");
     assert!(callers.contains("other.ts#main"), "{callers}");
     assert!(!callers.contains("stray.ts"), "{callers}");
+}
+
+/// An inline module's named import of a declaration of the same file is
+/// proven by the package resolver, so its call is a resolved row of the
+/// declaration's file with the import as its route.
+#[test]
+fn a_same_file_named_import_in_an_inline_module_is_resolved() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "pub fn helper() -> u8 {\n    1\n}\n\nmod tests {\n    use super::helper;\n\n    fn t() {\n        helper();\n    }\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["helper"]);
+    let resolved = json["files"][0]["resolved"].as_array().expect("resolved");
+    assert_eq!(resolved.len(), 1, "{json}");
+    assert_eq!(resolved[0]["kind"], "Call");
+    assert_eq!(resolved[0]["written"], "helper");
+    assert_eq!(resolved[0]["owner"]["qualified_name"], "src/lib.rs#tests::t");
+    assert_eq!((resolved[0]["span"]["start"]["line"].as_u64(), resolved[0]["span"]["start"]["column"].as_u64()), (Some(9), Some(9)));
+    assert_eq!(resolved[0]["route"][0]["kind"], "import");
 }
 
 /// The package searched is the declaration's, whatever the scan covers or
@@ -4323,13 +4344,17 @@ impl Shape for held::Held { fn area(&self) {} }
 fn f(k: &dyn Shape) {}
 ";
 
-/// Each own-file site as `line:column` with its owner's ID (`-` for code
-/// without a declaration owner).
+/// Each own-file site as `line:column` with its owner's ID and test flags
+/// (`-` for code without a declaration owner).
 fn own_file_owners<'a>(sites: impl Iterator<Item = (&'a Value, &'a Value)>) -> Vec<(String, String)> {
     let mut owners: Vec<(String, String)> = sites
         .map(|(span, owner)| {
             let at = format!("{}:{}", span["start"]["line"], span["start"]["column"]);
-            (at, owner["id"].as_str().unwrap_or("-").to_string())
+            let owner = match owner["id"].as_str() {
+                Some(id) => format!("{id} is_test={} is_runnable_test={}", owner["is_test"], owner["is_runnable_test"]),
+                None => "-".to_string(),
+            };
+            (at, owner)
         })
         .collect();
     owners.sort();
@@ -5957,4 +5982,88 @@ fn standard_iterator_outgoing_calls_and_file_index_keep_the_written_evidence() {
     assert_eq!(dot["owner"]["name"], "dot");
     assert!(dot["target"]["id"].is_null(), "{dot}");
     assert_eq!(dot["span"]["start"], serde_json::json!({"line": 2, "column": 40}));
+}
+
+/// A Rust package with a module-level test, a `#[cfg(test)]` helper, an
+/// ordinary caller, a typed method call inside the test, and a test in
+/// another file.
+fn test_owner_scratch() -> Scratch {
+    Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        (
+            "src/lib.rs",
+            "mod it;\n\
+pub fn helper() -> u32 { 1 }\n\
+pub struct Counter;\n\
+impl Counter { pub fn bump(&self) -> u32 { 1 } }\n\
+pub fn user() -> u32 { helper() }\n\
+#[cfg(test)]\n\
+fn fixture() -> u32 { helper() }\n\
+#[test]\n\
+fn local() { helper(); let counter: Counter = Counter; counter.bump(); }\n",
+        ),
+        ("src/it.rs", "use crate::helper;\n#[test]\nfn external() { helper(); }\n"),
+    ])
+}
+
+/// An owner's `(name, is_test, is_runnable_test)`; a missing flag reads `None`.
+fn owner_flags(owner: &Value) -> (String, Option<bool>, Option<bool>) {
+    (
+        owner["name"].as_str().expect("owner name").to_string(),
+        owner["is_test"].as_bool(),
+        owner["is_runnable_test"].as_bool(),
+    )
+}
+
+fn flags(name: &str, is_test: bool, is_runnable_test: bool) -> (String, Option<bool>, Option<bool>) {
+    (name.to_string(), Some(is_test), Some(is_runnable_test))
+}
+
+/// Every serialized owner carries the record's computed test flags: a
+/// module-level `#[test]` is a runnable test, a `#[cfg(test)]` helper is
+/// test-only but not runnable, an ordinary caller is neither, in the declaring
+/// file's occurrences and coverage, another file's resolved rows, with
+/// `--callers` as by default.
+#[test]
+fn reference_owners_carry_the_test_flags() {
+    let scratch = test_owner_scratch();
+    for direction in [&[][..], &["--callers"][..]] {
+        let json = refs_json(&scratch, &[&["helper", "src/lib.rs"][..], direction].concat());
+        let own = &json["files"][0];
+        let mut local: Vec<_> = own["occurrences"].as_array().expect("occurrences").iter().map(|row| owner_flags(&row["owner"])).collect();
+        local.sort();
+        assert_eq!(local, [flags("fixture", true, false), flags("local", true, true), flags("user", false, false)], "{direction:?}: {json}");
+        let coverage = own["coverage"].as_array().expect("coverage");
+        let region = coverage.iter().find(|region| region["owner"]["name"] == "local").expect("local's region");
+        assert_eq!(owner_flags(&region["owner"]), flags("local", true, true), "{direction:?}: {json}");
+
+        let other = &json["files"][1];
+        assert_eq!(other["file"], "src/it.rs", "{direction:?}: {json}");
+        let resolved: Vec<_> = other["resolved"].as_array().expect("resolved").iter().map(|row| owner_flags(&row["owner"])).collect();
+        assert_eq!(resolved, [flags("external", true, true)], "{direction:?}: {json}");
+    }
+}
+
+/// A test's own declaration reports its computed flags, its callees and its
+/// coverage region are owned by a runnable test, and a typed method call it
+/// makes in the declaring file, a resolved row there, keeps the same owner
+/// facts.
+#[test]
+fn a_tests_declaration_callees_and_own_file_resolved_rows_carry_the_test_flags() {
+    let scratch = test_owner_scratch();
+    let callees = refs_json(&scratch, &["local", "src/lib.rs", "--callees"]);
+    let visibility = &callees["declaration"]["visibility"];
+    assert_eq!((visibility["is_test"].as_bool(), visibility["is_runnable_test"].as_bool()), (Some(true), Some(true)), "{callees}");
+    let calls = callees["files"][0]["occurrences"].as_array().expect("occurrences");
+    assert!(!calls.is_empty(), "{callees}");
+    for call in calls {
+        assert_eq!(owner_flags(&call["owner"]), flags("local", true, true), "{callees}");
+    }
+    let id = declaration_id(&callees);
+    let region = callees["files"][0]["coverage"].as_array().expect("coverage").iter().find(|region| region["owner"]["id"] == id.as_str()).cloned();
+    assert_eq!(region.as_ref().map(|region| owner_flags(&region["owner"])), Some(flags("local", true, true)), "{callees}");
+
+    let bump = refs_json(&scratch, &["bump", "src/lib.rs"]);
+    let resolved: Vec<_> = bump["files"][0]["resolved"].as_array().expect("resolved").iter().map(|row| owner_flags(&row["owner"])).collect();
+    assert_eq!(resolved, [flags("local", true, true)], "{bump}");
 }

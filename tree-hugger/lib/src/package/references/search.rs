@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 use super::inventory::{InaccessibleSource, InventoryFile, PackageInventory};
 use super::resolver::{
-    self, ImplClause, Lookup, LookupResult, PackageResolver, PlacementKey, ResolutionLimit, ResolverContext, ResolverFamily,
+    self, ImplClause, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, ResolverFamily,
     ResolverInput, RouteKind, RouteStep, Target, UnresolvedContext, UseSite,
 };
 use super::{
@@ -19,6 +19,7 @@ use super::{
     NameOnlyCount, ReferenceSeed, SeedDependents, Tier, imported_name,
 };
 use crate::analysis::name_identity;
+use crate::blast_radius::UnplacedReason;
 use crate::change::CachePolicy;
 use crate::error::TreeHuggerError;
 use crate::file::query::{Capability, SymbolQuery};
@@ -300,16 +301,17 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// The placement pairs of a scoped lookup that bind `seed` and that this
-    /// side's model proves: none when the ordinary answer was withheld for
-    /// incomplete sources, and each pair only when its declaration would be
-    /// trusted as a unique answer with no recorded route.
+    /// The placement evidence of a scoped lookup that this side's model
+    /// proves (see [`TrustedPlacements`]): none when the ordinary answer
+    /// was withheld for incomplete sources, and each context only when its
+    /// declaration would be trusted as a unique answer with no recorded
+    /// route.
     fn trusted_pairs(
-        &self, path: &Path, language: ProgrammingLanguage, judged: &Lookup, scoped: LookupResult, seed: &Target,
-    ) -> Vec<(PlacementKey, Option<PlacementKey>)> {
-        let withheld = Lookup::Limited(ResolutionLimit::IncompleteSources);
-        if *judged == withheld && scoped.lookup != withheld {
-            return Vec::new();
+        &self, path: &Path, language: ProgrammingLanguage, judged: &Lookup, scoped: &LookupResult, seed: &Target,
+    ) -> TrustedPlacements {
+        let mut placements = TrustedPlacements::default();
+        if self.withheld(judged, scoped) {
+            return placements;
         }
         let trusted = |target: &Target| {
             matches!(
@@ -317,12 +319,34 @@ impl<'a> Side<'a> {
                 Lookup::Unique { .. }
             )
         };
-        scoped
-            .edges
-            .into_iter()
-            .filter(|edge| edge.target == *seed && trusted(&edge.target))
-            .map(|edge| (edge.using, Some(edge.endpoint)))
-            .collect()
+        placements.undecided.clone_from(&scoped.undecided);
+        for edge in &scoped.edges {
+            if !trusted(&edge.target) {
+                placements.undecided.push(edge.using);
+            } else if edge.target == *seed {
+                placements.pairs.push((edge.using, Some(edge.endpoint)));
+            } else {
+                placements.other.push(edge.using);
+            }
+        }
+        placements
+    }
+
+    /// The contexts of a scoped lookup where this side's model proves that
+    /// nothing binds the use, under the rule that trusts an ordinary
+    /// [`Lookup::Missing`].
+    fn trusted_absence(&self, path: &Path, language: ProgrammingLanguage, judged: &Lookup, scoped: &LookupResult) -> Vec<PlacementKey> {
+        if self.withheld(judged, scoped) || self.trusted(Lookup::Missing, path, language, None) != Lookup::Missing {
+            return Vec::new();
+        }
+        scoped.absent.clone()
+    }
+
+    /// Whether the ordinary answer was withheld for incomplete sources
+    /// that the scoped lookup did not itself report.
+    fn withheld(&self, judged: &Lookup, scoped: &LookupResult) -> bool {
+        let withheld = Lookup::Limited(ResolutionLimit::IncompleteSources);
+        *judged == withheld && scoped.lookup != withheld
     }
 
     /// Whether the side's source at `path` parsed only with recovery
@@ -420,17 +444,34 @@ pub(super) struct RawSite {
 pub(super) struct SiteTests {
     /// The tier of the placement pairs: the ordinary tier, or the proven
     /// tier when only some module contexts prove the seed (the ordinary
-    /// answer then stays name-only).
+    /// answer then stays name-only). The `uncertain` placements are always
+    /// name-only.
     pub tier: Tier,
     /// Proven (use, declaration) placement pairs. A `None` declaration
-    /// placement is any: a removed seed's declaration is in the base.
+    /// placement is a removed seed's, which is in the base: the use
+    /// placement binds nothing now, and the pinned base proves the removed
+    /// declaration in a placement of the same identity.
     pub pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
-    /// Whether the pairs are only compatible by target: a binding the
-    /// resolver proved without recording its module contexts.
-    pub by_target: bool,
-    /// The site's own placements, and the contexts they do not cover.
+    /// The site's own placements. A proof is never widened to them.
     pub contexts: Vec<PlacementKey>,
+    /// Placements proven to bind another declaration: never a name-only
+    /// candidate.
+    pub excluded: Vec<PlacementKey>,
+    /// Beside proven placement evidence (`pairs`, or a `route_unresolved`
+    /// proof): the use placements no answer decides. Each may bind the
+    /// seed, so it is a name-only candidate of its own; a proof in another
+    /// placement never raises it.
+    pub uncertain: Vec<PlacementKey>,
+    /// Every context the site's placements do not cover: those of its
+    /// file's module graph (a limited mount, possibly hidden modules), and
+    /// its `route_unresolved`.
     pub unresolved: Vec<UnresolvedContext>,
+    /// The [`UnplacedReason::UnprovenModuleRoute`] contexts of this site's
+    /// own lookup: a proof without a placement pair (a removed seed's route
+    /// that changed, a binding proven without its module contexts). Unlike
+    /// the file's graph-level contexts, these count the site even beside
+    /// followed placements.
+    pub route_unresolved: Vec<UnresolvedContext>,
     /// For a site without an ordinary owner: the innermost callable whose
     /// declaration contains it, as the test search attributes it.
     pub owner: Option<(DependentOwner, ReferenceSeed, TextSpan)>,
@@ -570,39 +611,119 @@ enum Settled {
     Excluded,
 }
 
+/// A side's trusted reading of one scoped lookup's module contexts.
+#[derive(Debug, Default)]
+struct TrustedPlacements {
+    /// (use, declaration) placements that bind the seed. A pair's endpoint
+    /// is the declaration's placement.
+    pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
+    /// Use placements that bind another declaration.
+    other: Vec<PlacementKey>,
+    /// Use placements neither proven nor excluded: the context's own
+    /// answer is limited, or its declaration is not trusted.
+    undecided: Vec<PlacementKey>,
+}
+
+/// What a test search keeps of one site's lookup (see [`SiteTests`]).
+#[derive(Debug, Default)]
+struct Captured {
+    pairs: Vec<(PlacementKey, Option<PlacementKey>)>,
+    /// Use placements proven to bind another declaration.
+    excluded: Vec<PlacementKey>,
+    /// Use placements whose proof has no compatible route.
+    unresolved: Vec<UnresolvedContext>,
+    /// Beside a proven context, the use placements no answer decides.
+    undecided: Vec<PlacementKey>,
+}
+
+/// Settles one site's lookup for the ordinary report and, when the side
+/// captures tests, records its placement evidence in `captured`. The
+/// ordinary answer is the same either way: placement evidence never
+/// changes it.
 fn settle_lookup(
     cx: &FileCx<'_>,
     seed: &LevelSeed,
     resolver: &dyn PackageResolver,
-    byte: u32,
     resolve: impl Fn(&dyn PackageResolver) -> Lookup,
-    pairs: &mut Option<Vec<(PlacementKey, Option<PlacementKey>)>>,
+    captured: &mut Captured,
 ) -> Settled {
-    let lookup = if cx.current.capture_tests {
-        let mut scoped: Option<LookupResult> = None;
-        let lookup = cx.current.judged(resolver, cx.path, cx.index.language, |resolver| {
-            let result = resolver.resolve_capturing(cx.site, &mut || resolve(resolver));
-            let lookup = result.lookup.clone();
-            scoped = Some(result);
-            lookup
-        });
-        *pairs = scoped.map(|scoped| cx.current.trusted_pairs(cx.path, cx.index.language, &lookup, scoped, &seed.target));
-        lookup
-    } else {
-        cx.current.judged(resolver, cx.path, cx.index.language, &resolve)
-    };
-    let settled = settle_answer(cx, seed, lookup, &resolve);
-    // A removed seed's proof is its base binding: every current placement
-    // of the site connects to the removed declaration.
-    if cx.current.capture_tests
-        && seed.seed.id.is_none()
-        && let Settled::Proven { .. } = settled
-        && let Some(resolver) = cx.resolver
-    {
-        let (contexts, _) = resolver.site_placements(cx.site, byte);
-        *pairs = Some(contexts.into_iter().map(|using| (using, None)).collect());
+    if !cx.current.capture_tests {
+        let lookup = cx.current.judged(resolver, cx.path, cx.index.language, &resolve);
+        return settle_answer(cx, seed, lookup, &resolve);
     }
-    settled
+    let language = cx.index.language;
+    let (lookup, scoped) = capturing(cx.current, resolver, cx, &resolve);
+    let trusted = cx.current.trusted_pairs(cx.path, language, &lookup, &scoped, &seed.target);
+    captured.excluded = trusted.other;
+    if seed.seed.id.is_some() {
+        captured.pairs = trusted.pairs;
+    } else {
+        let absent = cx.current.trusted_absence(cx.path, language, &lookup, &scoped);
+        (captured.pairs, captured.unresolved) = removed_pairs(cx, seed, resolver, &absent, &resolve);
+    }
+    // Beside a proven context, one the resolver cannot decide may bind the
+    // seed too: a name-only candidate in its own placement, never proven by
+    // the other context's answer.
+    if !captured.pairs.is_empty() || !captured.unresolved.is_empty() {
+        captured.undecided = trusted.undecided;
+    }
+    settle_answer(cx, seed, lookup, &resolve)
+}
+
+/// `side`'s judged answer to `resolve` for a use in `cx`, and the scoped
+/// placement evidence behind it.
+fn capturing(
+    side: &Side<'_>, resolver: &dyn PackageResolver, cx: &FileCx<'_>, resolve: &impl Fn(&dyn PackageResolver) -> Lookup,
+) -> (Lookup, LookupResult) {
+    let mut scoped = None;
+    let lookup = side.judged(resolver, cx.path, cx.index.language, |resolver| {
+        let result = resolver.resolve_capturing(cx.site, &mut || resolve(resolver));
+        let lookup = result.lookup.clone();
+        scoped = Some(result);
+        lookup
+    });
+    let scoped = scoped.unwrap_or_else(|| LookupResult {
+        lookup: lookup.clone(),
+        edges: Vec::new(),
+        absent: Vec::new(),
+        undecided: Vec::new(),
+        unresolved: Vec::new(),
+    });
+    (lookup, scoped)
+}
+
+/// The placement pairs of a use of a removed seed: a current use
+/// placement `absent` proves unbound pairs (with any declaration
+/// placement, as the declaration is in the base) only when the pinned base
+/// proves the removed declaration in a placement of the same
+/// [identity](PlacementIdentity), so a shared file never transfers one
+/// route's historical proof to another. While the base proves it anywhere,
+/// an unbound placement without that partner (the route moved to another
+/// target, or its module was renamed) is unresolved.
+fn removed_pairs(
+    cx: &FileCx<'_>, seed: &LevelSeed, resolver: &dyn PackageResolver, absent: &[PlacementKey],
+    resolve: &impl Fn(&dyn PackageResolver) -> Lookup,
+) -> (Vec<(PlacementKey, Option<PlacementKey>)>, Vec<UnresolvedContext>) {
+    let Some((base, base_resolver)) = cx.base else { return Default::default() };
+    if absent.is_empty() || !base.contains(cx.path) {
+        return Default::default();
+    }
+    let (lookup, scoped) = capturing(base, base_resolver, cx, resolve);
+    let proving = base.trusted_pairs(cx.path, cx.index.language, &lookup, &scoped, &seed.target).pairs;
+    let proven: Vec<PlacementIdentity> = proving.iter().filter_map(|&(using, _)| base_resolver.placement_identity(using)).collect();
+    if proven.is_empty() {
+        return Default::default();
+    }
+    let mut pairs = Vec::new();
+    let mut unresolved = Vec::new();
+    for &using in absent {
+        if resolver.placement_identity(using).is_some_and(|identity| proven.contains(&identity)) {
+            pairs.push((using, None));
+        } else {
+            unresolved.push(UnresolvedContext { target: Some(using.target), reason: UnplacedReason::UnprovenModuleRoute });
+        }
+    }
+    (pairs, unresolved)
 }
 
 fn settle_answer(cx: &FileCx<'_>, seed: &LevelSeed, lookup: Lookup, resolve: &impl Fn(&dyn PackageResolver) -> Lookup) -> Settled {
@@ -914,9 +1035,9 @@ fn collect_sites(
         let binding = |resolver: &dyn PackageResolver| {
             resolver.resolve_impl_path(cx.site, clause.span.start_byte, &clause.trait_path)
         };
-        let mut pairs = None;
+        let mut captured = Captured::default();
         let mut lexical = false;
-        let (tier, route, limit) = match settle_lookup(cx, seed, resolver, clause.span.start_byte, binding, &mut pairs) {
+        let (tier, route, limit) = match settle_lookup(cx, seed, resolver, binding, &mut captured) {
             Settled::Proven { tier, route } => (tier, route, None),
             Settled::Unproven(limit) => {
                 if own_file && limit != Some(ResolutionLimit::ConditionalDeclaration) && occurrence.is_some_and(|site| {
@@ -940,7 +1061,7 @@ fn collect_sites(
         if tier != Tier::NameOnly {
             proven_terminals.push(clause.span.clone());
         }
-        let tests = site_tests(cx, seed, tier, &clause.span, owner.is_none(), pairs, lexical);
+        let tests = site_tests(cx, seed, tier, &clause.span, owner.is_none(), captured, lexical);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -969,7 +1090,7 @@ fn collect_sites(
         let Some(file_local) = file_local else { continue };
         let written = target.name.clone();
         let occurrence = written_occurrence(language, span, looked_up, &cx.index.occurrences, visited);
-        let mut pairs = None;
+        let mut captured = Captured::default();
         let lexical = file_local != Tier::NameOnly;
         let (tier, route, limit) = match file_local {
             Tier::NameOnly => match cx.resolver {
@@ -977,7 +1098,7 @@ fn collect_sites(
                     let resolve = |resolver: &dyn PackageResolver| {
                         relation_lookup(resolver, cx.site, record, target, occurrence)
                     };
-                    match settle_lookup(cx, seed, resolver, span.start_byte, resolve, &mut pairs) {
+                    match settle_lookup(cx, seed, resolver, resolve, &mut captured) {
                         Settled::Proven { tier, route } => (tier, route, None),
                         Settled::Excluded => continue,
                         Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -1010,7 +1131,7 @@ fn collect_sites(
         if tier != Tier::NameOnly {
             proven_terminals.push(span.clone());
         }
-        let tests = site_tests(cx, seed, tier, span, owner.is_none(), pairs, lexical);
+        let tests = site_tests(cx, seed, tier, span, owner.is_none(), captured, lexical);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -1030,19 +1151,18 @@ fn collect_sites(
         if evidence.impls.binary_search_by_key(&occurrence.span.start_byte, |clause| clause.span.start_byte).is_ok() {
             continue;
         }
-        let Some(file_local) =
-            occurrence_tier(reference, own_file, occurrence, reach.alias && cx.resolver.is_none(), reach.bound)
+        let resolved = cx.resolver.is_some();
+        let Some(file_local) = occurrence_tier(reference, own_file, occurrence, reach.alias && !resolved, reach.bound, resolved)
         else {
             continue;
         };
         let written = occurrence.target.qualified_name.clone().unwrap_or_else(|| occurrence.target.name.clone());
-        let mut pairs = None;
+        let mut captured = Captured::default();
         let lexical = file_local != Tier::NameOnly;
         let (tier, route, limit) = match file_local {
             Tier::NameOnly => match cx.resolver {
                 Some(resolver) => {
-                    let byte = occurrence.span.start_byte;
-                    match settle_lookup(cx, seed, resolver, byte, |resolver| resolver.resolve(cx.site, occurrence), &mut pairs) {
+                    match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence), &mut captured) {
                         Settled::Proven { tier, route } => (tier, route, None),
                         Settled::Excluded => continue,
                         Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -1077,7 +1197,7 @@ fn collect_sites(
             OccurrenceKind::Call => EvidenceKind::Call,
             OccurrenceKind::Usage => EvidenceKind::Usage,
         };
-        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), pairs, lexical);
+        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), captured, lexical);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -1093,11 +1213,10 @@ fn collect_sites(
     for &ordinal in &matched.fields {
         let occurrence = &cx.index.occurrences[ordinal];
         let field = occurrence.field_use.as_ref().expect("indexed as a field use");
-        let mut pairs = None;
+        let mut captured = Captured::default();
         let (tier, route, limit) = match cx.resolver {
             Some(resolver) => {
-                let byte = occurrence.span.start_byte;
-                match settle_lookup(cx, seed, resolver, byte, |resolver| resolver.resolve(cx.site, occurrence), &mut pairs) {
+                match settle_lookup(cx, seed, resolver, |resolver| resolver.resolve(cx.site, occurrence), &mut captured) {
                     Settled::Proven { tier, route } => (tier, route, None),
                     Settled::Excluded => continue,
                     Settled::Unproven(limit) => (Tier::NameOnly, Vec::new(), limit),
@@ -1107,7 +1226,7 @@ fn collect_sites(
         };
         let written = written_field(language, occurrence, field);
         let (owner, owner_seed, region) = attribute(cx, occurrence.owner.as_ref(), &occurrence.owner_span, &occurrence.span);
-        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), pairs, false);
+        let tests = site_tests(cx, seed, tier, &occurrence.span, owner.is_none(), captured, false);
         push(out, RawSite {
             tier,
             path: cx.path.to_path_buf(),
@@ -1128,8 +1247,8 @@ fn collect_sites(
 }
 
 /// What a test search reads of one kept site at `span` (see [`SiteTests`]),
-/// when the side captures it. `pairs` are a lookup's trusted placement
-/// pairs; `lexical` marks a binding the file's own scope proved, whose
+/// when the side captures it. `captured` is the lookup's placement
+/// evidence; `lexical` marks a binding the file's own scope proved, whose
 /// pairs are the shared routes of the use and the seed's declaration.
 fn site_tests(
     cx: &FileCx<'_>,
@@ -1137,7 +1256,7 @@ fn site_tests(
     tier: Tier,
     span: &TextSpan,
     ownerless: bool,
-    pairs: Option<Vec<(PlacementKey, Option<PlacementKey>)>>,
+    captured: Captured,
     lexical: bool,
 ) -> Option<Box<SiteTests>> {
     if !cx.current.capture_tests {
@@ -1147,15 +1266,19 @@ fn site_tests(
         return Some(Box::new(SiteTests {
             tier,
             pairs: Vec::new(),
-            by_target: false,
             contexts: Vec::new(),
-            unresolved: vec![UnresolvedContext { target: None, reason: crate::blast_radius::UnplacedReason::UnsupportedLanguage }],
+            excluded: Vec::new(),
+            uncertain: Vec::new(),
+            unresolved: vec![UnresolvedContext { target: None, reason: UnplacedReason::UnsupportedLanguage }],
+            route_unresolved: Vec::new(),
             owner: ownerless.then(|| test_owner(cx, span)).flatten(),
             import: false,
         }));
     };
     let (contexts, mut unresolved) = resolver.site_placements(cx.site, span.start_byte);
     let mut test_tier = tier;
+    let mut route_unresolved = Vec::new();
+    let mut uncertain = Vec::new();
     let pairs = if lexical {
         let declared = cx.current.record(&seed.target).map(|record| {
             record.source.name_span.as_ref().map_or(record.source.declaration_span.start_byte, |name| name.start_byte)
@@ -1169,21 +1292,38 @@ fn site_tests(
             None => Vec::new(),
         }
     } else {
-        let pairs = pairs.unwrap_or_default();
+        let pairs = captured.pairs;
         // Some module contexts prove the seed while others disagree: the
-        // ordinary answer stays name-only, the proven placements do not.
+        // ordinary answer stays name-only, the proven placements do not (the
+        // undecided ones stay name-only in `uncertain`).
         if tier == Tier::NameOnly && !pairs.is_empty() {
             test_tier = if cx.path == seed.seed.file { Tier::Established } else { Tier::Resolved };
         }
+        route_unresolved = captured.unresolved;
+        uncertain = captured.undecided;
+        uncertain.sort_unstable();
+        uncertain.dedup();
+        if test_tier != Tier::NameOnly && pairs.is_empty() && route_unresolved.is_empty() {
+            route_unresolved.extend(contexts.iter().map(|key| UnresolvedContext {
+                target: Some(key.target),
+                reason: UnplacedReason::UnprovenModuleRoute,
+            }));
+        }
+        route_unresolved.sort_unstable();
+        route_unresolved.dedup();
+        unresolved.extend_from_slice(&route_unresolved);
+        unresolved.sort_unstable();
+        unresolved.dedup();
         pairs
     };
-    let by_target = test_tier != Tier::NameOnly && pairs.is_empty() && !lexical;
     Some(Box::new(SiteTests {
         tier: test_tier,
         pairs,
-        by_target,
         contexts,
+        excluded: captured.excluded,
+        uncertain,
         unresolved,
+        route_unresolved,
         owner: ownerless.then(|| test_owner(cx, span)).flatten(),
         import: ownerless && resolver.in_import(cx.site, span.start_byte),
     }))
@@ -1442,13 +1582,15 @@ fn relation_lookup(
 /// The file-local tier of a same-named occurrence, or `None` when its file
 /// proves it refers to something else. `NameOnly` is what a resolver may
 /// still prove. `drop_alias`: an unbound use of a local import alias is no evidence
-/// without a resolver to prove it.
+/// without a resolver to prove it. `resolved`: a resolver judges this file,
+/// so an import in the seed's own file is its lookup to decide.
 fn occurrence_tier(
     seed: &ReferenceSeed,
     own_file: bool,
     occurrence: &Occurrence,
     drop_alias: bool,
     module_bound: bool,
+    resolved: bool,
 ) -> Option<Tier> {
     match occurrence.confidence {
         Confidence::Scoped => match (&occurrence.target.id, occurrence.import_span.is_some()) {
@@ -1458,8 +1600,10 @@ fn occurrence_tier(
             (_, false) if module_bound => Some(Tier::NameOnly),
             // Bound to another declaration, or to a binding without a record.
             (Some(_), _) | (None, false) => None,
-            // An import in the seed's own file names something elsewhere.
-            (None, true) if own_file => None,
+            // Without a resolver, an import in the seed's own file is taken
+            // to name something elsewhere; with one, its lookup decides
+            // (Rust's `use super::helper;` in an inline module).
+            (None, true) if own_file && !resolved => None,
             (None, true) => Some(Tier::NameOnly),
         },
         Confidence::NameOnly | Confidence::Unresolved if drop_alias => None,

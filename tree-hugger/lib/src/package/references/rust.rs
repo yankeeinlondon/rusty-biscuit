@@ -24,7 +24,7 @@ use tree_sitter::Tree;
 
 use super::config::ConfigLimit;
 use super::resolver::{
-    ImplClause, Lookup, LookupResult, PackageResolver, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
+    ImplClause, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
     TestPlacementFact, UnresolvedContext, UseSite,
 };
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
@@ -717,15 +717,19 @@ impl RustResolver {
     /// only when all agree. Inside [`scoped`], also resolves every definite
     /// module context of the site, even where the positions disagree or
     /// the file has another, limited route, and records each context's
-    /// proven endpoint.
+    /// proven endpoint, that nothing binds there, or that its own answer
+    /// decides nothing. `facts` may be another checkout of the input (a
+    /// current use asked of the base), so its contexts are the input's
+    /// module on the same authored [route](facts::FileFacts::inline_route),
+    /// never the one at the same index.
     fn across(&self, file: usize, facts: &FileFacts, byte: u32, at: impl Fn(usize) -> Lookup) -> Lookup {
         let Some(mut contexts) = SCOPED.with(|scoped| scoped.borrow_mut().take()) else {
             return self.across_positions(file, facts, byte, at);
         };
-        let modules = if self.graph.incomplete {
-            Vec::new()
-        } else {
-            self.graph.at.get(&(file, facts.module_at(byte))).cloned().unwrap_or_default()
+        let local = self.facts[file].module_by_route(&facts.inline_route(facts.module_at(byte)));
+        let modules = match local {
+            Some(local) if !self.graph.incomplete => self.graph.at.get(&(file, local)).cloned().unwrap_or_default(),
+            _ => Vec::new(),
         };
         let answers: HashMap<usize, (Lookup, Option<(Target, usize)>)> =
             modules.iter().map(|&module| (module, capturing_endpoint(|| at(module)))).collect();
@@ -733,7 +737,16 @@ impl RustResolver {
             Some((answer, _)) => answer.clone(),
             None => at(module),
         });
-        contexts.extend(modules.iter().map(|module| (*module, answers[module].1.clone())));
+        contexts.extend(modules.iter().map(|module| {
+            let (answer, endpoint) = &answers[module];
+            let decided = match answer {
+                Lookup::Missing => ContextAnswer::Missing,
+                Lookup::Local | Lookup::Outside => ContextAnswer::Other,
+                _ if endpoint.is_some() => ContextAnswer::Other,
+                _ => ContextAnswer::Undecided,
+            };
+            (*module, endpoint.clone(), decided)
+        }));
         SCOPED.with(|scoped| *scoped.borrow_mut() = Some(contexts));
         lookup
     }
@@ -794,9 +807,20 @@ impl RustResolver {
     }
 }
 
-/// A definite module context of a scoped lookup and the declaration and
-/// module it proved there.
-type ScopedContext = (usize, Option<(Target, usize)>);
+/// A module context of a scoped lookup, the declaration and module it
+/// proved there, and what its own answer decided.
+pub(super) type ScopedContext = (usize, Option<(Target, usize)>, ContextAnswer);
+
+/// What one module context's own lookup decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContextAnswer {
+    /// Nothing binds the use there.
+    Missing,
+    /// No answer: limited, or a declaration with no placed module.
+    Undecided,
+    /// A placed declaration, a local or an outside binding.
+    Other,
+}
 
 thread_local! {
     /// The contexts of the running [`scoped`] lookup.
@@ -887,6 +911,10 @@ impl PackageResolver for RustResolver {
 
     fn test_placements(&self, site: &UseSite<'_>, record: &SymbolRecord) -> Vec<TestPlacementFact> {
         self.rust_test_placements(site, record)
+    }
+
+    fn placement_identity(&self, key: PlacementKey) -> Option<PlacementIdentity> {
+        Some(self.rust_placement_identity(key))
     }
 
     fn site_placements(&self, site: &UseSite<'_>, byte: u32) -> (Vec<PlacementKey>, Vec<UnresolvedContext>) {

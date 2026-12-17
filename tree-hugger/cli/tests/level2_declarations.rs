@@ -986,7 +986,7 @@ fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 
 /// The boundary every `refs` report states.
 const REFS_BOUNDARY: &str = "References are resolved within the declaration's package: its own file by \
-file-local lookup and written types, and the package's other files by its language's import, include and path rules. \
+file-local lookup, written types and its own imports, and the package's other files by its language's import, include and path rules. \
 A same-named use another file does not prove is never listed.";
 
 /// A second file of the fixture's directory scope that imports from

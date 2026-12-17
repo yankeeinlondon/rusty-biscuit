@@ -116,6 +116,9 @@ pub(super) struct ModDecl {
     pub name_start: u32,
     pub vis: Vis,
     pub cfg: bool,
+    /// The written outer attributes, which tell same-named declarations
+    /// apart across checkouts (see [`FileFacts::twin`]).
+    pub attributes: String,
     pub no_implicit_prelude: bool,
     pub path: ModulePath,
     /// The inline module's index in [`FileFacts::modules`]; `None` for
@@ -211,6 +214,10 @@ pub(super) struct ModFacts {
     pub inner_cfg: bool,
 }
 
+/// One step of an inline module's authored route: the declared name and its
+/// [twin](FileFacts::twin) discriminator.
+pub(super) type InlineStep = (String, Option<(String, usize)>);
+
 /// The facts of one source.
 #[derive(Debug, Clone, Default)]
 pub(super) struct FileFacts {
@@ -248,8 +255,52 @@ impl FileFacts {
         scopes.iter().filter_map(|&(start, end)| (module_start <= start && start <= byte && byte < end).then_some(start)).max()
     }
 
-    pub(super) fn module_by_inline(&self, inline: &[String]) -> Option<&ModFacts> {
-        self.modules.iter().find(|module| module.inline == inline)
+    /// The authored route of inline module `local` from the file root: each
+    /// enclosing declaration's name and [twin](Self::twin) discriminator.
+    /// Unlike the index, it survives edits elsewhere in the file, so it
+    /// locates the same module in another checkout of the file
+    /// ([`module_by_route`](Self::module_by_route)).
+    pub(super) fn inline_route(&self, local: usize) -> Vec<InlineStep> {
+        let mut route = Vec::new();
+        let mut at = local;
+        while at != 0 {
+            let Some((parent, index)) = self.modules.iter().enumerate().find_map(|(parent, module)| {
+                module.mods.iter().position(|decl| decl.inline == Some(at)).map(|index| (parent, index))
+            }) else {
+                break;
+            };
+            route.push((self.modules[parent].mods[index].name.clone(), self.twin(parent, index)));
+            at = parent;
+        }
+        route.reverse();
+        route
+    }
+
+    /// The inline module at the end of `route` (see
+    /// [`inline_route`](Self::inline_route)) in this source, if it has one.
+    pub(super) fn module_by_route(&self, route: &[InlineStep]) -> Option<usize> {
+        let mut at = 0;
+        for (name, twin) in route {
+            let decls = &self.modules[at].mods;
+            at = (0..decls.len())
+                .find(|&index| decls[index].inline.is_some() && decls[index].name == *name && self.twin(at, index) == *twin)
+                .and_then(|index| decls[index].inline)?;
+        }
+        Some(at)
+    }
+
+    /// Which of several `mod` declarations of one name in module `module`
+    /// the one at `index` is: `None` when the name is declared once there,
+    /// else its written outer attributes and its position among the
+    /// same-named declarations with the same attributes. It depends on that
+    /// module's own declarations only, so reordering `cfg` twins or editing
+    /// unrelated modules keeps each twin's value.
+    pub(super) fn twin(&self, module: usize, index: usize) -> Option<(String, usize)> {
+        let decls = &self.modules[module].mods;
+        let decl = &decls[index];
+        decls.iter().filter(|other| other.name == decl.name).nth(1)?;
+        let earlier = decls[..index].iter().filter(|other| other.name == decl.name && other.attributes == decl.attributes).count();
+        Some((decl.attributes.clone(), earlier))
     }
 }
 
@@ -366,6 +417,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 let mut cfg = false;
                 // The first active path takes precedence over any later paths.
                 let attributes: Vec<_> = rust_outer_attribute_nodes(node).collect();
+                let written = attributes.iter().map(|&attribute| text(attribute, source)).collect::<Vec<_>>().join("\n");
                 for attribute in attributes.into_iter().rev() {
                     let (attribute_path, conditional_item) = rust_module_attribute(attribute, source);
                     path = path.followed_by(attribute_path);
@@ -386,7 +438,7 @@ fn module_items(list: Node<'_>, at: usize, source: &str, facts: &mut FileFacts) 
                 let no_implicit_prelude = crate::file::extract::attributes::rust_has_outer_attribute(
                     node, source, |name| name == "no_implicit_prelude",
                 );
-                facts.modules[at].mods.push(ModDecl { name, name_start, vis, cfg, no_implicit_prelude, path, inline });
+                facts.modules[at].mods.push(ModDecl { name, name_start, vis, cfg, attributes: written, no_implicit_prelude, path, inline });
             }
             "use_declaration" => {
                 let mut entries = Vec::new();

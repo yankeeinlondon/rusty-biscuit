@@ -18,7 +18,7 @@ use crate::blast_radius::{NameMatch, NextestPlacement, NextestTarget, RunnerPlac
 use crate::file::extract::flags::{RustTestMarker, rust_test_marker};
 use crate::package::manifest::{CargoTargetKind, RustEdition};
 use crate::package::references::resolver::{
-    Lookup, LookupResult, PlacedEdge, PlacementKey, Target, TestPlacementFact, UnresolvedContext, UseSite,
+    Lookup, LookupResult, PlacedEdge, PlacementIdentity, PlacementKey, TestPlacementFact, UnresolvedContext, UseSite,
 };
 use crate::shared::SymbolRecord;
 
@@ -269,12 +269,24 @@ impl RustResolver {
 
     /// The placement edges of one use in input `file`, resolved in each
     /// definite module context `contexts` (with the endpoint each proved),
-    /// beside the ordinary answer `lookup`.
+    /// the placements where its own context binds nothing, and those whose
+    /// own context decides nothing, beside the ordinary answer `lookup`.
     pub(super) fn scoped_result(
-        &self, file: Option<usize>, lookup: Lookup, contexts: Vec<(usize, Option<(Target, usize)>)>,
+        &self, file: Option<usize>, lookup: Lookup, contexts: Vec<super::ScopedContext>,
     ) -> LookupResult {
         let mut edges = Vec::new();
-        for (using, endpoint) in contexts {
+        let mut absent = Vec::new();
+        let mut undecided = Vec::new();
+        for (using, endpoint, answer) in contexts {
+            let keys = match answer {
+                super::ContextAnswer::Missing => Some(&mut absent),
+                super::ContextAnswer::Undecided => Some(&mut undecided),
+                super::ContextAnswer::Other => None,
+            };
+            if let Some(keys) = keys {
+                let krate = &self.graph.crates[self.graph.mods[using].krate];
+                keys.extend(krate.targets.iter().map(|&target| PlacementKey { target, module: using }));
+            }
             let Some((target, endpoint)) = endpoint else { continue };
             let (using_crate, endpoint_crate) = (self.graph.mods[using].krate, self.graph.mods[endpoint].krate);
             let using_targets = &self.graph.crates[using_crate].targets;
@@ -300,7 +312,30 @@ impl RustResolver {
         }
         edges.sort_unstable();
         edges.dedup();
-        LookupResult { lookup, edges, unresolved: self.unresolved_for(file) }
+        absent.sort_unstable();
+        absent.dedup();
+        undecided.sort_unstable();
+        undecided.dedup();
+        LookupResult { lookup, edges, absent, undecided, unresolved: self.unresolved_for(file) }
+    }
+
+    /// The checkout-independent identity of `key` (see
+    /// [`PlacementIdentity`]).
+    pub(super) fn rust_placement_identity(&self, key: PlacementKey) -> PlacementIdentity {
+        let target = self.nextest_target(key.target);
+        let mut route = Vec::new();
+        let mut module = key.module;
+        while let Some(parent) = self.graph.mods[module].parent {
+            let node = &self.graph.mods[module];
+            let decls = &self.facts[self.graph.mods[parent].file].modules[self.graph.mods[parent].local];
+            let index = node.decl.and_then(|(_, start)| decls.mods.iter().position(|decl| decl.name_start == start));
+            let index = index.expect("a mounted module has its parent's declaration");
+            let twin = self.facts[self.graph.mods[parent].file].twin(self.graph.mods[parent].local, index);
+            route.push((decls.mods[index].name.clone(), self.paths[node.file].clone(), twin));
+            module = parent;
+        }
+        route.reverse();
+        PlacementIdentity { kind: target.kind, name: target.name, root: target.root, route }
     }
 }
 

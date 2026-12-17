@@ -707,3 +707,121 @@ fn recovered_and_unreadable_sources_limit_the_test_search_without_failing_it() {
         "ReferencePath @1 Established src/lib.rs#direct -> package(=demo) & kind(lib) & binary(=demo) & test(=direct)",
     ]);
 }
+
+/// A package whose `src/lib.rs` declares `helper` (changed from `x + 1` to
+/// `x + 2`) followed by `rest`.
+fn helper_package(rest: &str, extra: &[(&str, &str)]) -> Repo {
+    let lib = format!("pub fn helper(x: u32) -> u32 {{\n    x + 1\n}}\n{rest}");
+    let mut files = vec![("Cargo.toml", MANIFEST), ("src/lib.rs", lib.as_str())];
+    files.extend_from_slice(extra);
+    let repo = Repo::committed(&files);
+    repo.edit("src/lib.rs", "x + 1", "x + 2");
+    repo
+}
+
+/// `helper_package` with an inline test module importing with `import` and
+/// testing with `body`.
+fn inline_tests(import: &str, body: &str) -> Repo {
+    helper_package(&format!("\n#[cfg(test)]\nmod tests {{\n    {import}\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"), &[])
+}
+
+/// Asserts the dependents and witnessed tests of the changed `helper` at
+/// depth 3, with every discovery limit at zero.
+#[track_caller]
+fn assert_helper_reaches(repo: &Repo, dependent_rows: &[&str], test_rows: &[String]) {
+    let report = run(repo, 3, false);
+    assert_eq!(dependents(&report, "helper"), dependent_rows);
+    assert_eq!(witnessed(&report, "helper"), test_rows);
+    assert_eq!(limits(symbol(&report, "helper")), (0, 0, 0, 0));
+}
+
+/// `tests::t` selected at distance 1 from its use of `helper` written
+/// `written` on line 11.
+fn direct_t(written: &str) -> Vec<String> {
+    vec![format!("ReferencePath @1 Established src/lib.rs#tests::t -> {} | src/lib.rs#tests::t {written}@11", placed("tests::t"))]
+}
+
+#[test]
+fn a_same_file_named_import_from_super_selects_its_inline_test() {
+    let repo = inline_tests("use super::helper;", "assert_eq!(helper(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage helper@11:20"], &direct_t("helper"));
+}
+
+#[test]
+fn a_same_file_named_import_from_crate_selects_its_inline_test() {
+    let repo = inline_tests("use crate::helper;", "assert_eq!(helper(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage helper@11:20"], &direct_t("helper"));
+}
+
+#[test]
+fn a_same_file_renamed_import_selects_its_inline_test() {
+    let repo = inline_tests("use super::helper as h;", "assert_eq!(h(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage h@11:20"], &direct_t("h"));
+}
+
+#[test]
+fn a_same_file_grouped_import_selects_its_inline_test() {
+    let repo = inline_tests("use super::{helper};", "assert_eq!(helper(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage helper@11:20"], &direct_t("helper"));
+}
+
+#[test]
+fn a_same_file_named_import_in_a_test_helper_is_followed_to_its_test() {
+    let repo = helper_package(
+        "\n#[cfg(test)]\nmod tests {\n    use super::helper;\n\n    fn indirect() -> u32 {\n        helper(1)\n    }\n\n    #[test]\n    fn t() {\n        assert_eq!(indirect(), 2);\n    }\n}\n",
+        &[],
+    );
+    assert_helper_reaches(
+        &repo,
+        &["Established src/lib.rs#tests::indirect — Call helper@10:9", "Established @2 src/lib.rs#tests::t — Usage indirect@15:20"],
+        &[format!(
+            "ReferencePath @2 Established src/lib.rs#tests::t -> {} | src/lib.rs#tests::indirect helper@10, src/lib.rs#tests::t indirect@15",
+            placed("tests::t")
+        )],
+    );
+}
+
+#[test]
+fn a_same_file_glob_import_selects_its_inline_test() {
+    let repo = inline_tests("use super::*;", "assert_eq!(helper(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage helper@11:20"], &direct_t("helper"));
+}
+
+#[test]
+fn a_qualified_call_from_an_inline_test_module_selects_its_test() {
+    let repo = inline_tests("", "assert_eq!(super::helper(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage super::helper@11:27"], &direct_t("super::helper"));
+}
+
+#[test]
+fn a_named_import_in_an_external_test_module_file_selects_its_test() {
+    let repo = helper_package(
+        "\n#[cfg(test)]\nmod tests;\n",
+        &[("src/tests.rs", "use super::helper;\n\n#[test]\nfn t() {\n    assert_eq!(helper(1), 2);\n}\n")],
+    );
+    assert_helper_reaches(&repo, &["Resolved src/tests.rs#t — Usage helper@5:16"], &[format!(
+        "ReferencePath @1 Resolved src/tests.rs#t -> {} | src/tests.rs#t helper@5",
+        placed("tests::t")
+    )]);
+}
+
+#[test]
+fn a_same_file_imported_function_value_selects_its_inline_test() {
+    let repo = inline_tests("use super::helper;", "let f = helper;\n        assert_eq!(f(1), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#tests::t — Usage helper@11:17"], &direct_t("helper"));
+}
+
+#[test]
+fn a_same_file_imported_call_in_a_closure_selects_its_inline_test() {
+    let repo = inline_tests("use super::helper;", "let c = || helper(1);\n        assert_eq!(c(), 2);");
+    assert_helper_reaches(&repo, &["Established src/lib.rs#[11:11] — Call helper@11:20"], &direct_t("helper"));
+}
+
+#[test]
+fn a_same_file_import_of_another_declaration_selects_no_test() {
+    let repo = helper_package(
+        "\npub mod other {\n    pub fn helper(x: u32) -> u32 {\n        x\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use crate::other::helper;\n\n    #[test]\n    fn t() {\n        assert_eq!(helper(1), 1);\n    }\n}\n",
+        &[],
+    );
+    assert_helper_reaches(&repo, &[], &[]);
+}

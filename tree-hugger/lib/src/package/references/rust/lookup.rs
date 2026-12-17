@@ -281,12 +281,16 @@ impl RustResolver {
         &self.facts[node.file].modules[node.local]
     }
 
-    /// The module-level `use` items of `module`.
+    /// The module-level `use` items of `module`. Under an overlay of its
+    /// file, they are those of the overlay's module on the same authored
+    /// [route](facts::FileFacts::inline_route), and none when it has none.
     pub(super) fn uses<'s>(&'s self, cx: &Cx<'s>, module: usize) -> Vec<&'s UseEntry> {
         let node = &self.graph.mods[module];
         let own = &self.facts[node.file].modules[node.local];
         let source = match cx.overlay {
-            Some((file, overlay)) if file == node.file => overlay.module_by_inline(&own.inline),
+            Some((file, overlay)) if file == node.file => {
+                overlay.module_by_route(&self.facts[file].inline_route(node.local)).map(|local| &overlay.modules[local])
+            }
             _ => Some(own),
         };
         source.map(|module| module.uses.iter().filter(|entry| entry.block.is_none()).collect()).unwrap_or_default()

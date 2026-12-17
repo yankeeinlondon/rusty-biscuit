@@ -175,7 +175,13 @@ command or flag updates `docs/cli.md`, not the README.
   every confidence, with `absent_id` (`import` iff the target name is in the
   record's `relations.dependencies`, which are exactly its bound imports by
   local name). Owner/candidate `qualified_name`s are re-prefixed from the
-  result's records for presentation only. Report version 2
+  result's records for presentation only. Every serialized owner (`Row`,
+  `ResolvedRow`, `CoverageRow`) is a `refs::OwnerMeta`: the `SymbolRef`
+  flattened plus `is_test`/`is_runnable_test`, read from the file's records
+  (the evidence query requests `Capability::Flags`) or from the package
+  search's `DependentOwner`; `Row`/`CoverageRow` take the owner out of the
+  flattened `Occurrence`/`ReferenceCoverage` so it serializes in place.
+  Targets and candidates stay plain `SymbolRef`s. Report version 2
   (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for every match,
   `refs::search_package` discovers
   `PackageScope` from the declaring file's directory (bounded by the nearest
@@ -468,9 +474,52 @@ escaping. `PackageResolver::resolve_scoped` returns the ordinary `Lookup`
 unchanged plus `PlacedEdge`s: inside a `rust.rs::scoped` lookup, `across`
 also resolves every definite context of the site (even where the ordinary
 answer is limited) and `conclude` records each answer's endpoint module in
-a thread-local slot. A same-crate edge stays inside each target; only a
+a thread-local slot, or that the context's own answer is `Missing`
+(`LookupResult::absent`). A same-crate edge stays inside each target; only a
 crate-name binding crosses into the library's targets (tests:
-`rust/placement/tests.rs`, oracle `tests/l1/runnable_nextest.rs`);
+`rust/placement/tests.rs`, oracle `tests/l1/runnable_nextest.rs`).
+`PlacementKey`s are per resolver; `placement_identity` gives the
+checkout-independent `PlacementIdentity` (target kind, name, root, and the
+declared name and file of each module from the root, plus `FileFacts::twin`
+— written attributes and same-attribute ordinal — only where the parent
+declares that name more than once). Never put a file-wide index
+(`ModNode.local`, `module_at`) into anything compared or looked up across
+checkouts: `across` maps a current site's module to the base input by
+`FileFacts::inline_route`/`module_by_route`, and `uses` maps a base module
+to an overlay's facts the same way.
+`search.rs::settle_lookup` fills a site's `Captured` placement evidence
+beside, never into, the ordinary answer: pairs that bind the seed, contexts
+bound to another declaration (`excluded`, dropped from the name-only
+candidates), and, for a removed seed, `removed_pairs`: a current context
+proven absent (`Side::trusted_absence`) pairs as `(using, None)` only when
+the base side's own scoped lookup proves the removed ID in a context of
+equal identity; otherwise it is an `UnprovenModuleRoute` unresolved
+context. A context whose own answer decides nothing (`ContextAnswer::Undecided`
+in `rust.rs::across`, surfaced as `LookupResult::undecided`, or an edge the
+side does not trust) is `TrustedPlacements::undecided`; beside any pair (or
+removed-route unresolved context) it becomes `SiteTests::uncertain`, for
+live and removed seeds alike: a name-only candidate in its own placement
+while `SiteTests::tier` is the pairs' proven tier. Tier is per placement,
+never per site: `test_walk.rs::admissible` yields `(Place, Tier)` (pairs at
+the site's tier, `uncertain` or a name-only site's contexts at `NameOnly`,
+minus `excluded`), and `advance` gives each new state its own path tier and
+`dangling` flag. Without the opt-in, a non-terminal site drops its
+`NameOnly` places and counts once under `unfollowed` if it dropped any.
+The route-specific unresolved contexts (removed routes that changed, a
+proof without pairs) are kept apart in `SiteTests::route_unresolved` (and
+also in the union `SiteTests::unresolved`, which adds the file's
+graph-level contexts from `unresolved_for`: limited mounts,
+`IncompleteModuleGraph`).
+`test_walk.rs::counted_unresolved` counts a site under
+`unresolved_placement_sites` for any context when it is followed nowhere,
+for its `route_unresolved` alone while it follows proven pairs (a direct
+runnable test is then also listed unplaced once per route context; its own
+unresolved placements come from `settle_level`), and never when it is
+followed into its unplaced source.
+`site_tests` never widens a proven site without pairs to its
+targets: its contexts are unresolved instead, and `test_walk.rs` marks a
+level-1 step `dangling` from the site's test tier (tests:
+`tests/l1/blast_radius_test_placements.rs`);
 `resolver.rs`: the `PackageResolver` contract (`Lookup`, `ResolutionLimit`,
 `RouteStep`; `ResolverFamily::of` is total:
 every language has a family); one resolver module per family, built per

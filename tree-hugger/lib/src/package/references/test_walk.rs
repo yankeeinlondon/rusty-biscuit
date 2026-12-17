@@ -236,41 +236,59 @@ fn placements(current: &Side<'_>, path: &Path, record: &SymbolRecord) -> Vec<Tes
     resolver.test_placements(&site, record)
 }
 
-/// The placements a site connects the state `from` to: known placements
-/// of the site, or the site's own source when no route mounts it.
-fn admissible(current: &Side<'_>, from: &From, site: &RawSite, tests: &SiteTests, name_only: bool) -> Vec<Place> {
+/// The placements a site connects the state `from` to, each with the tier
+/// of the site's evidence there: the use placements of its proven pairs at
+/// the site's tier, and each placement a name-only use may bind from `from`
+/// at name-only (every placement of a name-only site, or the
+/// [`uncertain`](SiteTests::uncertain) ones beside a proof), except those
+/// proven to bind another declaration; or the site's own source when no
+/// route mounts it. A proof with no pair admits only its uncertain
+/// placements (its other contexts are unresolved). A placement admitted
+/// twice keeps its strongest tier.
+fn admissible(current: &Side<'_>, from: &From, site: &RawSite, tests: &SiteTests) -> Vec<(Place, Tier)> {
     let resolver = current.resolver(current.model(&site.path).map_or(from.language, |(_, index)| index.language));
     let compatible = |using: PlacementKey| match from.place {
         Place::Any => true,
         Place::Known(endpoint) => resolver.is_some_and(|resolver| resolver.name_only_compatible(using, endpoint)),
         Place::Unplaced => false,
     };
-    let mut places: Vec<Place> = if name_only || tests.by_target {
-        tests.contexts.iter().copied().filter(|&using| compatible(using)).map(Place::Known).collect()
-    } else {
-        tests
-            .pairs
+    let name_only = |placements: &[PlacementKey]| -> Vec<(Place, Tier)> {
+        placements
             .iter()
-            .filter(|(_, endpoint)| match (from.place, endpoint) {
-                (Place::Any, _) | (Place::Known(_), None) => true,
-                (Place::Known(known), Some(endpoint)) => known == *endpoint,
-                (Place::Unplaced, _) => false,
-            })
-            .map(|&(using, _)| Place::Known(using))
+            .copied()
+            .filter(|&using| compatible(using) && !tests.excluded.contains(&using))
+            .map(|using| (Place::Known(using), Tier::NameOnly))
             .collect()
     };
+    if tests.tier == Tier::NameOnly {
+        let mut places = name_only(&tests.contexts);
+        places.sort_unstable();
+        places.dedup();
+        return places;
+    }
+    let mut places: Vec<(Place, Tier)> = tests
+        .pairs
+        .iter()
+        .filter(|(_, endpoint)| match (from.place, endpoint) {
+            (Place::Any, _) | (Place::Known(_), None) => true,
+            (Place::Known(known), Some(endpoint)) => known == *endpoint,
+            (Place::Unplaced, _) => false,
+        })
+        .map(|&(using, _)| (Place::Known(using), tests.tier))
+        .collect();
+    places.extend(name_only(&tests.uncertain));
     // Same-file evidence in a source no route mounts follows the source.
-    if !name_only
-        && tests.contexts.is_empty()
+    if tests.contexts.is_empty()
         && tests.pairs.is_empty()
         && site.path == from.file
         && site.tier == Tier::Established
         && matches!(from.place, Place::Any | Place::Unplaced)
     {
-        places.push(Place::Unplaced);
+        places.push((Place::Unplaced, tests.tier));
     }
+    // Strongest first within a placement.
     places.sort_unstable();
-    places.dedup();
+    places.dedup_by_key(|(place, _)| *place);
     places
 }
 
@@ -292,54 +310,68 @@ fn advance(current: &Side<'_>, walk: &mut Walk, at: usize, sites: &[RawSite], di
     let from = &from;
     for site in sites {
         let Some(tests) = site.tests.as_deref() else { continue };
-        let name_only = tests.tier == Tier::NameOnly;
         let owner = match (&site.owner, &site.owner_seed) {
             (Some(owner), Some(seed)) => Some((owner.clone(), seed.clone(), site.region.clone())),
             _ => tests.owner.clone(),
         };
+        let mut admitted = admissible(current, from, site, tests);
         // An unfollowed uncertain reference: only a test named directly by
-        // the change is a candidate.
-        if name_only && !opt_in {
+        // the change is a candidate. A site counts once, whether it is
+        // uncertain everywhere or only beside a proven placement.
+        if !opt_in {
             let terminal = from.place == Place::Any
                 && owner.as_ref().is_none_or(|(owner, _, _)| owner.is_runnable_test);
             if !terminal {
-                if owner.is_some() {
+                let before = admitted.len();
+                admitted.retain(|&(_, tier)| tier != Tier::NameOnly);
+                let name_only = tests.tier == Tier::NameOnly;
+                if owner.is_some() && (name_only || admitted.len() < before) {
                     walk.unfollowed.insert(site_id(site));
                 }
-                continue;
+                if name_only {
+                    continue;
+                }
             }
         }
-        let places = admissible(current, from, site, tests, name_only);
-        let tier = from.tier.map_or(tests.tier, |tier| tier.max(tests.tier));
+        let places: Vec<Place> = admitted.iter().map(|&(place, _)| place).collect();
+        let path_tier = |tier: Tier| from.tier.map_or(tier, |from| from.max(tier));
+        let tier = path_tier(tests.tier);
         let step = TestEvidenceStep {
             file: site.path.clone(),
             owner: owner.as_ref().map(|(owner, _, _)| owner.clone()),
             span: owner.as_ref().map_or_else(|| site.region.clone(), |(_, _, span)| span.clone()),
             site: site.site.clone(),
-            dangling: walk.removed && from.place == Place::Any && site.tier != Tier::NameOnly,
+            // A removed seed's proven placement pairs are its dangling
+            // proof, even where the ordinary answer stays name-only; an
+            // uncertain placement beside them is not.
+            dangling: walk.removed && from.place == Place::Any && tests.tier != Tier::NameOnly,
         };
         let Some((owner, seed, span)) = owner else {
             if tests.import {
                 continue;
             }
-            fallback(current, walk, at, site, tests, &places, distance, step);
+            fallback(current, walk, at, site, tests, &admitted, distance, step);
             continue;
         };
-        if places.is_empty() {
-            if !tests.unresolved.is_empty() {
-                walk.unresolved.insert(site_id(site));
-                if owner.is_runnable_test {
-                    let path = walk.states[at].path_steps(walk, step);
-                    select_unresolved(current, walk, &site.path, &owner, &span, distance, Some(tier), path, &tests.unresolved);
-                }
+        let unresolved = counted_unresolved(tests, &places);
+        if !unresolved.is_empty() {
+            walk.unresolved.insert(site_id(site));
+            if owner.is_runnable_test {
+                let path = walk.states[at].path_steps(walk, step.clone());
+                let followed = !places.is_empty();
+                select_unresolved(current, walk, &site.path, &owner, &span, distance, Some(tier), path, unresolved, followed);
             }
+        }
+        if places.is_empty() {
             continue;
         }
         if walk.origin.as_ref().is_some_and(|origin| origin.0 == seed.file && Some(&origin.1) == seed.id.as_ref().map(|id| &id.0)) {
             continue;
         }
         let Some(id) = seed.id.as_ref().map(|id| id.0.clone()) else { continue };
-        for place in places {
+        for (place, place_tier) in admitted {
+            let tier = path_tier(place_tier);
+            let step = TestEvidenceStep { dangling: step.dangling && place_tier != Tier::NameOnly, ..step.clone() };
             let key = (seed.file.clone(), id.clone(), place);
             match walk.index.get(&key) {
                 Some(&known) => {
@@ -383,36 +415,60 @@ impl State {
     }
 }
 
+/// The unresolved contexts that count a site, given the places it is
+/// followed into: every one when it is followed nowhere; beside proven
+/// placements only its own route's (see [`SiteTests::route_unresolved`]),
+/// as its file's graph-level contexts are already carried by the tests
+/// placed there; none when it is followed into its unplaced source, which
+/// carries its own.
+fn counted_unresolved<'t>(tests: &'t SiteTests, places: &[Place]) -> &'t [UnresolvedContext] {
+    if places.is_empty() {
+        &tests.unresolved
+    } else if places.contains(&Place::Unplaced) {
+        &[]
+    } else {
+        &tests.route_unresolved
+    }
+}
+
 /// Selects the tests of an ownerless site's file in the site's admissible
-/// placements; counts the site when there are none.
+/// placements (with their tiers, see [`admissible`]); counts the site when
+/// there are none, and as unresolved when [`counted_unresolved`] gives it
+/// any context. A test reached only through name-only placements carries no
+/// dangling proof.
 #[allow(clippy::too_many_arguments)]
 fn fallback(
-    current: &Side<'_>, walk: &mut Walk, at: usize, site: &RawSite, tests: &SiteTests, places: &[Place], distance: usize,
-    step: TestEvidenceStep,
+    current: &Side<'_>, walk: &mut Walk, at: usize, site: &RawSite, tests: &SiteTests, admitted: &[(Place, Tier)],
+    distance: usize, step: TestEvidenceStep,
 ) {
     let mut found = false;
+    let places: Vec<Place> = admitted.iter().map(|&(place, _)| place).collect();
     let unplaced = places.contains(&Place::Unplaced) || (places.is_empty() && !tests.unresolved.is_empty());
     if let Some((_, index)) = current.model(&site.path) {
         let resolver = current.resolver(index.language);
-        // A test of an inline module of the file shares the site's route.
+        // A test of an inline module of the file shares the site's route;
+        // the strongest such route's tier decides.
         let routed = |key: PlacementKey| {
-            places.iter().any(|place| match place {
-                Place::Known(known) => resolver.is_some_and(|resolver| resolver.same_file_route(*known, key)),
-                _ => false,
-            })
+            admitted
+                .iter()
+                .filter(|(place, _)| match place {
+                    Place::Known(known) => resolver.is_some_and(|resolver| resolver.same_file_route(*known, key)),
+                    _ => false,
+                })
+                .map(|&(_, tier)| tier)
+                .min()
         };
         let records: Vec<&SymbolRecord> = index.symbols.iter().filter(|record| record.visibility.is_runnable_test).collect();
         for record in records {
             for fact in placements(current, &site.path, record) {
-                let admitted = match fact.key {
+                let route = match fact.key {
                     Some(key) => routed(key),
-                    None => unplaced || !places.is_empty(),
+                    None => (unplaced || !places.is_empty()).then_some(tests.tier),
                 };
-                if !admitted {
-                    continue;
-                }
+                let Some(route) = route else { continue };
                 found = true;
-                let evidence = walk.states[at].path_steps(walk, step.clone());
+                let step = TestEvidenceStep { dangling: step.dangling && route != Tier::NameOnly, ..step.clone() };
+                let evidence = walk.states[at].path_steps(walk, step);
                 select(walk, Selected {
                     path: site.path.clone(),
                     owner: DependentOwner::from_record(record),
@@ -430,21 +486,25 @@ fn fallback(
     if !found {
         walk.ownerless.insert(site_id(site));
     }
-    if places.is_empty() && !tests.unresolved.is_empty() {
+    if !counted_unresolved(tests, &places).is_empty() {
         walk.unresolved.insert(site_id(site));
     }
 }
 
-/// Selects a test reached only through an unknown placement: its own
-/// unresolved placements, or one per unresolved context of the site.
+/// Selects a test reached through an unknown placement: its own
+/// unresolved placements, or one per unresolved context of the site. A
+/// test also `followed` into proven placements lists one per context of
+/// the site's route: its own unresolved placements are selected when the
+/// followed state is settled.
 #[allow(clippy::too_many_arguments)]
 fn select_unresolved(
     current: &Side<'_>, walk: &mut Walk, path: &Path, owner: &DependentOwner, span: &TextSpan, distance: usize,
-    tier: Option<Tier>, evidence: Vec<TestEvidenceStep>, unresolved: &[UnresolvedContext],
+    tier: Option<Tier>, evidence: Vec<TestEvidenceStep>, unresolved: &[UnresolvedContext], followed: bool,
 ) {
     let record = current
         .model(path)
-        .and_then(|(_, index)| index.symbols.iter().find(|record| record.id == owner.id));
+        .and_then(|(_, index)| index.symbols.iter().find(|record| record.id == owner.id))
+        .filter(|_| !followed);
     let mut facts: Vec<TestPlacementFact> = record
         .map(|record| placements(current, path, record))
         .unwrap_or_default()

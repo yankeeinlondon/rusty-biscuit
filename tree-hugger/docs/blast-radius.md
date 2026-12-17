@@ -621,18 +621,21 @@ else:
 | --- | --- |
 | the file binds the name to another declaration, or to a local binding | `let parse = 3; let _ = parse;` and `fn parse() {}` nested in a body |
 | the package resolver proves the reference binds to another declaration, or to nothing in the package | `use other_mod::parse;` naming a different `parse`; `std::fs::read` for a changed `read` |
-| an import in the declaration's own file (it names something elsewhere) | `use other::parse;` in `src/parse.rs` |
 | a call, when the declaration is a module, namespace, interface or trait | `Shape()` for a changed `trait Shape` |
 | an explicit uppercase `Type::` qualifier naming another type, when the package resolver gave no limit for the use | `Other::parse("q")` |
 | a module-path segment that only qualifies a longer path | the `parse` in `demo::parse::parse()` is the module, not the function |
 | in Rust, C and C++, a method-call form for a free function | `p.parse()`, `p->parse()` |
 
-The own-file import rule also drops a Rust import that names a declaration
-of the same file from an inline module. In `src/lib.rs`, a
-`mod tests { use super::helper; … }` that calls `helper` is excluded, so
-neither the call nor that unit test is reported for a change to `helper`
-(`use crate::helper;` is the same). Write `use super::*;`, as most test
-modules do, or call `super::helper(…)` and the call is `established`.
+An import in the declaration's own file is judged by the package resolver
+like an import anywhere else: a use through it is `established` when the
+import binds the declaration, `name_only` when the resolver cannot tell,
+and excluded when it names something else (`use other::parse;` in
+`src/parse.rs`). In `src/lib.rs`, a `mod tests { use super::helper; … }`
+whose test `t` calls `helper` is an `established` dependent of a change to
+`helper`, and `tests::t` is among the tests the change reaches;
+`use crate::helper;`, `use super::helper as h;` and
+`use super::{helper};` are the same. `use crate::other::helper;` in that
+module names a different `helper` and is excluded.
 
 A lowercase qualifier is a module path that may lead to the declaration,
 so the resolver follows it: in Rust `other::parse("m")` is proven when the
@@ -1012,13 +1015,112 @@ flowchart TD
           nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)
   ```
 
+- **A removed declaration is proven per placement.** A file mounted by
+  two targets is checked in each placement on its own. A surviving use
+  starts a path in a placement only when nothing binds it there today
+  *and* the pinned base bound it to the removed declaration in the same
+  placement: the same target (kind, name and root file) and the same chain
+  of declared modules and files from that root. In this package
+  `tests/common/mod.rs` is mounted by `tests/a.rs` and `tests/b.rs`, and
+  each target declares its own `a_value`:
+
+  ```rust
+  // tests/common/mod.rs
+  pub fn shared() -> u32 { crate::a_value() }
+  #[test]
+  fn in_common() { shared(); }
+  ```
+
+  Deleting `a_value` from `tests/a.rs` only, `shared`'s call is dangling in
+  target `a` and still binds `b`'s own `a_value` in target `b`. The
+  dependent list cannot tell the two placements apart, so it shows the
+  call as `name_only` (`ambiguous_module_route`), but the tests are proven
+  for `a` alone, each witness starting with the dangling call in
+  `shared`. With `--depth 2` the change selects exactly
+
+  ```text
+  package(=demo) & kind(test) & binary(=a) & test(=a_test)
+  package(=demo) & kind(test) & binary(=a) & test(=common::in_common)
+  ```
+
+  and nothing in target `b`, with or without
+  `--include name-only-test-paths`.
+
+  Proof made in a placement that no longer exists is never moved to
+  another one. Say a change removes the library's `value` and, in the
+  same change, moves the `mod shared;` whose `#[test] fn t()` calls
+  `demo::value()` from `tests/a.rs` to `tests/b.rs` (or renames that
+  `mod old;` to `mod new;`). The call is still dangling in the dependent
+  list, but the base proved it only in the old placement, so `t` gets no
+  selector: it is listed unplaced with `unproven_module_route`, and the
+  site is counted under `unresolved_placement_sites`. An ownerless use
+  moved the same way selects no file fallback.
+
+  A placement is the same in both checkouts when its Cargo target and its
+  route of `mod` names from the crate root (with the file each one is in)
+  are the same. Adding, removing, reordering or nesting other modules
+  does not change it: inserting `mod unrelated {}` before
+  `mod checks { #[path = "../common/mod.rs"] mod common; }` still selects
+  `test(=checks::common::t)` for a use in `tests/common/mod.rs`. Where one
+  module declares the same name more than once (`#[cfg(unix)] mod imp`
+  and `#[cfg(not(unix))] mod imp`), each declaration is told apart by its
+  written attributes, so reordering the two keeps each one's own history,
+  and changing a twin's attributes makes its route a different one.
 - **Paths follow module placement.** A file mounted by two targets, or
   twice in one target, is two placements, and a path never joins a helper
   in one placement to a test in another unless the resolver proves the
   reference crosses (an integration test calling the library, for example).
   A reference whose placement cannot be proved is not followed; it is
   counted under `unresolved_placement_sites`, and a test it names directly
-  is listed as unplaced.
+  is listed as unplaced. A proven reference is never widened to every
+  placement of its file's targets: without a proven placement it is
+  unplaced (`unproven_module_route`).
+
+  One placement can be proven while another of the same reference cannot
+  be decided. Say `tests/common/mod.rs` is mounted by `tests/a.rs` and
+  `tests/b.rs`, and its `shared` calls `crate::a_value()`. Target `a`
+  declares `a_value`; target `b` declares none, but glob-imports two
+  modules that each do:
+
+  ```rust
+  // tests/b.rs
+  mod common;
+  mod x { pub fn a_value() -> u32 { 7 } }
+  mod y { pub fn a_value() -> u32 { 8 } }
+  pub use x::*;
+  pub use y::*;
+  ```
+
+  Changing (or removing) `a_value` in `tests/a.rs` still selects the
+  tests of target `a` through `shared`, as proven. In target `b` the call
+  is uncertain, exactly as if target `a` did not exist: it is a
+  `name_only` reference in that placement, and target `a`'s proof never
+  makes it stronger. By default the call is not followed into target `b`
+  and counts once under `name_only_helper_sites_unfollowed`; with
+  `--include name-only-test-paths` it is followed, so the change also
+  selects
+
+  ```text
+  package(=demo) & kind(test) & binary(=b) & test(=b_test)
+  package(=demo) & kind(test) & binary(=b) & test(=common::in_common)
+  ```
+
+  with tier `name_only`. A test that makes such a reference directly is
+  listed with both selectors in either mode: target `a`'s with the proven
+  tier and target `b`'s with `name_only`. The same holds when target `b`
+  imports the declaration only under a feature
+  (`#[cfg(feature = "x")] pub use demo::value;`) and declares its own
+  otherwise. A removed declaration's dangling proof stays with target
+  `a`: the steps into target `b` are never marked dangling.
+
+  Uncertainty about the module tree itself is not counted against a
+  reference that is followed. Say `src/lib.rs` contains a
+  `thread_local! {}` call, which might declare a module, and its
+  `tests::unit` calls the changed `parse`. `unit` is listed with its
+  selector and with the package-wide unplaced entry
+  (`incomplete_module_graph`, see [Unplaced tests](#unplaced-tests)), and
+  `unresolved_placement_sites` stays 0. A reference that is followed
+  nowhere is counted whatever the reason.
 
 #### Code without a declaration owner
 
@@ -1096,7 +1198,10 @@ $ hug --plain blast-radius
 
 `--include name-only-test-paths` follows those references through helpers
 too, within `--depth`. Every test reached that way has tier `name_only`, and
-the heading says the mode is on:
+the heading says the mode is on. A reference that is proven in one Cargo
+target and uncertain in another (see "Paths follow module placement" in
+[How tests are found](#how-tests-are-found)) is `name_only` in the
+uncertain one, so it is counted and followed the same way there:
 
 ```text
 $ hug --plain blast-radius --depth 2 --include name-only-test-paths
@@ -1195,6 +1300,7 @@ in lib demo`) and JSON keeps its facts.
 | `conditional_module_path` | a conditional `#[cfg_attr(unix, path = "gated.rs")]` decides which file a module loads |
 | `ambiguous_module_route` | competing module declarations could each load the file, or a module mounts itself recursively |
 | `incomplete_module_graph` | the module tree could not be fully followed: an item-level macro call that might declare a module, an unreadable module file, or the graph's size limit |
+| `unproven_module_route` | the reference is proven, but not in this placement: a removed declaration's use whose pinned-base proof was made in a placement the working tree no longer has (the module moved to another target, or was renamed or remounted), or a proven use whose placement the resolver cannot name |
 | `missing_package_name` | the manifest names no package, so `package(=…)` (and a library's binary name) cannot be written |
 | `build_script` | the file is compiled into the build script (`build.rs`), which never runs tests |
 | `unsupported_harness` | the target sets `harness = false` |
@@ -1269,7 +1375,7 @@ widen the run:
 | `name_only_helper_sites_unfollowed` | `N name_only helper sites not followed (follow with --include name-only-test-paths)` | uncertain references through helpers were not followed |
 | `unexpanded_helpers` | `N helpers at the depth bound not expanded` | helpers reached at `--depth` whose users were not searched; raise `--depth` |
 | `ownerless_sites_without_tests` | `N sites without a declaration owner with no test in its file` | code with no owner, in a file whose placement has no test |
-| `unresolved_placement_sites` | `N reference sites with an unproved module placement` | references whose module placement could not be proved, so their paths stop |
+| `unresolved_placement_sites` | `N reference sites with an unproved module placement` | references with a module placement that could not be proved: followed nowhere, or with a placement of their own whose proof was made in a placement that no longer exists beside a proven one, whose path stops there |
 
 The listing prints only nonzero counters, on one `Limits:` line. Sources
 and configuration that limited the test search, and that the dependent
