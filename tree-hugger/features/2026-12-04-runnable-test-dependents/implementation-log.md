@@ -72,6 +72,39 @@ docs_updated_during_phase_2:
 docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
     - .claude/skills/tree-hugger/cli-architecture.md
+source_files_during_phase_4:
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_4:
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/symbol-kinds-and-visibility.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md
+    - tree-hugger/docs/symbol-records.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/testing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/testing.md
 decisions-for-review:
     - |-
         Adding the pinned test-only parser `nextest-filtering = "=0.21.3"` (the plan's rule 23) forced three
@@ -199,19 +232,139 @@ decisions-for-review:
         changes is searched once. Alternative: assert on `package_evidence_match_entries`, which changes with
         fixture size and is harder to reason about. Removing it is a field in `analysis/counters.rs` and the
         assertions in `blast_radius_reads.rs`.
-message-to-agent: |-
-    Phase 3 is in: the library reports `SymbolBlast::{tests, test_discovery}`, `BlastEntry::FileLevel(FileBlast)`,
-    `BlastCoverage::test_search`, and `DependentSearch::Search::include_name_only_test_paths`. For Phase 4:
-    (1) The CLI only compiles against the new shapes: `cli/src/main.rs` sets `include_name_only_test_paths: false`
-    (add `IncludeArg::NameOnlyTestPaths` there), and `cli/src/blast_radius.rs` reads `FileBlast::change` but renders
-    and serializes no `tests`/`test_discovery`/`test_search` yet, and the report version is still 1.
-    (2) `DependentOwner` now has `is_test` and `is_runnable_test` (from `DependentOwner::from_record`), so blast-radius
-    JSON owners already carry them; no existing CLI test needed a change, but goldens you add will show them.
-    (3) The test walk is `lib/src/package/references/test_walk.rs` (read its module doc); the decisions-for-review list
-    above records where it departs from the plan's rules 12–17. Use `tests/l1/blast_radius_tests.rs` (`run`,
-    `tests`, `line`, `witness`, `limits` are `pub(crate)`) as the library-side reference for expected facts.
-    (4) No docs or skill pages changed in Phase 3; all of them are yours, including the new `package_search_seeds`
-    work counter and the version docs Phase 1 deferred.
+    - |-
+        In the terminal listing, a skipped change (`--no-dependents`) and a formatting-only change print no `Tests`
+        block at all, while a searched change with no tests prints `(no tests found)`. The plan asks for distinct text
+        for searched-empty and unavailable; the skipped/formatting cases already say (or imply, for
+        `--no-dependents`) that nothing was searched, so I did not add a per-change line. JSON keeps the full
+        distinction (`tests: null` with a status). Alternative: print `(tests not searched)` under every skipped
+        change, which adds a line per change to `--no-dependents` listings. Changing it is a few lines in
+        `cli/src/blast_radius.rs::write_tests` plus test expectations.
+    - |-
+        The listing's summary line is unchanged (it does not count tests), as the plan says to keep it. The test
+        search's own coverage (`coverage.test_search`) prints in the listing only for entries the ordinary coverage
+        did not already list, under a `Test search (also limited by)` heading; JSON always carries the full block.
+        Alternative: always print it in full (duplicates in the common case). Changing it is in
+        `cli/src/blast_radius.rs::write_terminal`.
+    - |-
+        `hug refs --json` owners do not carry `is_test` / `is_runnable_test`. The plan (rule 5) assumed
+        `cli/src/refs.rs` serializes the library's `DependentOwner` directly, but it converts owners into its own
+        `SymbolRef` type, which it also uses for candidate declarations, so the flags stop at the library. I left the
+        `refs` output contract unchanged (its report version also stays put); blast-radius owners and the library's
+        `refs` results do carry both flags. Alternative: add the two flags to `refs` owners (a `refs` JSON change,
+        probably with its own report-version bump and golden updates in `cli/tests/symbols/refs.rs`).
+    - |-
+        I did not fix a gap in the ordinary dependent search that the final checks exposed. A unit test written as
+        `mod tests { use super::helper; ... helper(1) ... }` (or `use crate::helper;`) in the same file as `helper`
+        is reported neither as a dependent nor as a test, because the shared rule in
+        `package/references/search.rs::occurrence_tier` treats an import in the changed declaration's own file as
+        naming something elsewhere. `use super::*;` and `super::helper(...)` are found. The baseline behaves the
+        same, and this plan requires the ordinary output to match the baseline, so I documented the limit and the
+        workaround in `docs/blast-radius.md` ("What is excluded") instead. Alternative: let the Rust resolver decide
+        own-file imports (a Rust import that resolves to the same file becomes `established`). That changes ordinary
+        dependents (more rows for Rust; other languages need checking), needs new tests in the reference suites, and
+        would remove the new doc paragraph.
+source_files_during_phase_5:
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/rust/placement/tests.rs
+    - tree-hugger/lib/src/file/parents.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_5:
+    - tree-hugger/docs/blast-radius.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+source-code:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/tests_report.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/file/extract/attributes.rs
+    - tree-hugger/lib/src/file/extract/flags.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/tree_file.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/shared/schema_v2/facets.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/src/shared/schema_v2/types.rs
+    - tree-hugger/lib/tests/l1/manifest_loaders.rs
+    - tree-hugger/lib/tests/l1/symbols_flags.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/symbols/report.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - tree-hugger/cli/tests/symbols/wiring.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/rust/placement/tests.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/runnable_nextest.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.toml
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.lock
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/listing.json
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/lib.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/checks.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/test_walk.rs
+    - tree-hugger/lib/tests/l1/blast_radius_tests.rs
+    - tree-hugger/lib/tests/l1/blast_radius_test_placements.rs
+    - tree-hugger/lib/tests/l1/blast_radius_reads.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/historical_test_files.rs
+    - tree-hugger/lib/tests/l1/cache_index_repair.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/lib/src/file/parents.rs
+documentation:
+    - docs/dependencies.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/symbol-records.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/symbol-kinds-and-visibility.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/testing.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/testing.md
+completed-phase: 5
+implemented: true
 ---
 
 # Implementation Log for 2026-12-04-runnable-test-dependents (5 phases)
@@ -551,3 +704,312 @@ the working-tree diff holds both phases.
 - Cross-OS: this phase adds no `#[cfg]` code and no path handling, file-system access or process spawning
   (paths are compared as captured file identities), so the cross-OS check is left to the final phase.
 - No slow tests; no load-sensitive reruns were needed.
+
+## Phase 4
+
+### CLI wiring (orchestrator)
+
+- `cli/src/blast_radius.rs`: report version 1 → 2. One `change_meta` encoder serves `--json` and `--jsonl`; each
+  symbol entry gains `tests` (null unless searched) and `test_discovery`; file-level entries carry `tests: null` and
+  `test_discovery.status = file_level`. The shared `CoverageMeta` gains `test_search` (null when nothing was
+  searched), so every JSON Lines line carries it. Every nested path (test file, evidence step file, route hop,
+  target root) goes through `portable_relative`. Placement serializes as `{state, reason, nextest}`.
+- Listing: a `Tests (depth N[, name-only paths followed])` block after each searched change's dependents, one
+  list item per test (linked location, selection, steps, tier) with hard-break continuation lines for the witness
+  (`via …`) and `nextest: <filter>` or `unplaced: <reason> [in <kind> <name>]`; `(no tests found)` for a searched
+  empty list; nonzero discovery counters on one `Limits:` line. Test-search coverage not already listed by the
+  ordinary coverage prints under a `Test search (also limited by)` heading. The summary line is unchanged.
+- `cli/src/main.rs`: `--include name-only-test-paths` (`IncludeArg::NameOnlyTestPaths`) with the same
+  `--count` / `--no-dependents` usage conflict as `name-only`.
+
+### Tests (subagent, `cli/tests/changed/blast_radius.rs`)
+
+Requirement → test map (all L1, binary `changed`, scratch `Repo` with its own `TREE_HUGGER_DB`):
+
+| Requirement | Test |
+| --- | --- |
+| all three selection kinds, unplaced row (`unsupported_harness`, target kept, filter null), rstest family (`prefix`, `test(/^cases($\|::)/)`), witness order, JSON vs JSON Lines per-entry equality incl. `coverage.test_search`, relative paths only | `reached_tests_carry_their_selection_witness_and_placement_in_every_report` |
+| cold / warm / uncached and 1 vs 4 workers give identical `tests` and stdout | `reached_tests_are_identical_across_workers_and_cache_states` |
+| name-only helper unfollowed by default vs followed with `--include name-only-test-paths`; ordinary `dependents` identical; all four limit counters and their listing text; `no_crate_root` unplaced with `nextest: null` | `name_only_test_paths_are_followed_on_request_and_limits_are_listed` |
+| searched/empty vs skipped/null vs formatting_only vs file_level; `--count` unchanged | `unsearched_and_empty_test_lists_are_told_apart` |
+| help lists the new value; usage conflicts with `--count`/`--no-dependents` (exit 2) | `name_only_test_paths_is_documented_and_needs_a_dependent_search`, `argument_errors_exit_two_before_discovery` |
+| rule 9 CLI wiring: malformed `[[test]] harness` and `[[bin]] required-features` give located stderr, empty stdout, exit 1 | `a_malformed_package_manifest_is_a_located_request_failure` |
+| report version 2 | `json_carries_versions_full_ids_both_sides_and_errors_last` (updated) |
+
+Two exact-listing tests gained the new `Tests` block. The subagent found and fixed one CLI pluralization bug in
+`write_tests` ("2 site without a declaration owners" → "2 sites without a declaration owner …").
+
+### L2 (subagent, `cli/tests/level2_declarations.rs`)
+
+`check_blast_radius` now also runs `check_blast_radius_tests` on a Rust scratch package (unit test, two-step
+integration test, `harness = false` target): row order, bold owner, dim linked location, italic selection, dim
+labels, placed filter and `unplaced: unsupported_harness in test custom`, and at `COLUMNS=50` the hanging indent and
+the rejoined filter text. `just test-l2 blast_radius`: tmux passed (~0.6 s); WezTerm and Kitty skipped on this host
+(no `WEZTERM_UNIX_SOCKET` / `KITTY_LISTEN_ON`), so their OSC 8 link assertions have not run yet. Background
+broker only; no focused panes.
+
+### Docs (subagent)
+
+Canonical docs, READMEs and the repo skill updated (see frontmatter lists); every example came from real `hug`
+runs, and the nextest reconciliation steps were checked with nextest 0.9.140. Stale versions fixed along the way:
+several JSON examples still said schema 5.1/5.3, `cache.md` said wire 3 and extractor 62, and
+`references/upgrading-from-schema-4.md` called 5.1 current. Reviewer notes from that pass: a non-Rust change reports
+`tests: []` with status `searched` because no other language recognizes tests yet (documented);
+`lib/tests/l1/runnable_nextest.rs`'s module doc names this feature by date (a test comment, not a docs page; left).
+
+### Gates and brackets
+
+- Bracket 1 folded into bracket 2: the package run is cheap (~75 s).
+- Bracket 2: `just test --no-fail-fast` in `tree-hugger/`: 7320 run, 7320 passed, none at or above 5 s. `just lint`
+  clean. `just check-tier-coverage tree-hugger`: 0 stranded.
+- Bracket 3 skipped: nothing outside `tree-hugger/` depends on `tree-hugger`/`tree-hugger-cli` (workspace
+  `Cargo.toml` search), and this phase changed no library code. The scope calculator also selects `darkmatter` because
+  `current_root_migration_guard` scans `.claude/skills`; `just test-slice 'test(/^current_root_migration_guard::/)'`
+  in `darkmatter/`: 8 passed. `test-toolkit` is selected only for its lint-only `archive-path-guard` suite.
+- Scope command: `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3
+  scripts/ci/affected_scope.py` → `packages: [tree-hugger-cli, test-toolkit, darkmatter]`, `change_class: package`,
+  so the gates ran.
+- Cross-OS: not needed in this phase. No `#[cfg]`, path handling, file-system or process-spawning code changed
+  (the CLI only serializes library facts through the existing `portable_relative`); left to the final phase.
+
+## Phase 5
+
+Integrated verification on Linux (`build` host), 2026-12-16. Phase 4's changes were still uncommitted in the working
+tree, so every gate below covers Phases 4 and 5 together.
+
+### Gates on Linux
+
+| Gate | Result |
+| --- | --- |
+| `just test --no-fail-fast` (`tree-hugger/`), first run | 7320 run, 7320 passed, 0 skipped; no test at or above 5 s (0 `SLOW`) |
+| `just test --no-fail-fast`, after the Phase 5 fixes | 7321 run, 7321 passed (the one new test); no slow test |
+| `just lint` | clean (both runs) |
+| `just check-tier-coverage tree-hugger` (repo root) | 0 stranded |
+| `just test-l2` | 37 run, 37 passed; only tmux renders on this host (see below) |
+| `darkmatter`: `just test-slice 'test(/^current_root_migration_guard::/)'` | 8 passed (selected because a skill page changed) |
+| `archive-path-guard` companion suite (`test-toolkit` lint cell) | failed, then passed after the fix below |
+| `git diff --check` and `git diff --check 4899d56d7 -- tree-hugger .claude` | clean |
+
+### Terminal backends (L2)
+
+- **tmux**: ran and passed, all 12 `level2_declarations_in_tmux::*` cases, `blast_radius` included.
+- **WezTerm**: no WezTerm GUI was running and this session runs in a Rex terminal, so the normal `just test-l2`
+  skipped it. I started a headless mux server with no window (`wezterm-mux-server --daemonize` with its own
+  `unix_domains` socket in a private `/tmp` directory, so nothing could take focus) and ran
+  `WEZTERM_UNIX_SOCKET=<that socket> just test-l2 wezterm`. `blast_radius` passed, including the OSC 8 link
+  assertions on the new `Tests` rows. `refs` failed. That failure predates this feature: the assertion dates from
+  2026-11-27, and it checked a 101-column row with `has_row`, while WezTerm's capture splits soft-wrapped rows at
+  the pane's 80 columns (`UNWRAPPED` only sets `COLUMNS` for `hug`). Fixed in
+  `cli/tests/level2_declarations.rs::check_refs`: the row check now uses the existing `has_logical` helper, and the
+  style check uses the row's first part as a list-item needle. After the fix: 12 of 12 WezTerm cases passed, tmux
+  `refs` passed again, and the mux server was stopped.
+- **Kitty**: not installed on this host (`kitty` is not on `PATH`), so it did not run. Kitty evidence comes from CI's
+  `tree-hugger-cli` L2 policy (`l2_backends: tmux, wezterm, kitty`) or a run from inside Kitty.
+
+### Release-contract checks
+
+Baseline: commit `4899d56d7`, the tree with the prerequisite fix (`2026-12-06-blast-radius-search-loops`) and none of
+this feature's code. I built its `hug` from a `git archive` export in `/tmp` with a separate `CARGO_TARGET_DIR`, so
+no second worktree was created, then deleted both afterward. Both binaries ran
+`hug blast-radius --base 4899d56d7` in `tree-hugger/lib` over this working tree: a real diff of 508 changes. Each
+binary used its own `TREE_HUGGER_DB`.
+
+- **Versions**: JSON envelope `report_schema_version: 2` and `schema_version: {major: 5, minor: 4}` (baseline 1
+  and 5.3). Every JSON Lines line carries the same `2` and `5.4`.
+- **Ordinary output unchanged**: I removed `tests`, `test_discovery`, `coverage.test_search`, the owner
+  `is_test`/`is_runnable_test` fields and the version fields. After that the JSON equals the baseline exactly: 508
+  changes, 1989 dependents. In `--plain`, with the `Tests` blocks and the `Test search (also limited by)` blocks
+  removed, all 3998 non-blank lines match the baseline. `--count` prints `508` from both binaries. A bad `--change`
+  value exits 2 from both.
+- **JSON / JSON Lines parity**: 508 lines; each line's `change` equals the JSON `changes[i]`, and each line's
+  `coverage`/`scope`/`base` equals the JSON envelope.
+- **Owner Booleans**: present on every blast-radius owner (dependents, test owners, evidence owners). `hug refs`
+  owners omit them by design, as recorded in Phase 4's decision.
+- **No host-absolute paths in new facts**: I scanned every string under `tests`, `test_discovery` and
+  `coverage.test_search`; none contains the checkout path, a drive prefix or a backslash. `root_dir` is absolute in
+  both versions, so it is not new.
+- **Selectors against a real build**: this run placed 1491 distinct tests (1342 in `test l1`, 149 in
+  `lib tree_hugger`). `cargo nextest list -p tree-hugger --message-format json` (nextest 0.9.140, 4335 tests)
+  contains every placed name; family matches were checked by prefix. A union of 40 sampled emitted filters
+  (10 library, 30 integration) passed to `cargo nextest list -E` matched exactly 40 tests. The frozen-listing oracle
+  tests (`placement::tests::fixture_selectors_select_exactly_their_listed_tests`, `tests/l1/runnable_nextest.rs`)
+  passed in both full runs.
+- **What the real run selected**: 19142 test rows (12061 `reference_path`, 6945 `file_fallback`, 136
+  `changed_test`). 9568 of them are `unplaced: incomplete_module_graph`. Every test in `tree-hugger` gets that extra
+  row because the package contains `thread_local!` and other item-position macros (Phase 2's decision on
+  package-wide `incomplete_module_graph`). On a real package this doubles the `Tests` block; the reviewer should
+  weigh that against the decision.
+- **Only source-derived recognition is cached; old wire and old extractor miss and refill**:
+  `cache_upgrade::entry_from_extractor_revision_seventy_one_is_not_served_after_runnable_tests_are_recognized`,
+  `symbols_cache::sections_of_another_wire_version_are_misses_never_served_or_widened` and
+  `symbols_cache::a_declaration_fact_analysis_of_an_older_wire_version_is_a_miss` passed in both full runs. Placement
+  and runtime names are not in any stored record (`TestPlacement` exists only in the report types).
+- **Manifest matrix, rechecked**: `tests/l1/manifest_loaders.rs` covers each Cargo field through the public loader:
+  absent, wrong type, wrong element (one and every), empty, and escaping or absolute paths, plus the document shapes
+  (duplicate key, trailing content, TOML has no null, non-UTF-8, unrelated fields). The `strings` validator is
+  walked fully through `required-features`; `crate-type` is wired with a control, one invalid shape, and its own
+  mixed, duplicate and empty rows. Smell scan of `package/manifest.rs`: no `#[serde(default)]`, `.ok()` or
+  `filter_map`. Every `unwrap_or`/`unwrap_or_default` applies to `Ok(None)` from a validator that returns `None`
+  only when the key is absent (`test`, `harness`, `proc-macro`, `required-features`, `autolib`). The Node loader
+  was not changed.
+- **Comments at changed public contracts**: I read the `blast_radius/tests_report.rs` type and field docs against
+  the behavior above and found no drift.
+
+### Performance defect found and fixed
+
+The real 508-change run took **165 s** against the baseline's **9.8 s** (debug builds, warm cache). I sampled the
+main thread ten times with `gdb` under a timer. All ten samples were in `file::parents::with_parent_index`, building
+a whole-file parent index. `RustResolver::rust_test_placements` wrapped `rust_test_marker` in it once per placed
+test, and that marker only climbs a few ancestors and reads the function's attributes.
+`package/references/rust/placement.rs` now calls `rust_test_marker` directly; `Node::parent` gives the same answer
+without an index, as `file/parents.rs` documents. After the fix: JSON 11.5 s, plain 14.1 s, against the baseline's
+9.8 s for both. The JSON was otherwise unchanged; the only difference was one owner in the edited file itself, which
+is analyzed too.
+
+- Regression test: `package::references::rust::placement::tests::placing_a_test_builds_no_whole_file_parent_index`
+  places a `#[rstest]` and a `#[tokio::test]` test, checks `prefix`/`exact` matching, and asserts no parent index
+  was built. It counts builds with a new `#[cfg(test)]` counter, `file::parents::builds_on_this_thread`. With the old
+  code it failed (3 builds instead of 1); it passes now.
+- The repo skill (`analysis-pipeline.md`) now records the opposite trap: never install a whole-file index around
+  a few climbs that run once per item.
+
+### Archive path guard
+
+The `test-toolkit` lint cell's `archive-path-guard` suite failed on the two `concat!(env!("CARGO_MANIFEST_DIR"), …)`
+fixture roots that Phase 2 added in `placement/tests.rs`. A compile-time path does not survive an archived (WSL2 or
+Windows CI) run. Phase 4 had not run this suite. Both now use `biscuit_test_harness::manifest_dir!().join(…)`; the
+guard passes and the placement slice passes (15 of 15). I ran the suite directly with the resolved plan:
+`affected_scope.py --plan-out <plan>` and then
+`BISCUIT_ARCHIVE_GUARD_PLAN=<plan> scripts/ci/companion_suites.py --suites '["archive-path-guard"]' --environment
+ubuntu-latest --gate lint`.
+
+### Pre-existing gap found (documented, not fixed)
+
+In `src/lib.rs`, `mod tests { use super::helper; #[test] fn t() { helper(1); } }` reports neither a dependent nor
+a test for a change to `helper`. `use crate::helper;` behaves the same, while `use super::*;` and
+`super::helper(…)` are found as `established`. The baseline binary behaves the same. The cause is the shared
+ordinary-search rule in `package/references/search.rs::occurrence_tier`: "an import in the seed's own file names
+something elsewhere". That rule is false for a Rust inline module importing an item from its own file. Fixing it
+changes ordinary dependents for every language, and this plan requires ordinary output to match the baseline, so it
+is recorded as a decision for review. `docs/blast-radius.md` ("What is excluded") now states the consequence and
+the workaround.
+
+### Representative output
+
+A scratch package (`demo`): `helper` changed; `src/lib.rs` has `mod tests { use super::*; #[test] fn plain …
+#[rstest::rstest] #[case(1)] fn family … }`, and `tests/custom.rs` is a `harness = false` target that calls
+`demo::helper`.
+
+```text
+Modified (body)
+  public function helper(x: u32) -> u32  src/lib.rs:1:1
+    established
+      - src/lib.rs#tests::plain 10:5 — Call helper 11:21
+      - src/lib.rs#tests::family 17:5 — Call helper 18:21
+    resolved
+      - tests/custom.rs#main 1:1 — Usage demo::helper 2:22
+      - tests/custom.rs#custom_case 6:1 — Usage demo::helper 7:22
+    Tests (depth 1)
+      - src/lib.rs#tests::plain 10:5 reference path, 1 step, established
+        via src/lib.rs#tests::plain Call helper 11:21
+        nextest: package(=demo) & kind(lib) & binary(=demo) & test(=tests::plain)
+      - src/lib.rs#tests::family 17:5 reference path, 1 step, established
+        via src/lib.rs#tests::family Call helper 18:21
+        nextest: package(=demo) & kind(lib) & binary(=demo) & test(/^tests::family($|::)/)
+      - tests/custom.rs#custom_case 6:1 reference path, 1 step, resolved
+        via tests/custom.rs#custom_case Usage demo::helper 7:22
+        unplaced: unsupported_harness in test custom
+      Limits: 1 helper at the depth bound not expanded.
+```
+
+The JSON for the unplaced test (a placed family has `state: placed`, `name_match: prefix` and the filter shown
+above):
+
+```json
+{
+  "selection": "reference_path", "distance": 1, "tier": "resolved",
+  "placement": {
+    "state": "unplaced", "reason": "unsupported_harness",
+    "nextest": {
+      "package": "demo",
+      "target": { "kind": "test", "name": "custom", "root": "tests/custom.rs", "test": true,
+                  "harness": false, "required_features": [], "proc_macro": false },
+      "test_name": null, "name_match": null, "filter": null
+    }
+  }
+}
+```
+
+The envelope's `test_discovery` for that change: `status: searched`, `depth: 1`, `unexpanded_helpers: 1`, every
+other counter 0.
+
+### Work counters and fixture provenance
+
+- The deterministic work counters for the test search are asserted in `tests/l1/blast_radius_reads.rs`
+  (`package_search_seeds`: a helper reached by two changes is searched once per level). The new
+  `#[cfg(test)]` parent-index counter covers the fix above. `hug blast-radius` does not print work counters, so
+  the real-diff measurements above are wall-clock times.
+- The frozen nextest listing (`lib/tests/fixtures/runnable_nextest/listing.json`) is unchanged since Phase 2 (one
+  maintainer `cargo nextest list` of that fixture with nextest 0.9.140). This phase reconciled live selectors
+  against a fresh `cargo nextest list` of `tree-hugger` (above).
+
+### Cross-OS check
+
+Needed: across all phases this plan changed file-system and path handling (manifest target paths, crate roots,
+portable report paths), terminal output, and serialized reports that contain paths. I ran
+`just cross-check <package> --os <os>` for `tree-hugger` and then `tree-hugger-cli`, with the three OSes
+concurrently. These runs started after the placement performance fix and before the archive-guard and WezTerm-test
+edits; both later edits are test-only, and the guard edit makes archived runs more robust.
+
+| OS (rig) | `tree-hugger` L1 | `tree-hugger-cli` L1 | Slow (≥ 5 s) |
+| --- | --- | --- | --- |
+| macOS (bolt) | 4334 run, 4334 passed | 2977 run, 2977 passed, 37 skipped (L2) | none |
+| WSL2 (build-wsl) | 4335 run, 4335 passed | 2986 run, 2986 passed, 37 skipped (L2) | 1 + 4, all 5.0–5.5 s |
+| Windows (build-win) | 4329 run, 4329 passed | 2966 run, 2966 passed, 37 skipped (L2) | 9 + 55 |
+
+No failures on any OS, so no fix rounds were needed and `os-failing` is not set.
+
+#### Slow tests
+
+| Test | OS | Package run | Alone |
+| --- | --- | --- | --- |
+| `resolution_rust::cargo_target_{binaries,benchmarks,examples,integration_tests}`, `resolution_rust::cargo_build_selection_controls_live_and_pinned_module_placement` | Windows | 7.3–8.4 s (5.1–7.3 s on 2026-11-28, before this feature) | binaries 1.96 s, benchmarks 1.93 s |
+| `resolution_damaged_alternatives::a_named_route_around_damage_and_a_competing_export_keep_their_results` | Windows | 7.38 s (6.1–7.2 s on 2026-11-28) | 2.24 s |
+| `resolution_damaged_alternatives::a_recovered_wildcard_branch_proves_no_dangling_use` | Windows | 5.60 s | not measured (same group) |
+| `resolution_go::go_invalid_workspace_disables_resolution` | Windows | 5.29 s (5.01 s on 2026-11-28) | 1.33 s |
+| `resolution_swift::swift_nested_go_cargo_node_and_python_packages_are_outside_both_inventories` | Windows | 5.05 s | 1.52 s |
+| `changed::blast_radius::test_selectors_classify_a_removal_by_the_base_tree` (this feature) | Windows | 6.11 s | 1.65 s |
+| `changed::blast_radius::annotated_and_defaulted_required_member_aliases_in_both_reports` | Windows | 6.71 s | 1.78 s |
+| `changed::blast_radius::an_unusable_alias_map_is_a_located_limit_in_every_json_mode_for_jsconfig` | Windows | 5.04 s | 1.80 s |
+| 44 `changed::ownership::*` cases (for example `dot_parent_committed::functions`) | Windows | 5.0–5.8 s (the same cases were 5.0–5.3 s on 2026-11-26) | `dot_parent_committed::functions` 1.46 s |
+| 8 `changed::type_changes::file_type_replacements_report_current_declarations_in_every_mode::*` | Windows | 5.4–6.3 s | `file_to_symlink::types` 1.88 s |
+| `symbols_relations::generic_boundary::csharp::fits_selected_owner` | WSL2 | 5.04 s | not measured |
+| `refs::producer_import_inventory_group_{role,source}`, `refs::commented_swift_generic_calls_survive_id_selected_reports`, `golden::json_full_over_multi_is_identical_with_one_thread` | WSL2 | 5.05–5.51 s | not measured |
+
+Attempt 1 measured representatives of each Windows group alone. I ran
+`cargo nextest run -p <pkg> --target x86_64-pc-windows-msvc -j 1 -E …` in the cross-check clone through an
+uploaded PowerShell script, because `just cross-check` cannot pass a parenthesized `-E` filter through its
+remote `just` layer. Every representative took 1.3–2.2 s alone. The slowness is contention in the full-package
+run on that 4-core rig: Git and `hug` process spawns under nextest's parallelism. The test bodies are not the
+cost, and the resolution and ownership groups were already slow before this feature. I made no second attempt,
+because no change to these tests would lower their 1.3–2.2 s solo cost enough to matter under that load. The
+WSL2 entries are within 0.5 s of the threshold and outside this feature's tests; I did not measure them alone.
+Linux and macOS have no slow tests.
+
+### Test-scope brackets
+
+- **Bracket 1** was folded into bracket 2: the whole area run takes about 75 s. The new regression test and the
+  placement slice (`just test-slice 'test(/placement::tests::/) | test(/file::parents::/)'`, 20 passed) ran first.
+- **Bracket 2**: `just test --no-fail-fast` in `tree-hugger/` three times (7320, 7321 and 7321 passed; no slow
+  test). `just lint` was clean, `just test-l2` passed 37 of 37, and the WezTerm L2 run passed 12 of 12 after its
+  fix.
+- **Bracket 3** was skipped. Only `tree-hugger-cli` depends on `tree-hugger`, and it is already in bracket 2. This
+  phase changed no exported signature or type: the fix is inside `rust_test_placements`, and the new parents
+  counter is `#[cfg(test)]` and `pub(crate)`. No public-surface test needed a new expected value. The scope
+  calculator (`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3
+  scripts/ci/affected_scope.py`) reports `packages: [tree-hugger, tree-hugger-cli, test-toolkit, darkmatter]`,
+  `change_class: package`. `darkmatter` is selected only because a guard test scans `.claude/skills` (its slice
+  passed 8 of 8), and `test-toolkit` only for its lint-only `archive-path-guard` suite, which passes after the fix
+  above.
+
+Phase 5 is complete. The feature is implemented and ready for review.

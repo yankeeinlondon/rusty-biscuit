@@ -9,7 +9,7 @@ reviewed: true
 reviewed-by: codex/gpt-6.1-sol
 reviewed-on: "2026-12-04"
 review-iterations: 0
-implemented: false
+implemented: true
 depends-on:
     - 2026-12-06-blast-radius-search-loops
 related:
@@ -34,6 +34,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+implemented-by: "claude/opus"
 ---
 
 # Blast radius: report the tests a change reaches, as runnable names

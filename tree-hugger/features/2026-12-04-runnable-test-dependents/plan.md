@@ -4,7 +4,7 @@ feature: 2026-12-04-runnable-test-dependents
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -99,6 +99,140 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_4:
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/symbol-kinds-and-visibility.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md
+    - tree-hugger/docs/symbol-records.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/testing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/testing.md
+source_files_during_phase_5:
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/rust/placement/tests.rs
+    - tree-hugger/lib/src/file/parents.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_5:
+    - tree-hugger/docs/blast-radius.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+source-code:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/tests_report.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/file/extract/attributes.rs
+    - tree-hugger/lib/src/file/extract/flags.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/tree_file.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/shared/schema_v2/facets.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/src/shared/schema_v2/types.rs
+    - tree-hugger/lib/tests/l1/manifest_loaders.rs
+    - tree-hugger/lib/tests/l1/symbols_flags.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/symbols/report.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - tree-hugger/cli/tests/symbols/wiring.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/rust/placement/tests.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/runnable_nextest.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.toml
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.lock
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/listing.json
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/lib.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/checks.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/test_walk.rs
+    - tree-hugger/lib/tests/l1/blast_radius_tests.rs
+    - tree-hugger/lib/tests/l1/blast_radius_test_placements.rs
+    - tree-hugger/lib/tests/l1/blast_radius_reads.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/historical_test_files.rs
+    - tree-hugger/lib/tests/l1/cache_index_repair.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/lib/src/file/parents.rs
+documentation:
+    - docs/dependencies.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/symbol-records.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/symbol-kinds-and-visibility.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/testing.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/testing.md
+completed-phase: 5
+implemented: true
 ---
 
 # Report runnable test dependents
@@ -589,7 +723,7 @@ specification](./spec.md) defines the scope.
 
 ### Wave 3 — Output wiring and caller documentation
 
-- [ ] Render test reports
+- [x] Render test reports
   - Implement rules 18–22 in `cli/src/{main.rs,blast_radius.rs}`. Use the same per-change
     encoder for JSON and JSON Lines and keep coverage for test-only extra work in the report
     envelope. Include relative paths for every nested evidence and target. Add a help assertion
@@ -606,7 +740,7 @@ specification](./spec.md) defines the scope.
     `require_level!` and the existing `shared_or_spawn` background broker and
     `cli/tests/support/terminal_report.rs` capture helper. Use no newly focused panes or GUI
     windows.
-- [ ] Document test discovery
+- [x] Document test discovery
   - Update `docs/{blast-radius,cli,library,symbol-records}.md`,
     `docs/symbol-records/versions.md`,
     `docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md` and the wire version
@@ -624,7 +758,7 @@ specification](./spec.md) defines the scope.
 
 ## Phase 5 — Integrated verification
 
-- [ ] Verify release contracts
+- [x] Verify release contracts
   - From `tree-hugger/`, run `just test --no-fail-fast`, `just lint`, and `just test-l2` using
     background visibility. Record which terminal backends ran using the harness results. Record
     actual host evidence. Additional platform evidence follows the existing CI schedule. Keep
@@ -643,7 +777,7 @@ specification](./spec.md) defines the scope.
     version/owner additions. Confirm both new owner Booleans are present, only source-derived
     recognition is stored, and old-wire and old-extractor fixtures miss and refill. Check `git
     diff --check` and review changes to comments and examples at every changed public contract.
-- [ ] Record implementation evidence
+- [x] Record implementation evidence
   - Write the commands, measured work counters, fixture provenance, actual platform/backend
     results and final checks in `./implementation-log.md`. Include representative plain and JSON
     results for a placed family and an unplaced test, plus any spec departure with the behavior
