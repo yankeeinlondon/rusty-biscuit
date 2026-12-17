@@ -1076,8 +1076,10 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs outermost --callees uses.ts");
     const UNBOUND: &str = "- Call log 12:20 — Unresolved (no binding or same-named declaration in this file)";
-    assert!(report.has_row(UNBOUND), "report:\n{}", report.plain());
-    report.assert_styled(UNBOUND, "— Unresolved", &["2"], "a dim explanation");
+    assert!(has_logical(harness, pane, &report, UNBOUND), "report:\n{}", report.plain());
+    // The full row is wider than an 80-column WezTerm pane, whose capture
+    // splits it; a list-item needle matches the row by its start.
+    report.assert_styled("- Call log 12:20 — Unresolved", "— Unresolved", &["2"], "a dim explanation");
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs nowhere geometry.ts");
     assert!(report.has_row("No declaration named nowhere in the scanned files."), "report:\n{}", report.plain());
@@ -1098,8 +1100,9 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 
 /// `blast-radius`: the base and scope lines, the change heading, the
 /// declaration with its linked location, bold tier headings and owners, dim
-/// evidence locations linked to their lines, `hug`'s own wrapping, and a
-/// removal's italic dangling marker and dim distance under `--depth`.
+/// evidence locations linked to their lines, `hug`'s own wrapping, a
+/// removal's italic dangling marker and dim distance under `--depth`, and
+/// the Rust `Tests` block ([`check_blast_radius_tests`]).
 fn check_blast_radius<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     let fixture = Fixture::new();
     std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
@@ -1156,6 +1159,119 @@ fn check_blast_radius<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     report.assert_rows_in_order(&["Removed", "public function buildShape(): Shape  geometry.ts (base 23:8)", "resolved", DANGLING, DEEPER]);
     report.assert_styled(DANGLING, "dangling", &["3"], "an italic dangling marker");
     report.assert_styled(DEEPER, "(2 steps)", &["2"], "a dim distance");
+
+    check_blast_radius_tests(harness, pane);
+}
+
+/// The Rust package of the `Tests` check: a unit test calling `helper`, an
+/// integration test reaching it through `wrap`, and a `harness = false`
+/// target whose `#[test]` cannot be placed.
+const RUST_TESTS_SOURCES: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [[test]]\nname = \"custom\"\npath = \"tests/custom.rs\"\nharness = false\n",
+    ),
+    (
+        "src/lib.rs",
+        "pub fn helper(x: u32) -> u32 { x + 1 }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test]\n    fn helper_adds() { assert_eq!(helper(1), 2); }\n}\n",
+    ),
+    (
+        "tests/it.rs",
+        "use demo::helper;\n\nfn wrap() -> u32 { helper(2) }\n\n#[test]\nfn integration() { assert_eq!(wrap(), 3); }\n",
+    ),
+    (
+        "tests/custom.rs",
+        "use demo::helper;\n\n#[test]\nfn custom_check() { assert_eq!(helper(3), 4); }\n\nfn main() {}\n",
+    ),
+];
+
+/// `blast-radius --depth 2` on a Rust package: each reached test's bold
+/// `file#name` with its dim location linked to its line, the italic
+/// selection, the dim `via` witness with linked locations, a placed
+/// `nextest:` filter, an unplaced reason, and `hug`'s wrapping of the block
+/// at 50 columns under the list's hanging indent.
+fn check_blast_radius_tests<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
+    let fixture = Fixture::empty();
+    for (path, source) in RUST_TESTS_SOURCES {
+        let path = fixture.repo.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("create fixture directory");
+        std::fs::write(&path, source).expect("write Rust fixture");
+    }
+    fixture.commit();
+    let lib = fixture.repo.path().join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("read src/lib.rs");
+    std::fs::write(&lib, source.replace("x + 1", "x + 2 - 1")).expect("edit src/lib.rs");
+    // The `row` lookups below need their rows whole; the widest is 79 columns.
+    assert_pane_fits(harness, pane, 80);
+
+    const UNIT: &str = "- src/lib.rs#tests::helper_adds 7:5 reference path, 1 step, established";
+    const UNIT_VIA: &str = "via src/lib.rs#tests::helper_adds Usage helper 7:35";
+    const UNIT_FILTER: &str = "nextest: package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)";
+    const CUSTOM: &str = "- tests/custom.rs#custom_check 4:1 reference path, 1 step, resolved";
+    const UNPLACED: &str = "unplaced: unsupported_harness in test custom";
+    const INTEGRATION: &str = "- tests/it.rs#integration 6:1 reference path, 2 steps, resolved";
+    const INTEGRATION_VIA: &str = "via tests/it.rs#wrap Call helper 3:20 → tests/it.rs#integration Usage wrap 6:31";
+    const INTEGRATION_FILTER: &str = "nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)";
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "blast-radius --depth 2");
+    report.assert_rows_in_order(&[
+        "Modified (body)",
+        "Tests (depth 2)",
+        UNIT,
+        UNIT_VIA,
+        CUSTOM,
+        UNPLACED,
+        INTEGRATION,
+        INTEGRATION_FILTER,
+    ]);
+    for row in [UNIT_FILTER, INTEGRATION_VIA] {
+        assert!(has_logical(harness, pane, &report, row), "expected the row {row:?}.\nreport:\n{}", report.plain());
+    }
+    report.assert_styled("Tests (depth 2)", "Tests", &["1"], "a bold Tests heading");
+    report.assert_styled(UNIT, "src/lib.rs#tests::helper_adds", &["1"], "a bold test name");
+    report.assert_styled(UNIT, "7:5", &["2"], "a dim test location");
+    report.assert_styled(UNIT, "reference path", &["3"], "an italic selection");
+    report.assert_styled(UNIT_VIA, "via", &["2"], "a dim witness label");
+    report.assert_styled(UNIT_VIA, "7:35", &["2"], "a dim witness location");
+    report.assert_styled(INTEGRATION_FILTER, "nextest:", &["2"], "a dim filter label");
+    report.assert_styled(UNPLACED, "unplaced:", &["2"], "a dim unplaced label");
+    assert_style(&report, INTEGRATION_FILTER, "package(=demo)", &[], &["1", "2", "3"], "a plain filter");
+    if pane.osc8 {
+        for (needle, destination, text) in [(UNIT, "/src/lib.rs#L7", "7:5"), (UNIT_VIA, "/src/lib.rs#L7", "7:35")] {
+            let row = report.row(needle);
+            assert!(
+                has_hyperlink(&row.raw, destination, text),
+                "expected {text} linked to {destination}.\nrow:\n{:?}",
+                row.raw,
+            );
+        }
+    }
+
+    // At 50 columns `hug` breaks the block itself: every piece of a test
+    // hangs under the item's text, and the pieces rejoin to the same rows.
+    let report = run_hug(harness, pane, &fixture, "COLUMNS=50", "blast-radius --depth 2");
+    let rows = shown_rows(&report);
+    assert!(rows.iter().all(|row| row.chars().count() <= 50), "no row past 50 columns: {rows:?}");
+    let block: Vec<&str> = rows
+        .iter()
+        .skip_while(|row| row.trim() != "Tests (depth 2)")
+        .skip(1)
+        .take_while(|row| row.starts_with("      "))
+        .copied()
+        .collect();
+    assert!(block.len() > 9, "the Tests block wraps at 50 columns: {rows:?}");
+    for row in &block {
+        assert!(
+            row.starts_with("      - ") || (row.starts_with("        ") && !row[8..].starts_with(' ')),
+            "a wrapped test row keeps the hanging indent: {row:?}\nrows: {rows:?}",
+        );
+    }
+    let joined = block.iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ");
+    for text in [UNIT_FILTER, UNPLACED, INTEGRATION_FILTER, INTEGRATION_VIA] {
+        assert!(joined.contains(text), "expected {text:?} in the wrapped block: {block:?}");
+    }
 }
 
 // ------------------------------------------------------------------

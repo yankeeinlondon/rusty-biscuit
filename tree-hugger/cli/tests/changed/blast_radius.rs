@@ -87,6 +87,10 @@ fn the_listing_shows_the_base_scope_tiers_evidence_and_a_summary() {
              \x20     - src/parse.rs#run 5:1 — Call parse 6:5\n\
              \x20   name_only\n\
              \x20     - src/cli.rs#main 3:1 — Call parse 4:5\n\
+             \x20   Tests (depth 1)\n\
+             \x20     (no tests found)\n\
+             \x20     Limits: 1 name_only helper site not followed (follow with --include name-only-test-paths); \
+             1 helper at the depth bound not expanded.\n\
              \n\
              1 change (1 declaration, 0 file-level); 2 dependents listed, 2 files searched.\n"
         )
@@ -102,7 +106,7 @@ fn json_carries_versions_full_ids_both_sides_and_errors_last() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.ends_with(",\"errors\":[]}\n"), "{stdout}");
     let report = json_of(&stdout);
-    assert_eq!(report["report_schema_version"], 1);
+    assert_eq!(report["report_schema_version"], 2);
     assert_eq!(report["base"]["commit_id"], head_id(&repo));
     assert_eq!(report["base"]["requested"], "head");
     assert_eq!(report["scope"], serde_json::json!({"kind": "package", "name": "demo", "path": "."}));
@@ -248,6 +252,8 @@ fn argument_errors_exit_two_before_discovery() {
         &["blast-radius", "--include", "name-only", "--no-dependents"],
         &["blast-radius", "--depth", "2", "--count"],
         &["blast-radius", "--depth", "2", "--no-dependents"],
+        &["blast-radius", "--include", "name-only-test-paths", "--count"],
+        &["blast-radius", "--include", "name-only-test-paths", "--no-dependents"],
         &["blast-radius", "--depth", "0"],
         &["blast-radius", "--depth", "-1"],
         &["blast-radius", "--depth", "two"],
@@ -273,6 +279,20 @@ fn a_malformed_package_manifest_is_a_located_request_failure() {
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Cargo.toml") && stderr.contains("line 2"), "{stderr}");
+
+    // A malformed target field decides test placement, so it fails the
+    // request at its own location in every mode.
+    for (manifest, pointer, line, mode) in [
+        ("[[test]]\nname = \"it\"\nharness = \"no\"\n", "/test/0/harness", "line 6", "--json"),
+        ("[[bin]]\nname = \"b\"\nrequired-features = [1]\n", "/bin/0/required-features/0", "line 6", "--plain"),
+    ] {
+        repo.write("Cargo.toml", &format!("{CARGO}\n{manifest}"));
+        let output = repo.hug(&["blast-radius", mode]);
+        assert_eq!(output.status.code(), Some(1), "{pointer}");
+        assert!(output.stdout.is_empty(), "{pointer}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("Cargo.toml") && stderr.contains(pointer) && stderr.contains(line), "{stderr}");
+    }
 
     std::fs::remove_file(repo.dir.path().join("Cargo.toml")).unwrap();
     repo.write("package.json", "{\"name\": \"demo\", \"name\": \"again\"}\n");
@@ -356,17 +376,29 @@ fn resolved_dangling_and_deeper_dependents_are_listed_and_in_json() {
          \x20   resolved\n\
          \x20     - src/cli.rs#main 3:1 — Call parse 4:5\n"
     );
+    // No test reaches either change; each searched one says so, with the
+    // helper left at the depth bound.
+    let no_tests = |depth: u8| {
+        format!(
+            "\x20   Tests (depth {depth})\n\
+             \x20     (no tests found)\n\
+             \x20     Limits: 1 helper at the depth bound not expanded.\n"
+        )
+    };
     assert_eq!(
         repo.stdout(&["blast-radius", "--plain"]),
         format!(
             "{header}\
+             {tests}\
              \n\
              Removed\n\
              \x20 public function gone() -> u8  src/parse.rs (base 5:1)\n\
              \x20   resolved\n\
              \x20     - src/cli.rs#main 3:1 dangling — Call gone 4:18\n\
+             {tests}\
              \n\
-             2 changes (2 declarations, 0 file-level); 2 dependents listed, 3 files searched.\n"
+             2 changes (2 declarations, 0 file-level); 2 dependents listed, 3 files searched.\n",
+            tests = no_tests(1)
         )
     );
     assert_eq!(
@@ -374,14 +406,17 @@ fn resolved_dangling_and_deeper_dependents_are_listed_and_in_json() {
         format!(
             "{header}\
              \x20     - src/cli.rs#outer 7:1 (2 steps) — Call main 8:5\n\
+             {tests}\
              \n\
              Removed\n\
              \x20 public function gone() -> u8  src/parse.rs (base 5:1)\n\
              \x20   resolved\n\
              \x20     - src/cli.rs#main 3:1 dangling — Call gone 4:18\n\
              \x20     - src/cli.rs#outer 7:1 (2 steps) — Call main 8:5\n\
+             {tests}\
              \n\
-             2 changes (2 declarations, 0 file-level); 4 dependents listed, 3 files searched.\n"
+             2 changes (2 declarations, 0 file-level); 4 dependents listed, 3 files searched.\n",
+            tests = no_tests(2)
         )
     );
 
@@ -2144,4 +2179,388 @@ fn standard_iterator_blast_radius_reuses_the_written_occurrence_across_cache_sta
         assert_eq!(cache.query(source, &query).unwrap().lookup, CacheLookup::Hit);
     }
     assert_eq!(repo.json(&args), uncached);
+}
+
+// ─── Runnable tests ──────────────────────────────────────────────────────
+
+/// A Cargo package whose tests exercise every way a test is selected and
+/// placed: a unit test, an integration test two steps away through `wrap`,
+/// a `harness = false` target, an `rstest` family, and a file whose only use
+/// of `Point` has no declaration owner.
+const SUITE: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nedition = \"2021\"\n\n[dev-dependencies]\nrstest = \"0.25\"\n\n\
+         [[test]]\nname = \"custom\"\npath = \"tests/custom.rs\"\nharness = false\n",
+    ),
+    (
+        "src/lib.rs",
+        "pub fn helper(x: u32) -> u32 {\n    x + 1\n}\n\npub struct Point;\n\n#[cfg(test)]\nmod tests {\n    \
+         #[test]\n    fn helper_adds() {\n        assert_eq!(super::helper(1), 2);\n    }\n}\n",
+    ),
+    ("tests/it.rs", "fn wrap() -> u32 {\n    demo::helper(2)\n}\n\n#[test]\nfn integration() {\n    assert_eq!(wrap(), 3);\n}\n"),
+    ("tests/custom.rs", "#[test]\nfn custom_case() {\n    demo::helper(1);\n}\n\nfn main() {}\n"),
+    (
+        "tests/family.rs",
+        "use rstest::rstest;\n\n#[rstest]\n#[case(1)]\n#[case(2)]\nfn cases(#[case] value: u32) {\n    \
+         assert!(demo::helper(value) > 1);\n}\n",
+    ),
+    ("tests/fallback.rs", "pub trait Local {}\n\nimpl Local for demo::Point {}\n\n#[test]\nfn one() {}\n"),
+];
+
+/// [`SUITE`] with `helper`'s body, `Point`'s shape and the unit test's
+/// assertion edited: three changes, one of them a test.
+fn suite() -> Repo {
+    let repo = Repo::committed(SUITE);
+    let lib = SUITE[1].1.replace("x + 1", "x + 2").replace("pub struct Point;", "pub struct Point(u8);");
+    repo.write("src/lib.rs", &lib.replace("helper(1), 2)", "helper(1), 3)"));
+    repo
+}
+
+/// The change named `name` of a `--json` report.
+fn change<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["name"] == name)
+        .unwrap_or_else(|| panic!("no change {name}: {report}"))
+}
+
+/// `(file, qualified name, selection, distance, tier, filter or unplaced
+/// reason)` of every test of a change.
+fn test_rows(change: &Value) -> Vec<(String, String, String, u64, String, String)> {
+    change["tests"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tests were not searched: {change}"))
+        .iter()
+        .map(|test| {
+            let text = |value: &Value| value.as_str().unwrap_or("-").to_string();
+            let placement = &test["placement"];
+            let placed = match placement["state"].as_str() {
+                Some("placed") => text(&placement["nextest"]["filter"]),
+                _ => format!("unplaced {}", text(&placement["reason"])),
+            };
+            (
+                text(&test["file"]),
+                text(&test["owner"]["qualified_name"]),
+                text(&test["selection"]),
+                test["distance"].as_u64().unwrap(),
+                text(&test["tier"]),
+                placed,
+            )
+        })
+        .collect()
+}
+
+/// Every `file` and `root` string under `value`, which must be
+/// checkout-relative with forward slashes on every host.
+fn assert_relative_paths(value: &Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                if let (true, Some(path)) = (key == "file" || key == "root", inner.as_str()) {
+                    let drive = path.as_bytes().get(1) == Some(&b':');
+                    assert!(!path.starts_with('/') && !drive && !path.contains('\\'), "{key}: {path}");
+                }
+                assert_relative_paths(inner);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(assert_relative_paths),
+        _ => {}
+    }
+}
+
+/// The three selections, a prefix-matched `rstest` family and an unplaced
+/// `harness = false` test, in the listing and in JSON, with every JSON
+/// Lines change equal to its envelope change.
+#[test]
+fn reached_tests_carry_their_selection_witness_and_placement_in_every_report() {
+    let repo = suite();
+    let text = repo.stdout(&["blast-radius", "--plain", "--depth", "2"]);
+    for block in [
+        "    Tests (depth 2)\n\
+         \x20     - src/lib.rs#tests::helper_adds 10:5 reference path, 1 step, established\n\
+         \x20       via src/lib.rs#tests::helper_adds Usage super::helper 11:27\n\
+         \x20       nextest: package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)\n\
+         \x20     - tests/custom.rs#custom_case 2:1 reference path, 1 step, resolved\n\
+         \x20       via tests/custom.rs#custom_case Call demo::helper 3:11\n\
+         \x20       unplaced: unsupported_harness in test custom\n\
+         \x20     - tests/family.rs#cases 6:1 reference path, 1 step, resolved\n\
+         \x20       via tests/family.rs#cases Usage demo::helper 7:19\n\
+         \x20       nextest: package(=demo) & kind(test) & binary(=family) & test(/^cases($|::)/)\n\
+         \x20     - tests/it.rs#integration 6:1 reference path, 2 steps, resolved\n\
+         \x20       via tests/it.rs#wrap Call demo::helper 2:11 → tests/it.rs#integration Usage wrap 7:16\n\
+         \x20       nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)\n\n",
+        "    Tests (depth 2)\n\
+         \x20     - tests/fallback.rs#one 6:1 file fallback, 1 step\n\
+         \x20       via tests/fallback.rs (no declaration owner) Usage demo::Point 3:22\n\
+         \x20       nextest: package(=demo) & kind(test) & binary(=fallback) & test(=one)\n\n",
+        "    (no dependents found)\n\
+         \x20   Tests (depth 2)\n\
+         \x20     - src/lib.rs#tests::helper_adds 10:5 changed test\n\
+         \x20       nextest: package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)\n\n",
+    ] {
+        assert!(text.contains(block), "missing:\n{block}\nin:\n{text}");
+    }
+    assert!(!text.contains("Limits:"), "{text}");
+
+    let report = repo.json(&["blast-radius", "--json", "--depth", "2"]);
+    let row = |file: &str, name: &str, selection: &str, distance: u64, tier: &str, placed: &str| {
+        (file.to_string(), name.to_string(), selection.to_string(), distance, tier.to_string(), placed.to_string())
+    };
+    assert_eq!(test_rows(change(&report, "helper")), [
+        row("src/lib.rs", "tests::helper_adds", "reference_path", 1, "established",
+            "package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)"),
+        row("tests/custom.rs", "custom_case", "reference_path", 1, "resolved", "unplaced unsupported_harness"),
+        row("tests/family.rs", "cases", "reference_path", 1, "resolved",
+            "package(=demo) & kind(test) & binary(=family) & test(/^cases($|::)/)"),
+        row("tests/it.rs", "integration", "reference_path", 2, "resolved",
+            "package(=demo) & kind(test) & binary(=it) & test(=integration)"),
+    ]);
+    assert_eq!(test_rows(change(&report, "Point")), [
+        row("tests/fallback.rs", "one", "file_fallback", 1, "-", "package(=demo) & kind(test) & binary(=fallback) & test(=one)"),
+    ]);
+    assert_eq!(test_rows(change(&report, "helper_adds")), [
+        row("src/lib.rs", "tests::helper_adds", "changed_test", 0, "-",
+            "package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)"),
+    ]);
+    for name in ["helper", "Point", "helper_adds"] {
+        assert_eq!(change(&report, name)["test_discovery"], serde_json::json!({
+            "status": "searched", "depth": 2, "include_name_only_test_paths": false,
+            "name_only_helper_sites_unfollowed": 0, "unexpanded_helpers": 0,
+            "ownerless_sites_without_tests": 0, "unresolved_placement_sites": 0,
+        }), "{name}");
+    }
+
+    let tests = change(&report, "helper")["tests"].as_array().unwrap();
+    // The unplaced row keeps its target facts but has no selector.
+    assert_eq!(tests[1]["placement"], serde_json::json!({
+        "state": "unplaced", "reason": "unsupported_harness",
+        "nextest": {
+            "package": "demo",
+            "target": {"kind": "test", "name": "custom", "root": "tests/custom.rs", "test": true, "harness": false,
+                "required_features": [], "proc_macro": false},
+            "test_name": null, "name_match": null, "filter": null,
+        },
+    }));
+    assert_eq!(tests[2]["placement"]["nextest"]["name_match"], "prefix");
+    assert_eq!(tests[2]["placement"]["nextest"]["test_name"], "cases");
+    assert_eq!(tests[0]["placement"]["nextest"]["name_match"], "exact");
+    assert_eq!(tests[0]["placement"]["reason"], Value::Null);
+    assert_eq!(tests[0]["owner"]["is_runnable_test"], true);
+    // The witness runs from the change toward the test, one step per edge.
+    let witness: Vec<(&str, &str, &str, &str)> = tests[3]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (
+                step["file"].as_str().unwrap(),
+                step["owner"]["qualified_name"].as_str().unwrap(),
+                step["site"]["kind"].as_str().unwrap(),
+                step["site"]["written"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(witness, [("tests/it.rs", "wrap", "call", "demo::helper"), ("tests/it.rs", "integration", "usage", "wrap")]);
+    assert_eq!(tests[3]["evidence"][0]["owner"]["is_runnable_test"], false, "the helper `wrap` is no test");
+    let fallback = &change(&report, "Point")["tests"][0];
+    assert_eq!((&fallback["tier"], &fallback["evidence"][0]["owner"]), (&Value::Null, &Value::Null));
+    assert_eq!(change(&report, "helper_adds")["tests"][0]["evidence"], serde_json::json!([]));
+    assert_eq!(report["coverage"]["test_search"], serde_json::json!({"limited_files": [], "inaccessible": [], "config_limits": []}));
+    for change in report["changes"].as_array().unwrap() {
+        assert_relative_paths(&change["tests"]);
+    }
+
+    let lines: Vec<Value> = repo.stdout(&["blast-radius", "--jsonl", "--depth", "2"]).lines().map(json_of).collect();
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(lines.len(), changes.len());
+    for (line, change) in lines.iter().zip(changes) {
+        assert_eq!(&line["change"], change);
+        assert_eq!(line["coverage"]["test_search"], report["coverage"]["test_search"]);
+        assert_eq!(line["coverage"], report["coverage"]);
+        assert_eq!(line["report_schema_version"], 2);
+    }
+}
+
+/// Cold, warm and uncached runs, with one and four workers, report the same
+/// tests.
+#[test]
+fn reached_tests_are_identical_across_workers_and_cache_states() {
+    let repo = suite();
+    let args = ["blast-radius", "--json", "--depth", "2"];
+    let run = |workers: &str, extra: &[&str]| {
+        let args = [args.as_slice(), extra].concat();
+        let output = run_hug_env(repo.temp.path(), repo.dir.path(), &args, &[("RAYON_NUM_THREADS", workers)]);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    let tests = |stdout: &[u8]| -> Vec<Value> {
+        let report = json_of(std::str::from_utf8(stdout).unwrap());
+        report["changes"].as_array().unwrap().iter().map(|change| change["tests"].clone()).collect()
+    };
+    let db = crate::db_in(repo.temp.path());
+    let uncached = run("1", &["--no-cache"]);
+    assert!(!db.exists(), "--no-cache writes no database");
+    let found = tests(&uncached);
+    assert_eq!(found.iter().map(|list| list.as_array().unwrap().len()).collect::<Vec<_>>(), [4, 1, 1]);
+    let cold = run("4", &[]);
+    assert!(db.is_file());
+    let warm = run("1", &[]);
+    assert_eq!(tests(&cold), found, "cold");
+    assert_eq!(tests(&warm), found, "warm");
+    assert_eq!(cold, uncached);
+    assert_eq!(warm, uncached);
+}
+
+/// `parse` has two candidate module files, so every use of it is
+/// `name_only`: `direct` uses it, `via` only through `helper`; two ownerless
+/// sites in `table.rs` and a test in `orphan.rs`, outside the module tree,
+/// fill the other limits.
+fn name_only_tests() -> Repo {
+    let parse = |value: u8| format!("pub const fn parse() -> u8 {{\n    {value}\n}}\n");
+    let repo = Repo::committed(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "pub mod foo;\nmod caller;\nmod table;\n"),
+        ("src/foo.rs", &parse(1)),
+        ("src/foo/mod.rs", &parse(3)),
+        (
+            "src/caller.rs",
+            "use crate::foo::parse;\n\npub fn helper() -> u8 {\n    parse()\n}\n\n#[test]\nfn direct() {\n    parse();\n}\n\n\
+             #[test]\nfn via() {\n    helper();\n}\n",
+        ),
+        ("src/table.rs", "const _: u8 = crate::foo::parse();\nconst _: u8 = crate::foo::parse();\n"),
+        ("src/orphan.rs", "use crate::foo::parse;\n\n#[test]\nfn orphan() {\n    parse();\n}\n"),
+    ]);
+    repo.write("src/foo.rs", &parse(2));
+    repo
+}
+
+/// The opt-in follows the name-only helper to `via` (at depth 2; at depth 1
+/// it is a helper at the bound), while the ordinary dependents stay the
+/// same; every nonzero limit is listed.
+#[test]
+fn name_only_test_paths_are_followed_on_request_and_limits_are_listed() {
+    let repo = name_only_tests();
+    let direct = "      - src/caller.rs#direct 8:1 reference path, 1 step, name_only\n\
+                  \x20       via src/caller.rs#direct Call parse 9:5\n\
+                  \x20       nextest: package(=demo) & kind(lib) & binary(=demo) & test(=caller::direct)\n\
+                  \x20     - src/orphan.rs#orphan 4:1 reference path, 1 step, name_only\n\
+                  \x20       via src/orphan.rs#orphan Call parse 5:5\n\
+                  \x20       unplaced: no_crate_root\n";
+    let rest = "2 sites without a declaration owner with no test in its file; \
+                1 reference site with an unproved module placement.\n";
+    let text = repo.stdout(&["blast-radius", "--plain"]);
+    let expected = format!(
+        "    Tests (depth 1)\n{direct}\
+         \x20     Limits: 1 name_only helper site not followed (follow with --include name-only-test-paths); {rest}"
+    );
+    assert!(text.contains(&expected), "missing:\n{expected}\nin:\n{text}");
+    let text = repo.stdout(&["blast-radius", "--plain", "--include", "name-only-test-paths"]);
+    let expected = format!(
+        "    Tests (depth 1, name-only paths followed)\n{direct}\
+         \x20     Limits: 1 helper at the depth bound not expanded; {rest}"
+    );
+    assert!(text.contains(&expected), "missing:\n{expected}\nin:\n{text}");
+    assert!(!text.contains("caller.rs#via"), "{text}");
+
+    let off = repo.json(&["blast-radius", "--json", "--depth", "2"]);
+    let on = repo.json(&["blast-radius", "--json", "--depth", "2", "--include", "name-only-test-paths"]);
+    let (off, on) = (change(&off, "parse"), change(&on, "parse"));
+    assert_eq!(off["dependents"], on["dependents"]);
+    assert_eq!(off["coverage"], on["coverage"]);
+    let names = |change: &Value| -> Vec<(String, String)> {
+        test_rows(change).into_iter().map(|(_, name, _, distance, tier, _)| (format!("{name}@{distance}"), tier)).collect()
+    };
+    let name_only = |name: &str| (name.to_string(), "name_only".to_string());
+    assert_eq!(names(off), [name_only("direct@1"), name_only("orphan@1")]);
+    assert_eq!(names(on), [name_only("direct@1"), name_only("orphan@1"), name_only("via@2")]);
+    let limits = |change: &Value| {
+        let discovery = &change["test_discovery"];
+        let count = |key: &str| discovery[key].as_u64().unwrap();
+        (
+            discovery["include_name_only_test_paths"].as_bool().unwrap(),
+            count("name_only_helper_sites_unfollowed"),
+            count("unexpanded_helpers"),
+            count("ownerless_sites_without_tests"),
+            count("unresolved_placement_sites"),
+        )
+    };
+    assert_eq!(limits(off), (false, 1, 0, 2, 1));
+    assert_eq!(limits(on), (true, 0, 0, 2, 1));
+    let orphan = &on["tests"][1]["placement"];
+    assert_eq!(orphan, &serde_json::json!({"state": "unplaced", "reason": "no_crate_root", "nextest": null}));
+    assert_relative_paths(&on["tests"]);
+}
+
+/// A searched change with no test lists `[]`; formatting-only and
+/// file-level changes are never searched (`null`), and `--no-dependents`
+/// skips the search with no depth and no test-search coverage. `--count`
+/// is unchanged.
+#[test]
+fn unsearched_and_empty_test_lists_are_told_apart() {
+    let repo = parse_package();
+    repo.write(
+        "src/parse.rs",
+        &format!("// a note\n{}", PARSE.replace("text.len()", "text.len() + 1").replace("    parse(\"x\")", "        parse(\"x\")")),
+    );
+    let include = ["blast-radius", "--include", "formatting-changes"];
+    let status = |report: &Value| -> Vec<(String, Value, Value)> {
+        report["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| {
+                let discovery = &change["test_discovery"];
+                (discovery["status"].as_str().unwrap().to_string(), discovery["depth"].clone(), change["tests"].clone())
+            })
+            .collect()
+    };
+    let row = |status: &str, depth: Value, tests: Value| (status.to_string(), depth, tests);
+    let searched = repo.json(&[include.as_slice(), &["--json"]].concat());
+    assert_eq!(entries(&searched), [
+        ("symbol".into(), "modified".into(), "parse".into()),
+        ("symbol".into(), "modified".into(), "run".into()),
+        ("file_level".into(), String::new(), "src/parse.rs".into()),
+    ]);
+    assert_eq!(status(&searched), [
+        row("searched", 1.into(), serde_json::json!([])),
+        row("formatting_only", 1.into(), Value::Null),
+        row("file_level", 1.into(), Value::Null),
+    ]);
+    assert!(searched["coverage"]["test_search"].is_object(), "{searched}");
+
+    let skipped = repo.json(&[include.as_slice(), &["--json", "--no-dependents"]].concat());
+    assert_eq!(status(&skipped), [
+        row("skipped", Value::Null, Value::Null),
+        row("formatting_only", Value::Null, Value::Null),
+        row("file_level", Value::Null, Value::Null),
+    ]);
+    assert_eq!(skipped["coverage"]["test_search"], Value::Null);
+
+    let text = repo.stdout(&[include.as_slice(), &["--plain"]].concat());
+    assert_eq!(text.matches("Tests (depth 1)\n      (no tests found)\n").count(), 1, "{text}");
+    let text = repo.stdout(&[include.as_slice(), &["--plain", "--no-dependents"]].concat());
+    assert!(!text.contains("Tests"), "{text}");
+    assert_eq!(repo.stdout(&[include.as_slice(), &["--count"]].concat()), "3\n");
+}
+
+/// The opt-in is listed in help and rejected where no dependents are
+/// followed.
+#[test]
+fn name_only_test_paths_is_documented_and_needs_a_dependent_search() {
+    let repo = parse_package();
+    let help = repo.stdout(&["blast-radius", "--help"]);
+    assert!(help.contains("name-only-test-paths"), "{help}");
+    for other in ["--count", "--no-dependents"] {
+        let output = repo.hug(&["blast-radius", "--include", "name-only-test-paths", other]);
+        assert_eq!(output.status.code(), Some(2), "{other}");
+        assert!(output.stdout.is_empty(), "{other}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("`--include name-only-test-paths` follows dependents to tests, and `{other}` searches none")),
+            "{stderr}"
+        );
+    }
 }

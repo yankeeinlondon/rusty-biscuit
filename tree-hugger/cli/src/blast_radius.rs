@@ -3,9 +3,11 @@
 //!
 //! The library ([`tree_hugger::blast_radius`]) decides the report; this
 //! module only writes it: a listing (styled or plain), one `--json`
-//! envelope, one `--jsonl` line per change, or a `--count`. Every path is
-//! relative to the checkout root, which JSON states as `root_dir`. User
-//! contract: `tree-hugger/docs/blast-radius.md`.
+//! envelope, one `--jsonl` line per change, or a `--count`. JSON and JSON
+//! Lines encode a change with the same [`change_meta`], test list and test
+//! discovery coverage included. Every path is relative to the checkout root,
+//! which JSON states as `root_dir`. User contract:
+//! `tree-hugger/docs/blast-radius.md`.
 
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -19,8 +21,10 @@ use tree_hugger::package::references::{
     ResolutionLimit, RouteKind, ScopeKind, SeedDependents, Tier,
 };
 use tree_hugger::{
-    BlastCoverage, BlastEntry, BlastRadiusReport, FieldAccess, LimitReason, SchemaVersion, SymbolBlast, SymbolKindV2, SymbolRecord,
-    SymbolScope, TextSpan, portable_relative,
+    BlastCoverage, BlastEntry, BlastRadiusReport, FieldAccess, LimitReason, NameMatch, NextestPlacement, RunnerPlacement,
+    SchemaVersion, SymbolBlast, SymbolKindV2, SymbolRecord, SymbolScope, TestDependent, TestDiscoveryCoverage,
+    TestDiscoveryStatus, TestEvidenceStep, TestPlacement, TestSearchCoverage, TestSelection, TextSpan, UnplacedReason,
+    portable_relative,
 };
 
 use crate::render::{Renderer, literal};
@@ -29,7 +33,7 @@ use biscuit_terminal::prelude::{Prose, UnorderedList};
 
 /// Version of the blast-radius envelope, independent of the declaration
 /// reports' version.
-pub(crate) const BLAST_REPORT_SCHEMA_VERSION: u32 = 1;
+pub(crate) const BLAST_REPORT_SCHEMA_VERSION: u32 = 2;
 
 /// How the report is written.
 pub(crate) enum BlastFormat<'r> {
@@ -171,6 +175,26 @@ struct CoverageMeta {
     limited_files: Vec<LimitedFileMeta>,
     inaccessible: Vec<InaccessibleMeta>,
     config_limits: Vec<ConfigLimitMeta>,
+    /// What limited the test search, apart from the lists above; `null`
+    /// when no change was searched.
+    test_search: Option<TestSearchMeta>,
+}
+
+#[derive(Serialize)]
+struct TestSearchMeta {
+    limited_files: Vec<LimitedFileMeta>,
+    inaccessible: Vec<InaccessibleMeta>,
+    config_limits: Vec<ConfigLimitMeta>,
+}
+
+impl TestSearchMeta {
+    fn new(coverage: &TestSearchCoverage, root: &Path) -> Self {
+        Self {
+            limited_files: coverage.limited_files.iter().map(|file| LimitedFileMeta::new(file, root)).collect(),
+            inaccessible: coverage.inaccessible.iter().map(|file| InaccessibleMeta::new(file, root)).collect(),
+            config_limits: coverage.config_limits.iter().map(|limit| ConfigLimitMeta::new(limit, root)).collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -202,6 +226,7 @@ impl CoverageMeta {
             limited_files: coverage.limited_files.iter().map(|file| LimitedFileMeta::new(file, root)).collect(),
             inaccessible: coverage.inaccessible.iter().map(|file| InaccessibleMeta::new(file, root)).collect(),
             config_limits: coverage.config_limits.iter().map(|limit| ConfigLimitMeta::new(limit, root)).collect(),
+            test_search: coverage.test_search.as_ref().map(|search| TestSearchMeta::new(search, root)),
         }
     }
 }
@@ -262,6 +287,147 @@ impl<'a> EvidenceMeta<'a> {
 }
 
 #[derive(Serialize)]
+struct TestMeta<'a> {
+    file: String,
+    owner: &'a DependentOwner,
+    span: &'a TextSpan,
+    selection: TestSelection,
+    distance: usize,
+    /// `null` for a changed test and a file fallback.
+    tier: Option<Tier>,
+    evidence: Vec<TestStepMeta<'a>>,
+    placement: PlacementMeta,
+}
+
+impl<'a> TestMeta<'a> {
+    fn new(test: &'a TestDependent, root: &Path) -> Self {
+        Self {
+            file: portable_relative(&test.file, root),
+            owner: &test.owner,
+            span: &test.span,
+            selection: test.selection,
+            distance: test.distance,
+            tier: test.tier,
+            evidence: test.evidence.iter().map(|step| TestStepMeta::new(step, root)).collect(),
+            placement: PlacementMeta::new(&test.placement, root),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TestStepMeta<'a> {
+    file: String,
+    /// `null` for an ownerless site.
+    owner: Option<&'a DependentOwner>,
+    span: &'a TextSpan,
+    site: EvidenceMeta<'a>,
+    dangling: bool,
+}
+
+impl<'a> TestStepMeta<'a> {
+    fn new(step: &'a TestEvidenceStep, root: &Path) -> Self {
+        Self {
+            file: portable_relative(&step.file, root),
+            owner: step.owner.as_ref(),
+            span: &step.span,
+            site: EvidenceMeta::new(&step.site, root),
+            dangling: step.dangling,
+        }
+    }
+}
+
+/// `placement`: runner facts sit under their runner's key, `null` when
+/// none is known.
+#[derive(Serialize)]
+struct PlacementMeta {
+    state: &'static str,
+    /// `null` for a placed test.
+    reason: Option<UnplacedReason>,
+    nextest: Option<NextestMeta>,
+}
+
+impl PlacementMeta {
+    fn new(placement: &TestPlacement, root: &Path) -> Self {
+        match placement {
+            TestPlacement::Placed(RunnerPlacement::Nextest(nextest)) => {
+                Self { state: "placed", reason: None, nextest: Some(NextestMeta::new(nextest, root)) }
+            }
+            TestPlacement::Unplaced { reason, nextest } => Self {
+                state: "unplaced",
+                reason: Some(*reason),
+                nextest: nextest.as_ref().map(|nextest| NextestMeta::new(nextest, root)),
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NextestMeta {
+    package: Option<String>,
+    target: Option<NextestTargetMeta>,
+    test_name: Option<String>,
+    name_match: Option<NameMatch>,
+    filter: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NextestTargetMeta {
+    kind: tree_hugger::package::manifest::CargoTargetKind,
+    name: Option<String>,
+    root: String,
+    test: bool,
+    harness: bool,
+    required_features: Vec<String>,
+    proc_macro: bool,
+}
+
+impl NextestMeta {
+    fn new(nextest: &NextestPlacement, root: &Path) -> Self {
+        Self {
+            package: nextest.package.clone(),
+            target: nextest.target.as_ref().map(|target| NextestTargetMeta {
+                kind: target.kind,
+                name: target.name.clone(),
+                root: portable_relative(&target.root, root),
+                test: target.test,
+                harness: target.harness,
+                required_features: target.required_features.clone(),
+                proc_macro: target.proc_macro,
+            }),
+            test_name: nextest.test_name.clone(),
+            name_match: nextest.name_match,
+            filter: nextest.filter.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TestDiscoveryMeta {
+    status: TestDiscoveryStatus,
+    /// `null` when the search was skipped.
+    depth: Option<usize>,
+    include_name_only_test_paths: bool,
+    name_only_helper_sites_unfollowed: usize,
+    unexpanded_helpers: usize,
+    ownerless_sites_without_tests: usize,
+    unresolved_placement_sites: usize,
+}
+
+impl TestDiscoveryMeta {
+    fn new(coverage: &TestDiscoveryCoverage) -> Self {
+        Self {
+            status: coverage.status,
+            depth: coverage.depth,
+            include_name_only_test_paths: coverage.include_name_only_test_paths,
+            name_only_helper_sites_unfollowed: coverage.name_only_helper_sites_unfollowed,
+            unexpanded_helpers: coverage.unexpanded_helpers,
+            ownerless_sites_without_tests: coverage.ownerless_sites_without_tests,
+            unresolved_placement_sites: coverage.unresolved_placement_sites,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct SymbolCoverageMeta {
     dependents_searched: bool,
     /// Present exactly when dependents were searched.
@@ -288,6 +454,9 @@ struct SymbolMeta<'a> {
     likely_rename: Option<&'a str>,
     coverage: SymbolCoverageMeta,
     dependents: Vec<DependentMeta<'a>>,
+    /// `null` unless `test_discovery.status` is `searched`.
+    tests: Option<Vec<TestMeta<'a>>>,
+    test_discovery: TestDiscoveryMeta,
 }
 
 #[derive(Serialize)]
@@ -301,13 +470,17 @@ enum ChangeMeta<'a> {
         current_ranges: &'a [TextSpan],
         moved: bool,
         formatting: bool,
+        /// Always `null`: a file-level change has no declaration to search
+        /// from.
+        tests: Option<Vec<TestMeta<'a>>>,
+        test_discovery: TestDiscoveryMeta,
     },
 }
 
 fn change_meta<'a>(entry: &'a BlastEntry, root: &Path) -> ChangeMeta<'a> {
     match entry {
         BlastEntry::Symbol(symbol) => {
-            let SymbolBlast { change, dependents, .. } = symbol.as_ref();
+            let SymbolBlast { change, dependents, tests, test_discovery, .. } = symbol.as_ref();
             let record = change.record.clone().map(|mut record| {
                 trim_record(&mut record, root);
                 record
@@ -344,15 +517,19 @@ fn change_meta<'a>(entry: &'a BlastEntry, root: &Path) -> ChangeMeta<'a> {
                 likely_rename: change.likely_rename.as_ref().map(|id| id.0.as_str()),
                 coverage,
                 dependents,
+                tests: tests.as_ref().map(|tests| tests.iter().map(|test| TestMeta::new(test, root)).collect()),
+                test_discovery: TestDiscoveryMeta::new(test_discovery),
             }))
         }
-        BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => ChangeMeta::FileLevel {
+        BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, test_discovery }) => ChangeMeta::FileLevel {
             base_path: file.base_path.as_deref().map(|path| portable_relative(path, root)),
             current_path: file.current_path.as_deref().map(|path| portable_relative(path, root)),
             base_ranges: &file.base_ranges,
             current_ranges: &file.current_ranges,
             moved: file.moved,
             formatting: file.formatting,
+            tests: None,
+            test_discovery: TestDiscoveryMeta::new(test_discovery),
         },
     }
 }
@@ -435,6 +612,20 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, report: &BlastRadius
     }
     let coverage = &report.coverage;
     write_coverage(out, renderer, &coverage.limited_files, &coverage.config_limits, &coverage.inaccessible)?;
+    if let Some(search) = &coverage.test_search {
+        // Only what the dependent search did not already list.
+        let limited: Vec<LimitedFile> =
+            search.limited_files.iter().filter(|file| !coverage.limited_files.contains(file)).cloned().collect();
+        let config: Vec<ConfigLimit> =
+            search.config_limits.iter().filter(|limit| !coverage.config_limits.contains(limit)).cloned().collect();
+        let inaccessible: Vec<InaccessibleSource> =
+            search.inaccessible.iter().filter(|file| !coverage.inaccessible.contains(file)).cloned().collect();
+        if !(limited.is_empty() && config.is_empty() && inaccessible.is_empty()) {
+            writeln!(out)?;
+            renderer.line(out, 0, "<b>Test search</b> <dim>(also limited by)</dim>")?;
+            write_coverage(out, renderer, &limited, &config, &inaccessible)?;
+        }
+    }
     writeln!(out)?;
     renderer.line(out, 0, &format!("<dim>{}</dim>", literal(&summary(report))))
 }
@@ -560,7 +751,136 @@ fn write_symbol(out: &mut dyn Write, renderer: &Renderer, symbol: &SymbolBlast) 
     } else if !listed_any {
         renderer.line(out, 4, "<dim>(no dependents found)</dim>")?;
     }
+    write_tests(out, renderer, symbol.tests.as_deref(), &symbol.test_discovery)
+}
+
+/// The change's `Tests` section: the discovery mode, each reached test with
+/// its witness and selector or unplaced reason, and the nonzero limits.
+/// Written only for a searched change; a skipped or formatting-only change
+/// already says that nothing was searched.
+fn write_tests(
+    out: &mut dyn Write,
+    renderer: &Renderer,
+    tests: Option<&[TestDependent]>,
+    discovery: &TestDiscoveryCoverage,
+) -> io::Result<()> {
+    let Some(tests) = tests else {
+        return Ok(());
+    };
+    let depth = discovery.depth.unwrap_or(1);
+    let mode = if discovery.include_name_only_test_paths { ", name-only paths followed" } else { "" };
+    renderer.line(out, 4, &format!("<b>Tests</b> <dim>(depth {depth}{mode})</dim>"))?;
+    if tests.is_empty() {
+        renderer.line(out, 6, "<dim>(no tests found)</dim>")?;
+    } else {
+        let mut list = UnorderedList::empty();
+        for test in tests {
+            list.add(Prose::new(test_row(renderer, test)));
+        }
+        renderer.list(out, 6, &list)?;
+    }
+    let limits: Vec<String> = [
+        (discovery.name_only_helper_sites_unfollowed, "name_only helper site", "not followed (follow with --include name-only-test-paths)"),
+        (discovery.unexpanded_helpers, "helper", "at the depth bound not expanded"),
+        (discovery.ownerless_sites_without_tests, "site", "without a declaration owner with no test in its file"),
+        (discovery.unresolved_placement_sites, "reference site", "with an unproved module placement"),
+    ]
+    .into_iter()
+    .filter(|(count, ..)| *count > 0)
+    .map(|(count, noun, rest)| format!("{} {rest}", plural(count, noun)))
+    .collect();
+    if !limits.is_empty() {
+        renderer.line(out, 6, &format!("<dim>Limits: {}.</dim>", literal(&limits.join("; "))))?;
+    }
     Ok(())
+}
+
+fn selection_name(selection: TestSelection) -> &'static str {
+    match selection {
+        TestSelection::ChangedTest => "changed test",
+        TestSelection::ReferencePath => "reference path",
+        TestSelection::FileFallback => "file fallback",
+    }
+}
+
+fn reason_name(reason: UnplacedReason) -> &'static str {
+    match reason {
+        UnplacedReason::NoCargoPackage => "no_cargo_package",
+        UnplacedReason::NoCrateRoot => "no_crate_root",
+        UnplacedReason::ConditionalModulePath => "conditional_module_path",
+        UnplacedReason::AmbiguousModuleRoute => "ambiguous_module_route",
+        UnplacedReason::IncompleteModuleGraph => "incomplete_module_graph",
+        UnplacedReason::MissingPackageName => "missing_package_name",
+        UnplacedReason::BuildScript => "build_script",
+        UnplacedReason::UnsupportedHarness => "unsupported_harness",
+        UnplacedReason::UnsupportedLanguage => "unsupported_language",
+    }
+}
+
+/// One test: its linked declaration, how it was selected, then one
+/// continuation line for the witness and one for the selector or the
+/// unplaced reason. Source strings are escaped; a filter is data.
+fn test_row(renderer: &Renderer, test: &TestDependent) -> String {
+    let start = &test.span.start;
+    let text = format!("{}#{}", renderer.display(&test.file), test.owner.qualified_name);
+    let place = format!("{}:{}", start.line, start.column);
+    let mut how = vec![selection_name(test.selection).to_string()];
+    if test.selection != TestSelection::ChangedTest {
+        how.push(plural(test.distance, "step"));
+    }
+    if let Some(tier) = test.tier {
+        how.push(tier_name(tier).to_string());
+    }
+    let mut row = format!(
+        "<b>{}</b> <dim>{}</dim> <i>{}</i>",
+        literal(&text),
+        renderer.link(&test.file, start.line, &literal(&place)),
+        literal(&how.join(", "))
+    );
+    if !test.evidence.is_empty() {
+        let steps: Vec<String> = test.evidence.iter().map(|step| witness_step(renderer, step)).collect();
+        row.push_str(&format!("\\\n<dim>via</dim> {}", steps.join(" <dim>→</dim> ")));
+    }
+    let target = |nextest: &NextestPlacement| {
+        nextest.target.as_ref().map(|target| {
+            let name = target.name.as_deref().unwrap_or("?");
+            format!("{} {name}", target.kind.as_str())
+        })
+    };
+    match &test.placement {
+        TestPlacement::Placed(RunnerPlacement::Nextest(nextest)) => {
+            let filter = nextest.filter.as_deref().unwrap_or_default();
+            row.push_str(&format!("\\\n<dim>nextest:</dim> {}", literal(filter)));
+        }
+        TestPlacement::Unplaced { reason, nextest } => {
+            let at = nextest.as_ref().and_then(target).map(|target| format!(" in {target}")).unwrap_or_default();
+            row.push_str(&format!(
+                "\\\n<dim>unplaced:</dim> {}{}",
+                reason_name(*reason),
+                literal(&at)
+            ));
+        }
+    }
+    row
+}
+
+/// A witness step: the site's location (linked), its owner or the
+/// ownerless region, and what is written there.
+fn witness_step(renderer: &Renderer, step: &TestEvidenceStep) -> String {
+    let start = &step.site.span.start;
+    let owner = match &step.owner {
+        Some(owner) => format!("{}#{}", renderer.display(&step.file), owner.qualified_name),
+        None => format!("{} (no declaration owner)", renderer.display(&step.file)),
+    };
+    let place = format!("{}:{}", start.line, start.column);
+    let dangling = if step.dangling { " <i>dangling</i>" } else { "" };
+    format!(
+        "{} {} <b>{}</b> <dim>{}</dim>{dangling}",
+        literal(&owner),
+        evidence_kind_name(step.site.kind),
+        literal(&step.site.written),
+        renderer.link(&step.file, start.line, &literal(&place))
+    )
 }
 
 fn tier_name(tier: Tier) -> &'static str {
@@ -606,12 +926,7 @@ fn dependent_row(renderer: &Renderer, dependent: &Dependent) -> String {
         .evidence
         .iter()
         .map(|site| {
-            let kind = match site.kind {
-                EvidenceKind::Call => "Call",
-                EvidenceKind::Usage => "Usage",
-                EvidenceKind::Extends => "Extends",
-                EvidenceKind::Implements => "Implements",
-            };
+            let kind = evidence_kind_name(site.kind);
             let place = format!("{}:{}", site.span.start.line, site.span.start.column);
             format!(
                 "{kind} <b>{}</b> <dim>{}</dim>",
@@ -621,6 +936,15 @@ fn dependent_row(renderer: &Renderer, dependent: &Dependent) -> String {
         })
         .collect();
     format!("{owner}{notes} — {}", sites.join(", "))
+}
+
+fn evidence_kind_name(kind: EvidenceKind) -> &'static str {
+    match kind {
+        EvidenceKind::Call => "Call",
+        EvidenceKind::Usage => "Usage",
+        EvidenceKind::Extends => "Extends",
+        EvidenceKind::Implements => "Implements",
+    }
 }
 
 fn write_file_level(out: &mut dyn Write, renderer: &Renderer, file: &FileLevelChange) -> io::Result<()> {
