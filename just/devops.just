@@ -1031,33 +1031,84 @@ _run_all recipe specs *args="":
 # anything runs. `--no-fail-fast` and build-changing flags are refused. Slow
 # tests are not recorded: a slice is not the tree's slow-test scope.
 #
+# `--list-json` runs nothing: it prints `cargo nextest list --message-format
+# json` for the filter on stdout and exits 0 whatever the count, so a caller can
+# size and match a selection itself. `--expect-count=<N>` runs the slice only if
+# the listing taken under the same lock still selects exactly N tests, and
+# otherwise exits 3 having run nothing, so a planned selection that a build
+# change invalidated is never started. The cap and N must be positive decimal
+# integers; both are checked before anything is built.
+#
 # Run a filtered slice of this area's L1 tests on the `just test` build, one per host at a time
+[positional-arguments]
 test-slice filter *args="":
     #!/usr/bin/env bash
     set -euo pipefail
-    filter={{ quote(filter) }}
-    max_tests="${BISCUIT_SLICE_MAX_TESTS:-200}"
+    filter="$1"
+    shift
     lock_dir="${BISCUIT_TEST_LOCK_DIR:-${TMPDIR:-/tmp}}/biscuit-test-slice.lock"
     max_wait="${BISCUIT_SLICE_LOCK_WAIT:-1800}"
 
     fail() { echo -e "{{ red }}test-slice:{{ reset }} $*" >&2; exit 2; }
+    # Prints the value without leading zeros; fails unless it is a positive
+    # decimal no larger than u32::MAX (the bound the Claudine planner shares).
+    positive_decimal() {
+        local name="$1" value="$2"
+        [[ -n "${value}" ]] || fail "${name} is empty; give a positive decimal integer"
+        [[ "${value}" =~ ^[0-9]+$ ]] || fail "${name} must be a positive decimal integer, got '${value}'"
+        value="${value#"${value%%[!0]*}"}"
+        [[ -n "${value}" ]] || fail "${name} must be positive, got 0"
+        if (( ${#value} > 10 )) || (( 10#${value} > 4294967295 )); then
+            fail "${name} is larger than 4294967295"
+        fi
+        printf '%s' "${value}"
+    }
 
     [[ -n "${filter// /}" ]] || fail "give a nextest filter expression, e.g. 'test(/^dry_run_check::/)'"
     [[ -d just && -f justfile ]] && fail "run it from a package area (e.g. claudine/), not the repository root"
+
+    max_tests=200
+    if [[ -n "${BISCUIT_SLICE_MAX_TESTS+set}" ]]; then
+        max_tests="$(positive_decimal BISCUIT_SLICE_MAX_TESTS "${BISCUIT_SLICE_MAX_TESTS}")"
+    fi
+    list_json=0
+    expect_count=""
+    run_args=()
+    while (( $# > 0 )); do
+        arg="$1"
+        shift
+        case "${arg}" in
+            --list-json) list_json=1 ;;
+            --expect-count=*) expect_count="$(positive_decimal --expect-count "${arg#--expect-count=}")" ;;
+            --expect-count)
+                (( $# > 0 )) || fail "--expect-count needs a value"
+                expect_count="$(positive_decimal --expect-count "$1")"
+                shift
+                ;;
+            --no-fail-fast) fail "--no-fail-fast is refused: stop at the first failure and rerun that test alone" ;;
+            -E|-E*|--filterset*|--filter-expr*) fail "pass the filter as the first argument; another -E would widen the run, not narrow it" ;;
+            -p|-p*|--package*|--workspace|-F|-F*|--features*|--all-features|--no-default-features|--release|--cargo-profile*)
+                fail "'${arg}' changes what is built; a slice always builds what \`just test\` builds" ;;
+            *) run_args+=("${arg}") ;;
+        esac
+    done
+
     # Read the whole recipe first: `grep -q` stops at its first match, and
     # under `pipefail` the writer's broken pipe would fail the check.
     test_recipe="$(just --show test 2>/dev/null || true)"
     if ! grep -Eq '_test_local_all|_test_all ' <<<"$test_recipe"; then
         fail "this area's \`just test\` does not run through _test_local_all, so a slice cannot reuse its build"
     fi
-    for arg in {{ args }}; do
-        case "${arg}" in
-            --no-fail-fast) fail "--no-fail-fast is refused: stop at the first failure and rerun that test alone" ;;
-            -E|-E*|--filterset*|--filter-expr*) fail "pass the filter as the first argument; another -E would widen the run, not narrow it" ;;
-            -p|-p*|--package*|--workspace|-F|-F*|--features*|--all-features|--no-default-features|--release|--cargo-profile*)
-                fail "'${arg}' changes what is built; a slice always builds what \`just test\` builds" ;;
-        esac
-    done
+    if (( list_json )); then
+        (( ${#run_args[@]} == 0 )) || fail "--list-json runs nothing, so it takes no run flags: ${run_args[*]}"
+        [[ -z "${expect_count}" ]] || fail "--list-json and --expect-count are exclusive"
+        # The CI path of `just test` (`_test_all`) never reaches the listing hook.
+        if [[ "${NEXTEST_PROFILE:-}" == "ci" || -n "${BISCUIT_CI_ENVIRONMENT:-}" ]]; then
+            fail "--list-json needs the local nextest build; unset NEXTEST_PROFILE=ci / BISCUIT_CI_ENVIRONMENT"
+        fi
+        read -r -a nextest_bin <<< "${BISCUIT_NEXTEST_BIN:-cargo nextest}"
+        "${nextest_bin[@]}" --version >/dev/null 2>&1 || fail "--list-json needs cargo-nextest, which is not installed"
+    fi
 
     # Host-wide lock. `mkdir` is atomic on every supported OS; a holder whose
     # pid is gone (killed outright) leaves a stale lock that the next caller clears.
@@ -1085,9 +1136,19 @@ test-slice filter *args="":
 
     list_file="$(mktemp)"
     trap 'rm -rf "${lock_dir}"; rm -f "${list_file}"' EXIT
+    if (( list_json )); then
+        BISCUIT_TEST_NARROW="${filter}" BISCUIT_TEST_LIST_FILE="${list_file}" BISCUIT_TEST_LIST_FORMAT=json \
+            just test > /dev/null
+        cat "${list_file}"
+        exit 0
+    fi
     # Compile errors stay visible on stderr; the banner and timing are noise here.
     BISCUIT_TEST_NARROW="${filter}" BISCUIT_TEST_LIST_FILE="${list_file}" just test > /dev/null
     count="$(grep -c . "${list_file}" || true)"
+    if [[ -n "${expect_count}" ]] && (( count != expect_count )); then
+        echo -e "{{ red }}test-slice:{{ reset }} the filter now selects ${count} tests, not the expected ${expect_count}; nothing ran" >&2
+        exit 3
+    fi
     if (( count == 0 )); then
         fail "the filter selects no L1 tests: ${filter}"
     fi
@@ -1098,7 +1159,7 @@ test-slice filter *args="":
         exit 2
     fi
     echo -e "🔬 {{ bold }}test-slice{{ reset }}: ${count} test(s) — ${filter}"
-    BISCUIT_TEST_NARROW="${filter}" BISCUIT_SLOW_TESTS=off just test {{ args }}
+    BISCUIT_TEST_NARROW="${filter}" BISCUIT_SLOW_TESTS=off just test ${run_args[@]+"${run_args[@]}"}
 
 # Level-1 tests across several packages. Local development uses one Nextest
 # scheduler across the area; CI retains the per-package loop for independent
@@ -1212,8 +1273,13 @@ _test_local_all specs *args="": _storage_preflight
         # packages, features, and filter as the run, so the build it pays for
         # is the one the run reuses.
         if [[ -n "${BISCUIT_TEST_LIST_FILE:-}" ]]; then
+            list_format="${BISCUIT_TEST_LIST_FORMAT:-oneline}"
+            case "${list_format}" in
+                oneline|json) ;;
+                *) echo "_test_local_all: BISCUIT_TEST_LIST_FORMAT must be oneline or json, got '${list_format}'" >&2; exit 2 ;;
+            esac
             "${nextest_bin[@]}" list "${selected[@]}" -E "${filter}" \
-                --message-format oneline > "${BISCUIT_TEST_LIST_FILE}"
+                --message-format "${list_format}" > "${BISCUIT_TEST_LIST_FILE}"
             exit 0
         fi
         just _stage_junit_reset
