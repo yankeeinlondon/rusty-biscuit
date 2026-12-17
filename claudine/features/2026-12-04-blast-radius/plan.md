@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -62,6 +62,146 @@ packages:
     - tree-hugger
     - tree-hugger-cli
     - darkmatter
+    - sniff
+    - claudine
+    - claudine-cli
+source_files_during_phase_2:
+    - sniff/lib/src/filesystem/git/changed_paths.rs
+    - sniff/lib/src/filesystem/git/changed_paths_tests.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/status.rs
+    - sniff/lib/src/filesystem/repo/lockfile/cargo.rs
+    - sniff/lib/src/filesystem/repo/manifest_index.rs
+    - sniff/lib/src/filesystem/repo/mod.rs
+    - sniff/lib/tests/l1/main.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/analysis/mod.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/mod.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/cache/testing.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/change/mod.rs
+    - tree-hugger/lib/src/file/query.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/lookup.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/tests/l1/cache_tests.rs
+    - tree-hugger/lib/tests/l1/comparison_facts.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/symbols_query.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports.rs
+    - sniff/lib/src/filesystem/git/observe_renames_tests.rs
+    - sniff/lib/tests/l1/cargo_lock_dependencies.rs
+    - tree-hugger/lib/src/blast_radius/repository.rs
+    - tree-hugger/lib/src/blast_radius/repository/code.rs
+    - tree-hugger/lib/src/blast_radius/witnesses.rs
+    - tree-hugger/lib/src/cache/storage/input_reads.rs
+    - tree-hugger/lib/src/package/references/evidence.rs
+    - tree-hugger/lib/src/package/references/input_reads.rs
+    - tree-hugger/lib/src/package/references/rust/dependencies.rs
+    - tree-hugger/lib/src/package/references/rust/dependencies/tests.rs
+    - tree-hugger/lib/src/package/references/rust/exports.rs
+    - tree-hugger/lib/src/package/references/rust/reads.rs
+    - tree-hugger/lib/src/package/references/rust/workspace.rs
+    - tree-hugger/lib/src/package/references/rust/workspace/tests.rs
+    - tree-hugger/lib/tests/l1/blast_radius_repository.rs
+    - tree-hugger/lib/tests/l1/blast_radius_witnesses.rs
+    - tree-hugger/lib/tests/l1/cargo_dependency_edges.rs
+    - tree-hugger/lib/tests/l1/rust_input_reads.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/resolution_damaged_alternatives.rs
+docs_updated_during_phase_2:
+    - sniff/docs/sniff-library-architecture.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/language-support.md
+    - tree-hugger/docs/symbol-records/file-index.md
+docs_created_during_phase_2:
+    - tree-hugger/docs/input-reads.md
+    - tree-hugger/docs/repository-facts.md
+skills_files_updated_during_phase_2:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+source_files_during_phase_3:
+    - just/devops.just
+    - claudine/cli/src/commands/mod.rs
+    - claudine/cli/src/commands/blast_radius/mod.rs
+    - claudine/cli/src/commands/blast_radius/slices.rs
+    - claudine/cli/src/commands/blast_radius/slices/listing.rs
+    - claudine/cli/src/commands/blast_radius/slices/tests.rs
+    - claudine/cli/tests/fixtures/blast_radius/nextest-list.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/report.rs
+    - darkmatter/lib/src/blast_radius/brackets.rs
+    - darkmatter/lib/src/blast_radius/documents.rs
+    - darkmatter/lib/src/blast_radius/documents_tests.rs
+    - darkmatter/lib/src/blast_radius/findings.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/reference/mod.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/user-events/blast-radius/ambiguous-symbol/event.md
+    - darkmatter/user-events/blast-radius/git-observation-failed/event.md
+    - darkmatter/user-events/blast-radius/invalid-base/event.md
+    - darkmatter/user-events/blast-radius/invalid-document-root/event.md
+    - darkmatter/user-events/blast-radius/listing-invalid/event.md
+    - darkmatter/user-events/blast-radius/malformed-entry/event.md
+    - darkmatter/user-events/blast-radius/missing-path/event.md
+    - darkmatter/user-events/blast-radius/missing-symbol/event.md
+    - darkmatter/user-events/blast-radius/no-checkout/event.md
+    - darkmatter/user-events/blast-radius/outdated-entry/event.md
+    - darkmatter/user-events/blast-radius/uncheckable-entry/event.md
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/blast_radius_brackets.rs
+    - darkmatter/lib/tests/l1/blast_radius_events.rs
+    - darkmatter/lib/tests/l1/context_construction_guard.rs
+    - darkmatter/lib/tests/l1/error_contract_domains.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/repository.rs
+    - tree-hugger/lib/src/blast_radius/repository/code.rs
+    - tree-hugger/lib/src/blast_radius/witnesses.rs
+    - tree-hugger/lib/tests/l1/blast_radius_repository.rs
+    - tree-hugger/lib/tests/l1/blast_radius_witnesses.rs
+docs_updated_during_phase_3:
+    - darkmatter/docs/topics/blast-radius-report.md
+    - darkmatter/docs/errors/user-events.md
+    - tree-hugger/docs/repository-facts.md
+    - docs/testing-strategy.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/tree-hugger/SKILL.md
 ---
 
 # Implement repository blast radius
@@ -567,7 +707,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ## Phase 2 — Capture code and runner evidence
 
-- [ ] **Capture pinned changes**
+- [x] **Capture pinned changes**
   - Own Sniff's opt-in rename observation and Tree Hugger's repository capture.
     Add mutable-before/after fixtures for a linked worktree, staged and unstaged
     changes, nonignored untracked paths, edited and exact moves, unavailable grammar,
@@ -578,7 +718,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Wave 2 — Dependency facts and input facts
 
-- [ ] **Resolve Cargo edges**
+- [x] **Resolve Cargo edges**
   - Own `package/manifest.rs`, Rust `dependencies.rs`, and cross-package lookup.
     Test current and base alias resolution, inherited path entries, dependency kind,
     changed library target and test placement, two-hop re-export and its redirect,
@@ -586,7 +726,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     branch limits in typed source evidence. Reuse the placement prerequisite's
     fixture and strict manifest loader for the changed fields.
 
-- [ ] **Extract repository reads**
+- [x] **Extract repository reads**
   - Own the Rust input-read facts and cache codec, in a separate analysis module
     from manifest and lookup changes. Verify macros, package/root joins with
     bindings, literal table entries, component-bounded directory reads, and excluded
@@ -595,7 +735,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Code evidence checkpoint
 
-- [ ] **Trace runnable witnesses**
+- [x] **Trace runnable witnesses**
   - Integrate the Wave 2 branches into `repository_facts` and
     `package/references/search.rs` after both land. Return changed symbol and export
     deltas, per-seed test evidence, read evidence and placement, and configuration
@@ -608,7 +748,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Wave 3 — Passive inspection and slice listing
 
-- [ ] **Inspect authored evidence**
+- [x] **Inspect authored evidence**
   - Own `darkmatter/lib/src/blast_radius/documents.rs` and the passive reference
     adapter. Index current and base scope candidates in batches. Use the carried
     bytes for frontmatter, graph, and code spans. Verify root overrides, explicit
@@ -617,7 +757,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     each side, missing and unreadable entries, ignored targets, outside reads,
     static transclusion cycles, and read-through-transclusion evidence.
 
-- [ ] **List slice candidates**
+- [x] **List slice candidates**
   - Own `just/devops.just` and the structured listing decoder and allocator in
     `claudine/cli/src/commands/blast_radius/slices.rs`. Implement recipe modes,
     the cap, exact filters, and the local L1 listing contract. Capture a real nextest
@@ -630,7 +770,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Repository report checkpoint
 
-- [ ] **Assemble repository report**
+- [x] **Assemble repository report**
   - Combine Tree Hugger code/reader facts, Sniff ownership, and the Wave 3 document
     graph in `darkmatter/lib/src/blast_radius/{mod,brackets}.rs`. Use the same
     passive graph for non-code readers and docs. Add table-driven L1 coverage for
