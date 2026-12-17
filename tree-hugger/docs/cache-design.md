@@ -20,7 +20,8 @@ cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files, 0 definition captures, 
 The first run parses the file and stores its analysis (a **miss**); the
 second finds the stored analysis and parses nothing (a **hit**). This page
 explains how to use, locate and maintain the database, and when a stored
-analysis is used, widened or replaced. Three detail pages go further:
+analysis is used, widened or replaced. Four detail pages go further, one
+of them planned:
 
 - [Stored Analyses and Their Key](./cache-design/entry-format.md): what the
   key is made of, how a file's identity and IDs are decided, what
@@ -31,6 +32,9 @@ analysis is used, widened or replaced. Three detail pages go further:
   with what is already stored.
 - [Damaged Stored Analyses](./cache-design/robustness.md): exactly which
   damaged, foreign or outdated data is refused, and what happens instead.
+- [The Symbol Index](./cache-design/symbol-index.md) (planned): multi-file
+  declaration and relationship queries (`hug index`, `get_symbols`), what
+  their answers mean, and the layout-2 database that stores them.
 
 ## Using the cache
 
@@ -394,6 +398,8 @@ once per run, so they would only add copies.
   widening, narrowing, test flags and merged writes.
 - [Damaged Stored Analyses](./cache-design/robustness.md): which damaged data
   is refused, and the tests that pin it.
+- [The Symbol Index](./cache-design/symbol-index.md) (planned): the
+  multi-file index, its query and refresh contracts, and layout 2.
 - [Using the `hug` CLI](./cli.md#cache): `hug cache path`, `clear` and
   `dump`.
 - [Symbol Reports](./symbol-reports.md): the commands that read the cache and

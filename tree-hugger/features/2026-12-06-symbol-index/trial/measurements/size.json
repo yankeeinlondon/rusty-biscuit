@@ -1,0 +1,830 @@
+{
+  "budget_s": 300,
+  "capture_ms": 511.9,
+  "deadline_after_ms": 300024,
+  "deadline_reached": true,
+  "declarations": 176262,
+  "distinct_analyses": 1175,
+  "edit": {
+    "declaration_stage_ms": 3078.1,
+    "path": "benches/compose_schema_transclusion.rs",
+    "reads_from_original": true,
+    "staged": {
+      "capture_files": 1178,
+      "facts": 16,
+      "file_versions": 1,
+      "instances": 16,
+      "public_names": 0,
+      "route_steps": 0,
+      "sites": 0,
+      "suggestions": 0,
+      "transactions": 37
+    }
+  },
+  "file_cache_ms": 12675.7,
+  "layout1_only": {
+    "freelist_count": 0,
+    "main_file_bytes": 134184960,
+    "objects": {
+      "analysis": {
+        "bytes": 86016,
+        "pages": 21,
+        "payload": 69327
+      },
+      "analysis_last_used": {
+        "bytes": 61440,
+        "pages": 15,
+        "payload": 45825
+      },
+      "declared_name": {
+        "bytes": 9711616,
+        "pages": 2371,
+        "payload": 8554743
+      },
+      "declared_name_key": {
+        "bytes": 10711040,
+        "pages": 2615,
+        "payload": 8597833
+      },
+      "declared_name_lookup": {
+        "bytes": 10534912,
+        "pages": 2572,
+        "payload": 8597833
+      },
+      "export_name": {
+        "bytes": 262144,
+        "pages": 64,
+        "payload": 231466
+      },
+      "export_name_key": {
+        "bytes": 212992,
+        "pages": 52,
+        "payload": 169702
+      },
+      "export_name_lookup": {
+        "bytes": 303104,
+        "pages": 74,
+        "payload": 245108
+      },
+      "file": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "file_analysis": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "impl_member": {
+        "bytes": 1220608,
+        "pages": 298,
+        "payload": 1105259
+      },
+      "impl_member_key": {
+        "bytes": 901120,
+        "pages": 220,
+        "payload": 705980
+      },
+      "impl_member_lookup": {
+        "bytes": 1220608,
+        "pages": 298,
+        "payload": 968371
+      },
+      "import_name": {
+        "bytes": 1581056,
+        "pages": 386,
+        "payload": 1446991
+      },
+      "import_name_key": {
+        "bytes": 970752,
+        "pages": 237,
+        "payload": 771248
+      },
+      "import_name_lookup": {
+        "bytes": 1273856,
+        "pages": 311,
+        "payload": 1048412
+      },
+      "meta": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "package": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "projection": {
+        "bytes": 524288,
+        "pages": 128,
+        "payload": 433262
+      },
+      "section": {
+        "bytes": 65224704,
+        "pages": 15924,
+        "payload": 54021811
+      },
+      "sqlite_autoindex_meta_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_autoindex_package_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_schema": {
+        "bytes": 12288,
+        "pages": 3,
+        "payload": 6708
+      },
+      "used_name": {
+        "bytes": 8851456,
+        "pages": 2161,
+        "payload": 7721839
+      },
+      "used_name_key": {
+        "bytes": 10469376,
+        "pages": 2556,
+        "payload": 8388052
+      },
+      "used_name_lookup": {
+        "bytes": 10027008,
+        "pages": 2448,
+        "payload": 8388052
+      }
+    },
+    "occupied_bytes": 134184960,
+    "page_count": 32760,
+    "page_size": 4096,
+    "rows": {
+      "analysis": 1175,
+      "declared_name": 176262,
+      "export_name": 4590,
+      "file": 0,
+      "impl_member": 19084,
+      "import_name": 20848,
+      "meta": 0,
+      "package": 0,
+      "projection": 5875,
+      "section": 8225,
+      "used_name": 174777
+    },
+    "wal_bytes": 0,
+    "wal_bytes_before_checkpoint": 16393512
+  },
+  "links": 435208,
+  "public_names": 8250,
+  "refresh_phases_ms": {
+    "analysis": 1062.0,
+    "declaration_publication": 4127.7,
+    "edge_resolution_with_model": 221914.1,
+    "link_publication": 9028.8,
+    "model": 712.2,
+    "public_routes": 875.2
+  },
+  "refresh_phases_ms_seeds": {
+    "all": 176262,
+    "local": 129071
+  },
+  "sites_by_kind": {
+    "call": [
+      60537,
+      28149
+    ],
+    "extends": [
+      0,
+      0
+    ],
+    "implements": [
+      208,
+      255
+    ],
+    "usage": [
+      374463,
+      108263
+    ]
+  },
+  "sources": 1178,
+  "staged_declarations_peak": {
+    "freelist_count": 0,
+    "main_file_bytes": 315711488,
+    "objects": {
+      "analysis": {
+        "bytes": 86016,
+        "pages": 21,
+        "payload": 69417
+      },
+      "analysis_last_used": {
+        "bytes": 69632,
+        "pages": 17,
+        "payload": 45864
+      },
+      "declared_name": {
+        "bytes": 9805824,
+        "pages": 2394,
+        "payload": 8555475
+      },
+      "declared_name_key": {
+        "bytes": 10719232,
+        "pages": 2617,
+        "payload": 8598868
+      },
+      "declared_name_lookup": {
+        "bytes": 10559488,
+        "pages": 2578,
+        "payload": 8598868
+      },
+      "export_name": {
+        "bytes": 290816,
+        "pages": 71,
+        "payload": 231466
+      },
+      "export_name_key": {
+        "bytes": 212992,
+        "pages": 52,
+        "payload": 169721
+      },
+      "export_name_lookup": {
+        "bytes": 303104,
+        "pages": 74,
+        "payload": 245127
+      },
+      "file": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "file_analysis": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "impl_member": {
+        "bytes": 1286144,
+        "pages": 314,
+        "payload": 1105259
+      },
+      "impl_member_key": {
+        "bytes": 901120,
+        "pages": 220,
+        "payload": 705980
+      },
+      "impl_member_lookup": {
+        "bytes": 1216512,
+        "pages": 297,
+        "payload": 968371
+      },
+      "import_name": {
+        "bytes": 1662976,
+        "pages": 406,
+        "payload": 1447506
+      },
+      "import_name_key": {
+        "bytes": 970752,
+        "pages": 237,
+        "payload": 771581
+      },
+      "import_name_lookup": {
+        "bytes": 1273856,
+        "pages": 311,
+        "payload": 1048839
+      },
+      "meta": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "package": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "projection": {
+        "bytes": 524288,
+        "pages": 128,
+        "payload": 433784
+      },
+      "section": {
+        "bytes": 65236992,
+        "pages": 15927,
+        "payload": 54030005
+      },
+      "sqlite_autoindex_meta_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_autoindex_package_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_autoindex_trial_checkout_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 49
+      },
+      "sqlite_autoindex_trial_file_version_1": {
+        "bytes": 237568,
+        "pages": 58,
+        "payload": 200695
+      },
+      "sqlite_autoindex_trial_scope_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 74
+      },
+      "sqlite_autoindex_trial_symbol_instance_1": {
+        "bytes": 10973184,
+        "pages": 2679,
+        "payload": 9087692
+      },
+      "sqlite_schema": {
+        "bytes": 20480,
+        "pages": 5,
+        "payload": 14271
+      },
+      "trial_capture": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 163
+      },
+      "trial_capture_file": {
+        "bytes": 28672,
+        "pages": 7,
+        "payload": 12703
+      },
+      "trial_capture_file_version": {
+        "bytes": 28672,
+        "pages": 7,
+        "payload": 12703
+      },
+      "trial_capture_input": {
+        "bytes": 241664,
+        "pages": 59,
+        "payload": 205511
+      },
+      "trial_capture_input_path": {
+        "bytes": 147456,
+        "pages": 36,
+        "payload": 127697
+      },
+      "trial_checkout": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 54
+      },
+      "trial_file_version": {
+        "bytes": 270336,
+        "pages": 66,
+        "payload": 251928
+      },
+      "trial_file_version_analysis": {
+        "bytes": 98304,
+        "pages": 24,
+        "payload": 82402
+      },
+      "trial_index_coverage": {
+        "bytes": 12288,
+        "pages": 3,
+        "payload": 6729
+      },
+      "trial_public_name": {
+        "bytes": 1150976,
+        "pages": 281,
+        "payload": 958192
+      },
+      "trial_public_route_step": {
+        "bytes": 180224,
+        "pages": 44,
+        "payload": 148766
+      },
+      "trial_reference_route_step": {
+        "bytes": 2895872,
+        "pages": 707,
+        "payload": 2119376
+      },
+      "trial_reference_site": {
+        "bytes": 21753856,
+        "pages": 5311,
+        "payload": 18924769
+      },
+      "trial_reference_site_owner": {
+        "bytes": 6623232,
+        "pages": 1617,
+        "payload": 4514861
+      },
+      "trial_reference_site_source": {
+        "bytes": 6410240,
+        "pages": 1565,
+        "payload": 4279023
+      },
+      "trial_reference_site_target": {
+        "bytes": 6737920,
+        "pages": 1645,
+        "payload": 4662996
+      },
+      "trial_scope": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 77
+      },
+      "trial_suggestion": {
+        "bytes": 573440,
+        "pages": 140,
+        "payload": 471708
+      },
+      "trial_symbol_fact": {
+        "bytes": 31653888,
+        "pages": 7728,
+        "payload": 24320402
+      },
+      "trial_symbol_fact_flags": {
+        "bytes": 25841664,
+        "pages": 6309,
+        "payload": 20066809
+      },
+      "trial_symbol_fact_name": {
+        "bytes": 27250688,
+        "pages": 6653,
+        "payload": 21647155
+      },
+      "trial_symbol_instance": {
+        "bytes": 23769088,
+        "pages": 5803,
+        "payload": 22159003
+      },
+      "trial_symbol_instance_name": {
+        "bytes": 3764224,
+        "pages": 919,
+        "payload": 2781397
+      },
+      "trial_symbol_instance_qualified": {
+        "bytes": 10416128,
+        "pages": 2543,
+        "payload": 8072746
+      },
+      "used_name": {
+        "bytes": 8953856,
+        "pages": 2186,
+        "payload": 7724161
+      },
+      "used_name_key": {
+        "bytes": 10485760,
+        "pages": 2560,
+        "payload": 8390965
+      },
+      "used_name_lookup": {
+        "bytes": 10027008,
+        "pages": 2448,
+        "payload": 8390965
+      }
+    },
+    "occupied_bytes": 315711488,
+    "page_count": 77078,
+    "page_size": 4096,
+    "rows": {
+      "analysis": 1176,
+      "declared_name": 176278,
+      "export_name": 4590,
+      "file": 0,
+      "impl_member": 19084,
+      "import_name": 20857,
+      "meta": 0,
+      "package": 0,
+      "projection": 5880,
+      "section": 8232,
+      "trial_capture": 3,
+      "trial_capture_file": 2356,
+      "trial_capture_input": 1179,
+      "trial_checkout": 1,
+      "trial_file_version": 1179,
+      "trial_index_coverage": 2,
+      "trial_public_name": 16500,
+      "trial_public_route_step": 2796,
+      "trial_reference_route_step": 136667,
+      "trial_reference_site": 435208,
+      "trial_scope": 1,
+      "trial_suggestion": 10000,
+      "trial_symbol_fact": 176278,
+      "trial_symbol_instance": 176278,
+      "used_name": 174830
+    },
+    "wal_bytes": 0,
+    "wal_bytes_before_checkpoint": 27727632
+  },
+  "suggestions": 5000,
+  "unbound_links": 0,
+  "with_index": {
+    "freelist_count": 0,
+    "main_file_bytes": 313544704,
+    "objects": {
+      "analysis": {
+        "bytes": 86016,
+        "pages": 21,
+        "payload": 69296
+      },
+      "analysis_last_used": {
+        "bytes": 65536,
+        "pages": 16,
+        "payload": 45825
+      },
+      "declared_name": {
+        "bytes": 9801728,
+        "pages": 2393,
+        "payload": 8554743
+      },
+      "declared_name_key": {
+        "bytes": 10711040,
+        "pages": 2615,
+        "payload": 8598130
+      },
+      "declared_name_lookup": {
+        "bytes": 10559488,
+        "pages": 2578,
+        "payload": 8598130
+      },
+      "export_name": {
+        "bytes": 290816,
+        "pages": 71,
+        "payload": 231466
+      },
+      "export_name_key": {
+        "bytes": 212992,
+        "pages": 52,
+        "payload": 169721
+      },
+      "export_name_lookup": {
+        "bytes": 303104,
+        "pages": 74,
+        "payload": 245127
+      },
+      "file": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "file_analysis": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "impl_member": {
+        "bytes": 1290240,
+        "pages": 315,
+        "payload": 1105259
+      },
+      "impl_member_key": {
+        "bytes": 905216,
+        "pages": 221,
+        "payload": 705980
+      },
+      "impl_member_lookup": {
+        "bytes": 1216512,
+        "pages": 297,
+        "payload": 968371
+      },
+      "import_name": {
+        "bytes": 1662976,
+        "pages": 406,
+        "payload": 1446991
+      },
+      "import_name_key": {
+        "bytes": 974848,
+        "pages": 238,
+        "payload": 771248
+      },
+      "import_name_lookup": {
+        "bytes": 1273856,
+        "pages": 311,
+        "payload": 1048412
+      },
+      "meta": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "package": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "projection": {
+        "bytes": 524288,
+        "pages": 128,
+        "payload": 433417
+      },
+      "section": {
+        "bytes": 64077824,
+        "pages": 15644,
+        "payload": 52918046
+      },
+      "sqlite_autoindex_meta_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_autoindex_package_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 0
+      },
+      "sqlite_autoindex_trial_checkout_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 49
+      },
+      "sqlite_autoindex_trial_file_version_1": {
+        "bytes": 237568,
+        "pages": 58,
+        "payload": 200522
+      },
+      "sqlite_autoindex_trial_scope_1": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 74
+      },
+      "sqlite_autoindex_trial_symbol_instance_1": {
+        "bytes": 10973184,
+        "pages": 2679,
+        "payload": 9087008
+      },
+      "sqlite_schema": {
+        "bytes": 20480,
+        "pages": 5,
+        "payload": 14271
+      },
+      "trial_capture": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 107
+      },
+      "trial_capture_file": {
+        "bytes": 16384,
+        "pages": 4,
+        "payload": 5762
+      },
+      "trial_capture_file_version": {
+        "bytes": 16384,
+        "pages": 4,
+        "payload": 5762
+      },
+      "trial_capture_input": {
+        "bytes": 241664,
+        "pages": 59,
+        "payload": 205511
+      },
+      "trial_capture_input_path": {
+        "bytes": 147456,
+        "pages": 36,
+        "payload": 127697
+      },
+      "trial_checkout": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 54
+      },
+      "trial_file_version": {
+        "bytes": 270336,
+        "pages": 66,
+        "payload": 251709
+      },
+      "trial_file_version_analysis": {
+        "bytes": 98304,
+        "pages": 24,
+        "payload": 82332
+      },
+      "trial_index_coverage": {
+        "bytes": 12288,
+        "pages": 3,
+        "payload": 6729
+      },
+      "trial_public_name": {
+        "bytes": 573440,
+        "pages": 140,
+        "payload": 474971
+      },
+      "trial_public_route_step": {
+        "bytes": 90112,
+        "pages": 22,
+        "payload": 73684
+      },
+      "trial_reference_route_step": {
+        "bytes": 2895872,
+        "pages": 707,
+        "payload": 2119376
+      },
+      "trial_reference_site": {
+        "bytes": 21753856,
+        "pages": 5311,
+        "payload": 18924769
+      },
+      "trial_reference_site_owner": {
+        "bytes": 6623232,
+        "pages": 1617,
+        "payload": 4514861
+      },
+      "trial_reference_site_source": {
+        "bytes": 6410240,
+        "pages": 1565,
+        "payload": 4279023
+      },
+      "trial_reference_site_target": {
+        "bytes": 6737920,
+        "pages": 1645,
+        "payload": 4662996
+      },
+      "trial_scope": {
+        "bytes": 4096,
+        "pages": 1,
+        "payload": 77
+      },
+      "trial_suggestion": {
+        "bytes": 282624,
+        "pages": 69,
+        "payload": 233354
+      },
+      "trial_symbol_fact": {
+        "bytes": 31649792,
+        "pages": 7727,
+        "payload": 24318406
+      },
+      "trial_symbol_fact_flags": {
+        "bytes": 25837568,
+        "pages": 6308,
+        "payload": 20065133
+      },
+      "trial_symbol_fact_name": {
+        "bytes": 27246592,
+        "pages": 6652,
+        "payload": 21645381
+      },
+      "trial_symbol_instance": {
+        "bytes": 23764992,
+        "pages": 5802,
+        "payload": 22157181
+      },
+      "trial_symbol_instance_name": {
+        "bytes": 3764224,
+        "pages": 919,
+        "payload": 2781187
+      },
+      "trial_symbol_instance_qualified": {
+        "bytes": 10416128,
+        "pages": 2543,
+        "payload": 8072156
+      },
+      "used_name": {
+        "bytes": 8949760,
+        "pages": 2185,
+        "payload": 7721839
+      },
+      "used_name_key": {
+        "bytes": 10485760,
+        "pages": 2560,
+        "payload": 8388431
+      },
+      "used_name_lookup": {
+        "bytes": 10027008,
+        "pages": 2448,
+        "payload": 8388431
+      }
+    },
+    "occupied_bytes": 313544704,
+    "page_count": 76549,
+    "page_size": 4096,
+    "rows": {
+      "analysis": 1175,
+      "declared_name": 176262,
+      "export_name": 4590,
+      "file": 0,
+      "impl_member": 19084,
+      "import_name": 20848,
+      "meta": 0,
+      "package": 0,
+      "projection": 5875,
+      "section": 8163,
+      "trial_capture": 2,
+      "trial_capture_file": 1178,
+      "trial_capture_input": 1179,
+      "trial_checkout": 1,
+      "trial_file_version": 1178,
+      "trial_index_coverage": 2,
+      "trial_public_name": 8250,
+      "trial_public_route_step": 1398,
+      "trial_reference_route_step": 136667,
+      "trial_reference_site": 435208,
+      "trial_scope": 1,
+      "trial_suggestion": 5000,
+      "trial_symbol_fact": 176262,
+      "trial_symbol_instance": 176262,
+      "used_name": 174777
+    },
+    "wal_bytes": 0,
+    "wal_bytes_before_checkpoint": 15293472
+  }
+}
