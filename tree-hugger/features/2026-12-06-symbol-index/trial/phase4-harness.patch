@@ -1,0 +1,3464 @@
+diff --git a/tree-hugger/lib/src/symbol_index_trial/mod.rs b/tree-hugger/lib/src/symbol_index_trial/mod.rs
+index fcb5ba638..1df13a646 100644
+--- a/tree-hugger/lib/src/symbol_index_trial/mod.rs
++++ b/tree-hugger/lib/src/symbol_index_trial/mod.rs
+@@ -2,7 +2,8 @@
+ //!
+ //! Hidden and temporary: it pins the trial's inputs, generates its control
+ //! fixtures, observes what today's extractor and resolver report for them,
+-//! builds the first-pass index in a private database and measures it. It is
++//! builds the first-pass index in a private database and measures it, and
++//! executes the published layout-2 design (`layout2`, `selector`). It is
+ //! not a supported interface and is removed when the design's measurements
+ //! are recorded. Nothing here writes to the checkout or to the shared cache
+ //! database.
+@@ -10,12 +11,18 @@
+ pub mod expected;
+ pub mod fixtures;
+ pub mod index;
++pub mod layout2;
+ pub mod measure;
+ pub mod model;
+ pub mod observe;
+ pub mod pin;
++pub mod selector;
+ 
+ #[cfg(test)]
+ mod tests;
+ #[cfg(test)]
+ mod index_tests;
++#[cfg(test)]
++mod layout2_tests;
++#[cfg(test)]
++mod selector_tests;
+diff --git a/tree-hugger/lib/src/symbol_index_trial/layout2.rs b/tree-hugger/lib/src/symbol_index_trial/layout2.rs
+new file mode 100644
+index 000000000..96376df0a
+--- /dev/null
++++ b/tree-hugger/lib/src/symbol_index_trial/layout2.rs
+@@ -0,0 +1,1759 @@
++//! Layout 2 as the design topic publishes it, executed.
++//!
++//! Every schema block, transaction and lookup here is read from the `sql`
++//! fences of `tree-hugger/docs/cache-design/symbol-index.md` at compile
++//! time and run as written, with named parameters bound by name; a fence
++//! that moves, splits or names an unbound parameter fails the trial instead
++//! of drifting from it. Only what the topic describes in prose (staging
++//! public names, typed limits, candidate rows, chunked deletion) is written
++//! here. Disposable, like the rest of the trial.
++
++use std::collections::{BTreeMap, BTreeSet, HashMap};
++use std::path::Path;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::Duration;
++
++use rusqlite::types::Value;
++use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
++
++use super::model::{AnalyzedFile, PublicRoutes, Suggestion};
++use super::selector::{IndexQuery, KindSelector, Pattern};
++use crate::glob_match;
++use crate::shared::SymbolKindV2;
++
++/// The published design topic.
++pub const TOPIC: &str = include_str!("../../../docs/cache-design/symbol-index.md");
++
++/// `HUG1`, unchanged from layout 1.
++pub const APPLICATION_ID: i32 = 0x4855_4731;
++/// The layout-2 tables' writer revision.
++pub const INDEX_REVISION: i64 = 1;
++/// The declaration-fact projection revision.
++pub const FACT_REVISION: i64 = 1;
++
++/// The three layout-1 objects layout 2 drops, exactly as
++/// `cache/store/schema.rs` writes them. A test proves that the inherited
++/// block plus these equals a database the shipped writer creates.
++pub const LAYOUT1_MAPPING: &str = "CREATE TABLE package (
++    id INTEGER PRIMARY KEY,
++    root BLOB NOT NULL UNIQUE,
++    generation INTEGER NOT NULL,
++    last_used INTEGER NOT NULL
++);
++CREATE TABLE file (
++    package_id INTEGER NOT NULL REFERENCES package (id) ON DELETE CASCADE,
++    path BLOB NOT NULL,
++    analysis_key BLOB NOT NULL REFERENCES analysis (key),
++    PRIMARY KEY (package_id, path)
++) WITHOUT ROWID;
++CREATE INDEX file_analysis ON file (analysis_key);
++";
++
++// ---------------------------------------------------------------------------
++// Reading the topic
++
++/// The fenced blocks (language, body) of the topic section headed exactly
++/// `heading`, up to the next heading of any level.
++///
++/// ## Panics
++///
++/// When the topic has no such heading: the trial and the topic disagree.
++pub fn section_fences(heading: &str) -> Vec<(&'static str, &'static str)> {
++    let start = TOPIC
++        .match_indices('\n')
++        .map(|(at, _)| at + 1)
++        .find(|&at| TOPIC[at..].lines().next() == Some(heading))
++        .unwrap_or_else(|| panic!("the topic has no heading {heading:?}"));
++    let mut fences = Vec::new();
++    let mut rest = &TOPIC[start + heading.len()..];
++    loop {
++        let next_heading = rest.match_indices("\n#").map(|(at, _)| at).next().unwrap_or(rest.len());
++        let Some(open) = rest.find("\n```") else { break };
++        if open > next_heading {
++            break;
++        }
++        let after = &rest[open + 4..];
++        let line_end = after.find('\n').unwrap_or(after.len());
++        let lang = &after[..line_end];
++        let body_start = line_end + 1;
++        let close = after[body_start..].find("\n```").map(|at| body_start + at).unwrap_or(after.len());
++        fences.push((lang.trim(), &after[body_start..close]));
++        rest = &after[(close + 4).min(after.len())..];
++    }
++    fences
++}
++
++/// The `sql` fences of `heading`.
++pub fn sql_fences(heading: &str) -> Vec<&'static str> {
++    section_fences(heading).into_iter().filter(|(lang, _)| *lang == "sql").map(|(_, body)| body).collect()
++}
++
++/// Each `sql` fence of `heading` with the `text` fence that follows it (its
++/// published `EXPLAIN QUERY PLAN`).
++pub fn planned_fences(heading: &str) -> Vec<(&'static str, &'static str)> {
++    let fences = section_fences(heading);
++    fences
++        .windows(2)
++        .filter(|pair| pair[0].0 == "sql" && pair[1].0 == "text")
++        .map(|pair| (pair[0].1, pair[1].1))
++        .collect()
++}
++
++/// The `n`th `sql` fence of `heading`.
++pub fn fence(heading: &str, n: usize) -> &'static str {
++    sql_fences(heading).get(n).copied().unwrap_or_else(|| panic!("{heading:?} has no sql fence {n}"))
++}
++
++/// The statements of a fence: whole-line `--` comments dropped, split on
++/// `;`. Only for fences without trigger bodies.
++pub fn statements(fence: &str) -> Vec<String> {
++    let text: Vec<&str> = fence.lines().filter(|line| !line.trim_start().starts_with("--")).collect();
++    text.join("\n").split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
++}
++
++/// The inherited layout-1 block.
++pub fn inherited_block() -> &'static str {
++    fence("#### Inherited from layout 1", 0)
++}
++
++/// The index block.
++pub fn index_block() -> &'static str {
++    fence("#### Index block", 0)
++}
++
++/// The layout-1 schema the shipped writer creates: the inherited block with
++/// the dropped mapping objects before its triggers.
++pub fn layout1_script() -> String {
++    let block = inherited_block();
++    let triggers = block.find("CREATE TRIGGER").expect("the inherited block has triggers");
++    format!("{}{LAYOUT1_MAPPING}{}", &block[..triggers], &block[triggers..])
++}
++
++// ---------------------------------------------------------------------------
++// Binding
++
++/// Named parameters, `:name` written without the colon.
++pub type Params<'a> = [(&'a str, Value)];
++
++fn bind<'c>(conn: &'c Connection, sql: &str, params: &Params<'_>) -> rusqlite::Result<rusqlite::Statement<'c>> {
++    let mut statement = conn.prepare(sql)?;
++    for index in 1..=statement.parameter_count() {
++        let name = statement.parameter_name(index).unwrap_or_default().trim_start_matches(':').to_string();
++        let Some((_, value)) = params.iter().find(|(key, _)| *key == name) else {
++            return Err(rusqlite::Error::InvalidParameterName(name));
++        };
++        statement.raw_bind_parameter(index, value)?;
++    }
++    Ok(statement)
++}
++
++/// Runs one statement that returns no rows; its `changes()`.
++pub fn exec(conn: &Connection, sql: &str, params: &Params<'_>) -> rusqlite::Result<usize> {
++    bind(conn, sql, params)?.raw_execute()
++}
++
++/// Runs one statement and collects its rows.
++pub fn rows(conn: &Connection, sql: &str, params: &Params<'_>) -> rusqlite::Result<Vec<Vec<Value>>> {
++    let mut statement = bind(conn, sql, params)?;
++    let width = statement.column_count();
++    let mut found = Vec::new();
++    let mut cursor = statement.raw_query();
++    while let Some(row) = cursor.next()? {
++        found.push((0..width).map(|at| row.get::<_, Value>(at)).collect::<rusqlite::Result<_>>()?);
++    }
++    Ok(found)
++}
++
++/// The detail lines of `EXPLAIN QUERY PLAN sql`, parameters unbound.
++pub fn query_plan(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<String>> {
++    let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
++    for index in 1..=statement.parameter_count() {
++        statement.raw_bind_parameter(index, Value::Null)?;
++    }
++    let mut lines = Vec::new();
++    let mut cursor = statement.raw_query();
++    while let Some(row) = cursor.next()? {
++        lines.push(row.get::<_, String>(3)?);
++    }
++    Ok(lines)
++}
++
++pub fn int(value: &Value) -> Option<i64> {
++    match value {
++        Value::Integer(n) => Some(*n),
++        _ => None,
++    }
++}
++
++pub fn text(value: &Value) -> Option<&str> {
++    match value {
++        Value::Text(s) => Some(s),
++        _ => None,
++    }
++}
++
++pub fn blob(value: &Value) -> Option<&[u8]> {
++    match value {
++        Value::Blob(b) => Some(b),
++        _ => None,
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Keys
++
++/// A path key: tag `0x00` and the native Unix bytes, or tag `0x01` and
++/// UTF-16LE code units on Windows.
++#[cfg(not(windows))]
++pub fn path_key(path: &Path) -> Vec<u8> {
++    use std::os::unix::ffi::OsStrExt;
++    let mut key = vec![0x00];
++    key.extend_from_slice(path.as_os_str().as_bytes());
++    key
++}
++
++/// A path key: tag `0x00` and the native Unix bytes, or tag `0x01` and
++/// UTF-16LE code units on Windows.
++#[cfg(windows)]
++pub fn path_key(path: &Path) -> Vec<u8> {
++    use std::os::windows::ffi::OsStrExt;
++    let mut key = vec![0x01];
++    for unit in path.as_os_str().encode_wide() {
++        key.extend_from_slice(&unit.to_le_bytes());
++    }
++    key
++}
++
++/// This platform's path-key tag.
++pub const NATIVE_TAG: u8 = if cfg!(windows) { 0x01 } else { 0x00 };
++
++/// A checkout-relative `/`-separated path as a native key.
++pub fn relative_key(relative: &str) -> Vec<u8> {
++    path_key(&relative.split('/').collect::<std::path::PathBuf>())
++}
++
++/// 32 bytes from a 64-character hex digest, or the BLAKE3 digest of any
++/// other text.
++pub fn key32(text: &str) -> Vec<u8> {
++    let bytes = text.as_bytes();
++    if bytes.len() == 64 && bytes.iter().all(u8::is_ascii_hexdigit) {
++        let nibble = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
++        return bytes.chunks(2).map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1])).collect();
++    }
++    digest(bytes)
++}
++
++/// The BLAKE3 digest of `bytes`.
++pub fn digest(bytes: &[u8]) -> Vec<u8> {
++    biscuit_hash::blake3_hash_bytes(bytes).to_vec()
++}
++
++static TOKENS: AtomicU64 = AtomicU64::new(0);
++
++/// 16 unpredictable-enough bytes for a claim token or UUID.
++pub fn token16() -> Vec<u8> {
++    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
++    let seed = format!("{nanos}:{}:{}", std::process::id(), TOKENS.fetch_add(1, Ordering::Relaxed));
++    digest(seed.as_bytes())[..16].to_vec()
++}
++
++/// Every `SymbolKindV2` in declaration order: the stored code is the index.
++pub const KINDS: [SymbolKindV2; 19] = [
++    SymbolKindV2::Function,
++    SymbolKindV2::Method,
++    SymbolKindV2::Constructor,
++    SymbolKindV2::Type,
++    SymbolKindV2::Class,
++    SymbolKindV2::Interface,
++    SymbolKindV2::Enum,
++    SymbolKindV2::Trait,
++    SymbolKindV2::Module,
++    SymbolKindV2::Namespace,
++    SymbolKindV2::Field,
++    SymbolKindV2::Property,
++    SymbolKindV2::Variable,
++    SymbolKindV2::Constant,
++    SymbolKindV2::Parameter,
++    SymbolKindV2::TypeAlias,
++    SymbolKindV2::EnumVariant,
++    SymbolKindV2::Macro,
++    SymbolKindV2::Unknown,
++];
++
++pub fn kind_code(kind: SymbolKindV2) -> i64 {
++    KINDS.iter().position(|k| *k == kind).map_or(-1, |at| at as i64)
++}
++
++/// The kind of a stored code; `None` for a code no kind has.
++pub fn kind_of(code: i64) -> Option<SymbolKindV2> {
++    usize::try_from(code).ok().and_then(|at| KINDS.get(at).copied())
++}
++
++fn now() -> i64 {
++    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
++}
++
++// ---------------------------------------------------------------------------
++// Opening, creating and upgrading
++
++/// Why a database is not used. Nothing is written on any of these.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Refusal {
++    /// Not a Tree Hugger database.
++    Foreign { application_id: i32 },
++    /// A Tree Hugger layout this build does not know.
++    UnknownLayout { user_version: i32 },
++    /// A recognized layout whose schema differs; `object` is the first
++    /// `sqlite_schema` name that differs (or is missing or extra).
++    DamagedSchema { layout: i32, object: String },
++    /// `PRAGMA integrity_check` did not answer `ok`.
++    Integrity { detail: String },
++    /// SQLite reports the file malformed or not a database.
++    Corrupt { detail: String },
++    /// Another connection holds what this step needs.
++    Busy,
++    /// Any other SQLite failure.
++    Sqlite { detail: String },
++}
++
++impl From<rusqlite::Error> for Refusal {
++    fn from(error: rusqlite::Error) -> Self {
++        if let rusqlite::Error::SqliteFailure(failure, _) = &error {
++            match failure.code {
++                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => return Refusal::Busy,
++                ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt => return Refusal::Corrupt { detail: error.to_string() },
++                _ => {}
++            }
++        }
++        Refusal::Sqlite { detail: error.to_string() }
++    }
++}
++
++/// What a read-only inspection found.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Header {
++    /// No file, or a zero-length one.
++    Absent,
++    Layout1,
++    Layout2,
++}
++
++/// One `sqlite_schema` row: type, name, table, SQL.
++pub type SchemaTuple = (String, String, String, Option<String>);
++
++/// The ordered non-internal `sqlite_schema` tuples.
++pub fn schema_tuples(conn: &Connection) -> rusqlite::Result<Vec<SchemaTuple>> {
++    let mut statement =
++        conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid")?;
++    statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect()
++}
++
++/// The schema a fresh in-memory database gets from `script`.
++pub fn reference_tuples(script: &str) -> Vec<SchemaTuple> {
++    let conn = Connection::open_in_memory().expect("in-memory database");
++    conn.execute_batch(script).expect("the published schema executes");
++    schema_tuples(&conn).expect("schema read")
++}
++
++/// The fresh layout-2 schema.
++pub fn layout2_script() -> String {
++    format!("{}\n{}", inherited_block(), index_block())
++}
++
++fn first_difference(found: &[SchemaTuple], wanted: &[SchemaTuple]) -> Option<String> {
++    for at in 0..found.len().max(wanted.len()) {
++        match (found.get(at), wanted.get(at)) {
++            (Some(f), Some(w)) if f == w => {}
++            (Some(f), Some(w)) => return Some(if f.1 == w.1 { f.1.clone() } else { w.1.clone() }),
++            (Some(f), None) => return Some(f.1.clone()),
++            (None, Some(w)) => return Some(w.1.clone()),
++            (None, None) => {}
++        }
++    }
++    None
++}
++
++/// Refuses a schema that is not exactly `script`'s.
++pub fn verify_schema(conn: &Connection, layout: i32) -> Result<(), Refusal> {
++    let wanted = reference_tuples(&if layout == 1 { layout1_script() } else { layout2_script() });
++    let found = schema_tuples(conn)?;
++    match first_difference(&found, &wanted) {
++        Some(object) => Err(Refusal::DamagedSchema { layout, object }),
++        None => Ok(()),
++    }
++}
++
++fn holds_database(path: &Path) -> bool {
++    std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
++}
++
++fn header_of(conn: &Connection) -> Result<Header, Refusal> {
++    let application_id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
++    let user_version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
++    if application_id != APPLICATION_ID {
++        return Err(Refusal::Foreign { application_id });
++    }
++    match user_version {
++        1 => Ok(Header::Layout1),
++        2 => Ok(Header::Layout2),
++        user_version => Err(Refusal::UnknownLayout { user_version }),
++    }
++}
++
++/// A read-only, no-create, zero-timeout connection.
++pub fn open_read_only(path: &Path) -> Result<Connection, Refusal> {
++    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
++    conn.busy_timeout(Duration::ZERO)?;
++    Ok(conn)
++}
++
++/// Step 1 of the upgrade, and the read API's identity check: never creates.
++pub fn inspect(path: &Path) -> Result<Header, Refusal> {
++    if !holds_database(path) {
++        return Ok(Header::Absent);
++    }
++    header_of(&open_read_only(path)?)
++}
++
++/// Creates layout 2 in the absent or zero-length database at `path`, as
++/// the topic's creation outline does.
++pub fn create_fresh(path: &Path, uuid: &[u8]) -> Result<(), Refusal> {
++    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
++    conn.busy_timeout(Duration::ZERO)?;
++    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
++    let outline = fence("### Fresh layout-2 schema", 0);
++    let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
++    let application_id: i32 = transaction.pragma_query_value(None, "application_id", |row| row.get(0))?;
++    let user_version: i32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
++    let has_schema: bool = transaction.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0))?;
++    if application_id != 0 || user_version != 0 || has_schema {
++        drop(transaction);
++        return header_of(&conn).map(|_| ());
++    }
++    for line in outline.lines() {
++        let line = line.trim();
++        if line.starts_with("-- 1.") {
++            transaction.execute_batch(inherited_block())?;
++        } else if line.starts_with("-- 2.") {
++            transaction.execute_batch(index_block())?;
++        } else if line.starts_with("BEGIN") || line.starts_with("COMMIT") || line.is_empty() {
++        } else {
++            exec(&transaction, line.trim_end_matches(';'), &[("uuid", Value::Blob(uuid.to_vec()))])?;
++        }
++    }
++    transaction.commit()?;
++    let mode: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
++    debug_assert_eq!(mode, "wal");
++    Ok(())
++}
++
++/// What the upgrade did.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Upgraded {
++    /// Layout 1 became layout 2 in one transaction.
++    Upgraded,
++    /// The file was absent and was created as layout 2.
++    Initialized,
++    /// The file already holds a verified layout 2.
++    AlreadyCurrent,
++    /// Exclusive access was refused; layout 1 is untouched and the request
++    /// runs uncached.
++    Busy,
++    /// Step 4 failed and rolled back; still a verified layout 1.
++    RolledBack { detail: String },
++}
++
++/// The upgrade of the topic's "Upgrading from layout 1".
++///
++/// ## Errors
++///
++/// A foreign, unknown or damaged database: nothing is written.
++pub fn upgrade(path: &Path, uuid: &[u8]) -> Result<Upgraded, Refusal> {
++    upgrade_with(path, uuid, index_block())
++}
++
++/// [`upgrade`] with `index_block` in place of the published one, so a test
++/// can make step 4 fail after its first `CREATE`.
++///
++/// ## Errors
++///
++/// As [`upgrade`].
++pub fn upgrade_with(path: &Path, uuid: &[u8], index_block: &str) -> Result<Upgraded, Refusal> {
++    match inspect(path)? {
++        Header::Absent => return create_fresh(path, uuid).map(|()| Upgraded::Initialized),
++        Header::Layout2 => {
++            verify_schema(&open_read_only(path)?, 2)?;
++            return Ok(Upgraded::AlreadyCurrent);
++        }
++        Header::Layout1 => {}
++    }
++    // Step 2: exclusive pager access on a fresh no-create connection.
++    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
++    conn.busy_timeout(Duration::ZERO)?;
++    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
++    conn.pragma_update(None, "wal_autocheckpoint", 0)?;
++    let mode: String = conn.pragma_update_and_check(None, "locking_mode", "EXCLUSIVE", |row| row.get(0))?;
++    if !mode.eq_ignore_ascii_case("exclusive") {
++        return Err(Refusal::Sqlite { detail: format!("locking_mode read back {mode}") });
++    }
++    let transaction = match conn.transaction_with_behavior(TransactionBehavior::Exclusive) {
++        Ok(transaction) => transaction,
++        Err(error) => {
++            return match Refusal::from(error) {
++                Refusal::Busy => Ok(Upgraded::Busy),
++                other => Err(other),
++            };
++        }
++    };
++    // Step 3: verify inside the transaction.
++    let header = match header_of(&transaction) {
++        Ok(header) => header,
++        Err(Refusal::Busy) => return Ok(Upgraded::Busy),
++        Err(other) => return Err(other),
++    };
++    if header == Header::Layout2 {
++        verify_schema(&transaction, 2)?;
++        return Ok(Upgraded::AlreadyCurrent);
++    }
++    verify_schema(&transaction, 1)?;
++    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
++    if integrity != "ok" {
++        return Err(Refusal::Integrity { detail: integrity });
++    }
++    // Step 4: the migration fence, with the index block where it says so.
++    let migration = fence("### Upgrading from layout 1", 0);
++    let marker = "-- Then the index block above, verbatim.";
++    let (before, after) = migration.split_once(marker).expect("the migration names where the index block goes");
++    let params = [("uuid", Value::Blob(uuid.to_vec()))];
++    let step4 = || -> rusqlite::Result<()> {
++        for statement in statements(before) {
++            exec(&transaction, &statement, &params)?;
++        }
++        transaction.execute_batch(index_block)?;
++        for statement in statements(after) {
++            if statement != "COMMIT" {
++                exec(&transaction, &statement, &params)?;
++            }
++        }
++        Ok(())
++    };
++    if let Err(error) = step4() {
++        transaction.rollback()?;
++        return Ok(Upgraded::RolledBack { detail: error.to_string() });
++    }
++    transaction.commit()?;
++    Ok(Upgraded::Upgraded)
++}
++
++/// What the updated `cache dump` reads from either layout, read-only.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Dumped {
++    pub layout: i32,
++    /// `(analysis key, language, last_used, section count)`, by key.
++    pub analyses: Vec<(Vec<u8>, String, i64, i64)>,
++}
++
++/// The dual-layout read-only probe of `cache dump`: verifies the found
++/// layout's exact schema and never upgrades or creates.
++///
++/// ## Errors
++///
++/// A foreign, unknown or damaged database.
++pub fn dump(path: &Path) -> Result<Option<Dumped>, Refusal> {
++    let layout = match inspect(path)? {
++        Header::Absent => return Ok(None),
++        Header::Layout1 => 1,
++        Header::Layout2 => 2,
++    };
++    let conn = open_read_only(path)?;
++    verify_schema(&conn, layout)?;
++    let mut statement = conn.prepare(
++        "SELECT a.key, a.language, a.last_used, (SELECT count(*) FROM section AS s WHERE s.analysis_key = a.key) FROM analysis AS a ORDER BY a.key",
++    )?;
++    let analyses = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
++    Ok(Some(Dumped { layout, analyses }))
++}
++
++// ---------------------------------------------------------------------------
++// Writing
++
++/// A live claim on one capture.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Claim {
++    pub capture: i64,
++    pub token: Vec<u8>,
++    pub scope: i64,
++    pub family: &'static str,
++    pub profile: i64,
++    pub base_head_serial: i64,
++    pub base_invalidation_serial: i64,
++}
++
++/// Why a write of a claim did not happen.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Lost {
++    /// The claim check found no row: superseded, cleared or invalidated.
++    Claim,
++    /// The head compare-and-swap changed no row: the head moved or an
++    /// observed change bumped the scope's invalidation serial.
++    HeadMoved,
++    /// The retained answer's endpoint capture has no complete marker.
++    Endpoint,
++    Sqlite(String),
++}
++
++impl From<rusqlite::Error> for Lost {
++    fn from(error: rusqlite::Error) -> Self {
++        Lost::Sqlite(error.to_string())
++    }
++}
++
++/// One declaration as staged.
++#[derive(Debug, Clone)]
++pub struct StagedDeclaration {
++    pub kind: SymbolKindV2,
++    pub qualified_name: String,
++    pub ordinal: i64,
++    pub name: String,
++    pub authored_struct: bool,
++    pub docblocked: Option<bool>,
++    pub commented: Option<bool>,
++    pub local: bool,
++    pub start_byte: i64,
++    pub end_byte: i64,
++    pub start_line: i64,
++    pub start_column: i64,
++    pub end_line: i64,
++    pub end_column: i64,
++    pub symbol_id: Vec<u8>,
++}
++
++/// One source as staged.
++#[derive(Debug, Clone)]
++pub struct StagedFile {
++    /// Checkout-relative, `/`-separated.
++    pub relative: String,
++    pub analysis_key: Vec<u8>,
++    pub language: String,
++    pub source_digest: Vec<u8>,
++    pub declarations: Vec<StagedDeclaration>,
++    /// A foreground repair of a version a read reported damaged.
++    pub repair: bool,
++}
++
++impl StagedFile {
++    /// `file` of a package at `prefix` (checkout-relative, empty at the
++    /// checkout root), with `bytes` its source.
++    pub fn from_analyzed(prefix: &str, file: &AnalyzedFile, bytes: &[u8]) -> Self {
++        let relative = if prefix.is_empty() { file.relative.clone() } else { format!("{prefix}/{}", file.relative) };
++        StagedFile {
++            relative,
++            analysis_key: key32(&file.analysis_key),
++            language: format!("{:?}", file.language),
++            source_digest: digest(bytes),
++            declarations: file
++                .declarations
++                .iter()
++                .map(|d| StagedDeclaration {
++                    kind: d.kind(),
++                    qualified_name: d.qualified_name().to_string(),
++                    ordinal: i64::from(d.locator.2),
++                    name: d.name.clone(),
++                    authored_struct: d.authored_struct,
++                    docblocked: d.docblocked,
++                    commented: d.commented,
++                    local: d.local,
++                    start_byte: d.span.start_byte as i64,
++                    end_byte: d.span.end_byte as i64,
++                    start_line: d.span.start.line as i64,
++                    start_column: d.span.start.column as i64,
++                    end_line: d.span.end.line as i64,
++                    end_column: d.span.end.column as i64,
++                    symbol_id: key32(&d.id.0),
++                })
++                .collect(),
++            repair: false,
++        }
++    }
++}
++
++/// One typed limit written before the markers.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct StagedLimit {
++    pub family: &'static str,
++    pub reason: &'static str,
++    pub relative: Option<String>,
++    pub detail: Option<String>,
++}
++
++/// One retained candidate row.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum CandidateRow {
++    Match { instance: i64 },
++    Evidence { instance: i64, related: Option<i64>, kind: i64, tier: i64, source_file_version: i64, start_byte: i64, end_byte: i64 },
++    Limit { reason: &'static str, detail: Option<String> },
++}
++
++/// The ordinary writer connection.
++pub struct Writer {
++    pub conn: Connection,
++}
++
++fn val_bool(value: Option<bool>) -> Value {
++    value.map_or(Value::Null, |b| Value::Integer(i64::from(b)))
++}
++
++impl Writer {
++    /// Opens the verified layout-2 database at `path`.
++    ///
++    /// ## Errors
++    ///
++    /// Anything but a verified layout 2.
++    pub fn open(path: &Path) -> Result<Self, Refusal> {
++        match inspect(path)? {
++            Header::Layout2 => {}
++            Header::Layout1 => return Err(Refusal::UnknownLayout { user_version: 1 }),
++            Header::Absent => return Err(Refusal::Sqlite { detail: "absent".to_string() }),
++        }
++        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
++        conn.busy_timeout(Duration::from_millis(250))?;
++        verify_schema(&conn, 2)?;
++        conn.pragma_update(None, "foreign_keys", true)?;
++        let _: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
++        Ok(Writer { conn })
++    }
++
++    fn immediate(&mut self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
++        self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
++    }
++
++    /// The checkout row for `root`.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn checkout(&self, root: &Path) -> rusqlite::Result<i64> {
++        self.conn.query_row(
++            "INSERT INTO checkout (root_key, namespace, last_use) VALUES (?1, ?2, ?3)
++             ON CONFLICT (root_key) DO UPDATE SET last_use = max(last_use, excluded.last_use) RETURNING checkout_id",
++            rusqlite::params![path_key(root), token16(), now()],
++            |row| row.get(0),
++        )
++    }
++
++    /// The scope row (`root` checkout-relative, `/`-separated).
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn scope(&self, checkout: i64, kind: &str, root: &str, area: Option<i64>) -> rusqlite::Result<i64> {
++        self.conn.query_row(
++            "INSERT INTO scope (checkout_id, kind, root_key, area_scope_id, last_use) VALUES (?1, ?2, ?3, ?4, ?5)
++             ON CONFLICT (checkout_id, kind, root_key) DO UPDATE SET last_use = max(last_use, excluded.last_use) RETURNING scope_id",
++            rusqlite::params![checkout, kind, relative_key(root), area, now()],
++            |row| row.get(0),
++        )
++    }
++
++    /// The profile row for `description`.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn profile(&self, description: &str) -> rusqlite::Result<i64> {
++        self.conn.query_row(
++            "INSERT INTO capability_profile (digest, description) VALUES (?1, ?2)
++             ON CONFLICT (digest) DO UPDATE SET description = excluded.description RETURNING profile_id",
++            rusqlite::params![digest(description.as_bytes()), description],
++            |row| row.get(0),
++        )
++    }
++
++    /// "Claiming a capture".
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn claim(&mut self, scope: i64, family: &'static str, profile: i64, observation: &[u8]) -> rusqlite::Result<Claim> {
++        let token = token16();
++        let transaction = self.immediate()?;
++        let params = [
++            ("scope", Value::Integer(scope)),
++            ("family", Value::Text(family.to_string())),
++            ("profile", Value::Integer(profile)),
++            ("revision", Value::Integer(INDEX_REVISION)),
++            ("claim", Value::Blob(token.clone())),
++            ("now", Value::Integer(now())),
++            ("observation", Value::Blob(observation.to_vec())),
++        ];
++        let mut capture = None;
++        for statement in statements(fence("#### Claiming a capture", 0)) {
++            if statement.contains("RETURNING") {
++                capture = rows(&transaction, &statement, &params)?.first().and_then(|row| int(&row[0]));
++            } else {
++                exec(&transaction, &statement, &params)?;
++            }
++        }
++        let capture = capture.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
++        let (base_head_serial, base_invalidation_serial) = transaction.query_row(
++            "SELECT base_head_serial, base_invalidation_serial FROM capture WHERE capture_id = ?1",
++            [capture],
++            |row| Ok((row.get(0)?, row.get(1)?)),
++        )?;
++        transaction.commit()?;
++        Ok(Claim { capture, token, scope, family, profile, base_head_serial, base_invalidation_serial })
++    }
++
++    fn claim_params(claim: &Claim) -> Vec<(&'static str, Value)> {
++        vec![
++            ("capture", Value::Integer(claim.capture)),
++            ("claim", Value::Blob(claim.token.clone())),
++            ("scope", Value::Integer(claim.scope)),
++            ("family", Value::Text(claim.family.to_string())),
++            ("profile", Value::Integer(claim.profile)),
++            ("revision", Value::Integer(INDEX_REVISION)),
++            ("now", Value::Integer(now())),
++            ("base_head_serial", Value::Integer(claim.base_head_serial)),
++            ("base_invalidation_serial", Value::Integer(claim.base_invalidation_serial)),
++        ]
++    }
++
++    /// One "Staging declarations" batch, ending with the "Early advisory
++    /// batches" statements when `advisory`.
++    ///
++    /// ## Errors
++    ///
++    /// [`Lost::Claim`] when the claim is no longer live; nothing of the
++    /// batch is kept.
++    pub fn stage(&mut self, claim: &Claim, files: &[StagedFile], batch: i64, advisory: bool) -> Result<(), Lost> {
++        let staging = statements(fence("#### Staging declarations", 0));
++        let [check, fact_delete, fact, marker, version, instance_delete, instance, member, input, progress] = staging.as_slice() else {
++            panic!("the staging fence has ten statements: {staging:?}");
++        };
++        let transaction = self.immediate()?;
++        let base = Self::claim_params(claim);
++        if rows(&transaction, check, &base)?.is_empty() {
++            return Err(Lost::Claim);
++        }
++        for file in files {
++            transaction.execute(
++                "INSERT INTO analysis (key, language, generation, coverage, last_used) VALUES (?1, ?2, 0, x'', ?3) ON CONFLICT DO NOTHING",
++                rusqlite::params![file.analysis_key, file.language, now()],
++            )?;
++            let path = relative_key(&file.relative);
++            let mut params = base.clone();
++            params.extend([
++                ("analysis", Value::Blob(file.analysis_key.clone())),
++                ("fact_revision", Value::Integer(FACT_REVISION)),
++                ("path", Value::Blob(path)),
++                ("version", Value::Blob(file.analysis_key.clone())),
++                ("portable", Value::Text(file.relative.clone())),
++                ("display", Value::Text(file.relative.clone())),
++                ("placement", Value::Null),
++                ("batch", Value::Integer(batch)),
++                ("source_digest", Value::Blob(file.source_digest.clone())),
++            ]);
++            let has_marker: bool = transaction.query_row(
++                "SELECT EXISTS (SELECT 1 FROM symbol_fact_marker WHERE analysis_key = ?1 AND revision = ?2)",
++                rusqlite::params![file.analysis_key, FACT_REVISION],
++                |row| row.get(0),
++            )?;
++            if !has_marker {
++                exec(&transaction, fact_delete, &params)?;
++                for d in &file.declarations {
++                    exec(&transaction, fact, &declaration_params(&params, d))?;
++                }
++                let mut marker_params = params.clone();
++                marker_params.extend([
++                    ("generation", Value::Integer(0)),
++                    ("cardinality", Value::Integer(file.declarations.len() as i64)),
++                    ("fact_digest", Value::Blob(digest(format!("{:?}", file.declarations.iter().map(|d| (&d.qualified_name, d.ordinal)).collect::<Vec<_>>()).as_bytes()))),
++                ]);
++                exec(&transaction, marker, &marker_params)?;
++            }
++            let inserted = exec(&transaction, version, &params)? == 1;
++            if file.repair {
++                exec(&transaction, instance_delete, &params)?;
++            }
++            if inserted || file.repair {
++                for d in &file.declarations {
++                    exec(&transaction, instance, &declaration_params(&params, d))?;
++                }
++            } else {
++                // A version evicted earlier with the same bytes is revived.
++                transaction.execute(
++                    "UPDATE file_version SET analysis_key = ?1, fact_revision = ?2, read_state = 'analyzed'
++                     WHERE scope_id = ?3 AND path_key = ?4 AND version_key = ?1 AND read_state = 'evicted'",
++                    rusqlite::params![file.analysis_key, FACT_REVISION, claim.scope, relative_key(&file.relative)],
++                )?;
++            }
++            exec(&transaction, member, &params)?;
++            exec(&transaction, input, &params)?;
++        }
++        exec(&transaction, progress, &base)?;
++        if advisory {
++            let instances: i64 = transaction.query_row(
++                "SELECT count(*) FROM capture_file AS cf JOIN symbol_instance AS i ON i.file_version_id = cf.file_version_id WHERE cf.capture_id = ?1",
++                [claim.capture],
++                |row| row.get(0),
++            )?;
++            let files_staged: i64 =
++                transaction.query_row("SELECT count(*) FROM capture_file WHERE capture_id = ?1", [claim.capture], |row| row.get(0))?;
++            let mut params = base.clone();
++            params.extend([("batch", Value::Integer(batch)), ("files", Value::Integer(files_staged)), ("rows", Value::Integer(instances))]);
++            for statement in statements(fence("#### Early advisory batches", 0)) {
++                exec(&transaction, &statement, &params)?;
++            }
++        }
++        transaction.commit()?;
++        Ok(())
++    }
++
++    /// The config, ignore, listing or probe input `relative` as the claim
++    /// observed it (`None`: absent).
++    ///
++    /// ## Errors
++    ///
++    /// [`Lost::Claim`] when the claim is no longer live.
++    pub fn observe_input(&mut self, claim: &Claim, kind: &str, relative: &str, bytes: Option<&[u8]>) -> Result<(), Lost> {
++        let transaction = self.immediate()?;
++        if rows(&transaction, &statements(fence("#### Staging declarations", 0))[0], &Self::claim_params(claim))?.is_empty() {
++            return Err(Lost::Claim);
++        }
++        transaction.execute(
++            "INSERT INTO capture_input (capture_id, kind, anchor, path_key, state, digest) VALUES (?1, ?2, 'checkout', ?3, ?4, ?5)",
++            rusqlite::params![claim.capture, kind, relative_key(relative), if bytes.is_some() { "present" } else { "absent" }, bytes.map(digest)],
++        )?;
++        transaction.commit()?;
++        Ok(())
++    }
++
++    /// Stages the public names, their routes and the suggestion projection
++    /// under the claim, in one transaction.
++    ///
++    /// ## Errors
++    ///
++    /// [`Lost::Claim`] when the claim is no longer live.
++    pub fn stage_public(&mut self, claim: &Claim, prefix: &str, routes: &PublicRoutes, suggestions: &[Suggestion]) -> Result<(), Lost> {
++        let transaction = self.immediate()?;
++        if rows(&transaction, &statements(fence("#### Staging declarations", 0))[0], &Self::claim_params(claim))?.is_empty() {
++            return Err(Lost::Claim);
++        }
++        let join = |relative: &str| if prefix.is_empty() { relative.to_string() } else { format!("{prefix}/{relative}") };
++        let instance = |relative: &str, target: &str| -> rusqlite::Result<Option<(i64, i64)>> {
++            let mut statement = transaction.prepare_cached(
++                "SELECT i.instance_id, i.file_version_id FROM symbol_instance AS i JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
++                 JOIN capture_file AS cf ON cf.file_version_id = fv.file_version_id AND cf.capture_id = ?1
++                 WHERE fv.path_key = ?2 AND i.symbol_id = ?3",
++            )?;
++            let mut found = statement.query_map(rusqlite::params![claim.capture, relative_key(&join(relative)), key32(target)], |row| Ok((row.get(0)?, row.get(1)?)))?;
++            found.next().transpose()
++        };
++        let version = |relative: &str| -> rusqlite::Result<Option<i64>> {
++            let mut statement = transaction.prepare_cached(
++                "SELECT fv.file_version_id FROM file_version AS fv JOIN capture_file AS cf ON cf.file_version_id = fv.file_version_id AND cf.capture_id = ?1 WHERE fv.path_key = ?2",
++            )?;
++            let mut found = statement.query_map(rusqlite::params![claim.capture, relative_key(&join(relative))], |row| row.get(0))?;
++            found.next().transpose()
++        };
++        for (preference, name) in routes.names.iter().enumerate() {
++            let Some((instance_id, _)) = instance(&name.target_relative, &name.target)? else { continue };
++            let inserted = transaction.execute(
++                "INSERT INTO public_name (capture_id, spelling, instance_id, alias, preference) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
++                rusqlite::params![claim.capture, name.spelling, instance_id, name.alias, preference as i64],
++            )?;
++            if inserted == 0 {
++                continue;
++            }
++            for (ordinal, (kind, relative, line)) in name.route.iter().enumerate() {
++                let Some(file_version) = version(relative)? else { continue };
++                transaction.execute(
++                    "INSERT INTO public_route_step (capture_id, spelling, instance_id, ordinal, kind, file_version_id, placement, line)
++                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
++                    rusqlite::params![claim.capture, name.spelling, instance_id, ordinal as i64, *kind as i64, file_version, i64::from(*line)],
++                )?;
++            }
++        }
++        for (rank, suggestion) in suggestions.iter().enumerate().take(5000) {
++            let Some((instance_id, _)) = instance(&suggestion.target_relative, &suggestion.target)? else { continue };
++            transaction.execute(
++                "INSERT INTO public_suggestion (capture_id, rank, spelling, instance_id) VALUES (?1, ?2, ?3, ?4)",
++                rusqlite::params![claim.capture, rank as i64, suggestion.spelling, instance_id],
++            )?;
++        }
++        transaction.commit()?;
++        Ok(())
++    }
++
++    /// "Publishing declarations": typed limits, then the markers last, then
++    /// the guarded head move. `inventory` is `complete` or `incomplete`
++    /// (published with `partial` markers).
++    ///
++    /// ## Errors
++    ///
++    /// [`Lost::Claim`] or [`Lost::HeadMoved`]; the transaction rolls back,
++    /// so the previous head stays published.
++    pub fn publish(&mut self, claim: &Claim, inventory: &str, limits: &[StagedLimit]) -> Result<(), Lost> {
++        let publishing = statements(fence("#### Publishing declarations", 0));
++        let [check, markers, retire, publish, swap] = publishing.as_slice() else {
++            panic!("the publication fence has five statements: {publishing:?}");
++        };
++        let transaction = self.immediate()?;
++        let mut params = Self::claim_params(claim);
++        if rows(&transaction, check, &params)?.is_empty() {
++            return Err(Lost::Claim);
++        }
++        for (ordinal, limit) in limits.iter().enumerate() {
++            transaction.execute(
++                "INSERT INTO coverage_limit (capture_id, family, ordinal, reason, file_version_id, path_key, detail) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)",
++                rusqlite::params![claim.capture, limit.family, ordinal as i64, limit.reason, limit.relative.as_deref().map(relative_key), limit.detail],
++            )?;
++        }
++        let (files, instances): (i64, i64) = transaction.query_row(
++            "SELECT count(DISTINCT cf.file_version_id), count(i.instance_id) FROM capture_file AS cf
++             LEFT JOIN symbol_instance AS i ON i.file_version_id = cf.file_version_id WHERE cf.capture_id = ?1",
++            [claim.capture],
++            |row| Ok((row.get(0)?, row.get(1)?)),
++        )?;
++        params.extend([("files", Value::Integer(files)), ("rows", Value::Integer(instances)), ("inventory", Value::Text(inventory.to_string()))]);
++        exec(&transaction, markers, &params)?;
++        if inventory != "complete" || !limits.is_empty() {
++            transaction.execute(
++                "UPDATE index_coverage SET state = 'partial', limits = (SELECT count(*) FROM coverage_limit AS l WHERE l.capture_id = index_coverage.capture_id AND l.family = index_coverage.family) WHERE capture_id = ?1",
++                [claim.capture],
++            )?;
++        }
++        exec(&transaction, retire, &params)?;
++        exec(&transaction, publish, &params)?;
++        if exec(&transaction, swap, &params)? != 1 {
++            transaction.rollback()?;
++            return Err(Lost::HeadMoved);
++        }
++        transaction.commit()?;
++        Ok(())
++    }
++
++    /// "Publishing an area or checkout".
++    ///
++    /// ## Errors
++    ///
++    /// As [`Writer::publish`].
++    pub fn publish_area(&mut self, claim: &Claim) -> Result<(), Lost> {
++        let transaction = self.immediate()?;
++        let mut params = Self::claim_params(claim);
++        params.extend([("area", Value::Integer(claim.scope)), ("inventory", Value::Text("complete".to_string()))]);
++        let area = statements(fence("#### Publishing an area or checkout", 0));
++        if rows(&transaction, &area[0], &params)?.is_empty() {
++            return Err(Lost::Claim);
++        }
++        for statement in &area[1..area.len() - 1] {
++            exec(&transaction, statement, &params)?;
++        }
++        if exec(&transaction, &area[area.len() - 1], &params)? != 1 {
++            transaction.rollback()?;
++            return Err(Lost::HeadMoved);
++        }
++        transaction.commit()?;
++        Ok(())
++    }
++
++    /// "Retaining a candidate result", with `rows` in order.
++    ///
++    /// ## Errors
++    ///
++    /// [`Lost::Endpoint`] when the endpoint capture lost its marker.
++    #[allow(clippy::too_many_arguments)]
++    pub fn retain(
++        &mut self,
++        checkout: i64,
++        profile: i64,
++        declarations: i64,
++        query: &[u8],
++        inputs: &[u8],
++        support: &[u8],
++        families: i64,
++        coverage: &str,
++        candidate_rows: &[CandidateRow],
++    ) -> Result<i64, Lost> {
++        let retaining = statements(fence("#### Retaining a candidate result", 0));
++        let [endpoint, delete, insert, _example_match, complete, lru] = retaining.as_slice() else {
++            panic!("the retention fence has six statements: {retaining:?}");
++        };
++        let transaction = self.immediate()?;
++        let params = [
++            ("declarations", Value::Integer(declarations)),
++            ("profile", Value::Integer(profile)),
++            ("revision", Value::Integer(INDEX_REVISION)),
++            ("checkout", Value::Integer(checkout)),
++            ("query", Value::Blob(query.to_vec())),
++            ("inputs", Value::Blob(inputs.to_vec())),
++            ("families", Value::Integer(families)),
++            ("evidence_revision", Value::Integer(1)),
++            ("support", Value::Blob(support.to_vec())),
++            ("coverage", Value::Text(coverage.to_string())),
++            ("rows", Value::Integer(candidate_rows.len() as i64)),
++            ("now", Value::Integer(now())),
++        ];
++        if rows(&transaction, endpoint, &params)?.is_empty() {
++            return Err(Lost::Endpoint);
++        }
++        exec(&transaction, delete, &params)?;
++        exec(&transaction, insert, &params)?;
++        let candidate = transaction.last_insert_rowid();
++        for (ordinal, row) in candidate_rows.iter().enumerate() {
++            let (kind, instance, related, evidence, tier, source, start, end, reason, detail) = match row {
++                CandidateRow::Match { instance } => ("match", Some(*instance), None, None, None, None, None, None, None, None),
++                CandidateRow::Evidence { instance, related, kind, tier, source_file_version, start_byte, end_byte } => (
++                    "evidence",
++                    Some(*instance),
++                    *related,
++                    Some(*kind),
++                    Some(*tier),
++                    Some(*source_file_version),
++                    Some(*start_byte),
++                    Some(*end_byte),
++                    None,
++                    None,
++                ),
++                CandidateRow::Limit { reason, detail } => ("limit", None, None, None, None, None, None, None, Some(*reason), detail.clone()),
++            };
++            transaction.execute(
++                "INSERT INTO candidate_match (candidate_id, ordinal, row_kind, instance_id, related_instance_id, evidence_kind, tier,
++                     source_file_version_id, start_byte, end_byte, reason, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
++                rusqlite::params![candidate, ordinal as i64, kind, instance, related, evidence, tier, source, start, end, reason, detail],
++            )?;
++        }
++        exec(&transaction, complete, &params)?;
++        exec(&transaction, lru, &params)?;
++        transaction.commit()?;
++        Ok(candidate)
++    }
++
++    /// "Recording an observed change" of the checkout-relative `relative`.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn record_change(&mut self, checkout: i64, relative: &str) -> rusqlite::Result<usize> {
++        let transaction = self.immediate()?;
++        let changed = exec(
++            &transaction,
++            &statements(fence("#### Recording an observed change", 0))[0],
++            &[("checkout", Value::Integer(checkout)), ("path", Value::Blob(relative_key(relative)))],
++        )?;
++        transaction.commit()?;
++        Ok(changed)
++    }
++
++    /// "Touching at request finish", at time `at`.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn touch(&mut self, at: i64, checkout: i64, captures: &[i64], scopes: &[i64], candidates: &[i64]) -> rusqlite::Result<()> {
++        let json = |ids: &[i64]| Value::Text(serde_json::to_string(ids).expect("an integer array serializes"));
++        let params = [
++            ("now", Value::Integer(at)),
++            ("checkout", Value::Integer(checkout)),
++            ("captures", json(captures)),
++            ("scopes", json(scopes)),
++            ("candidates", json(candidates)),
++        ];
++        let transaction = self.immediate()?;
++        for statement in statements(fence("#### Touching at request finish", 0)) {
++            exec(&transaction, &statement, &params)?;
++        }
++        transaction.commit()
++    }
++
++    /// "Clearing a layout-2 database", in one exclusive transaction.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn clear(&mut self) -> rusqlite::Result<()> {
++        let transaction = self.conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
++        for statement in statements(fence("#### Clearing a layout-2 database", 0)) {
++            exec(&transaction, &statement, &[])?;
++        }
++        transaction.commit()
++    }
++
++    /// "Deleting rows" for one declarations capture: the visibility
++    /// transaction, then one transaction per chunk table, children first,
++    /// then the tombstone.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn evict_capture(&mut self, capture: i64) -> rusqlite::Result<()> {
++        let deleting = statements(fence("#### Deleting rows", 0));
++        let params = [("capture", Value::Integer(capture))];
++        let transaction = self.immediate()?;
++        for statement in &deleting[..3] {
++            exec(&transaction, statement, &params)?;
++        }
++        transaction.execute(
++            "DELETE FROM candidate_result WHERE declarations_capture_id = ?1",
++            [capture],
++        )?;
++        transaction.commit()?;
++        for statement in &deleting[3..5] {
++            let transaction = self.immediate()?;
++            exec(&transaction, statement, &params)?;
++            transaction.commit()?;
++        }
++        for table in ["public_route_step", "public_name", "public_suggestion", "coverage_limit", "capture_scope", "capture_input", "capture_file"] {
++            let transaction = self.immediate()?;
++            transaction.execute(&format!("DELETE FROM {table} WHERE capture_id = ?1"), [capture])?;
++            transaction.commit()?;
++        }
++        let transaction = self.immediate()?;
++        exec(&transaction, &deleting[5], &params)?;
++        transaction.commit()
++    }
++
++    /// Deletes every file version no `capture_file` row references, with
++    /// its instances (the orphan unit).
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn delete_orphans(&mut self) -> rusqlite::Result<usize> {
++        let transaction = self.immediate()?;
++        transaction.execute(
++            "DELETE FROM symbol_instance WHERE file_version_id IN (SELECT file_version_id FROM file_version AS fv
++             WHERE NOT EXISTS (SELECT 1 FROM capture_file AS cf WHERE cf.file_version_id = fv.file_version_id))",
++            [],
++        )?;
++        let removed = transaction.execute(
++            "DELETE FROM file_version WHERE NOT EXISTS (SELECT 1 FROM capture_file AS cf WHERE cf.file_version_id = file_version.file_version_id)",
++            [],
++        )?;
++        transaction.commit()?;
++        Ok(removed)
++    }
++
++    /// Deletes one analysis (an age or pressure unit): its trigger
++    /// withdraws every marker that relied on it.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn evict_analysis(&mut self, key: &[u8]) -> rusqlite::Result<usize> {
++        let transaction = self.immediate()?;
++        let removed = transaction.execute("DELETE FROM analysis WHERE key = ?1", [key])?;
++        transaction.commit()?;
++        Ok(removed)
++    }
++}
++
++fn declaration_params(base: &[(&'static str, Value)], d: &StagedDeclaration) -> Vec<(&'static str, Value)> {
++    let mut params = base.to_vec();
++    params.extend([
++        ("kind", Value::Integer(kind_code(d.kind))),
++        ("qualified", Value::Text(d.qualified_name.clone())),
++        ("ordinal", Value::Integer(d.ordinal)),
++        ("name", Value::Text(d.name.clone())),
++        ("authored_struct", Value::Integer(i64::from(d.authored_struct))),
++        ("docblocked", val_bool(d.docblocked)),
++        ("commented", val_bool(d.commented)),
++        ("local", Value::Integer(i64::from(d.local))),
++        ("start_byte", Value::Integer(d.start_byte)),
++        ("end_byte", Value::Integer(d.end_byte)),
++        ("start_line", Value::Integer(d.start_line)),
++        ("start_column", Value::Integer(d.start_column)),
++        ("end_line", Value::Integer(d.end_line)),
++        ("end_column", Value::Integer(d.end_column)),
++        ("symbol_id", Value::Blob(d.symbol_id.clone())),
++    ]);
++    params
++}
++
++// ---------------------------------------------------------------------------
++// Reading
++
++/// Where a damaged stored value is: database table, row key, column.
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub struct Location {
++    pub table: &'static str,
++    pub key: String,
++    pub column: &'static str,
++    /// Why it is refused: `unknown_code`, `foreign_path`, `missing_row`,
++    /// `malformed_span`, `obsolete_revision`, `dangling_reference`,
++    /// `row_count`, `wrong_storage_class`.
++    pub reason: &'static str,
++}
++
++/// How far an answer can be trusted.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Trust {
++    /// Positives and negatives.
++    Complete,
++    /// Positives only, with typed limits.
++    Partial,
++    /// No trusted marker: an empty answer means nothing.
++    Pending,
++    /// The database could not be read now (busy).
++    Unavailable,
++}
++
++/// One stored declaration.
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub struct Found {
++    pub path: String,
++    pub qualified_name: String,
++    pub kind: SymbolKindV2,
++    pub instance: i64,
++    pub file_version: i64,
++    pub symbol_id: Vec<u8>,
++}
++
++/// A stored answer.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Answer {
++    pub trust: Trust,
++    pub capture: Option<i64>,
++    pub matches: Vec<Found>,
++    /// `coverage_limit` reasons, then `index_damaged` when a unit was
++    /// withheld.
++    pub limits: Vec<String>,
++    pub damaged: Vec<Location>,
++}
++
++impl Answer {
++    fn untrusted(trust: Trust, capture: Option<i64>) -> Self {
++        Answer { trust, capture, matches: Vec::new(), limits: Vec::new(), damaged: Vec::new() }
++    }
++
++    /// A zero-row answer believed empty.
++    pub fn verified_empty(&self) -> bool {
++        self.trust == Trust::Complete && self.matches.is_empty()
++    }
++}
++
++/// What opening for reading found.
++pub enum Opened {
++    /// No database: pending, and nothing was created.
++    Absent,
++    /// Layout 1: pending until a writer upgrades it.
++    Pending,
++    /// Busy (maintenance holds the file): unavailable coverage, at once.
++    Unavailable,
++    Ready(Reader),
++}
++
++/// Which capture a read answers from.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum View {
++    /// The scope's head for the reader's profile.
++    Head,
++    /// A capture by ID (`--at`).
++    Named(i64),
++}
++
++/// Kept suggestions `(spelling, path)` in rank order, and damaged rows.
++pub type Suggested = (Vec<(String, String)>, Vec<Location>);
++
++/// A retained candidate's coverage and its `candidate_match` rows.
++pub type Retained = (String, Vec<Vec<Value>>);
++
++/// A dedicated read-only, zero-timeout connection.
++pub struct Reader {
++    pub conn: Connection,
++}
++
++/// The selection body shared by every name and kind lookup: the topic's
++/// exact-name lookup up to its `WHERE`.
++fn selection_body() -> &'static str {
++    let exact = fence("#### Exact name", 0);
++    &exact[..exact.find("WHERE i.scope_id").expect("the exact-name lookup has a WHERE")]
++}
++
++/// Opens `path` for stored reads: never creates, verifies identity and the
++/// exact layout-2 schema.
++///
++/// ## Errors
++///
++/// A foreign, unknown, damaged or unreadable database.
++pub fn open_reader(path: &Path) -> Result<Opened, Refusal> {
++    let opened = || -> Result<Opened, Refusal> {
++        match inspect(path)? {
++            Header::Absent => Ok(Opened::Absent),
++            Header::Layout1 => Ok(Opened::Pending),
++            Header::Layout2 => {
++                let conn = open_read_only(path)?;
++                verify_schema(&conn, 2)?;
++                Ok(Opened::Ready(Reader { conn }))
++            }
++        }
++    };
++    match opened() {
++        Err(Refusal::Busy) => Ok(Opened::Unavailable),
++        other => other,
++    }
++}
++
++/// One decoded selection row, or where it is damaged.
++type Decoded = Result<(Found, Option<bool>, Option<bool>, bool), Location>;
++
++fn decode(row: &[Value]) -> Decoded {
++    let instance = int(&row[0]).unwrap_or(-1);
++    let key = format!("instance_id={instance}");
++    let at = |column: &'static str, reason: &'static str| Location { table: "symbol_instance", key: key.clone(), column, reason };
++    let kind = int(&row[1]).ok_or_else(|| at("kind", "wrong_storage_class"))?;
++    let kind = kind_of(kind).ok_or_else(|| at("kind", "unknown_code"))?;
++    let qualified = text(&row[2]).ok_or_else(|| at("qualified_name", "wrong_storage_class"))?.to_string();
++    let symbol_id = blob(&row[3]).ok_or_else(|| at("symbol_id", "wrong_storage_class"))?.to_vec();
++    let path_key = blob(&row[4]).ok_or_else(|| Location { table: "file_version", key: key.clone(), column: "path_key", reason: "wrong_storage_class" })?;
++    if path_key.first() != Some(&NATIVE_TAG) {
++        return Err(Location { table: "file_version", key, column: "path_key", reason: "foreign_path" });
++    }
++    // A NULL portable spelling is valid (no lossless spelling): the display one stands in.
++    let path = text(&row[5])
++        .or_else(|| text(&row[6]))
++        .ok_or_else(|| Location { table: "file_version", key: key.clone(), column: "display", reason: "wrong_storage_class" })?
++        .to_string();
++    if int(&row[8]) != Some(1) {
++        return Err(Location { table: "symbol_fact", key, column: "analysis_key", reason: "missing_row" });
++    }
++    let flag = |value: &Value, column: &'static str| -> Result<Option<bool>, Location> {
++        match value {
++            Value::Null => Ok(None),
++            Value::Integer(0) => Ok(Some(false)),
++            Value::Integer(1) => Ok(Some(true)),
++            _ => Err(Location { table: "symbol_fact", key: key.clone(), column, reason: "wrong_storage_class" }),
++        }
++    };
++    let authored_struct = flag(&row[9], "authored_struct")?
++        .ok_or_else(|| Location { table: "symbol_fact", key: key.clone(), column: "authored_struct", reason: "wrong_storage_class" })?;
++    let docblocked = flag(&row[10], "docblocked")?;
++    let commented = flag(&row[11], "commented")?;
++    let (start_line, start_column, end_line, end_column) = (int(&row[13]), int(&row[14]), int(&row[15]), int(&row[16]));
++    if start_line == end_line && end_column < start_column {
++        return Err(Location { table: "symbol_fact", key, column: "end_column", reason: "malformed_span" });
++    }
++    let file_version = 0;
++    Ok((Found { path, qualified_name: qualified, kind, instance, file_version, symbol_id }, docblocked, commented, authored_struct))
++}
++
++/// The `[path-glob#]` part of a pattern holds for `path`.
++fn path_holds(pattern: &Pattern, path: &str) -> bool {
++    pattern.path.as_deref().is_none_or(|glob| glob_match(glob, path))
++}
++
++/// The literal prefix of a name glob and its exclusive end, `None` when
++/// the glob starts with `*`.
++pub fn prefix_range(name: &str) -> Option<(String, String)> {
++    let prefix = name.split('*').next().unwrap_or_default();
++    if prefix.is_empty() {
++        return None;
++    }
++    let mut end: Vec<char> = prefix.chars().collect();
++    let last = end.pop()?;
++    end.push(char::from_u32(last as u32 + 1)?);
++    Some((prefix.to_string(), end.into_iter().collect()))
++}
++
++impl Reader {
++    /// The scope ID of `kind` at checkout-relative `root` in the checkout
++    /// rooted at `checkout`; `None` when never captured.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn scope(&self, checkout: &Path, kind: &str, root: &str) -> Result<Option<i64>, Refusal> {
++        let found = rows(
++            &self.conn,
++            "SELECT s.scope_id FROM scope AS s JOIN checkout AS c ON c.checkout_id = s.checkout_id
++             WHERE c.root_key = :checkout AND s.kind = :kind AND s.root_key = :root",
++            &[("checkout", Value::Blob(path_key(checkout))), ("kind", Value::Text(kind.to_string())), ("root", Value::Blob(relative_key(root)))],
++        )?;
++        Ok(found.first().and_then(|row| int(&row[0])))
++    }
++
++    /// Answers `query`'s declaration fields (relations are answered on
++    /// demand) from `scope`'s capture for `profile`, in one read
++    /// transaction: the coverage witness, then the rows.
++    ///
++    /// ## Errors
++    ///
++    /// A malformed database ([`Refusal::Corrupt`]); busy is
++    /// [`Trust::Unavailable`], never an error.
++    pub fn select(&mut self, scope: i64, profile: i64, view: View, query: &IndexQuery) -> Result<Answer, Refusal> {
++        match self.select_inner(scope, profile, view, query) {
++            Err(Refusal::Busy) => {
++                let _ = self.conn.execute_batch("ROLLBACK");
++                Ok(Answer::untrusted(Trust::Unavailable, None))
++            }
++            other => other,
++        }
++    }
++
++    fn select_inner(&mut self, scope: i64, profile: i64, view: View, query: &IndexQuery) -> Result<Answer, Refusal> {
++        let transaction = self.conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
++        let family = Value::Text("declarations".to_string());
++        let (capture, marker) = match view {
++            View::Head => {
++                let witness = rows(&transaction, fence("#### Coverage witness", 0), &[
++                    ("scope", Value::Integer(scope)),
++                    ("profile", Value::Integer(profile)),
++                    ("family", family),
++                    ("revision", Value::Integer(INDEX_REVISION)),
++                ])?;
++                let Some(row) = witness.first() else { return Ok(Answer::untrusted(Trust::Pending, None)) };
++                (int(&row[0]), (text(&row[5]).map(str::to_string), int(&row[7])))
++            }
++            View::Named(capture) => {
++                let named = rows(&transaction, fence("#### Coverage witness", 1), &[
++                    ("capture", Value::Integer(capture)),
++                    ("profile", Value::Integer(profile)),
++                    ("family", family),
++                    ("revision", Value::Integer(INDEX_REVISION)),
++                ])?;
++                let Some(row) = named.first() else { return Ok(Answer::untrusted(Trust::Unavailable, Some(capture))) };
++                if !matches!(text(&row[0]), Some("published" | "retired")) {
++                    return Ok(Answer::untrusted(Trust::Unavailable, Some(capture)));
++                }
++                (Some(capture), (text(&row[4]).map(str::to_string), int(&row[6])))
++            }
++        };
++        let Some(capture) = capture else { return Ok(Answer::untrusted(Trust::Pending, None)) };
++        let (state, marker_rows) = marker;
++        let mut trust = match state.as_deref() {
++            Some("complete") => Trust::Complete,
++            Some("partial") => Trust::Partial,
++            _ => return Ok(Answer::untrusted(Trust::Pending, Some(capture))),
++        };
++        let mut limits = Vec::new();
++        let mut damaged = Vec::new();
++        for row in rows(&transaction, fence("#### Coverage witness", 2), &[
++            ("capture", Value::Integer(capture)),
++            ("family", Value::Text("declarations".to_string())),
++        ])? {
++            match text(&row[1]) {
++                Some(reason) => limits.push(reason.to_string()),
++                None => damaged.push(Location {
++                    table: "coverage_limit",
++                    key: format!("capture_id={capture},ordinal={:?}", int(&row[0])),
++                    column: "reason",
++                    reason: "wrong_storage_class",
++                }),
++            }
++        }
++
++        // Candidate rows: the name lookup (exact, prefix range or the whole
++        // scope), plus proven public spellings.
++        let pattern = query.name.clone().unwrap_or_else(Pattern::any);
++        let base = [("capture", Value::Integer(capture)), ("scope", Value::Integer(scope))];
++        let body = selection_body();
++        let mut raw: Vec<(Vec<Value>, bool)> = Vec::new();
++        let whole_scope = query.name.as_ref().is_none_or(|p| p.name == "*" && p.path.is_none());
++        if !pattern.name.contains('*') {
++            let mut params = base.to_vec();
++            params.push(("name", Value::Text(pattern.name.clone())));
++            raw.extend(rows(&transaction, fence("#### Exact name", 0), &params)?.into_iter().map(|row| (row, false)));
++        } else if let Some((prefix, end)) = prefix_range(&pattern.name) {
++            let mut params = base.to_vec();
++            params.extend([("prefix", Value::Text(prefix)), ("prefix_end", Value::Text(end))]);
++            raw.extend(rows(&transaction, fence("#### Name glob", 0), &params)?.into_iter().map(|row| (row, false)));
++        } else {
++            let sql = format!("{body}WHERE i.scope_id = :scope");
++            raw.extend(rows(&transaction, &sql, &base)?.into_iter().map(|row| (row, false)));
++        }
++        // Proven public spellings (aliases), checked against the full glob.
++        let aliases = rows(&transaction, "SELECT p.spelling, p.instance_id, p.alias FROM public_name AS p WHERE p.capture_id = :capture", &[("capture", Value::Integer(capture))])?;
++        let mut alias_instances = BTreeSet::new();
++        for alias in &aliases {
++            if text(&alias[0]).is_some_and(|spelling| glob_match(&pattern.name, spelling))
++                && let Some(instance) = int(&alias[1])
++            {
++                alias_instances.insert(instance);
++            }
++        }
++        if !alias_instances.is_empty() {
++            let ids = serde_json::to_string(&alias_instances).expect("an integer set serializes");
++            let sql = format!("{body}WHERE i.scope_id = :scope AND i.instance_id IN (SELECT value FROM json_each(:ids))");
++            let mut params = base.to_vec();
++            params.push(("ids", Value::Text(ids)));
++            let found = rows(&transaction, &sql, &params)?;
++            let found_ids: BTreeSet<i64> = found.iter().filter_map(|row| int(&row[0])).collect();
++            if let Some(missing) = alias_instances.difference(&found_ids).next() {
++                let at = Location { table: "public_name", key: format!("capture_id={capture},instance_id={missing}"), column: "instance_id", reason: "dangling_reference" };
++                limits.push("index_damaged".to_string());
++                trust = Trust::Partial;
++                raw.clear();
++                damaged.push(at);
++                return Ok(Answer { trust, capture: Some(capture), matches: Vec::new(), limits, damaged });
++            }
++            raw.extend(found.into_iter().map(|row| (row, true)));
++        }
++
++        // Each row decodes or damages its file version, whose rows are all withheld.
++        let version_of = |row: &[Value]| -> i64 {
++            // The selection body does not return the version ID: look it up.
++            int(&row[0]).unwrap_or(-1)
++        };
++        let mut versions: HashMap<i64, i64> = HashMap::new();
++        {
++            let ids: Vec<i64> = raw.iter().map(|(row, _)| version_of(row)).collect();
++            let found = rows(
++                &transaction,
++                "SELECT instance_id, file_version_id FROM symbol_instance WHERE instance_id IN (SELECT value FROM json_each(:ids))",
++                &[("ids", Value::Text(serde_json::to_string(&ids).expect("an integer array serializes")))],
++            )?;
++            for row in found {
++                if let (Some(instance), Some(version)) = (int(&row[0]), int(&row[1])) {
++                    versions.insert(instance, version);
++                }
++            }
++        }
++        let mut damaged_versions = BTreeSet::new();
++        let mut decoded = Vec::new();
++        let mut seen = BTreeSet::new();
++        let mut whole_scope_rows = 0_i64;
++        for (row, via_alias) in &raw {
++            let instance = int(&row[0]).unwrap_or(-1);
++            let version = versions.get(&instance).copied().unwrap_or(-1);
++            if !via_alias {
++                whole_scope_rows += 1;
++            }
++            if !seen.insert(instance) {
++                continue;
++            }
++            match decode(row) {
++                Ok((mut found, docblocked, commented, authored_struct)) => {
++                    found.file_version = version;
++                    decoded.push((found, docblocked, commented, authored_struct, *via_alias));
++                }
++                Err(location) => {
++                    damaged_versions.insert(version);
++                    damaged.push(location);
++                }
++            }
++        }
++        // An obsolete fact revision on a version: its facts are not this reader's.
++        let obsolete = rows(
++            &transaction,
++            "SELECT fv.file_version_id FROM capture_file AS cf JOIN file_version AS fv ON fv.file_version_id = cf.file_version_id
++             WHERE cf.capture_id = :capture AND fv.read_state = 'analyzed' AND fv.fact_revision <> :fact_revision",
++            &[("capture", Value::Integer(capture)), ("fact_revision", Value::Integer(FACT_REVISION))],
++        )?;
++        for row in obsolete {
++            if let Some(version) = int(&row[0]) {
++                damaged_versions.insert(version);
++                damaged.push(Location { table: "file_version", key: format!("file_version_id={version}"), column: "fact_revision", reason: "obsolete_revision" });
++            }
++        }
++        if whole_scope && marker_rows.is_some_and(|wanted| wanted != whole_scope_rows) {
++            damaged.push(Location { table: "symbol_instance", key: format!("capture_id={capture}"), column: "*", reason: "row_count" });
++            trust = Trust::Partial;
++        }
++        transaction.commit()?;
++        if !damaged.is_empty() {
++            trust = Trust::Partial;
++            limits.push("index_damaged".to_string());
++        }
++
++        let mut matches: Vec<Found> = decoded
++            .into_iter()
++            .filter(|(found, ..)| !damaged_versions.contains(&found.file_version))
++            .filter(|(found, _, _, _, via_alias)| {
++                path_holds(&pattern, &found.path) && (*via_alias || glob_match(&pattern.name, &found.qualified_name))
++            })
++            .filter(|(found, _, _, authored_struct, _)| match &query.kinds {
++                None => true,
++                Some(kinds) => kinds.iter().any(|kind| match kind {
++                    KindSelector::Struct => found.kind == SymbolKindV2::Type && *authored_struct,
++                    KindSelector::Kind(kind) => found.kind == *kind,
++                }),
++            })
++            .filter(|(_, docblocked, ..)| query.docblocked.is_none_or(|wanted| *docblocked == Some(wanted)))
++            .filter(|(_, _, commented, ..)| query.commented.is_none_or(|wanted| *commented == Some(wanted)))
++            .map(|(found, ..)| found)
++            .collect();
++        matches.sort_by(|a, b| (&a.path, a.instance).cmp(&(&b.path, b.instance)));
++        Ok(Answer { trust, capture: Some(capture), matches, limits, damaged })
++    }
++
++    /// The suggestion projection of `capture` in rank order: `(spelling,
++    /// path)`. A row whose instance is gone is a damaged row, never dropped.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn suggestions(&self, capture: i64) -> Result<Suggested, Refusal> {
++        let found = rows(&self.conn, fence("#### Public query and suggestions", 1), &[("capture", Value::Integer(capture))])?;
++        let mut kept = Vec::new();
++        let mut damaged = Vec::new();
++        for row in found {
++            let rank = int(&row[0]).unwrap_or(-1);
++            match (text(&row[1]), blob(&row[2]), text(&row[3])) {
++                (Some(spelling), Some(_), Some(portable)) => kept.push((spelling.to_string(), portable.to_string())),
++                (Some(_), Some(_), None) => {}
++                _ => damaged.push(Location { table: "public_suggestion", key: format!("capture_id={capture},rank={rank}"), column: "instance_id", reason: "dangling_reference" }),
++            }
++        }
++        Ok((kept, damaged))
++    }
++
++    /// A retained candidate result for exactly these inputs, usable only
++    /// while its endpoint capture keeps its complete marker: `(coverage,
++    /// rows)`.
++    ///
++    /// ## Errors
++    ///
++    /// Any SQLite failure.
++    pub fn candidate(&self, checkout: i64, profile: i64, query: &[u8], inputs: &[u8]) -> Result<Option<Retained>, Refusal> {
++        let found = rows(&self.conn, fence("#### Candidate results", 0), &[
++            ("checkout", Value::Integer(checkout)),
++            ("query", Value::Blob(query.to_vec())),
++            ("inputs", Value::Blob(inputs.to_vec())),
++            ("profile", Value::Integer(profile)),
++            ("revision", Value::Integer(INDEX_REVISION)),
++        ])?;
++        let Some(row) = found.first() else { return Ok(None) };
++        if text(&row[6]) != Some("complete") {
++            return Ok(None);
++        }
++        let candidate = int(&row[0]).unwrap_or(-1);
++        let Some(coverage) = text(&row[1]).map(str::to_string) else { return Ok(None) };
++        let matched = rows(&self.conn, fence("#### Candidate results", 1), &[("candidate", Value::Integer(candidate))])?;
++        Ok(Some((coverage, matched)))
++    }
++}
++
++/// Row counts, payload digest, `last_used` sum and `meta` of the layout-1
++/// tables layout 2 keeps.
++pub fn layout1_fingerprint(conn: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
++    let mut found = BTreeMap::new();
++    for table in ["analysis", "section", "declared_name", "import_name", "export_name", "impl_member", "used_name", "projection", "meta"] {
++        let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))?;
++        found.insert(format!("{table}.rows"), count.to_string());
++    }
++    let mut payloads = conn.prepare("SELECT analysis_key, kind, payload, checksum FROM section ORDER BY analysis_key, kind")?;
++    let mut bytes = Vec::new();
++    let mut cursor = payloads.query([])?;
++    while let Some(row) = cursor.next()? {
++        for at in 0..4 {
++            match row.get::<_, Value>(at)? {
++                Value::Blob(b) => bytes.extend(b),
++                Value::Integer(n) => bytes.extend(n.to_le_bytes()),
++                other => bytes.extend(format!("{other:?}").into_bytes()),
++            }
++        }
++    }
++    found.insert("section.payload".to_string(), format!("{:x?}", biscuit_hash::blake3_hash_bytes(&bytes)));
++    let last_used: i64 = conn.query_row("SELECT coalesce(sum(last_used), 0) FROM analysis", [], |row| row.get(0))?;
++    found.insert("analysis.last_used".to_string(), last_used.to_string());
++    let projections: String = conn.query_row(
++        "SELECT coalesce(group_concat(hex(analysis_key) || projection || revision || hex(digest), ','), '') FROM (SELECT * FROM projection ORDER BY analysis_key, projection)",
++        [],
++        |row| row.get(0),
++    )?;
++    found.insert("projection.markers".to_string(), biscuit_hash::blake3_hash(&projections));
++    let meta: String =
++        conn.query_row("SELECT coalesce(group_concat(key || '=' || value, ','), '') FROM (SELECT * FROM meta ORDER BY key)", [], |row| row.get(0))?;
++    found.insert("meta".to_string(), meta);
++    Ok(found)
++}
+diff --git a/tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs b/tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs
+new file mode 100644
+index 000000000..3d4c7acdf
+--- /dev/null
++++ b/tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs
+@@ -0,0 +1,1190 @@
++//! Phase 4 of the trial: the published layout-2 design, executed.
++//!
++//! Every schema block, write transaction and lookup comes from the design
++//! topic's `sql` fences (see `layout2.rs`). Layout-1 databases are written
++//! by the shipped cache writer over the control fixtures; stored answers
++//! are compared with the uncached answers the trial model computes and with
++//! the fixtures' written expectations.
++
++use std::collections::{BTreeMap, BTreeSet, HashMap};
++use std::path::{Path, PathBuf};
++
++use rusqlite::Connection;
++use serde_json::json;
++
++use super::expected::{self, ExpectedOutcome, ExpectedSelection, KindFilter};
++use super::fixtures::{Fixture, RustVariant, python_control, rust_control, rust_ownerless_control};
++use super::layout2::{
++    self, Answer, CandidateRow, Claim, Header, Lost, Opened, Reader, Refusal, StagedFile, StagedLimit, Trust, Upgraded, View, Writer,
++};
++use super::measure::capture_live;
++use super::model::{self, AnalyzedFile, Link, PublicRoutes, Suggestion};
++use super::selector::{IndexQuery, KindSelector, Surface, from_value, parse_pattern};
++use crate::cache::SymbolCache;
++use crate::package::references::PackageInventory;
++
++const PREFIX: &str = "pkg";
++const PROFILE: &str = "trial: extended languages, resolver revision 1";
++
++// ---------------------------------------------------------------------------
++// Fixtures
++
++struct Package {
++    root: PathBuf,
++    inventory: PackageInventory,
++    files: Vec<AnalyzedFile>,
++    routes: PublicRoutes,
++    suggestions: Vec<Suggestion>,
++}
++
++fn analyze_package(root: &Path, cache: Option<&SymbolCache>) -> Package {
++    let inventory = capture_live(root).unwrap();
++    let files = model::analyze(&inventory, cache).unwrap();
++    let routes = model::public_routes(&inventory, &files, cache, true);
++    let suggestions = model::suggestions(&files, &routes, 5000);
++    Package { root: inventory.scope.root.clone(), inventory, files, routes, suggestions }
++}
++
++/// Checkpoints and closes, so the main file holds every committed page and
++/// no `-wal` file is left.
++fn settle(db: &Path) {
++    let conn = Connection::open(db).unwrap();
++    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
++}
++
++/// The main file's bytes and the `-wal` file's, if any.
++fn file_state(db: &Path) -> (Vec<u8>, Option<Vec<u8>>) {
++    let wal = PathBuf::from(format!("{}-wal", db.display()));
++    (std::fs::read(db).unwrap(), std::fs::read(wal).ok().filter(|bytes| !bytes.is_empty()))
++}
++
++/// `fixture` at `<dir>/pkg`, analyzed through the shipped layout-1 writer
++/// into `<dir>/<name>`.
++fn populated_layout1(dir: &Path, name: &str, fixture: &Fixture) -> (PathBuf, Package) {
++    let root = dir.join(PREFIX);
++    fixture.write(&root).unwrap();
++    let db = dir.join(name);
++    let package = {
++        let cache = SymbolCache::open(db.clone());
++        analyze_package(&root, Some(&cache))
++    };
++    settle(&db);
++    (db, package)
++}
++
++fn copy_db(from: &Path, to: &Path) {
++    settle(from);
++    std::fs::copy(from, to).unwrap();
++}
++
++fn source_bytes(package: &Package, file: &AnalyzedFile) -> Vec<u8> {
++    package
++        .inventory
++        .files
++        .iter()
++        .find(|f| f.path == file.path)
++        .map(|f| f.source.source().as_bytes().to_vec())
++        .unwrap_or_default()
++}
++
++fn staged(package: &Package) -> Vec<StagedFile> {
++    package.files.iter().map(|file| StagedFile::from_analyzed(PREFIX, file, &source_bytes(package, file))).collect()
++}
++
++fn observation(package: &Package) -> Vec<u8> {
++    let mut all = Vec::new();
++    for file in &package.inventory.files {
++        all.extend(layout2::digest(file.source.source().as_bytes()));
++    }
++    for (name, config) in &package.inventory.config.files {
++        all.extend(name.as_bytes());
++        all.extend(layout2::digest(&config.bytes));
++    }
++    layout2::digest(&all)
++}
++
++/// The layout-2 handles of one captured package.
++struct Indexed {
++    writer: Writer,
++    checkout: i64,
++    scope: i64,
++    profile: i64,
++    claim: Claim,
++}
++
++/// Claims, stages (one batch), observes every configuration input, stages
++/// the public names and publishes `package` as `scope`'s head.
++fn capture(writer: &mut Writer, scope: i64, profile: i64, package: &Package) -> Claim {
++    let claim = writer.claim(scope, "declarations", profile, &observation(package)).unwrap();
++    writer.stage(&claim, &staged(package), 0, false).unwrap();
++    for (name, config) in &package.inventory.config.files {
++        let relative = config.path.strip_prefix(&package.root).map_or_else(|_| name.clone(), |p| p.to_string_lossy().replace('\\', "/"));
++        writer.observe_input(&claim, "config", &format!("{PREFIX}/{relative}"), Some(&config.bytes)).unwrap();
++    }
++    writer.stage_public(&claim, PREFIX, &package.routes, &package.suggestions).unwrap();
++    writer.publish(&claim, "complete", &[]).unwrap();
++    claim
++}
++
++/// Upgrades `db` and captures `package` into it.
++fn index(dir: &Path, db: &Path, package: &Package) -> Indexed {
++    assert_eq!(layout2::upgrade(db, &layout2::token16()), Ok(Upgraded::Upgraded));
++    let mut writer = Writer::open(db).unwrap();
++    let checkout = writer.checkout(dir).unwrap();
++    let scope = writer.scope(checkout, "package", PREFIX, None).unwrap();
++    let profile = writer.profile(PROFILE).unwrap();
++    let claim = capture(&mut writer, scope, profile, package);
++    Indexed { writer, checkout, scope, profile, claim }
++}
++
++fn reader(db: &Path) -> Reader {
++    match layout2::open_reader(db).unwrap() {
++        Opened::Ready(reader) => reader,
++        Opened::Absent => panic!("absent"),
++        Opened::Pending => panic!("pending"),
++        Opened::Unavailable => panic!("unavailable"),
++    }
++}
++
++/// `pattern` with its path part made checkout-relative (the fixtures'
++/// written selectors are package-relative).
++fn in_checkout(pattern: &str) -> String {
++    match pattern.rsplit_once('#') {
++        Some((path, name)) => format!("{PREFIX}/{path}#{name}"),
++        None => pattern.to_string(),
++    }
++}
++
++/// Analyzes with the shipped analysis keys (a side layout-1 cache), as an
++/// updated writer would key the layout-2 rows.
++fn keyed(root: &Path, side: &Path) -> Package {
++    let cache = SymbolCache::open(side.to_path_buf());
++    analyze_package(root, Some(&cache))
++}
++
++fn query(value: serde_json::Value) -> IndexQuery {
++    from_value(&value, Surface::Library, true).unwrap()
++}
++
++fn names(answer: &Answer) -> Vec<(String, String)> {
++    let mut found: Vec<_> = answer.matches.iter().map(|m| (m.path.trim_start_matches("pkg/").to_string(), m.qualified_name.clone())).collect();
++    found.sort();
++    found
++}
++
++/// The selection's declaration fields as a validated query.
++fn declaration_query(selection: &ExpectedSelection) -> IndexQuery {
++    let mut value = json!({ "name": in_checkout(selection.name) });
++    if !selection.kinds.is_empty() {
++        let kinds: Vec<String> = selection
++            .kinds
++            .iter()
++            .map(|kind| match kind {
++                KindFilter::Struct => "struct".to_string(),
++                KindFilter::Kind(kind) => layout2_kind_token(*kind),
++            })
++            .collect();
++        value["kinds"] = json!(kinds);
++    }
++    if let Some(flag) = selection.docblocked {
++        value["docblocked"] = json!(flag);
++    }
++    if let Some(flag) = selection.commented {
++        value["commented"] = json!(flag);
++    }
++    query(value)
++}
++
++fn layout2_kind_token(kind: crate::shared::SymbolKindV2) -> String {
++    let name = format!("{kind:?}");
++    let mut token = String::new();
++    for (at, c) in name.char_indices() {
++        if c.is_uppercase() && at > 0 {
++            token.push('_');
++        }
++        token.push(c.to_ascii_lowercase());
++    }
++    token
++}
++
++// ---------------------------------------------------------------------------
++// The uncached answer
++
++/// Symbol IDs `pattern` selects over the model: the in-file qualification
++/// or any proven public spelling, and the path part.
++fn select_uncached(pattern: &str, package: &Package) -> BTreeSet<String> {
++    let pattern = parse_pattern(pattern, true, "name", None).unwrap();
++    let mut found = BTreeSet::new();
++    for file in &package.files {
++        if !pattern.path.as_deref().is_none_or(|glob| crate::glob_match(glob, &file.relative)) {
++            continue;
++        }
++        for d in &file.declarations {
++            let spelled = package.routes.names.iter().any(|n| n.target == d.id.0 && crate::glob_match(&pattern.name, &n.spelling));
++            if crate::glob_match(&pattern.name, d.qualified_name()) || spelled {
++                found.insert(d.id.0.clone());
++            }
++        }
++    }
++    found
++}
++
++/// The planned selector contract over the trial model, cache disabled.
++fn uncached(selection: &ExpectedSelection, package: &Package, links: &[Link]) -> Vec<(String, String)> {
++    let selected = select_uncached(selection.name, package);
++    let targets: BTreeSet<String> = selection.depends_on.iter().flat_map(|p| select_uncached(p, package)).collect();
++    let owners: BTreeSet<String> = selection.dependants.iter().flat_map(|p| select_uncached(p, package)).collect();
++    let mut found = Vec::new();
++    for file in &package.files {
++        for d in &file.declarations {
++            if !selected.contains(&d.id.0) {
++                continue;
++            }
++            let kind_ok = selection.kinds.is_empty()
++                || selection.kinds.iter().any(|kind| match kind {
++                    KindFilter::Struct => d.authored_struct,
++                    KindFilter::Kind(kind) => d.kind() == *kind,
++                });
++            let flags_ok = selection.docblocked.is_none_or(|w| d.docblocked == Some(w)) && selection.commented.is_none_or(|w| d.commented == Some(w));
++            let depends_ok = selection.depends_on.is_empty()
++                || links.iter().any(|l| l.owner.as_deref() == Some(d.id.0.as_str()) && targets.contains(&l.target));
++            let dependants_ok = selection.dependants.is_empty()
++                || links.iter().any(|l| l.target == d.id.0 && l.owner.as_ref().is_some_and(|o| owners.contains(o)));
++            if kind_ok && flags_ok && depends_ok && dependants_ok {
++                found.push((file.relative.clone(), d.qualified_name().to_string()));
++            }
++        }
++    }
++    found.sort();
++    found.dedup();
++    found
++}
++
++// ---------------------------------------------------------------------------
++// The indexed answer
++
++/// Declarations from the stored read; relations resolved on demand from
++/// `links`, retained as a candidate result, and read back.
++fn indexed(selection: &ExpectedSelection, db: &Path, ix: &mut Indexed, links: &[Link], inputs: &[u8]) -> (Vec<(String, String)>, Trust) {
++    let mut reader = reader(db);
++    let answer = reader.select(ix.scope, ix.profile, View::Head, &declaration_query(selection)).unwrap();
++    if selection.depends_on.is_empty() && selection.dependants.is_empty() {
++        return (names(&answer), answer.trust);
++    }
++    let all = reader.select(ix.scope, ix.profile, View::Head, &IndexQuery::default()).unwrap();
++    let by_symbol: HashMap<Vec<u8>, i64> = all.matches.iter().map(|m| (m.symbol_id.clone(), m.instance)).collect();
++    let by_instance: HashMap<i64, (String, String)> =
++        all.matches.iter().map(|m| (m.instance, (m.path.trim_start_matches("pkg/").to_string(), m.qualified_name.clone()))).collect();
++    let instances = |patterns: &[&str], reader: &mut Reader| -> BTreeSet<Vec<u8>> {
++        let mut found = BTreeSet::new();
++        for pattern in patterns {
++            let answer = reader.select(ix.scope, ix.profile, View::Head, &query(json!({ "name": in_checkout(pattern) }))).unwrap();
++            found.extend(answer.matches.into_iter().map(|m| m.symbol_id));
++        }
++        found
++    };
++    let targets = instances(&selection.depends_on, &mut reader);
++    let owners = instances(&selection.dependants, &mut reader);
++    let id = |hex: &str| layout2::key32(hex);
++    let mut rows = Vec::new();
++    for found in &answer.matches {
++        let evidence: Vec<&Link> = links
++            .iter()
++            .filter(|l| {
++                (selection.depends_on.is_empty() || (l.owner.as_deref().map(id) == Some(found.symbol_id.clone()) && targets.contains(&id(&l.target))))
++                    && (selection.dependants.is_empty()
++                        || (id(&l.target) == found.symbol_id && l.owner.as_deref().is_some_and(|o| owners.contains(&id(o)))))
++            })
++            .collect();
++        if evidence.is_empty() {
++            continue;
++        }
++        rows.push(CandidateRow::Match { instance: found.instance });
++        for link in evidence {
++            let related = if selection.depends_on.is_empty() { link.owner.as_deref().map(id) } else { Some(id(&link.target)) };
++            rows.push(CandidateRow::Evidence {
++                instance: found.instance,
++                related: related.and_then(|r| by_symbol.get(&r).copied()),
++                kind: link.kind as i64,
++                tier: link.tier as i64,
++                source_file_version: found.file_version,
++                start_byte: i64::from(link.start_byte),
++                end_byte: i64::from(link.end_byte),
++            });
++        }
++    }
++    let query_digest = layout2::digest(format!("{selection:?}").as_bytes());
++    ix.writer
++        .retain(ix.checkout, ix.profile, ix.claim.capture, &query_digest, inputs, inputs, 0b0011, "complete", &rows)
++        .unwrap();
++    let (coverage, stored) = reader.candidate(ix.checkout, ix.profile, &query_digest, inputs).unwrap().expect("retained");
++    assert_eq!(coverage, "complete");
++    let mut found: Vec<_> = stored
++        .iter()
++        .filter(|row| layout2::text(&row[1]) == Some("match"))
++        .map(|row| by_instance[&layout2::int(&row[2]).unwrap()].clone())
++        .collect();
++    found.sort();
++    (found, answer.trust)
++}
++
++fn assert_parity(fixture: Fixture, expected: ExpectedOutcome) {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &fixture);
++    let mut ix = index(dir.path(), &db, &package);
++    let uncached_package = analyze_package(&package.root, None);
++    let (links, _) = model::links(&uncached_package.inventory, &model::seeds(&uncached_package.files), None, None).unwrap();
++    let inputs = observation(&package);
++    for selection in &expected.selections {
++        let mut wanted: Vec<_> = selection.matches.iter().map(|(p, n)| (p.to_string(), n.to_string())).collect();
++        wanted.sort();
++        assert_eq!(uncached(selection, &uncached_package, &links), wanted, "{}: uncached {selection:?}", fixture.name);
++        let (found, trust) = indexed(selection, &db, &mut ix, &links, &inputs);
++        assert_eq!(found, wanted, "{}: indexed {selection:?}", fixture.name);
++        assert_eq!(trust, Trust::Complete, "{}: {selection:?}", fixture.name);
++    }
++}
++
++// ---------------------------------------------------------------------------
++// Schema and rollout
++
++/// The topic's creation outline over a fresh private database gives the
++/// layout it describes: 124 schema objects, incremental auto-vacuum, a
++/// clean integrity check, and strict tables that refuse a wrong storage
++/// class.
++#[test]
++fn a_fresh_database_gets_the_published_layout2_schema() {
++    let dir = tempfile::tempdir().unwrap();
++    let db = dir.path().join("fresh.db");
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Initialized));
++    assert_eq!(layout2::inspect(&db), Ok(Header::Layout2));
++    let conn = layout2::open_read_only(&db).unwrap();
++    layout2::verify_schema(&conn, 2).unwrap();
++    let objects: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0)).unwrap();
++    assert_eq!(objects, 124);
++    let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0)).unwrap();
++    assert_eq!(auto_vacuum, 2);
++    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
++    assert_eq!(integrity, "ok");
++    let identity: (Vec<u8>, i64) = conn.query_row("SELECT database_uuid, next_capture_id FROM index_identity", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
++    assert_eq!((identity.0.len(), identity.1), (16, 1));
++    drop(conn);
++    let writer = Writer::open(&db).unwrap();
++    let strict = writer.conn.execute("INSERT INTO checkout (root_key, namespace, last_use) VALUES (x'002f', zeroblob(16), 'soon')", []);
++    assert!(strict.unwrap_err().to_string().contains("cannot store TEXT value in INTEGER column"));
++}
++
++/// The inherited block plus the two dropped mapping tables is exactly the
++/// schema the shipped layout-1 writer creates, so the upgrade's
++/// byte-for-byte check accepts a real layout-1 file.
++#[test]
++fn the_inherited_block_is_the_shipped_layout1_schema_without_its_mapping() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _) = populated_layout1(dir.path(), "cache.db", &python_control());
++    assert_eq!(layout2::inspect(&db), Ok(Header::Layout1));
++    layout2::verify_schema(&layout2::open_read_only(&db).unwrap(), 1).unwrap();
++}
++
++/// The upgrade keeps every analysis, section, name row, projection marker,
++/// last-use time and `meta` row, and moves the layout marker atomically: a
++/// failure after its first `CREATE` leaves a verified layout 1.
++#[test]
++fn the_upgrade_keeps_layout1_rows_and_changes_the_marker_atomically() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let before = layout2::layout1_fingerprint(&layout2::open_read_only(&db).unwrap()).unwrap();
++    assert!(before["analysis.rows"].parse::<i64>().unwrap() >= 7, "{before:?}");
++    assert!(before["projection.rows"].parse::<i64>().unwrap() > 0, "{before:?}");
++
++    // A failure after the first CREATE of the index block rolls back.
++    let failing = format!("{}\nCREATE TABLE meta (key TEXT);", layout2::index_block());
++    let rolled_back = layout2::upgrade_with(&db, &layout2::token16(), &failing).unwrap();
++    assert!(matches!(&rolled_back, Upgraded::RolledBack { detail } if detail.contains("meta")), "{rolled_back:?}");
++    assert_eq!(layout2::inspect(&db), Ok(Header::Layout1));
++    let conn = layout2::open_read_only(&db).unwrap();
++    layout2::verify_schema(&conn, 1).unwrap();
++    assert_eq!(layout2::layout1_fingerprint(&conn).unwrap(), before);
++    drop(conn);
++
++    let uuid = layout2::token16();
++    assert_eq!(layout2::upgrade(&db, &uuid), Ok(Upgraded::Upgraded));
++    assert_eq!(layout2::inspect(&db), Ok(Header::Layout2));
++    let conn = layout2::open_read_only(&db).unwrap();
++    layout2::verify_schema(&conn, 2).unwrap();
++    assert_eq!(layout2::layout1_fingerprint(&conn).unwrap(), before);
++    let stored: Vec<u8> = conn.query_row("SELECT database_uuid FROM index_identity", [], |row| row.get(0)).unwrap();
++    assert_eq!(stored, uuid);
++    drop(conn);
++    assert_eq!(layout2::upgrade(&db, &uuid), Ok(Upgraded::AlreadyCurrent));
++}
++
++/// Shipped (layout-1) tools never change a layout-2 file: a cached report
++/// falls back uncached, `clear` and `dump` refuse; the updated dump reads
++/// both layouts read-only; pointing the old tools at a fresh path gives an
++/// independent verified layout 1.
++#[test]
++fn legacy_tools_leave_layout2_alone_and_rollback_starts_an_independent_layout1() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &python_control());
++    let legacy = dir.path().join("legacy.db");
++    copy_db(&db, &legacy);
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Upgraded));
++    settle(&db);
++    let upgraded = file_state(&db);
++
++    let source = package.inventory.files[0].source.clone();
++    {
++        let cache = SymbolCache::open(db.clone());
++        let result = cache.query(source.clone(), &model::analysis_query()).unwrap();
++        assert!(!result.result.index.symbols.is_empty(), "the report still runs, uncached");
++        assert!(cache.unavailable_reason().is_some_and(|reason| reason.contains('2')), "{:?}", cache.unavailable_reason());
++    }
++    assert!(crate::cache::database::clear(&db).is_err());
++    assert!(crate::cache::database::dump(&db, &source).is_err());
++    assert_eq!(file_state(&db), upgraded, "no legacy path wrote");
++
++    let dumped = layout2::dump(&db).unwrap().unwrap();
++    assert_eq!(dumped.layout, 2);
++    let legacy_state = file_state(&legacy);
++    let legacy_dump = layout2::dump(&legacy).unwrap().unwrap();
++    assert_eq!((legacy_dump.layout, &legacy_dump.analyses), (1, &dumped.analyses));
++    assert_eq!(file_state(&db), upgraded);
++    assert_eq!(file_state(&legacy), legacy_state);
++    assert_eq!(layout2::dump(&dir.path().join("none.db")), Ok(None));
++    assert!(!dir.path().join("none.db").exists());
++
++    // Rollback: the old tools at a fresh path.
++    let fresh = dir.path().join("rollback.db");
++    {
++        let cache = SymbolCache::open(fresh.clone());
++        cache.query(source, &model::analysis_query()).unwrap();
++        assert_eq!(cache.unavailable_reason(), None);
++    }
++    settle(&fresh);
++    assert_eq!(layout2::inspect(&fresh), Ok(Header::Layout1));
++    layout2::verify_schema(&layout2::open_read_only(&fresh).unwrap(), 1).unwrap();
++    assert_eq!(file_state(&db), upgraded, "the layout-2 file is kept for returning");
++}
++
++/// Any other open connection, even an idle one, makes the upgrade report
++/// busy and leaves layout 1 byte-identical; once it closes, the upgrade
++/// runs.
++#[test]
++fn an_open_legacy_reader_makes_the_upgrade_busy_and_changes_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _) = populated_layout1(dir.path(), "cache.db", &python_control());
++    let before = file_state(&db);
++    let idle = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
++    let _: i64 = idle.query_row("SELECT count(*) FROM analysis", [], |row| row.get(0)).unwrap();
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Busy));
++    assert_eq!(file_state(&db), before);
++    idle.execute_batch("BEGIN; SELECT count(*) FROM section;").unwrap();
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Busy));
++    assert_eq!(file_state(&db), before);
++    assert_eq!(layout2::inspect(&db), Ok(Header::Layout1));
++    drop(idle);
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Upgraded));
++}
++
++/// A foreign identity, an unknown layout, a damaged recognized schema and
++/// a truncated file are refused by the upgrade and the read API, with no
++/// write.
++#[test]
++fn foreign_unknown_damaged_and_truncated_databases_are_refused_untouched() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _) = populated_layout1(dir.path(), "cache.db", &python_control());
++    let cell = |name: &str, edit: &str| {
++        let path = dir.path().join(name);
++        copy_db(&db, &path);
++        let conn = Connection::open(&path).unwrap();
++        conn.execute_batch(edit).unwrap();
++        drop(conn);
++        settle(&path);
++        path
++    };
++    let cases = [
++        (cell("foreign.db", "PRAGMA application_id = 7;"), Refusal::Foreign { application_id: 7 }),
++        (cell("unknown.db", "PRAGMA user_version = 3;"), Refusal::UnknownLayout { user_version: 3 }),
++        (cell("damaged1.db", "CREATE INDEX meta_value ON meta (value);"), Refusal::DamagedSchema { layout: 1, object: "meta_value".to_string() }),
++    ];
++    for (path, refusal) in &cases {
++        let before = file_state(path);
++        assert_eq!(layout2::upgrade(path, &layout2::token16()).as_ref(), Err(refusal), "{}", path.display());
++        assert_eq!(file_state(path), before, "{}", path.display());
++    }
++    // A damaged layout 2: a lookup index is missing.
++    let damaged2 = dir.path().join("damaged2.db");
++    copy_db(&db, &damaged2);
++    layout2::upgrade(&damaged2, &layout2::token16()).unwrap();
++    Connection::open(&damaged2).unwrap().execute_batch("DROP INDEX symbol_instance_kind;").unwrap();
++    settle(&damaged2);
++    let before = file_state(&damaged2);
++    let refusal = Refusal::DamagedSchema { layout: 2, object: "symbol_instance_kind".to_string() };
++    assert_eq!(layout2::upgrade(&damaged2, &layout2::token16()), Err(refusal.clone()));
++    assert_eq!(layout2::open_reader(&damaged2).err(), Some(refusal.clone()));
++    assert_eq!(Writer::open(&damaged2).err(), Some(refusal));
++    assert_eq!(file_state(&damaged2), before);
++    // A truncated file.
++    let truncated = dir.path().join("truncated.db");
++    copy_db(&db, &truncated);
++    let bytes = std::fs::read(&truncated).unwrap();
++    std::fs::write(&truncated, &bytes[..bytes.len() / 3]).unwrap();
++    let before = file_state(&truncated);
++    let refused = layout2::upgrade(&truncated, &layout2::token16());
++    assert!(matches!(refused, Err(Refusal::Corrupt { .. } | Refusal::Integrity { .. })), "{refused:?}");
++    assert_eq!(file_state(&truncated), before);
++}
++
++// ---------------------------------------------------------------------------
++// Lookups
++
++macro_rules! parity_tests {
++    ($($name:ident => $fixture:expr, $expected:expr;)*) => {
++        $(
++            /// Every written selection gives the same matches from the
++            /// stored read (relations resolved on demand and retained) and
++            /// from the uncached model.
++            #[test]
++            fn $name() {
++                assert_parity($fixture, $expected);
++            }
++        )*
++    };
++}
++
++parity_tests! {
++    stored_and_uncached_selections_agree_for_the_rust_control => rust_control(), expected::rust(RustVariant::Control);
++    stored_and_uncached_selections_agree_for_the_ownerless_control => rust_ownerless_control(), expected::rust_ownerless();
++    stored_and_uncached_selections_agree_for_the_python_control => python_control(), expected::python();
++}
++
++/// Each published lookup's `EXPLAIN QUERY PLAN` on the bundled SQLite is
++/// the plan the topic prints under it.
++#[test]
++fn every_lookup_uses_its_published_plan() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let _ix = index(dir.path(), &db, &package);
++    let conn = layout2::open_read_only(&db).unwrap();
++    let mut checked = 0;
++    let mut differences = Vec::new();
++    for heading in [
++        "#### Coverage witness",
++        "#### Exact name",
++        "#### Name glob",
++        "#### Kinds and flags",
++        "#### Public query and suggestions",
++        "#### Relationships: both directions of the reference join",
++        "#### Candidate results",
++    ] {
++        for (sql, plan) in layout2::planned_fences(heading) {
++            let found = layout2::query_plan(&conn, sql).unwrap();
++            let wanted: Vec<String> = plan.lines().map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect();
++            if found != wanted {
++                differences.push(format!("{heading}\n{sql}\nfound:\n{}\npublished:\n{}", found.join("\n"), wanted.join("\n")));
++            }
++            checked += 1;
++        }
++    }
++    assert!(checked >= 18, "{checked} plans");
++    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
++}
++
++/// A stored read needs only the database: with the package's sources
++/// deleted it answers the same, and it writes nothing (no touch, no
++/// repair). Readers never create or upgrade.
++#[test]
++fn stored_reads_do_no_source_work_and_write_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let ix = index(dir.path(), &db, &package);
++    drop(ix.writer);
++    settle(&db);
++    let before = file_state(&db);
++    let mut first = reader(&db);
++    let parse = first.select(ix.scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++    std::fs::remove_dir_all(&package.root).unwrap();
++    let mut second = reader(&db);
++    let again = second.select(ix.scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++    assert_eq!(names(&parse), names(&again));
++    assert_eq!(names(&again), vec![("src/alpha.rs".to_string(), "parse".to_string()), ("src/beta.rs".to_string(), "parse".to_string())]);
++    let (suggestions, damaged) = second.suggestions(ix.claim.capture).unwrap();
++    assert!(!suggestions.is_empty() && damaged.is_empty());
++    let changes = |r: &Reader| r.conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)).unwrap();
++    assert_eq!((changes(&first), changes(&second)), (0, 0));
++    drop((first, second));
++    assert_eq!(file_state(&db), before);
++
++    let absent = dir.path().join("absent.db");
++    assert!(matches!(layout2::open_reader(&absent), Ok(Opened::Absent)));
++    assert!(!absent.exists(), "a reader never creates");
++    let (legacy, _) = populated_layout1(&dir.path().join("legacy"), "legacy.db", &python_control());
++    let legacy_state = file_state(&legacy);
++    assert!(matches!(layout2::open_reader(&legacy), Ok(Opened::Pending)));
++    assert_eq!(file_state(&legacy), legacy_state, "a reader never upgrades");
++}
++
++/// Edits recaptured into the same scope: unchanged files keep their file
++/// versions; a span shift keeps the symbol ID; a rename, a deletion and a
++/// newly eligible file change exactly their own answers; the replaced head
++/// stays readable by ID until maintenance.
++#[test]
++fn recaptures_follow_renames_deletions_new_files_and_span_shifts() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let mut ix = index(dir.path(), &db, &package);
++    let root = package.root.clone();
++    let version_of = |path: &str| -> Vec<i64> {
++        let conn = layout2::open_read_only(&db).unwrap();
++        let mut statement = conn.prepare("SELECT file_version_id FROM file_version WHERE path_key = ?1 ORDER BY file_version_id").unwrap();
++        statement.query_map([layout2::relative_key(&format!("pkg/{path}"))], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
++    };
++    let parse_ids = |db: &Path, ix: &Indexed| -> BTreeMap<String, (Vec<u8>, String)> {
++        let answer = reader(db).select(ix.scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++        answer.matches.iter().map(|m| (m.path.clone(), (m.symbol_id.clone(), m.qualified_name.clone()))).collect()
++    };
++    let before = parse_ids(&db, &ix);
++    let shapes_version = version_of("src/shapes.rs");
++
++    // Span shift, rename (beta → gamma), deletion (generated) and a new file (extra).
++    std::fs::write(root.join("src/alpha.rs"), RustVariant::SpanShift.fixture().text("src/alpha.rs")).unwrap();
++    std::fs::rename(root.join("src/beta.rs"), root.join("src/gamma.rs")).unwrap();
++    std::fs::remove_file(root.join("src/generated.rs")).unwrap();
++    std::fs::write(root.join("src/extra.rs"), "pub fn fresh() -> usize {\n    1\n}\n").unwrap();
++    let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
++    std::fs::write(root.join("src/lib.rs"), lib.replace("mod beta;", "mod gamma;").replace("pub mod generated;\n", "pub mod extra;\n")).unwrap();
++    let edited = keyed(&root, &dir.path().join("side.db"));
++    let old = ix.claim.capture;
++    ix.claim = capture(&mut ix.writer, ix.scope, ix.profile, &edited);
++
++    let after = parse_ids(&db, &ix);
++    assert_eq!(after.keys().cloned().collect::<Vec<_>>(), vec!["pkg/src/alpha.rs".to_string(), "pkg/src/gamma.rs".to_string()]);
++    assert_eq!(after["pkg/src/alpha.rs"].0, before["pkg/src/alpha.rs"].0, "a span shift keeps the symbol ID");
++    assert_eq!(version_of("src/alpha.rs").len(), 2, "the shifted file has a new version");
++    assert_eq!(version_of("src/shapes.rs"), shapes_version, "an unchanged file keeps its version");
++    let mut read = reader(&db);
++    let gone = read.select(ix.scope, ix.profile, View::Head, &query(json!("make_parser"))).unwrap();
++    assert!(gone.verified_empty(), "{gone:?}");
++    let fresh = read.select(ix.scope, ix.profile, View::Head, &query(json!("fresh"))).unwrap();
++    assert_eq!(names(&fresh), vec![("src/extra.rs".to_string(), "fresh".to_string())]);
++    // The retired capture is still readable by ID.
++    let retired = read.select(ix.scope, ix.profile, View::Named(old), &query(json!("make_parser"))).unwrap();
++    assert_eq!((retired.trust, names(&retired).len()), (Trust::Complete, 1));
++}
++
++/// The same bytes at two checkout paths share every analysis and fact row;
++/// each checkout has its own instances and answers with its own paths.
++#[test]
++fn two_checkouts_of_identical_bytes_share_analyses_and_facts() {
++    let dir = tempfile::tempdir().unwrap();
++    let one = dir.path().join("one");
++    let two = dir.path().join("two");
++    let (db, first) = populated_layout1(&one, "cache.db", &rust_control());
++    let mut ix = index(&one, &db, &first);
++    RustVariant::SecondWorktree.fixture().write(&two.join(PREFIX)).unwrap();
++    let second = keyed(&two.join(PREFIX), &dir.path().join("side.db"));
++    let checkout = ix.writer.checkout(&two).unwrap();
++    let scope = ix.writer.scope(checkout, "package", PREFIX, None).unwrap();
++    let claim = capture(&mut ix.writer, scope, ix.profile, &second);
++    let count = |sql: &str| ix.writer.conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
++    let facts = count("SELECT count(*) FROM symbol_fact");
++    assert_eq!(count("SELECT count(*) FROM symbol_instance"), 2 * facts);
++    assert_eq!(count("SELECT count(DISTINCT analysis_key) FROM file_version"), count("SELECT count(*) FROM file_version") / 2);
++    let mut read = reader(&db);
++    let a = read.select(ix.scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++    let b = read.select(scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++    assert_eq!(names(&a), names(&b));
++    assert_ne!(a.matches[0].instance, b.matches[0].instance);
++    assert_eq!(b.capture, Some(claim.capture));
++}
++
++/// A manifest change and an opaque syntax edit make retained relationship
++/// answers unusable (new inputs, new support, or a refused guard), while
++/// the declarations stay available from their complete marker; a typed
++/// link limit leaves the relation answer partial without touching the
++/// declarations' coverage.
++#[test]
++fn manifest_and_opaque_syntax_changes_invalidate_relations_but_not_declarations() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let mut ix = index(dir.path(), &db, &package);
++    let query_digest = layout2::digest(b"depends_on: parse");
++    let inputs = observation(&package);
++    let support = layout2::digest(&package.inventory.config.files["Cargo.toml"].bytes);
++    let rows = [CandidateRow::Match { instance: 1 }];
++    ix.writer.retain(ix.checkout, ix.profile, ix.claim.capture, &query_digest, &inputs, &support, 0b0011, "complete", &rows).unwrap();
++    assert!(reader(&db).candidate(ix.checkout, ix.profile, &query_digest, &inputs).unwrap().is_some());
++
++    // The manifest changes: the observed change bumps the scope's serial.
++    let root = package.root.clone();
++    std::fs::write(root.join("Cargo.toml"), RustVariant::EditionChange.fixture().text("Cargo.toml")).unwrap();
++    assert_eq!(ix.writer.record_change(ix.checkout, "pkg/Cargo.toml").unwrap(), 1);
++    let edited = analyze_package(&root, None);
++    let new_inputs = observation(&edited);
++    assert_ne!(new_inputs, inputs);
++    assert!(reader(&db).candidate(ix.checkout, ix.profile, &query_digest, &new_inputs).unwrap().is_none(), "new inputs: no reuse");
++    let new_support = layout2::digest(&edited.inventory.config.files["Cargo.toml"].bytes);
++    assert_ne!(new_support, support, "a changed manifest changes the support: no revalidation");
++    let declarations = reader(&db).select(ix.scope, ix.profile, View::Head, &query(json!("parse"))).unwrap();
++    assert_eq!((declarations.trust, declarations.matches.len()), (Trust::Complete, 2), "declarations stay available");
++
++    // An opaque syntax change: the body guard refuses, so no revalidation.
++    let control = analyze_package(&root, None);
++    let macro_fixture = RustVariant::MacroInput.fixture();
++    std::fs::write(root.join("src/generated.rs"), macro_fixture.text("src/generated.rs")).unwrap();
++    let opaque = analyze_package(&root, None);
++    let file = |p: &Package| p.files.iter().find(|f| f.relative == "src/generated.rs").unwrap().clone();
++    let refused = model::body_guard(&file(&control), &file(&opaque), rust_control().text("src/generated.rs"), macro_fixture.text("src/generated.rs"), true, true);
++    assert!(refused.is_err(), "{refused:?}");
++
++    // A typed link limit: the relation answer is partial, the declarations complete.
++    let limited = [CandidateRow::Match { instance: 1 }, CandidateRow::Limit { reason: "resolver_config", detail: Some("Cargo.toml".to_string()) }];
++    ix.writer.retain(ix.checkout, ix.profile, ix.claim.capture, &query_digest, &new_inputs, &new_support, 0b0011, "partial", &limited).unwrap();
++    let (coverage, stored) = reader(&db).candidate(ix.checkout, ix.profile, &query_digest, &new_inputs).unwrap().unwrap();
++    assert_eq!((coverage.as_str(), stored.len()), ("partial", 2));
++    assert_eq!(layout2::text(&stored[1][9]), Some("resolver_config"));
++    let declarations = reader(&db).select(ix.scope, ix.profile, View::Head, &IndexQuery::default()).unwrap();
++    assert_eq!(declarations.trust, Trust::Complete);
++}
++
++// ---------------------------------------------------------------------------
++// Interleaving, publication and maintenance
++
++fn tiny(dir: &Path) -> (PathBuf, Package, Indexed) {
++    let (db, package) = populated_layout1(dir, "cache.db", &python_control());
++    let ix = index(dir, &db, &package);
++    (db, package, ix)
++}
++
++/// An old worker on its own connection cannot attach rows or publish after
++/// a newer capture superseded it, or after `clear`; capture IDs keep
++/// rising across the clear.
++#[test]
++fn an_overtaken_worker_cannot_attach_or_publish() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package, ix) = tiny(dir.path());
++    let mut old = Writer::open(&db).unwrap();
++    let mut newer = Writer::open(&db).unwrap();
++    let stale = old.claim(ix.scope, "declarations", ix.profile, &observation(&package)).unwrap();
++    let fresh = newer.claim(ix.scope, "declarations", ix.profile, &observation(&package)).unwrap();
++    assert!(fresh.capture > stale.capture);
++    assert_eq!(old.stage(&stale, &staged(&package), 0, false), Err(Lost::Claim));
++    assert_eq!(old.publish(&stale, "complete", &[]), Err(Lost::Claim));
++    newer.stage(&fresh, &staged(&package), 0, false).unwrap();
++    newer.publish(&fresh, "complete", &[]).unwrap();
++
++    let retry = old.claim(ix.scope, "declarations", ix.profile, &observation(&package)).unwrap();
++    let mut clearing = Writer::open(&db).unwrap();
++    clearing.clear().unwrap();
++    assert_eq!(old.stage(&retry, &staged(&package), 0, false), Err(Lost::Claim));
++    assert_eq!(old.publish(&retry, "complete", &[]), Err(Lost::Claim));
++    let next: i64 = clearing.conn.query_row("SELECT next_capture_id FROM index_identity", [], |row| row.get(0)).unwrap();
++    assert!(next > retry.capture, "capture IDs are never reused");
++    let mut read = reader(&db);
++    assert_eq!(read.select(ix.scope, ix.profile, View::Head, &IndexQuery::default()).unwrap().trust, Trust::Pending);
++}
++
++/// Staged rows are invisible until the publication that writes their
++/// markers; a publication that loses its compare-and-swap rolls back and
++/// leaves the earlier complete head readable.
++#[test]
++fn rows_and_markers_publish_together_and_a_failed_publication_keeps_the_earlier_view() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &python_control());
++    assert_eq!(layout2::upgrade(&db, &layout2::token16()), Ok(Upgraded::Upgraded));
++    let mut writer = Writer::open(&db).unwrap();
++    let checkout = writer.checkout(dir.path()).unwrap();
++    let scope = writer.scope(checkout, "package", PREFIX, None).unwrap();
++    let profile = writer.profile(PROFILE).unwrap();
++    let claim = writer.claim(scope, "declarations", profile, &observation(&package)).unwrap();
++    writer.stage(&claim, &staged(&package), 0, false).unwrap();
++    let mut read = reader(&db);
++    let all = IndexQuery::default();
++    assert_eq!(read.select(scope, profile, View::Head, &all).unwrap().trust, Trust::Pending, "rows without a head");
++    writer.publish(&claim, "complete", &[]).unwrap();
++    let published = read.select(scope, profile, View::Head, &all).unwrap();
++    assert_eq!((published.trust, published.matches.len()), (Trust::Complete, 5));
++
++    // A newer capture whose inputs change before it publishes.
++    let newer = writer.claim(scope, "declarations", profile, &observation(&package)).unwrap();
++    writer.stage(&newer, &staged(&package), 0, false).unwrap();
++    assert_eq!(writer.record_change(checkout, "pkg/comments.py").unwrap(), 1);
++    assert_eq!(writer.publish(&newer, "complete", &[]), Err(Lost::HeadMoved));
++    let kept = read.select(scope, profile, View::Head, &all).unwrap();
++    assert_eq!((kept.trust, kept.capture, names(&kept)), (Trust::Complete, Some(claim.capture), names(&published)));
++    let state: String = writer.conn.query_row("SELECT state FROM capture WHERE capture_id = ?1", [claim.capture], |row| row.get(0)).unwrap();
++    assert_eq!(state, "published");
++}
++
++/// An area capture is complete only when every member scope has a complete
++/// head; a missing member leaves it partial (never verified empty), and a
++/// member's withdrawn marker withdraws the area's.
++#[test]
++fn an_area_read_never_certifies_a_missing_package() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package, mut ix) = tiny(dir.path());
++    let area = ix.writer.scope(ix.checkout, "area", "", None).unwrap();
++    ix.writer.conn.execute("UPDATE scope SET area_scope_id = ?1 WHERE scope_id = ?2", [area, ix.scope]).unwrap();
++    let other = ix.writer.scope(ix.checkout, "package", "other", Some(area)).unwrap();
++    let area_claim = ix.writer.claim(area, "declarations", ix.profile, &[0; 32]).unwrap();
++    ix.writer.publish_area(&area_claim).unwrap();
++    let mut read = reader(&db);
++    let partial = read.select(area, ix.profile, View::Head, &query(json!("nothing_here"))).unwrap();
++    assert_eq!(partial.trust, Trust::Partial);
++    assert!(!partial.verified_empty());
++
++    capture(&mut ix.writer, other, ix.profile, &package);
++    let area_claim = ix.writer.claim(area, "declarations", ix.profile, &[0; 32]).unwrap();
++    ix.writer.publish_area(&area_claim).unwrap();
++    assert_eq!(read.select(area, ix.profile, View::Head, &query(json!("nothing_here"))).unwrap().trust, Trust::Complete);
++    // A member's marker withdrawn (its capture evicted) withdraws the area's.
++    ix.writer.evict_capture(ix.claim.capture).unwrap();
++    assert_eq!(read.select(area, ix.profile, View::Head, &query(json!("nothing_here"))).unwrap().trust, Trust::Pending);
++}
++
++/// A verified empty answer is touched like any other, and a late touch
++/// never moves a last-use time back.
++#[test]
++fn a_verified_empty_answer_updates_last_use_and_never_backwards() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _, mut ix) = tiny(dir.path());
++    let empty = reader(&db).select(ix.scope, ix.profile, View::Head, &query(json!("nothing_here"))).unwrap();
++    assert!(empty.verified_empty());
++    let last_use = |w: &Writer| w.conn.query_row("SELECT last_use FROM capture WHERE capture_id = ?1", [ix.claim.capture], |row| row.get::<_, i64>(0)).unwrap();
++    let start = last_use(&ix.writer);
++    ix.writer.touch(start + 100, ix.checkout, &[ix.claim.capture], &[ix.scope], &[]).unwrap();
++    assert_eq!(last_use(&ix.writer), start + 100);
++    ix.writer.touch(start - 100, ix.checkout, &[ix.claim.capture], &[ix.scope], &[]).unwrap();
++    assert_eq!(last_use(&ix.writer), start + 100);
++}
++
++/// Idle deletion removes a retired capture in two steps (invisible first,
++/// then its rows); pressure deletion trims candidate results to 64 per
++/// checkout and evicts analyses, whose trigger withdraws only the markers
++/// that relied on them; a second checkout keeps the shared facts.
++#[test]
++fn idle_and_pressure_deletion_keep_what_others_still_use() {
++    let dir = tempfile::tempdir().unwrap();
++    let one = dir.path().join("one");
++    let (db, package) = populated_layout1(&one, "cache.db", &python_control());
++    let mut ix = index(&one, &db, &package);
++    let two = dir.path().join("two");
++    python_control().write(&two.join(PREFIX)).unwrap();
++    let second = keyed(&two.join(PREFIX), &dir.path().join("side.db"));
++    let checkout_two = ix.writer.checkout(&two).unwrap();
++    let scope_two = ix.writer.scope(checkout_two, "package", PREFIX, None).unwrap();
++    let claim_two = capture(&mut ix.writer, scope_two, ix.profile, &second);
++    let retired = ix.claim.capture;
++    ix.claim = capture(&mut ix.writer, ix.scope, ix.profile, &package);
++    let count = |w: &Writer, sql: &str| w.conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
++    let facts = count(&ix.writer, "SELECT count(*) FROM symbol_fact");
++
++    // Idle: the retired capture.
++    ix.writer.evict_capture(retired).unwrap();
++    let state: String = ix.writer.conn.query_row("SELECT state FROM capture WHERE capture_id = ?1", [retired], |row| row.get(0)).unwrap();
++    assert_eq!(state, "evicted");
++    let mut read = reader(&db);
++    assert_eq!(read.select(ix.scope, ix.profile, View::Named(retired), &IndexQuery::default()).unwrap().trust, Trust::Unavailable);
++    assert_eq!(read.select(ix.scope, ix.profile, View::Head, &IndexQuery::default()).unwrap().trust, Trust::Complete);
++    assert_eq!(ix.writer.delete_orphans().unwrap(), 0, "both captures listed the same versions");
++
++    // Pressure: candidate results beyond 64 per checkout go, least recently used first.
++    for n in 0..65_u8 {
++        let rows = [CandidateRow::Match { instance: 1 }];
++        ix.writer.retain(ix.checkout, ix.profile, ix.claim.capture, &[n; 32], &[0; 32], &[0; 32], 1, "complete", &rows).unwrap();
++    }
++    assert_eq!(count(&ix.writer, "SELECT count(*) FROM candidate_result"), 64);
++    let dependent = ix.writer.retain(checkout_two, ix.profile, claim_two.capture, &[9; 32], &[0; 32], &[0; 32], 1, "complete", &[]).unwrap();
++    // Pressure: evicting checkout one's head keeps checkout two's shared facts.
++    ix.writer.evict_capture(ix.claim.capture).unwrap();
++    assert_eq!(count(&ix.writer, "SELECT count(*) FROM candidate_result WHERE checkout_id = 1"), 0, "pinned results go with the capture");
++    assert!(ix.writer.delete_orphans().unwrap() > 0);
++    assert_eq!(count(&ix.writer, "SELECT count(*) FROM symbol_fact"), facts, "the analyses are shared");
++    assert_eq!(read.select(scope_two, ix.profile, View::Head, &IndexQuery::default()).unwrap().trust, Trust::Complete);
++    // Pressure: the shared analysis itself.
++    let key: Vec<u8> = ix.writer.conn.query_row("SELECT analysis_key FROM file_version WHERE scope_id = ?1", [scope_two], |row| row.get(0)).unwrap();
++    assert_eq!(ix.writer.evict_analysis(&key).unwrap(), 1);
++    assert_eq!(read.select(scope_two, ix.profile, View::Head, &IndexQuery::default()).unwrap().trust, Trust::Pending);
++    assert_eq!(count(&ix.writer, "SELECT count(*) FROM symbol_fact"), 0);
++    let read_state: String = ix.writer.conn.query_row("SELECT read_state FROM file_version WHERE scope_id = ?1", [scope_two], |row| row.get(0)).unwrap();
++    assert_eq!(read_state, "evicted");
++    let candidate: String = ix.writer.conn.query_row("SELECT state FROM candidate_result WHERE candidate_id = ?1", [dependent], |row| row.get(0)).unwrap();
++    assert_eq!(candidate, "staging", "a result that relied on the withdrawn marker is untrusted");
++}
++
++/// While maintenance holds the file exclusively, a read answers at once
++/// with unavailable coverage, never waits, and works again once the lock
++/// is released.
++#[test]
++fn a_locked_database_gives_an_immediate_advisory_miss() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, _, ix) = tiny(dir.path());
++    let (scope, profile) = (ix.scope, ix.profile);
++    drop(ix);
++    let lock = Connection::open(&db).unwrap();
++    lock.busy_timeout(std::time::Duration::ZERO).unwrap();
++    lock.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE checkout SET last_use = last_use;").unwrap();
++    let started = std::time::Instant::now();
++    assert!(matches!(layout2::open_reader(&db), Ok(Opened::Unavailable)));
++    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
++    lock.execute_batch("COMMIT;").unwrap();
++    drop(lock);
++    assert_eq!(reader(&db).select(scope, profile, View::Head, &IndexQuery::default()).unwrap().trust, Trust::Complete);
++}
++
++// ---------------------------------------------------------------------------
++// The stored-unit loader's shapes
++
++/// Runs `edit` behind the triggers' back: the markers it would withdraw are
++/// put back, as a damaged file or a writer bug would leave them.
++fn damage(db: &Path, edit: &str) {
++    let conn = Connection::open(db).unwrap();
++    conn.pragma_update(None, "foreign_keys", false).unwrap();
++    conn.execute_batch(&format!(
++        "BEGIN; CREATE TEMP TABLE kept AS SELECT * FROM index_coverage; {edit};
++         INSERT OR IGNORE INTO index_coverage SELECT * FROM temp.kept; COMMIT;"
++    ))
++    .unwrap();
++}
++
++struct Cell {
++    db: PathBuf,
++    scope: i64,
++    profile: i64,
++    capture: i64,
++}
++
++fn cell(dir: &Path, control: &Path, ix: &Indexed, name: &str, edit: &str) -> Cell {
++    let db = dir.join(name);
++    copy_db(control, &db);
++    if !edit.is_empty() {
++        damage(&db, edit);
++    }
++    Cell { db, scope: ix.scope, profile: ix.profile, capture: ix.claim.capture }
++}
++
++fn select(cell: &Cell, value: serde_json::Value) -> Answer {
++    reader(&cell.db).select(cell.scope, cell.profile, View::Head, &query(value)).unwrap()
++}
++
++/// The control and one edit per cell. A damaged unit withholds its
++/// positives and makes the answer partial with a located `index_damaged`;
++/// an absent or foreign-revision marker is pending; a zero-row complete
++/// marker is verified empty; `NULL` in a nullable column is data. No read
++/// repairs anything; an independent foreground repair recovers.
++#[test]
++fn the_loader_refuses_or_withholds_each_stored_shape() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++    let ix = index(dir.path(), &db, &package);
++    let control = cell(dir.path(), &db, &ix, "control.db", "");
++    let all = select(&control, json!({}));
++    assert_eq!(all.trust, Trust::Complete);
++    let total = all.matches.len();
++    let parse = select(&control, json!("parse"));
++    assert_eq!(names(&parse).len(), 2);
++    assert!(select(&control, json!("no_such_name")).verified_empty(), "zero rows, complete marker");
++
++    // Absent marker: pending, never empty.
++    let absent = cell(dir.path(), &db, &ix, "absent-marker.db", "SELECT 1");
++    Connection::open(&absent.db).unwrap().execute("DELETE FROM index_coverage WHERE family = 'declarations'", []).unwrap();
++    let pending = select(&absent, json!("no_such_name"));
++    assert_eq!((pending.trust, pending.verified_empty()), (Trust::Pending, false));
++    // Unknown revision of marker and capture: pending.
++    let revision = cell(dir.path(), &db, &ix, "revision.db", "UPDATE capture SET revision = 9; UPDATE index_coverage SET revision = 9");
++    assert_eq!(select(&revision, json!("parse")).trust, Trust::Pending);
++    // Unknown profile: no head for this reader.
++    let mut other = reader(&control.db);
++    assert_eq!(other.select(control.scope, control.profile + 1, View::Head, &query(json!("parse"))).unwrap().trust, Trust::Pending);
++
++    // Valid NULL: an unknown docblock flag matches neither Boolean.
++    let nulls = cell(dir.path(), &db, &ix, "null-flag.db", "UPDATE symbol_fact SET docblocked = NULL WHERE qualified_name = 'parse'");
++    assert_eq!(names(&select(&nulls, json!({ "name": "parse", "docblocked": true }))).len(), 0);
++    assert_eq!(names(&select(&nulls, json!({ "name": "parse", "docblocked": false }))).len(), 0);
++    assert_eq!(names(&select(&nulls, json!("parse"))).len(), 2);
++    assert_eq!(select(&nulls, json!("parse")).trust, Trust::Complete);
++    let control_parse = names(&select(&control, json!({ "name": "parse", "docblocked": true })));
++    assert_eq!(control_parse.len(), 1, "the control has one documented parse");
++    // Valid NULL: a path with no lossless spelling is not suggested, and is not damage.
++    let portable = cell(dir.path(), &db, &ix, "null-portable.db", "UPDATE file_version SET portable = NULL WHERE display = 'pkg/src/caller.rs'");
++    let (kept, damaged) = reader(&portable.db).suggestions(portable.capture).unwrap();
++    let (all_kept, _) = reader(&control.db).suggestions(control.capture).unwrap();
++    assert!(damaged.is_empty() && kept.len() < all_kept.len(), "{kept:?}");
++
++    // Each damaged shape withholds its unit and locates the damage.
++    let cases: [(&str, String, (&str, &str, &str)); 4] = [
++        (
++            "unknown-kind.db",
++            "UPDATE symbol_instance SET kind = 200 WHERE instance_id = (SELECT min(instance_id) FROM symbol_instance WHERE qualified_name = 'parse')".to_string(),
++            ("symbol_instance", "kind", "unknown_code"),
++        ),
++        ("missing-fact.db", "DELETE FROM symbol_fact WHERE qualified_name = 'parse' AND docblocked = 1".to_string(), ("symbol_fact", "analysis_key", "missing_row")),
++        (
++            "foreign-path.db",
++            format!("UPDATE file_version SET path_key = CAST(x'{:02x}' || substr(path_key, 2) AS BLOB) WHERE display = 'pkg/src/alpha.rs'", 1 - layout2::NATIVE_TAG),
++            ("file_version", "path_key", "foreign_path"),
++        ),
++        ("obsolete-revision.db", "UPDATE file_version SET fact_revision = 2 WHERE display = 'pkg/src/alpha.rs'".to_string(), ("file_version", "fact_revision", "obsolete_revision")),
++    ];
++    for (name, edit, (table, column, reason)) in cases {
++        let damaged = cell(dir.path(), &db, &ix, name, &edit);
++        let answer = select(&damaged, json!("parse"));
++        assert_eq!(answer.trust, Trust::Partial, "{name}");
++        assert!(answer.limits.contains(&"index_damaged".to_string()), "{name}");
++        assert_eq!(answer.matches.len(), 1, "{name}: the other parse is still a positive");
++        assert!(answer.damaged.iter().any(|at| (at.table, at.column, at.reason) == (table, column, reason)), "{name}: {:?}", answer.damaged);
++        // The damaged unit's negatives are withheld too.
++        let negative = select(&damaged, json!({ "name": "parse", "kinds": ["enum"] }));
++        assert_eq!((negative.trust, negative.verified_empty()), (Trust::Partial, false), "{name}");
++    }
++    // A malformed span on a member (its start column is past its end).
++    let span = cell(dir.path(), &db, &ix, "malformed-span.db", "UPDATE symbol_fact SET end_line = start_line, end_column = 0 WHERE name = 'size' AND start_column > 0");
++    let answer = select(&span, json!("*size"));
++    assert_eq!(answer.trust, Trust::Partial);
++    assert!(answer.damaged.iter().any(|at| (at.table, at.column, at.reason) == ("symbol_fact", "end_column", "malformed_span")), "{:?}", answer.damaged);
++    // One malformed row against every row malformed.
++    let every = cell(dir.path(), &db, &ix, "every-kind.db", "UPDATE symbol_instance SET kind = 200 + kind");
++    let answer = select(&every, json!({}));
++    assert_eq!((answer.trust, answer.matches.len(), answer.verified_empty()), (Trust::Partial, 0, false));
++    assert_eq!(answer.damaged.len(), total);
++    // A missing instance row: the whole-scope count no longer equals the marker.
++    let missing = cell(dir.path(), &db, &ix, "missing-instance.db", "DELETE FROM symbol_instance WHERE instance_id = (SELECT max(instance_id) FROM symbol_instance)");
++    let answer = select(&missing, json!({}));
++    assert_eq!(answer.trust, Trust::Partial);
++    assert!(answer.damaged.iter().any(|at| at.reason == "row_count"), "{:?}", answer.damaged);
++    // An invalid endpoint: a suggestion whose instance is gone is located, not dropped.
++    let endpoint = cell(dir.path(), &db, &ix, "endpoint.db", "UPDATE public_suggestion SET instance_id = 999999 WHERE rank = 0");
++    let (_, damaged) = reader(&endpoint.db).suggestions(endpoint.capture).unwrap();
++    assert_eq!(damaged.iter().map(|at| (at.table, at.column, at.reason)).collect::<Vec<_>>(), vec![("public_suggestion", "instance_id", "dangling_reference")]);
++
++    // An absent analysis version is unknown facts, not damage.
++    let unsupported = cell(
++        dir.path(),
++        &db,
++        &ix,
++        "unsupported.db",
++        &format!(
++            "INSERT INTO file_version (scope_id, path_key, version_key, analysis_key, fact_revision, portable, display, read_state, first_capture_id)
++             VALUES ({scope}, CAST(x'{tag:02x}' || 'pkg/README.md' AS BLOB), zeroblob(32), NULL, NULL, 'pkg/README.md', 'pkg/README.md', 'unsupported', {capture});
++             INSERT INTO capture_file (capture_id, file_version_id, placement, batch) VALUES ({capture}, last_insert_rowid(), NULL, 0)",
++            scope = ix.scope,
++            tag = layout2::NATIVE_TAG,
++            capture = ix.claim.capture,
++        ),
++    );
++    let answer = select(&unsupported, json!({}));
++    assert_eq!((answer.trust, answer.matches.len(), answer.damaged.len()), (Trust::Complete, total, 0));
++    // An absent owner is an ownerless evidence site, kept as data.
++    let mut writer = Writer::open(&unsupported.db).unwrap();
++    let evidence = [
++        CandidateRow::Match { instance: parse.matches[0].instance },
++        CandidateRow::Evidence { instance: parse.matches[0].instance, related: None, kind: 1, tier: 0, source_file_version: parse.matches[0].file_version, start_byte: 0, end_byte: 4 },
++    ];
++    writer.retain(ix.checkout, ix.profile, ix.claim.capture, &[7; 32], &[7; 32], &[7; 32], 0b0010, "complete", &evidence).unwrap();
++    let (_, stored) = reader(&unsupported.db).candidate(ix.checkout, ix.profile, &[7; 32], &[7; 32]).unwrap().unwrap();
++    assert_eq!((stored.len(), &stored[1][3]), (2, &rusqlite::types::Value::Null));
++    drop(writer);
++
++    // The schema boundary: a duplicate row and a wrong storage class are
++    // refused on write; a table without its uniqueness is a damaged schema.
++    let boundary = cell(dir.path(), &db, &ix, "boundary.db", "");
++    let conn = Connection::open(&boundary.db).unwrap();
++    let duplicate = conn.execute("INSERT INTO public_suggestion SELECT capture_id, 4999, spelling, instance_id FROM public_suggestion WHERE rank = 0", []);
++    assert!(duplicate.unwrap_err().to_string().contains("UNIQUE constraint failed: public_suggestion.capture_id, public_suggestion.spelling"));
++    let wrong = conn.execute("UPDATE symbol_fact SET docblocked = 'yes' WHERE rowid IS NULL OR 1", []);
++    assert!(wrong.is_err());
++    conn.execute_batch(
++        "PRAGMA foreign_keys = OFF; BEGIN;
++         CREATE TABLE copy AS SELECT * FROM public_suggestion; DROP TABLE public_suggestion;
++         CREATE TABLE public_suggestion (capture_id INTEGER NOT NULL, rank INTEGER NOT NULL, spelling TEXT NOT NULL, instance_id INTEGER NOT NULL);
++         INSERT INTO public_suggestion SELECT * FROM copy; DROP TABLE copy; COMMIT;",
++    )
++    .unwrap();
++    drop(conn);
++    assert_eq!(layout2::open_reader(&boundary.db).err(), Some(Refusal::DamagedSchema { layout: 2, object: "public_suggestion".to_string() }));
++
++    // No read repaired anything; an independent foreground repair recovers.
++    let damaged = cell(dir.path(), &db, &ix, "recover.db", "UPDATE symbol_instance SET kind = 200 WHERE qualified_name = 'parse'");
++    let before = file_state(&damaged.db);
++    assert_eq!(select(&damaged, json!("parse")).trust, Trust::Partial);
++    assert_eq!(file_state(&damaged.db), before, "reads repair nothing");
++    let mut writer = Writer::open(&damaged.db).unwrap();
++    let claim = writer.claim(damaged.scope, "declarations", damaged.profile, &observation(&package)).unwrap();
++    let mut files = staged(&package);
++    for file in &mut files {
++        file.repair = file.relative.ends_with("alpha.rs") || file.relative.ends_with("beta.rs");
++    }
++    writer.stage(&claim, &files, 0, false).unwrap();
++    writer.stage_public(&claim, PREFIX, &package.routes, &package.suggestions).unwrap();
++    writer.publish(&claim, "complete", &[]).unwrap();
++    let recovered = select(&damaged, json!("parse"));
++    assert_eq!((recovered.trust, names(&recovered)), (Trust::Complete, names(&parse)));
++}
++
++/// The configuration boundary: the existing manifest decoders feed the
++/// capture's observations. A valid manifest is observed and resolves
++/// without limits; a malformed one is a typed configuration limit that
++/// keeps relation answers partial; a missing manifest is recorded as an
++/// absent input, so creating it invalidates in-flight publications.
++#[test]
++fn manifest_observations_gate_relation_answers() {
++    let dir = tempfile::tempdir().unwrap();
++    let (db, package, mut ix) = {
++        let (db, package) = populated_layout1(dir.path(), "cache.db", &rust_control());
++        let ix = index(dir.path(), &db, &package);
++        (db, package, ix)
++    };
++    // Every captured configuration file is an observed input: nothing skipped.
++    let observed: i64 = ix
++        .writer
++        .conn
++        .query_row("SELECT count(*) FROM capture_input WHERE capture_id = ?1 AND kind = 'config' AND state = 'present'", [ix.claim.capture], |row| row.get(0))
++        .unwrap();
++    assert_eq!(observed as usize, package.inventory.config.files.len());
++    assert!(observed >= 1);
++    let (_, valid) = model::links(&package.inventory, &model::seeds(&package.files), None, None).unwrap();
++    assert_eq!(valid.config_limits, 0);
++
++    // Malformed manifest: the existing decoder refuses the capture with a
++    // located error, so nothing is staged or published.
++    std::fs::write(package.root.join("Cargo.toml"), "[package\nname = \"trial-fixture\"\n").unwrap();
++    let refused = capture_live(&package.root).unwrap_err().to_string();
++    assert!(refused.contains("Cargo.toml (line 1 column 9)"), "{refused}");
++    // A manifest that parses but cannot be resolved: a typed limit.
++    std::fs::write(package.root.join("Cargo.toml"), "[package]\nname = \"trial-fixture\"\nversion = \"0.1.0\"\nedition.workspace = true\n").unwrap();
++    let malformed = analyze_package(&package.root, None);
++    let (_, limited) = model::links(&malformed.inventory, &model::seeds(&malformed.files), None, None).unwrap();
++    assert!(limited.config_limits > 0, "{limited:?}");
++    let rows = [CandidateRow::Limit { reason: "resolver_config", detail: Some("Cargo.toml".to_string()) }];
++    let inputs = observation(&malformed);
++    let query_digest = layout2::digest(b"dependants: run");
++    ix.writer.retain(ix.checkout, ix.profile, ix.claim.capture, &query_digest, &inputs, &inputs, 0b0011, "partial", &rows).unwrap();
++    let (coverage, _) = reader(&db).candidate(ix.checkout, ix.profile, &query_digest, &inputs).unwrap().unwrap();
++    assert_eq!(coverage, "partial", "a configuration limit never certifies a relation answer");
++
++    // A missing workspace manifest is an observed absence.
++    let claim = ix.writer.claim(ix.scope, "declarations", ix.profile, &inputs).unwrap();
++    ix.writer.stage(&claim, &staged(&malformed), 0, false).unwrap();
++    ix.writer.observe_input(&claim, "config", "Cargo.toml", None).unwrap();
++    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\n").unwrap();
++    assert_eq!(ix.writer.record_change(ix.checkout, "Cargo.toml").unwrap(), 1, "the absence was recorded");
++    let limits = [StagedLimit { family: "declarations", reason: "resolver_config", relative: Some("pkg/Cargo.toml".to_string()), detail: None }];
++    assert_eq!(ix.writer.publish(&claim, "complete", &limits), Err(Lost::HeadMoved), "the publication is suppressed");
++    let head = reader(&db).select(ix.scope, ix.profile, View::Head, &IndexQuery::default()).unwrap();
++    assert_eq!((head.trust, head.capture), (Trust::Complete, Some(ix.claim.capture)));
++}
++
++/// The kind tokens the validator accepts name every stored kind code.
++#[test]
++fn every_kind_token_has_a_stored_code() {
++    for kind in layout2::KINDS {
++        let token = layout2_kind_token(kind);
++        if kind == crate::shared::SymbolKindV2::Unknown {
++            assert_eq!(super::selector::kind_token(&token), None);
++            continue;
++        }
++        assert_eq!(super::selector::kind_token(&token), Some(KindSelector::Kind(kind)), "{token}");
++        assert_eq!(layout2::kind_of(layout2::kind_code(kind)), Some(kind));
++    }
++    assert_eq!(layout2::kind_of(200), None);
++}
+diff --git a/tree-hugger/lib/src/symbol_index_trial/selector.rs b/tree-hugger/lib/src/symbol_index_trial/selector.rs
+new file mode 100644
+index 000000000..474a1358a
+--- /dev/null
++++ b/tree-hugger/lib/src/symbol_index_trial/selector.rs
+@@ -0,0 +1,304 @@
++//! The shared selector validator as the design topic's "Invalid selectors"
++//! defines it: one JSON-shaped value checked for a surface, refused at the
++//! first invalid shape with its field, element and reason. It never looks
++//! anything up. Disposable, like the rest of the trial.
++
++use serde_json::Value;
++
++use crate::shared::SymbolKindV2;
++
++/// Which caller's grammar applies.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Surface {
++    /// Every field; an object may omit `name`.
++    Library,
++    /// The first Darkmatter release: a string, or `{ name: glob }`.
++    Expression,
++}
++
++/// One `[path-glob#]name-glob` string.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Pattern {
++    pub path: Option<String>,
++    pub name: String,
++}
++
++impl Pattern {
++    /// `*`: every declaration.
++    pub fn any() -> Self {
++        Pattern { path: None, name: "*".to_string() }
++    }
++}
++
++/// One `kinds` element.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum KindSelector {
++    /// The authored `struct` predicate (`type` with `authored_struct`).
++    Struct,
++    Kind(SymbolKindV2),
++}
++
++/// A validated query. `None` is unconstrained; `Some(vec![])` matches
++/// nothing.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct IndexQuery {
++    pub name: Option<Pattern>,
++    pub kinds: Option<Vec<KindSelector>>,
++    pub public: Option<bool>,
++    pub commented: Option<bool>,
++    pub docblocked: Option<bool>,
++    pub depends_on: Option<Vec<Pattern>>,
++    pub dependants: Option<Vec<Pattern>>,
++}
++
++/// Why a selector is refused.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Reason {
++    Empty,
++    EmptyPath,
++    EmptyName,
++    EmptySegment,
++    AbsolutePath,
++    LookupPrefix,
++    DotSegment,
++    BackslashSeparator,
++    MalformedPathGlob,
++    OutsideCheckout,
++    WrongType,
++    UnsupportedValue,
++    UnknownKind,
++    UnknownMember,
++    MissingName,
++}
++
++impl Reason {
++    /// The snake_case token callers match on.
++    pub fn token(self) -> &'static str {
++        match self {
++            Reason::Empty => "empty",
++            Reason::EmptyPath => "empty_path",
++            Reason::EmptyName => "empty_name",
++            Reason::EmptySegment => "empty_segment",
++            Reason::AbsolutePath => "absolute_path",
++            Reason::LookupPrefix => "lookup_prefix",
++            Reason::DotSegment => "dot_segment",
++            Reason::BackslashSeparator => "backslash_separator",
++            Reason::MalformedPathGlob => "malformed_path_glob",
++            Reason::OutsideCheckout => "outside_checkout",
++            Reason::WrongType => "wrong_type",
++            Reason::UnsupportedValue => "unsupported_value",
++            Reason::UnknownKind => "unknown_kind",
++            Reason::UnknownMember => "unknown_member",
++            Reason::MissingName => "missing_name",
++        }
++    }
++}
++
++/// A located refusal: the field (`selector` for the value itself), the
++/// array element, and the reason with its typed detail.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct InvalidSelector {
++    pub field: String,
++    pub element: Option<usize>,
++    pub reason: Reason,
++    /// For `wrong_type`: what was found (`null`, `number`, …).
++    pub found: Option<&'static str>,
++    /// For `wrong_type`: what the field takes.
++    pub expected: Option<&'static str>,
++    /// For `malformed_path_glob`: the glob parser's words.
++    pub glob_error: Option<String>,
++}
++
++impl InvalidSelector {
++    fn new(field: &str, element: Option<usize>, reason: Reason) -> Self {
++        InvalidSelector { field: field.to_string(), element, reason, found: None, expected: None, glob_error: None }
++    }
++
++    fn wrong_type(field: &str, element: Option<usize>, value: &Value, expected: &'static str) -> Self {
++        InvalidSelector { found: Some(json_type(value)), expected: Some(expected), ..Self::new(field, element, Reason::WrongType) }
++    }
++}
++
++fn json_type(value: &Value) -> &'static str {
++    match value {
++        Value::Null => "null",
++        Value::Bool(_) => "boolean",
++        Value::Number(_) => "number",
++        Value::String(_) => "string",
++        Value::Array(_) => "array",
++        Value::Object(_) => "object",
++    }
++}
++
++/// The canonical field order.
++const FIELDS: [&str; 7] = ["name", "kinds", "public", "commented", "docblocked", "depends_on", "dependants"];
++
++/// The `kinds` tokens: snake_case `SymbolKindV2` names plus `struct`.
++pub fn kind_token(token: &str) -> Option<KindSelector> {
++    Some(match token {
++        "struct" => KindSelector::Struct,
++        "function" => KindSelector::Kind(SymbolKindV2::Function),
++        "method" => KindSelector::Kind(SymbolKindV2::Method),
++        "constructor" => KindSelector::Kind(SymbolKindV2::Constructor),
++        "type" => KindSelector::Kind(SymbolKindV2::Type),
++        "class" => KindSelector::Kind(SymbolKindV2::Class),
++        "interface" => KindSelector::Kind(SymbolKindV2::Interface),
++        "enum" => KindSelector::Kind(SymbolKindV2::Enum),
++        "trait" => KindSelector::Kind(SymbolKindV2::Trait),
++        "module" => KindSelector::Kind(SymbolKindV2::Module),
++        "namespace" => KindSelector::Kind(SymbolKindV2::Namespace),
++        "field" => KindSelector::Kind(SymbolKindV2::Field),
++        "property" => KindSelector::Kind(SymbolKindV2::Property),
++        "variable" => KindSelector::Kind(SymbolKindV2::Variable),
++        "constant" => KindSelector::Kind(SymbolKindV2::Constant),
++        "parameter" => KindSelector::Kind(SymbolKindV2::Parameter),
++        "type_alias" => KindSelector::Kind(SymbolKindV2::TypeAlias),
++        "enum_variant" => KindSelector::Kind(SymbolKindV2::EnumVariant),
++        "macro" => KindSelector::Kind(SymbolKindV2::Macro),
++        _ => return None,
++    })
++}
++
++/// Parses one selector string. `in_checkout` is whether the request has a
++/// checkout a path part could be relative to.
++///
++/// ## Errors
++///
++/// The string's [`InvalidSelector`], located at `field` and `element`.
++pub fn parse_pattern(text: &str, in_checkout: bool, field: &str, element: Option<usize>) -> Result<Pattern, InvalidSelector> {
++    let refuse = |reason| Err(InvalidSelector::new(field, element, reason));
++    if text.is_empty() {
++        return refuse(Reason::Empty);
++    }
++    let Some((path, name)) = text.rsplit_once('#') else {
++        return Ok(Pattern { path: None, name: text.to_string() });
++    };
++    if path.is_empty() {
++        return refuse(Reason::EmptyPath);
++    }
++    if name.is_empty() {
++        return refuse(Reason::EmptyName);
++    }
++    if path.starts_with(['^', '&', '~', '!', '%', '$']) {
++        return refuse(Reason::LookupPrefix);
++    }
++    let bytes = path.as_bytes();
++    if path.starts_with('/') || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
++        return refuse(Reason::AbsolutePath);
++    }
++    if path.contains('\\') {
++        return refuse(Reason::BackslashSeparator);
++    }
++    for segment in path.split('/') {
++        if segment.is_empty() {
++            return refuse(Reason::EmptySegment);
++        }
++        if segment == "." || segment == ".." {
++            return refuse(Reason::DotSegment);
++        }
++    }
++    if let Some(error) = glob_error(path) {
++        return Err(InvalidSelector { glob_error: Some(error), ..InvalidSelector::new(field, element, Reason::MalformedPathGlob) });
++    }
++    if !in_checkout {
++        return refuse(Reason::OutsideCheckout);
++    }
++    Ok(Pattern { path: Some(path.to_string()), name: name.to_string() })
++}
++
++/// The first unclosed character class or alternation, in the glob
++/// parser's words.
++fn glob_error(path: &str) -> Option<String> {
++    let mut open: Option<(char, usize)> = None;
++    for (at, c) in path.char_indices() {
++        match (c, open) {
++            ('[' | '{', None) => open = Some((c, at)),
++            (']', Some(('[', _))) | ('}', Some(('{', _))) => open = None,
++            _ => {}
++        }
++    }
++    open.map(|(c, at)| format!("unclosed '{c}' at byte {at}"))
++}
++
++/// The shared field-shape validator.
++///
++/// ## Errors
++///
++/// The first invalid shape in canonical field order, then unknown members.
++pub fn from_value(value: &Value, surface: Surface, in_checkout: bool) -> Result<IndexQuery, InvalidSelector> {
++    let object = match value {
++        Value::String(text) => {
++            return Ok(IndexQuery { name: Some(parse_pattern(text, in_checkout, "selector", None)?), ..IndexQuery::default() });
++        }
++        Value::Object(object) => object,
++        other => return Err(InvalidSelector::wrong_type("selector", None, other, "string or object")),
++    };
++    let mut query = IndexQuery::default();
++    let allowed: &[&str] = match surface {
++        Surface::Library => &FIELDS,
++        Surface::Expression => &FIELDS[..1],
++    };
++    for field in FIELDS.iter().filter(|field| allowed.contains(field)) {
++        let Some(value) = object.get(*field) else { continue };
++        match *field {
++            "name" => match value {
++                Value::String(text) => query.name = Some(parse_pattern(text, in_checkout, field, None)?),
++                other => return Err(InvalidSelector::wrong_type(field, None, other, "string")),
++            },
++            "kinds" => {
++                let Value::Array(items) = value else { return Err(InvalidSelector::wrong_type(field, None, value, "array")) };
++                let mut kinds = Vec::new();
++                for (at, item) in items.iter().enumerate() {
++                    let Value::String(token) = item else { return Err(InvalidSelector::wrong_type(field, Some(at), item, "string")) };
++                    let kind = kind_token(token).ok_or_else(|| InvalidSelector::new(field, Some(at), Reason::UnknownKind))?;
++                    if !kinds.contains(&kind) {
++                        kinds.push(kind);
++                    }
++                }
++                query.kinds = Some(kinds);
++            }
++            "public" | "commented" | "docblocked" => {
++                let Value::Bool(flag) = value else { return Err(InvalidSelector::wrong_type(field, None, value, "boolean")) };
++                if *field == "public" && !flag {
++                    return Err(InvalidSelector::new(field, None, Reason::UnsupportedValue));
++                }
++                let slot = match *field {
++                    "public" => &mut query.public,
++                    "commented" => &mut query.commented,
++                    _ => &mut query.docblocked,
++                };
++                *slot = Some(*flag);
++            }
++            _ => {
++                let patterns = match value {
++                    Value::String(text) => vec![parse_pattern(text, in_checkout, field, None)?],
++                    Value::Array(items) => {
++                        let mut patterns = Vec::new();
++                        for (at, item) in items.iter().enumerate() {
++                            let Value::String(text) = item else {
++                                return Err(InvalidSelector::wrong_type(field, Some(at), item, "string"));
++                            };
++                            patterns.push(parse_pattern(text, in_checkout, field, Some(at))?);
++                        }
++                        patterns
++                    }
++                    other => return Err(InvalidSelector::wrong_type(field, None, other, "string or array")),
++                };
++                if *field == "depends_on" {
++                    query.depends_on = Some(patterns);
++                } else {
++                    query.dependants = Some(patterns);
++                }
++            }
++        }
++    }
++    // serde_json keeps object members sorted here, so "written order" is
++    // key order.
++    if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
++        return Err(InvalidSelector::new(unknown, None, Reason::UnknownMember));
++    }
++    if surface == Surface::Expression && query.name.is_none() {
++        return Err(InvalidSelector::new("name", None, Reason::MissingName));
++    }
++    Ok(query)
++}
+diff --git a/tree-hugger/lib/src/symbol_index_trial/selector_tests.rs b/tree-hugger/lib/src/symbol_index_trial/selector_tests.rs
+new file mode 100644
+index 000000000..dc93bdd68
+--- /dev/null
++++ b/tree-hugger/lib/src/symbol_index_trial/selector_tests.rs
+@@ -0,0 +1,154 @@
++//! The selector validator's shapes, grouped by validator: string patterns,
++//! Booleans, kind enums, string-or-array relation selectors, and the
++//! object's members. Each refusal is one edit from a valid control and is
++//! located by field and element.
++
++use serde_json::{Value, json};
++
++use super::selector::{IndexQuery, InvalidSelector, KindSelector, Pattern, Reason, Surface, from_value};
++use crate::shared::SymbolKindV2;
++
++fn refused(value: Value, surface: Surface) -> InvalidSelector {
++    from_value(&value, surface, true).expect_err(&format!("{value} is refused"))
++}
++
++fn at(error: &InvalidSelector) -> (&str, Option<usize>, &'static str) {
++    (error.field.as_str(), error.element, error.reason.token())
++}
++
++/// Valid string controls, then one refusal per reason, through `name` (the
++/// shared pattern parser) and the bare string.
++#[test]
++fn string_patterns_are_checked_by_one_parser() {
++    for control in ["parse", "src/*.rs#run*", "darkmatter/lib/src/**#*Event", "docs/#1 notes.md#*"] {
++        assert!(from_value(&json!(control), Surface::Library, true).is_ok(), "{control}");
++        assert!(from_value(&json!({ "name": control }), Surface::Library, true).is_ok(), "{control}");
++    }
++    let parsed = from_value(&json!("docs/#1 notes.md#*"), Surface::Library, true).unwrap();
++    assert_eq!(parsed.name, Some(Pattern { path: Some("docs/#1 notes.md".to_string()), name: "*".to_string() }));
++    let cases = [
++        ("", "empty"),
++        ("#parse", "empty_path"),
++        ("src/a.rs#", "empty_name"),
++        ("src//a.rs#x", "empty_segment"),
++        ("src/#x", "empty_segment"),
++        ("/abs/a.rs#x", "absolute_path"),
++        ("C:/a.rs#x", "absolute_path"),
++        ("^docs/*.md#x", "lookup_prefix"),
++        ("&src#x", "lookup_prefix"),
++        ("~/x#y", "lookup_prefix"),
++        ("!src/*#x", "lookup_prefix"),
++        ("%src#x", "lookup_prefix"),
++        ("$HOME/x#y", "lookup_prefix"),
++        ("./src/a.rs#x", "dot_segment"),
++        ("src/../a.rs#x", "dot_segment"),
++        ("src\\a.rs#x", "backslash_separator"),
++        ("src/[ab#x", "malformed_path_glob"),
++        ("src/{a,#x", "malformed_path_glob"),
++    ];
++    for (text, reason) in cases {
++        assert_eq!(at(&refused(json!(text), Surface::Library)), ("selector", None, reason), "{text:?}");
++        assert_eq!(at(&refused(json!({ "name": text }), Surface::Library)), ("name", None, reason), "{text:?}");
++    }
++    let glob = refused(json!("src/[ab#x"), Surface::Library);
++    assert_eq!(glob.glob_error.as_deref(), Some("unclosed '[' at byte 4"));
++    // A path-qualified selector needs a checkout; a bare name does not.
++    let outside = from_value(&json!("src/a.rs#x"), Surface::Library, false).unwrap_err();
++    assert_eq!(at(&outside), ("selector", None, "outside_checkout"));
++    assert!(from_value(&json!("parse"), Surface::Library, false).is_ok());
++    // Wrong scalar types at the string field.
++    for (value, found) in [(json!(null), "null"), (json!(5), "number"), (json!(true), "boolean")] {
++        let error = refused(json!({ "name": value }), Surface::Library);
++        assert_eq!((at(&error), error.found), (("name", None, "wrong_type"), Some(found)));
++    }
++}
++
++/// `commented`, `docblocked` and `public` share one Boolean check.
++#[test]
++fn booleans_take_only_true_and_false() {
++    for field in ["commented", "docblocked"] {
++        for flag in [true, false] {
++            let query = from_value(&json!({ field: flag }), Surface::Library, true).unwrap();
++            let got = if field == "commented" { query.commented } else { query.docblocked };
++            assert_eq!(got, Some(flag));
++        }
++        for (value, found) in [(json!(null), "null"), (json!("true"), "string"), (json!(1), "number")] {
++            let error = refused(json!({ field: value }), Surface::Library);
++            assert_eq!((at(&error), error.found, error.expected), ((field, None, "wrong_type"), Some(found), Some("boolean")));
++        }
++    }
++    assert_eq!(from_value(&json!({ "public": true }), Surface::Library, true).unwrap().public, Some(true));
++    assert_eq!(at(&refused(json!({ "public": false }), Surface::Library)), ("public", None, "unsupported_value"));
++    assert_eq!(at(&refused(json!({ "public": null }), Surface::Library)), ("public", None, "wrong_type"));
++}
++
++/// `kinds`: arrays of snake_case tokens; `[]` is an explicit no-match;
++/// omitted is unconstrained.
++#[test]
++fn kinds_are_arrays_of_known_tokens() {
++    let query = |value: Value| from_value(&json!({ "kinds": value }), Surface::Library, true);
++    assert_eq!(
++        query(json!(["struct", "enum"])).unwrap().kinds,
++        Some(vec![KindSelector::Struct, KindSelector::Kind(SymbolKindV2::Enum)])
++    );
++    assert_eq!(query(json!(["struct", "struct"])).unwrap().kinds, Some(vec![KindSelector::Struct]));
++    assert_eq!(query(json!([])).unwrap().kinds, Some(Vec::new()), "explicit empty: matches nothing");
++    assert_eq!(from_value(&json!({}), Surface::Library, true).unwrap().kinds, None, "omitted: unconstrained");
++    let cases = [
++        (json!("function"), (None, "wrong_type"), Some("array")),
++        (json!(null), (None, "wrong_type"), Some("array")),
++        (json!(["structure"]), (Some(0), "unknown_kind"), None),
++        (json!(["Function"]), (Some(0), "unknown_kind"), None),
++        (json!(["function", 3]), (Some(1), "wrong_type"), Some("string")),
++        (json!([3, null]), (Some(0), "wrong_type"), Some("string")),
++    ];
++    for (value, (element, reason), expected) in cases {
++        let error = query(value.clone()).unwrap_err();
++        assert_eq!((at(&error), error.expected), (("kinds", element, reason), expected), "{value}");
++    }
++}
++
++/// `depends_on` and `dependants` share the string-or-array validator; each
++/// element goes through the pattern parser at its index.
++#[test]
++fn relation_selectors_take_a_string_or_an_array() {
++    for field in ["depends_on", "dependants"] {
++        let query = |value: Value| from_value(&json!({ field: value }), Surface::Library, true);
++        let got = |q: IndexQuery| if field == "depends_on" { q.depends_on } else { q.dependants };
++        assert_eq!(got(query(json!("parse")).unwrap()).map(|p| p.len()), Some(1));
++        assert_eq!(got(query(json!(["parse", "run"])).unwrap()).map(|p| p.len()), Some(2));
++        assert_eq!(got(query(json!([])).unwrap()), Some(Vec::new()), "explicit empty: matches nothing");
++        let cases = [
++            (json!(""), (None, "empty")),
++            (json!([""]), (Some(0), "empty")),
++            (json!(["parse", 5]), (Some(1), "wrong_type")),
++            (json!([5, null]), (Some(0), "wrong_type")),
++            (json!(["parse", "#x"]), (Some(1), "empty_path")),
++            (json!(null), (None, "wrong_type")),
++            (json!({}), (None, "wrong_type")),
++        ];
++        for (value, (element, reason)) in cases {
++            assert_eq!(at(&query(value.clone()).unwrap_err()), (field, element, reason), "{field}: {value}");
++        }
++    }
++}
++
++/// The object: unknown members, the expression surface's closed shape and
++/// required `name`, and a top-level value of the wrong type.
++#[test]
++fn objects_are_closed_per_surface() {
++    assert_eq!(from_value(&json!({}), Surface::Library, true).unwrap(), IndexQuery::default(), "unconstrained");
++    assert!(from_value(&json!({ "name": "x" }), Surface::Expression, true).is_ok());
++    assert!(from_value(&json!("x"), Surface::Expression, true).is_ok());
++    let unknown = refused(json!({ "name": "x", "nmae": "y" }), Surface::Library);
++    assert_eq!(at(&unknown), ("nmae", None, "unknown_member"));
++    assert_eq!(at(&refused(json!({}), Surface::Expression)), ("name", None, "missing_name"));
++    assert_eq!(at(&refused(json!({ "name": "x", "kinds": ["enum"] }), Surface::Expression)), ("kinds", None, "unknown_member"));
++    for value in [json!(["parse"]), json!(5)] {
++        assert_eq!(at(&refused(value.clone(), Surface::Library)), ("selector", None, "wrong_type"), "{value}");
++    }
++    // The first invalid shape in canonical field order wins.
++    let first = refused(json!({ "dependants": 5, "kinds": "x", "zz": 1 }), Surface::Library);
++    assert_eq!(at(&first), ("kinds", None, "wrong_type"));
++    assert_eq!(Reason::WrongType.token(), "wrong_type");
++}

@@ -5,7 +5,7 @@ spec: ./spec.md
 total-phases: 5
 created: 2026-12-13
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -54,6 +54,81 @@ docs_created_during_phase_3:
     - tree-hugger/features/2026-12-06-symbol-index/trial/storage.md
     - tree-hugger/features/2026-12-06-symbol-index/trial/interfaces.md
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - tree-hugger/lib/src/symbol_index_trial/mod.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector_tests.rs
+docs_updated_during_phase_4:
+    - tree-hugger/docs/cache-design/symbol-index.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4: []
+source_files_during_phase_5:
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/symbol_index_trial/mod.rs
+    - tree-hugger/lib/src/symbol_index_trial/pin.rs
+    - tree-hugger/lib/src/symbol_index_trial/fixtures.rs
+    - tree-hugger/lib/src/symbol_index_trial/expected.rs
+    - tree-hugger/lib/src/symbol_index_trial/observe.rs
+    - tree-hugger/lib/src/symbol_index_trial/tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/model.rs
+    - tree-hugger/lib/src/symbol_index_trial/index.rs
+    - tree-hugger/lib/src/symbol_index_trial/measure.rs
+    - tree-hugger/lib/src/symbol_index_trial/index_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector_tests.rs
+    - tree-hugger/lib/examples/symbol_index_trial.rs
+docs_updated_during_phase_5:
+    - tree-hugger/features/2026-12-06-symbol-index/implementation-log.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/storage.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/interfaces.md
+docs_created_during_phase_5:
+    - tree-hugger/features/2026-12-06-symbol-index/trial/phase4-harness.patch
+skills_files_updated_during_phase_5: []
+source-code:
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/symbol_index_trial/mod.rs
+    - tree-hugger/lib/src/symbol_index_trial/pin.rs
+    - tree-hugger/lib/src/symbol_index_trial/fixtures.rs
+    - tree-hugger/lib/src/symbol_index_trial/expected.rs
+    - tree-hugger/lib/src/symbol_index_trial/observe.rs
+    - tree-hugger/lib/src/symbol_index_trial/tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/model.rs
+    - tree-hugger/lib/src/symbol_index_trial/index.rs
+    - tree-hugger/lib/src/symbol_index_trial/measure.rs
+    - tree-hugger/lib/src/symbol_index_trial/index_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2.rs
+    - tree-hugger/lib/src/symbol_index_trial/layout2_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector.rs
+    - tree-hugger/lib/src/symbol_index_trial/selector_tests.rs
+    - tree-hugger/lib/examples/symbol_index_trial.rs
+documentation:
+    - tree-hugger/features/2026-12-06-symbol-index/spikes.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/inputs.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/fixtures.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/packages.tsv
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/size.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/upkeep.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/upkeep-equivalence.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/suggestions.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/size-estimate.txt
+    - tree-hugger/docs/cache-design.md
+    - tree-hugger/docs/cache-design/symbol-index.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/phase4-harness.patch
+    - tree-hugger/features/2026-12-06-symbol-index/implementation-log.md
+completed-phase: 5
+implemented: true
 ---
 
 # Design the Tree Hugger symbol index
@@ -183,12 +258,12 @@ Run the two drafts concurrently in non-interactive subagents. Give each draft it
 
 ## Phase 4 — Verify the design
 
-- [ ] **Exercise published schema**
+- [x] **Exercise published schema**
   - Run the integrated DDL against a fresh private bundled SQLite database and a populated verified layout-1 fixture. Check that migration preserves sections, projections and last-use timestamps and changes the layout marker atomically. Check that a legacy writer falls back uncached, legacy clear refuses layout 2, updated dump stays read-only for both layouts, and the rollback path creates an independent verified layout-1 cache. Hold a legacy reader open to show busy upgrade leaves the file unchanged. Refuse foreign identity, unknown revision, and damaged recognized schema with no writes. Use SQLite transactions and the fixture harness built in Phase 2. This checks schema behavior and the rollout, without rerunning performance samples.
   - Run the Phase 1 controls and check indexed/uncached matching parity for literals, globs, flag predicates, aliases, both relation directions, and ownerless evidence. Demonstrate a rename, deletion, newly eligible file, span shift, and two checkout paths for identical bytes. Verify that manifest and opaque syntax changes invalidate links while declaration availability and link coverage remain independent. Include a query plan for each access path and confirm zero source work in stored reads.
   - Interleave an old worker, a newer capture, an eviction, and a retry using independently opened connections. Show that the old result cannot attach after replacement or clear, that rows and markers publish together, that a failed publication preserves a permitted earlier view, and that an area read never certifies a missing package result. Exercise a verified empty last-use update, idle and pressure deletion, shared analysis reuse, and a locked read producing an immediate advisory miss.
 
-- [ ] **Verify input shapes**
+- [x] **Verify input shapes**
   - Exercise the new SQLite index loader and the shared query validator through the public trial results. Every invalid shape yields a located typed refusal, executes no lookup or refresh against the rejected input, and publishes nothing for it. A damaged stored unit yields incomplete coverage or an unavailable database and withholds positives and trusted negatives from that unit. An independent foreground capture can recover as a separate operation. Use a valid real-tool control and one edit per cell. Report location as database/table/key/column or selector member/element index.
   - For the SQLite loader use one valid database control, uniqueness violations at the schema boundary, a truncated database, and valid `NULL` in its nullable columns. Keep route and typed reason operands relational. Validate loaded discriminants, keys, and paths. Reject malformed and truncated database contents at SQLite identity/integrity validation. Use SQLite's uniqueness and relational constraints to reject duplicate storage rows, with a damaged-schema fixture to exercise the public refusal. Exercise absent marker vs zero-row complete, explicit null vs empty and missing dependent rows, wrong scalar storage class, one malformed row vs all rows malformed, unknown profile/revision, malformed span or path, invalid endpoint, and obsolete generation. Share the cases across columns verified by the same decoder, then use one valid/invalid pair to prove each additional binding. Exceptions are an absent database (pending, no creation), an absent or obsolete coverage marker (untrusted or pending), an absent optional owner or analysis version (ownerless site or unknown facts, respectively), and a zero-row complete marker (verified empty for its observed inputs). No query repairs a fixture as it reads it.
   - For selector validation group string patterns, Booleans, kind enums, and string-or-array relation selectors by validator. Exercise omitted, null, wrong scalar, mixed and wholly invalid arrays, empty strings, and empty arrays where accepted. Omitted fields are unconstrained, the CLI's omitted selector means `*`, and explicit empty arrays match no declarations. A malformed glob, unknown member, or missing `name` in the first-release expression object yields its specific invalid-selector reason. Run one positive CLI wiring case and invalid glob and conflicting scopes with locations and no launched work in the production CLI stage.
@@ -200,18 +275,18 @@ Run the two drafts concurrently in non-interactive subagents. Give each draft it
 
 Run the three dependency notes concurrently in non-interactive subagents. Give each note its own scratch file.
 
-- [ ] **Resolve maintenance overlap**
+- [x] **Resolve maintenance overlap**
   - Write a short scratch note mapping the current `cache/store/{schema,writer,mod}.rs`, `cache/symbol_cache.rs`, and `cli/src/cache_command.rs` to the remaining request-finish, age and size collection, locking, prune and compaction work of 2026-12-06-cache-eviction. Specify that its baseline layout-1 maintenance ships first. Layout 2 then replaces mapping protection and the lasting old/new writer compatibility promise, in accordance with the December 13 ruling. Preserve explicit maintenance outcomes and reporting. Fold common exclusive access, touch accounting, and compaction into shared helpers.
 
-- [ ] **Resolve search overlap**
+- [x] **Resolve search overlap**
   - Write a short scratch note mapping 2026-12-06-blast-radius-search-loops to `cache/store/reader.rs::lookup`, `cache/symbol_cache.rs::{indexed_name_matches,stored_name_matches}`, and `package/references/search.rs::{search_level,collect_sites}`. Both optimizations remain required. Land the set-based name reader and grouped per-file evidence path before the link projection. Reuse the resulting eligibility and grouped attribution for on-demand and stored evidence. Keep compatibility for unavailable/damaged indexes, aliases, loader candidates, same-file tiers, base lookups, and current report/exit parity.
 
-- [ ] **Resolve test overlap**
+- [x] **Resolve test overlap**
   - Write a short scratch note mapping 2026-12-04-runnable-test-dependents to `package/references/mod.rs::deepen`, `search.rs::{RawSite,attribute,owner_key}`, `rust/crates.rs::build`, and `blast_radius/mod.rs::blast_radius`. Runnable-test extraction, traversal, Cargo placement, and the report remain required. Deliver them using grouped live resolution, with shortest-path witnesses, distance-zero changed tests, ownerless and uncertain fallback and pinned-base dangling evidence. Use the revision bumps specified by that plan against the revisions actually present when its changes land. Treat stored links as reusable site proof in a later integration. Cargo target placement still determines runnable selectors.
 
 ### Integration
 
-- [ ] **Record delivery order**
+- [x] **Record delivery order**
   - Integrate the wave notes into [implementation-log.md](./implementation-log.md). Record this sequence for later code work:
     1. Land the grouped resolver and layout-1 maintenance contracts. Deliver runnable-test dependents on the grouped live resolver after the search work. Establish the per-language feature tiers before linking Darkmatter.
     2. Ship the layout-2 upgrade, checkout-local declaration inventory, refresh contracts and eviction accounting. Add shared query scope and exact name parity with source resolution. Version the index projections and validate the database with Core and Extended clients sharing the same cache. Both compatible profiles must retain their own proof boundaries.
@@ -220,6 +295,6 @@ Run the three dependency notes concurrently in non-interactive subagents. Give e
     5. Deliver proven Rust cross-package routes in the downstream blast-radius consumer. Require manifest identity, renamed dependency names, target placement, and public re-export proof from the captured package inputs. Preserve pinned-base lookup and keep unresolved and name-only evidence as typed coverage. Keep Rendezvous outside these deliveries.
   - Assign production checks to package-owned L1 targets and public in-process APIs, with small private fixtures and test-owned `TREE_HUGGER_DB`. Use `just test-slice` for iteration and `just test` and `just lint` from each changed area. Run `just test-l2` in Tree Hugger for styled terminal output through focus-safe harness backends. Run Darkmatter and DMLS coverage tests for passive no-effects, permission isolation, stale observers, file/manifest/listing/missing dependency events, and registered lifecycle guards. Verify cross-platform path ordering and native keys on Linux, macOS, native Windows, and WSL2 through the repo's existing test paths. Use suite recipes and their existing environment policy. Update each shipping area's canonical docs, README, caller and repo skills, and dependency docs. Run that area's `just publish-skills` where caller skills change and the recipe exists.
 
-- [ ] **Close design evidence**
+- [x] **Close design evidence**
   - Summarize the versioned migration and rollback behavior, retained relationship kinds and proof limits, and the measured trade-offs in the implementation log. Record the corrections to the prior plan's identity, documentation metric, foreground CLI, and related-work assumptions. Carry the prior cache-eviction, search-loop, and runnable-test behavior contracts forward without editing their specifications.
   - Remove trial code, databases, and drafts after recording fixtures, DDL checks, and reproducible commands in the design evidence. Confirm the final diff contains the plan, design topic/link, measurements, and implementation log. Verify that every filter can be traced from input shape to proof, lookup, and coverage, and that every runtime outcome maps to a deterministic delivery action. Human review follows this phase.

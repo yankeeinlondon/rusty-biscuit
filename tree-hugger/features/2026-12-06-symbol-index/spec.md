@@ -10,7 +10,7 @@ reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-12
 review-iterations: 0
-implemented: false
+implemented: true
 related:
     - 2026-12-04-blast-radius
     - 2026-12-04-runnable-test-dependents
@@ -37,6 +37,7 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+implemented-by: claude/opus
 ---
 
 # A symbol index for Tree Hugger
