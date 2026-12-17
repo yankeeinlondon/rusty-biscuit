@@ -5,14 +5,35 @@ spec: spec.md
 total-phases: 4
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+    - tree-hugger
+    - tree-hugger-cli
+source_files_during_phase_2:
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/reader.rs
+    - tree-hugger/lib/src/cache/store/tests.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/search/tests.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/search/tests.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Bound the work of blast-radius searches
@@ -60,41 +81,41 @@ Batch the cache lookup for each search level and group each eligible file's evid
 
 ## Phase 2 — Batch candidate selection
 
-- [ ] **Add Work Counters**
+- [x] **Add Work Counters**
   - Add the four counters and their snapshot and delta plumbing per Rule 11 before the parallel tasks use them. Keep the existing load and fallback counts and their meaning.
 
 ### Wave 2
 
-- [ ] **Batch Cache Reads**
+- [x] **Batch Cache Reads**
   - Own `cache/store/{mod,reader,tests}.rs` and `cache/symbol_cache.rs`. Add the combined store request and set-based SQL, with a distinct key's complete trust decision and the matching statements in one `ReadJob::serve` transaction. Preserve source order and existing diagnostics and repair behavior. Reuse the single-projection tests through the shared implementation.
   - In `cache/store/tests.rs`, check a request spanning both batch boundaries with duplicate keys, repeated requested names, multiple rows for a name, and hits in each projection. Include a key returned in reverse input order, a trusted empty answer, an analysis missing one required marker and an unrelated key holding a requested name. Assert key order, sorted distinct names, and the exact one-per-distinct-key trust count. Assert `2 × ceil(trusted keys / 128) × ceil(distinct names / 768)` match statements for the reference request and zero name statements for an empty name set. Check the key-constrained access pattern on both production projection statements with bundled SQLite.
 
-- [ ] **Map Level Names**
+- [x] **Map Level Names**
   - Own `search.rs` through the candidate coverage pass. Build `LevelNames` from unique inventory languages, retain per-position flags and authored spellings, then zip the matching answers back to the ordered relevant files. Share the eligibility helper across cached and analyzed names. Build occurrence/import name facts in one pass each and avoid walking the seed list inside the file loop. Retain `Side` coverage updates and the existing full-analysis call. Keep `collect_sites` as the reference behavior for Phase 3.
 
 ### Candidate checkpoint
 
-- [ ] **Verify Candidate Bounds**
+- [x] **Verify Candidate Bounds**
   - From `tree-hugger/`, run `just test-slice 'test(/^cache::store::tests::/) | test(/^cache_index_repair::/) | test(/^resolution_damaged_alternatives::/)'`. Confirm the existing damage matrix for missing, row-invalidated, stale revision/generation, and miscounted markers still repairs and returns identical results. Confirm the existing search read-set checks still avoid occurrence loads in skipped or pruned paths.
 
 ## Phase 3 — Group evidence without changing proof
 
 ### Wave 3
 
-- [ ] **Index File Evidence**
+- [x] **Index File Evidence**
   - Own `search.rs` after the Phase 2 merge. Build and dispatch `FileEvidence` once per eligible file and feed the four ordered matched lists into `collect_sites`. Keep `FileCx`, `settle_lookup`, `impl_owner`, and attribution and suppression behavior. Apply the bounded full-occurrence lookup and aggregate the work counters along the actual traversal paths. Wire `#[cfg(test)] mod tests` to `search/tests.rs`.
 
-- [ ] **Prove Work Bounds**
+- [x] **Prove Work Bounds**
   - Own `package/references/search/tests.rs` and focused library assertions. Use a crate with `src/lib.rs` declaring an API module and two caller modules with identical source bytes. Put a real call behind a renamed import in each caller and prime the inventory's sources with the full query. In one isolated nextest process, call `search_level` on fresh `Side`s sharing that warm database. Use the real changed declaration as the control seed, then add 16 absent Rust seed names and then 2,000 absent names. Construct the added `LevelSeed`s directly with `Target::named` and no aliases. Assert each extra slot is empty, the control has identical ordered sites on both caller paths, and occurrence loads, key checks, evidence-index entries and evidence-match entries are equal across the three cases. The first two cases execute two match statements for a single key batch. The last executes six, covering three name batches. Assert positive evidence counts in the control.
   - In the same test module, assert zero lookup-key, name-query and occurrence-load deltas for no seeds and for no compatible files. In the trusted-empty case, expect one key check per distinct warmed Rust analysis, two name statements, and zero occurrence loads and evidence entries. Use separate snapshots after priming and `Side::build` to measure the level itself. Exercise `LevelNames` with a TypeScript seed and JavaScript file language, and assert a Rust-only name in the union does not make that JavaScript file eligible.
   - Exercise a seed whose declared and exposed spellings normalize to the same key and whose imported spelling also identifies that key. Use direct `LevelSeed` inputs with declared `r#type` and exposed `type`, and an import `use crate::api::r#type as r#type;`. Assert the ordinary `r#type()` evidence ordinal is offered once with all three flags. Reuse `resolution_rust::an_aliasing_reexport_is_searched_by_its_exposed_name` and the CLI's `same_named_rust_types_reach_their_own_users_at_depth_two` for public binding and distinct seed ownership. Reuse `blast_radius::a_relation_and_an_occurrence_at_one_site_are_one_piece_of_evidence` and `refs::a_shorthand_initializer_is_also_a_use_of_its_local` for a shared site with distinct occurrence roles.
 
-- [ ] **Extend Loader Parity**
+- [x] **Extend Loader Parity**
   - Own `cli/tests/changed/blast_radius.rs`. Extend `annotated_and_defaulted_required_member_aliases_in_both_reports` with the Phase 1 computed file. Assert the computed `pick` is limited by `unsupported_form`, the dynamic callback `parse` stays limited by `dynamic_import`, and the literal computed key and ordinary renamed require remain resolved. Against the test-owned cache, use `SourceFile`, `SymbolCache::key`, and `cache::testing` to show the loader-fallback files lack `read` in both projections. Check matching bytes for the cached and uncached JSON, JSON Lines and plain blast-radius modes and incoming refs JSON. Keep scope small and reuse the test's existing runners and fixture.
 
 ### Evidence checkpoint
 
-- [ ] **Verify Site Order**
+- [x] **Verify Site Order**
   - Run `just test-slice 'test(/^package::references::search::tests::/) | test(/^blast_depth::/) | test(/^resolution_recovered_scope::/) | test(/^resolution_relation_clauses::/) | test(/^resolution_rust::an_aliasing_reexport_is_searched_by_its_exposed_name$/) | test(/^blast_radius::(annotated_and_defaulted_required_member_aliases_in_both_reports|same_named_rust_types_reach_their_own_users_at_depth_two|a_relation_and_an_occurrence_at_one_site_are_one_piece_of_evidence|resolved_dangling_and_deeper_dependents_are_listed_and_in_json|rust_impl_trait_spellings_are_distinct_in_every_blast_radius_projection)$/) | test(/^refs::(a_rust_fields_same_file_uses_are_resolved_beside_other_files|a_shorthand_initializer_is_also_a_use_of_its_local|rust_impl_incoming_refs_keeps_written_trait_for_each_same_file_span)$/)'`. Check the raw report evidence has the same winning site, owner, and deeper dependents. Log the deterministic work deltas.
 
 ## Phase 4 — Verify and document
