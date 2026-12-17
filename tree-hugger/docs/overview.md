@@ -164,12 +164,14 @@ or dumps the database. See [The Persistent Symbol Cache](./cache-design.md).
 | Understand `functions`, `types`, `symbols` and `classes` in depth | [Symbol Reports](./symbol-reports.md) |
 | Find callers, callees and usages | [Scope-Aware References](./references.md) |
 | See what a change touches, what depends on it, and which tests to run | [Blast Radius](./blast-radius.md) |
+| Capture every change in a checkout, with moves, owners, lockfile impact, export deltas and the tests each change or changed file reaches across packages | [Repository Facts](./repository-facts.md) |
 | Call Tree Hugger from Rust | [Using the Library](./library.md) |
 | Read or consume the JSON records | [Symbol Records](./symbol-records.md) |
 | Know what a kind, visibility or `static` flag means per language | [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md) |
 | Understand base-type lists | [Declared Type Relations](./type-relations.md) |
 | Find what a file re-exports, in any language | [Re-exports](./reexports.md) |
 | Use complexity metrics | [Cyclomatic Complexity](./cyclomatic-complexity.md) |
+| Find the repository files a package's Rust code embeds or reads | [Files a Package's Rust Code Reads](./input-reads.md) |
 | Understand, locate or clear the cache | [The Persistent Symbol Cache](./cache-design.md) |
 | Change or add a language's queries | [Tree-sitter Queries](./queries.md) |
 | Run or write tests | [Testing](./testing.md) |

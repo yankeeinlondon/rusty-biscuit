@@ -250,6 +250,7 @@ changes meaning:
 | 4 | Occurrences | reference occurrences and reference coverage | `occurrences` is among the capabilities |
 | 5 | Diagnostics | diagnostics and the diagnostics fingerprint they were made under | `diagnostics` is among the capabilities |
 | 6 | Comparison | the file's [comparison facts](#the-comparison-section): fingerprints and source ranges of every declaration and of the file-level syntax | `comparison` is among the capabilities |
+| 9 | InputReads | the file's [input reads](#the-input-reads-section): each path it spells, relative to its anchor | `input_reads` is among the capabilities |
 
 Records are split by scope because the common declaration commands never
 show locals: `hug functions` decodes the Items section alone, not the often
@@ -307,6 +308,26 @@ revision of the fact extraction are refused and recomputed, never compared
 with facts made by this one. Its ranges must lie inside the source, each
 `parent` must be an earlier entry, and the entries of the covered kinds must
 match the stored records one for one, or the section is refused
+([Damaged Stored Analyses](./robustness.md#section-rows-and-frames)).
+
+### The input reads section
+
+The InputReads section holds the repository files a Rust source reads by a
+path it spells ([Files a Package's Rust Code Reads](../input-reads.md)), in
+source order. Each entry stores the literal's span, the path relative to its
+anchor (`/`-separated, with any `..` leading), the anchor (`declaring_file`,
+`manifest_root`, `repository_root` or `listed`), whether it is an embed or
+a read, whether it reads below its path, whether the file marks it as test
+code, and where the name of the item around it starts (how the read finds
+its owning record). No entry names a checkout: resolving a path to a repository path
+happens when the reads are asked for, so two checkouts of the same bytes
+share the section. A file in another language stores an empty list.
+
+The section also stores an **input reads revision**, like the comparison
+revision: a section made by another revision of the extraction is refused
+and recomputed. An entry whose span lies outside the source, whose path is
+not in that form for its anchor, or that marks a directory read on anything
+but a root join is refused the same way
 ([Damaged Stored Analyses](./robustness.md#section-rows-and-frames)).
 
 ### Section frames

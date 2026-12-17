@@ -21,7 +21,8 @@ file is the implementation map and the invariants.
 | `storage/records.rs` | positional stored mirrors of `SymbolRecord` and its facets (without docs and metrics), `StoredRecordFacet<T>` (the Docs and Metrics sections: item and local entry lists, each with an `identities_digest` over kind, in-file qualified name and ordinal), `StoredRecordDocs` (`docs` plus `SymbolKindData::doc_slots` in order), `StoredValue` (tagged tree for JSON extension values), `StoredDiagnostics` |
 | `storage/evidence.rs` | `StoredImports` (imports, exports, re-export report, import inventory), `StoredReferenceEvidence` (occurrences with `path_start_byte`/`import_start_byte`, coverage) |
 | `storage/comparison.rs` | `StoredComparison` (positional `ComparisonFacts`, ranges as pairs, `COMPARISON_REVISION` checked on decode), `decode` (source-free checks), `validate` (ranges within the source; declarations of the covered kinds/read scopes match the records by kind, scope and locator, in order) |
-| `store/mod.rs` | `Store` (one per canonical path per process, via a `Weak` registry), `AnalysisKey`, `Coverage` + `CoverageOrder` + its strict `decode`, `SectionKind` (codes 1–8), `WriteBundle`/`WriteOutcome`, `ReadAnalysis`, `StoreError`, `probe`, `clear`, constants (`APPLICATION_ID` `0x48554731`, `LAYOUT_VERSION` 1, `BUSY_TIMEOUT` 250 ms, `BATCH_LIMIT` 64, idle/collection intervals), `PathKey`, scope/collection/name-lookup API |
+| `storage/input_reads.rs` | `StoredInputReads` (positional `InputReadFact`s, `INPUT_READS_REVISION` checked on decode; source-free checks: canonical anchor-relative path, directory reads only on root joins, embeds only beside the file or manifest, owner name before the read, source order); `assemble` adds span `is_region` checks and refuses a non-empty list outside Rust |
+| `store/mod.rs` | `Store` (one per canonical path per process, via a `Weak` registry), `AnalysisKey`, `Coverage` + `CoverageOrder` + its strict `decode`, `SectionKind` (codes 1–9), `WriteBundle`/`WriteOutcome`, `ReadAnalysis`, `StoreError`, `probe`, `clear`, constants (`APPLICATION_ID` `0x48554731`, `LAYOUT_VERSION` 1, `BUSY_TIMEOUT` 250 ms, `BATCH_LIMIT` 64, idle/collection intervals), `PathKey`, scope/collection/name-lookup API |
 | `store/schema.rs` | layout-1 DDL, projection triggers, identity check (`connect_verified`), initialization, WAL requirement, `classify` (SQLite error → `StoreError`) |
 | `store/reader.rs`, `store/writer.rs` | the reader thread (batched read transactions, owned row bytes) and the writer thread (batched `BEGIN IMMEDIATE`, one savepoint per job; publish/touch/scope/collect) |
 | `store/tests.rs` | store unit tests (identity refusals, generations, merge outcomes, projection markers, batches, busy timeout, clear/probe, collection) |
@@ -67,8 +68,9 @@ file is the implementation map and the invariants.
   fact, `parsed_with_recovery`, for every coverage), Locals, Imports, Docs (code 7) always
   (computed-empty is a row with an empty list); Metrics (code 8) iff
   `Metrics`; Occurrences iff `Occurrences`; Diagnostics iff `Diagnostics`;
-  Comparison (code 6) iff `Comparison` (`encode_sections` refuses facts or
-  metrics without the capability and the reverse).
+  Comparison (code 6) iff `Comparison`; InputReads (code 9) iff
+  `InputReads` (`encode_sections` refuses facts or metrics without the
+  capability and the reverse).
   `decode_stored` refuses a section the coverage does not imply and a
   requested implied one that is missing; the reader returns only rows of the
   analysis's current `generation`. `sections_for` is the read set: Items;

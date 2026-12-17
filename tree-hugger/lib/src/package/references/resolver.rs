@@ -303,6 +303,12 @@ pub(crate) struct ImplClause {
 
 /// A package resolver for one language family and side.
 pub(crate) trait PackageResolver: Send + Sync {
+    /// The Rust resolver behind this one, for the cross-package layer
+    /// (`rust::workspace`), which needs Rust-only lookups.
+    fn as_rust(&self) -> Option<&super::rust::RustResolver> {
+        None
+    }
+
     /// The binding of one file-local occurrence of `site`, a field-use
     /// occurrence included (proven from the receiver's written type).
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup;
@@ -391,6 +397,12 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// for a resolver without a placement model.
     fn placement_identity(&self, _key: PlacementKey) -> Option<PlacementIdentity> {
         None
+    }
+
+    /// Whether `key`'s module route passes through a declaration gated by
+    /// `#[cfg(test)]`, so its code is test code of its target.
+    fn placement_test_gated(&self, _key: PlacementKey) -> bool {
+        false
     }
 
     /// Whether two placements of code in one file are the same authored

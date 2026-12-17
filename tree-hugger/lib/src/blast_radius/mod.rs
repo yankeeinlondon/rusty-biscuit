@@ -16,7 +16,21 @@
 //! whether or not it produced a reported change. User contract:
 //! `tree-hugger/docs/blast-radius.md`.
 
+mod repository;
 mod tests_report;
+mod witnesses;
+
+pub use repository::{
+    BuildInputChange, BuildInputKind, CoverageEntry, CoverageReason, CoverageScope, CoverageStage, CoverageStatus,
+    CurrentRead, FileAnalysisStatus, LedgerChangeKind, LedgerRow, LedgerSide, PackageOwner, RepositoryFacts,
+    RepositoryRequest, Transclusion, TransclusionLookup, repository_facts,
+};
+pub use crate::package::capture::{AdmitAll, LocalProbe, LocalReadObserver, LocalReadOutcome};
+pub use witnesses::{
+    BinaryLead, EdgeLimitKind, ExportBinding, ExportChange, ExportChangeKind, ExportLimit, PackageCrossing,
+    PackageDependent, PackageEvidence, Proof, ReadEvidence, ReadSide, SearchGaps, SeedEvidence, WitnessKind,
+    WitnessStep, WitnessedTest,
+};
 
 pub use tests_report::{
     FileBlast, NameMatch, NextestPlacement, NextestTarget, RunnerPlacement, TestDependent, TestDiscoveryCoverage,

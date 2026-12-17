@@ -154,7 +154,7 @@ let (cached, source) = cache.query_retaining(source, &query)?;
 let query = SymbolQuery::new()                          // every kind, Declarations only
     .kinds([SymbolKindV2::Function, SymbolKindV2::Method])
     .capabilities([Capability::Containment]);
-SymbolQuery::complete_index();                          // what symbol_index_v2() runs: ALL but Comparison
+SymbolQuery::complete_index();                          // what symbol_index_v2() runs: ALL but Comparison and InputReads
 SymbolQuery::for_passes(&[AnalysisPass::Bind]);         // what symbol_index_with_passes runs
 
 // Predicates and naming inputs: applied after analysis and the cache

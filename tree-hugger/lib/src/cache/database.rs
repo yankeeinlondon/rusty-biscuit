@@ -138,6 +138,8 @@ pub enum SectionContents {
     Occurrences { occurrences: Vec<Occurrence>, reference_coverage: Vec<ReferenceCoverage> },
     Diagnostics { fingerprint: String, diagnostics: Vec<Diagnostic> },
     Comparison { facts: crate::change::ComparisonFacts },
+    /// The repository files the source reads by a path it spells.
+    InputReads { reads: Vec<crate::package::references::input_reads::InputReadFact> },
     /// Each record's documentation, which the records sections omit.
     Docs { records: Vec<RecordDocs> },
     /// Each record's metrics facet, which the records sections omit.
@@ -234,6 +236,7 @@ pub fn dump(path: &Path, source: &SourceFile) -> Result<CacheDump, DumpError> {
     let mut evidence = Some((index.occurrences, index.reference_coverage));
     let mut diagnostics = Some(index.diagnostics);
     let mut comparison = index.comparison;
+    let mut input_reads = index.input_reads;
     let sections = sizes
         .into_iter()
         .filter_map(|(kind, compressed_bytes, uncompressed_bytes)| {
@@ -255,6 +258,7 @@ pub fn dump(path: &Path, source: &SourceFile) -> Result<CacheDump, DumpError> {
                     diagnostics: diagnostics.take()?,
                 },
                 SectionKind::Comparison => SectionContents::Comparison { facts: comparison.take()? },
+                SectionKind::InputReads => SectionContents::InputReads { reads: input_reads.take()? },
                 SectionKind::Docs => SectionContents::Docs { records: docs.take()? },
                 SectionKind::Metrics => SectionContents::Metrics { records: metrics.take()? },
             };

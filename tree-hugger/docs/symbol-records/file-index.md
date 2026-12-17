@@ -148,6 +148,7 @@ resolution. Asking for a capability adds its prerequisites:
 | `Comparison` | Declarations | `comparison`: the file's comparison facts, over the whole file; never serialized |
 | `Documentation` | Declarations | each record's `docs` and the doc comments of its parameters, fields and variants, read while records are built (no extra pass) |
 | `Imports` | Declarations | the index's `imports` and `exports`, read from the parse (no extra pass) |
+| `InputReads` | Declarations | `input_reads`: the repository files a Rust source reads by a path it spells, over the whole file (empty in other languages); never serialized. See [Files a Package's Rust Code Reads](../input-reads.md) |
 
 Without `Documentation` a record's `docs` is empty and its parameters,
 fields and variants carry no `doc`; without `Imports` the `imports` and

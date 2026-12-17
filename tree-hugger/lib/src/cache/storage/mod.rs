@@ -23,6 +23,7 @@ use crate::shared::{ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolRecord, s
 
 pub(crate) mod comparison;
 pub(crate) mod evidence;
+pub(crate) mod input_reads;
 pub(crate) mod records;
 
 /// The version of every section's encoding. A change to any stored type, or

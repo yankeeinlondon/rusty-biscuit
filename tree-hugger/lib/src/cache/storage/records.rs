@@ -1832,6 +1832,10 @@ mod tests {
         // Stored in every analysis row's coverage; new capabilities are
         // appended.
         pin!(Capability: Declarations, Containment, References, Occurrences, Semantics, StructuredDocs, Diagnostics,
-            Flags, Metrics, Reexports, Comparison, Documentation, Imports);
+            Flags, Metrics, Reexports, Comparison, Documentation, Imports, InputReads);
+        // The input reads section's; a change bumps `INPUT_READS_REVISION`.
+        use crate::package::references::input_reads::{ReadAnchor, ReadKind};
+        pin!(ReadAnchor: DeclaringFile, ManifestRoot, RepositoryRoot, Listed);
+        pin!(ReadKind: Embed, Read);
     }
 }

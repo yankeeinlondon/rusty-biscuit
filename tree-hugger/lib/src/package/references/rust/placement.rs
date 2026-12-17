@@ -369,6 +369,12 @@ pub(crate) fn nextest_filter(package: &str, kind: CargoTargetKind, binary: &str,
     format!("package(={}) & kind({}) & binary(={}) & {test}", exact_argument(package), kind.as_str(), exact_argument(binary))
 }
 
+/// The nextest filterset selecting every test of one package target: a
+/// whole-binary lead.
+pub(crate) fn nextest_binary_filter(package: &str, kind: CargoTargetKind, binary: &str) -> String {
+    format!("package(={}) & kind({}) & binary(={})", exact_argument(package), kind.as_str(), exact_argument(binary))
+}
+
 /// `value` as the text of a nextest `=` matcher. The parser ends the text
 /// at `,` or `)`, reads `\` escapes, and trims surrounding whitespace, so
 /// those characters (and controls) are escaped, and leading or trailing

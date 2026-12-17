@@ -752,7 +752,7 @@ fn ecma_module_extension(path: &Path) -> bool {
 /// its scope predicate excludes them and it reads no reference evidence
 /// (whose owners and targets may be locals); imports (which reference
 /// evidence requires and is checked against), documentation, metrics,
-/// occurrences and comparison facts only when required.
+/// occurrences, comparison facts and input reads only when required.
 pub(super) fn sections_for(query: &SymbolQuery) -> Vec<SectionKind> {
     let references = query.requires(Capability::References);
     let mut sections = vec![SectionKind::Items];
@@ -776,6 +776,9 @@ pub(super) fn sections_for(query: &SymbolQuery) -> Vec<SectionKind> {
     }
     if query.requires(Capability::Comparison) {
         sections.push(SectionKind::Comparison);
+    }
+    if query.requires(Capability::InputReads) {
+        sections.push(SectionKind::InputReads);
     }
     sections
 }
@@ -930,7 +933,8 @@ pub(super) fn decode_stored(
 /// The index of `source` the decoded sections hold, after every check a
 /// stored analysis must pass.
 fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) -> Result<FileSymbolIndex, CacheMiss> {
-    let DecodedSections { items, parsed_with_recovery, locals, imports, evidence, diagnostics, comparison, docs, metrics } = decoded;
+    let DecodedSections { items, parsed_with_recovery, locals, imports, evidence, diagnostics, comparison, input_reads, docs, metrics } =
+        decoded;
     let (mut items, slots) = items.ok_or(CacheMiss::Inconsistent("no items section"))?;
     let mut locals = locals;
     if let Some(docs) = docs {
@@ -1000,6 +1004,15 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
         comparison::validate(facts, source.source().len(), &records, coverage.kinds.as_ref(), full_records)
             .map_err(CacheMiss::Inconsistent)?;
     }
+    if input_reads.is_some() && !capabilities.contains(&Capability::InputReads) {
+        return Err(CacheMiss::Inconsistent("input reads without the input reads capability"));
+    }
+    if let Some(reads) = &input_reads
+        && (language != ProgrammingLanguage::Rust && !reads.is_empty()
+            || reads.iter().any(|read| !lines.is_region(&read.span) || read.span.start_byte == read.span.end_byte))
+    {
+        return Err(CacheMiss::Inconsistent("an input read outside the source or outside Rust"));
+    }
     // Evidence without occurrences reads no import; occurrences are read
     // only with the imports they are checked against.
     let import_records = imports.as_ref().map_or(&[][..], |imports| imports.imports.as_slice());
@@ -1065,6 +1078,7 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
         reference_coverage,
         reexports,
         comparison,
+        input_reads,
         parsed_with_recovery,
     })
 }

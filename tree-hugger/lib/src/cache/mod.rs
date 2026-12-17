@@ -505,6 +505,7 @@ impl From<SymbolSnapshot> for FileSymbolIndex {
             reference_coverage: Vec::new(),
             reexports: None,
             comparison: None,
+            input_reads: None,
             parsed_with_recovery: false,
         }
     }

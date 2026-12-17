@@ -233,6 +233,7 @@ flowchart LR
     D --> M[Metrics]
     D --> RX[Reexports] --> DG[Diagnostics]
     D --> CMP[Comparison]
+    D --> IR[InputReads]
 ```
 
 The query can also filter and name the records it returns. These
@@ -343,6 +344,16 @@ token) and `file_text` describe imports and other file-level code.
 
 The persistent cache stores the facts as their own section, read only by a
 query that asks for them.
+
+## Files a Rust source reads
+
+`Capability::InputReads` fills `index.input_reads` with the repository files
+a Rust source reads by a path it spells (`include_str!("../README.md")`,
+`repo_root().join("docs/guide.md")`), each relative to its anchor so the
+cached facts serve every checkout.
+`package::references::input_reads::package_input_reads` resolves a whole
+package's reads to repository paths and says whether each is a shipped embed
+or a test read. See [Files a Package's Rust Code Reads](./input-reads.md).
 
 ## The persistent cache
 
@@ -807,7 +818,35 @@ package-scoped resolver needs (Cargo targets and `auto*` flags; Node
 `proc_macro` settings, with Cargo's defaults applied where the manifest
 omits them (`effective_required_features()` is empty for a library, where
 Cargo ignores the setting); a setting of the wrong type is a located
-`ManifestError`. The Node loader accepts standard JSON
+`ManifestError`.
+
+`CargoManifest::dependencies` lists every declaration of
+`[dependencies]`, `[dev-dependencies]`, `[build-dependencies]` and their
+`[target.<spec>]` forms (each table's entries by key), and
+`workspace_dependencies` those of `[workspace.dependencies]`. Each
+`CargoDependency` carries the key, the provider `package` (the key unless
+`package = "…"` renames it, with `renamed` set), its `kind`
+(`CargoDependencyKind::{Normal, Dev, Build}`), the `target` spec, its
+`source` (`CargoDependencySource::{Path, Registry, Git, Workspace,
+Other}`), `optional` (`false` when omitted), `features` (none when omitted
+or `[]`), and the declaration's JSON Pointer and location:
+
+```toml
+[dependencies]
+p = { path = "../prov", package = "prov" }  # key "p", package "prov", Path("../prov")
+serde = "1"                                  # Registry { version: "1" }
+shared = { workspace = true }                # Workspace: the root's [workspace.dependencies] entry
+```
+
+Absent and empty tables declare nothing. A table or entry of the wrong
+type, an empty or non-string `path`, `package`, `version`, `git` or
+`registry`, a `workspace` or `optional` that is not a boolean,
+`workspace = false`, a feature that is not a nonempty string, a `path`
+together with a `git`, and `workspace` or `optional` inside
+`[workspace.dependencies]` are located `ManifestError`s. `[patch]`,
+`[replace]` and the legacy `dev_dependencies`/`build_dependencies`
+spellings are valid but not modeled: they are listed in
+`dependency_limits` with their location. The Node loader accepts standard JSON
 only: comments, trailing commas, duplicate keys and trailing text are
 errors. `blast_radius` decides its package scope with
 `classify_package_root`, and the package resolvers read the Cargo targets,
@@ -843,5 +882,6 @@ diagnostic. `TreeHuggerError` implements `std::error::Error` (via
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language rules
 - [Scope-Aware References](./references.md): occurrences and confidence
 - [Blast Radius](./blast-radius.md): changed declarations and their dependents
+- [Files a Package's Rust Code Reads](./input-reads.md): embeds and path reads, resolved and classified
 - [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database, keys and invalidation
 - [Using the `hug` CLI](./cli.md): the command-line interface built on this library

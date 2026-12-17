@@ -31,6 +31,7 @@ static NAME_LOOKUP_KEYS_CHECKED: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_EVIDENCE_INDEX_ENTRIES: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_EVIDENCE_MATCH_ENTRIES: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_SEARCH_SEEDS: AtomicU64 = AtomicU64::new(0);
+static CHANGED_BASE_PINS: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -141,6 +142,9 @@ pub struct WorkCounters {
     /// declaration per search level. A declaration that several changes, or
     /// both the dependent and the test search, reach at one level counts once.
     pub package_search_seeds: u64,
+    /// Changed observations that pinned a base: one Git base resolution and
+    /// status walk each. A report reads one pinned base, so it counts one.
+    pub changed_base_pins: u64,
 }
 
 impl WorkCounters {
@@ -173,6 +177,7 @@ impl WorkCounters {
             package_evidence_match_entries: self.package_evidence_match_entries
                 - earlier.package_evidence_match_entries,
             package_search_seeds: self.package_search_seeds - earlier.package_search_seeds,
+            changed_base_pins: self.changed_base_pins - earlier.changed_base_pins,
         }
     }
 }
@@ -209,6 +214,7 @@ pub fn work_counters() -> WorkCounters {
         package_evidence_index_entries: PACKAGE_EVIDENCE_INDEX_ENTRIES.load(Ordering::Relaxed),
         package_evidence_match_entries: PACKAGE_EVIDENCE_MATCH_ENTRIES.load(Ordering::Relaxed),
         package_search_seeds: PACKAGE_SEARCH_SEEDS.load(Ordering::Relaxed),
+        changed_base_pins: CHANGED_BASE_PINS.load(Ordering::Relaxed),
     }
 }
 
@@ -304,4 +310,8 @@ pub(crate) fn count_package_evidence_match_entries(entries: usize) {
 
 pub(crate) fn count_package_search_seeds(seeds: usize) {
     PACKAGE_SEARCH_SEEDS.fetch_add(seeds as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_changed_base_pin() {
+    CHANGED_BASE_PINS.fetch_add(1, Ordering::Relaxed);
 }

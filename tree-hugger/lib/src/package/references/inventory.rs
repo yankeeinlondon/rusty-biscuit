@@ -17,7 +17,7 @@ use rayon::prelude::*;
 
 use super::config::{CONFIG_FILES, ConfigFile, ConfigLimit, GO_WORK, PackageConfig};
 use crate::analysis::counters::{count_base_inventory_walk, count_base_source_read, count_inventory_source_read};
-use crate::package::capture::{BaseTree, historical_source};
+use crate::package::capture::{BaseTree, LocalProbe, LocalReadObserver, LocalReadOutcome, historical_source};
 use crate::package::checkout::{ChangeRequestError, CommittedEntry, CommittedEntryKind, GitPath};
 use crate::error::TreeHuggerError;
 use crate::file::extract::live_cargo_manifest;
@@ -83,6 +83,22 @@ fn live_cargo_target_paths(root: &Path, boundaries: &mut BoundaryCache) -> std::
     }
     paths.sort_unstable();
     Ok(paths)
+}
+
+/// The message of a path the read observer refused.
+const REFUSED: &str = "refused by the read observer";
+
+/// Reads `path`, telling `observer` (when given) what was found.
+fn observed_read(observer: Option<&dyn LocalReadObserver>, path: &Path) -> std::io::Result<Vec<u8>> {
+    let read = std::fs::read(path);
+    if let Some(observer) = observer {
+        match &read {
+            Ok(bytes) => observer.observe(path, LocalReadOutcome::Read { bytes: bytes.len() }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => observer.observe(path, LocalReadOutcome::Missing),
+            Err(error) => observer.observe(path, LocalReadOutcome::Failed { message: &error.to_string() }),
+        }
+    }
+    read
 }
 
 /// What bounds a [`PackageScope`].
@@ -238,7 +254,39 @@ impl PackageInventory {
     /// ## Errors
     ///
     /// A walk error. Unreadable files are [`Self::inaccessible`].
-    pub fn capture(scope: PackageScope, mut captured: HashMap<PathBuf, CapturedSource>) -> Result<Self, TreeHuggerError> {
+    pub fn capture(scope: PackageScope, captured: HashMap<PathBuf, CapturedSource>) -> Result<Self, TreeHuggerError> {
+        Self::capture_with(scope, captured, None)
+    }
+
+    /// [`Self::capture`], asking `observer` before the scope is listed and
+    /// before each source or root configuration file is read, and telling
+    /// it what each probe found. A refused listing captures nothing (the
+    /// root is [`Self::inaccessible`]); a refused file is inaccessible, or
+    /// for configuration, unreadable. Captured paths are not asked about:
+    /// they were admitted when they were read.
+    ///
+    /// ## Errors
+    ///
+    /// A walk error.
+    pub(crate) fn capture_observed(
+        scope: PackageScope,
+        captured: HashMap<PathBuf, CapturedSource>,
+        observer: &dyn LocalReadObserver,
+    ) -> Result<Self, TreeHuggerError> {
+        Self::capture_with(scope, captured, Some(observer))
+    }
+
+    fn capture_with(
+        scope: PackageScope,
+        mut captured: HashMap<PathBuf, CapturedSource>,
+        observer: Option<&dyn LocalReadObserver>,
+    ) -> Result<Self, TreeHuggerError> {
+        if let Some(observer) = observer
+            && !observer.admit(&scope.root, LocalProbe::Listing)
+        {
+            let inaccessible = vec![InaccessibleSource { path: scope.root.clone(), message: REFUSED.to_string() }];
+            return Ok(Self { scope, files: Vec::new(), inaccessible, config: PackageConfig::default() });
+        }
         let selection = SourceSelection { root: scope.root.clone(), ..SourceSelection::default() };
         let mut boundaries = BoundaryCache::default();
         let paths: Vec<PathBuf> = selection
@@ -246,6 +294,9 @@ impl PackageInventory {
             .into_iter()
             .filter(|path| boundaries.admits(&scope.root, path))
             .collect();
+        if let Some(observer) = observer {
+            observer.observe(&scope.root, LocalReadOutcome::Listed { entries: paths.len() });
+        }
         let reads: Vec<(PathBuf, Option<CapturedSource>)> = paths
             .into_iter()
             .map(|path| {
@@ -282,9 +333,14 @@ impl PackageInventory {
                         shared = config.map(|name| (name, Err(message.clone())));
                         Err(TreeHuggerError::Io { path: path.clone(), source: std::io::Error::other(message) })
                     }
+                    None if observer.is_some_and(|observer| !observer.admit(&path, LocalProbe::Path)) => {
+                        let message = REFUSED.to_string();
+                        shared = config.map(|name| (name, Err(message.clone())));
+                        Err(TreeHuggerError::Io { path: path.clone(), source: std::io::Error::other(message) })
+                    }
                     None if config.is_some() => {
                         count_inventory_source_read();
-                        match std::fs::read(&path) {
+                        match observed_read(observer, &path) {
                             Ok(bytes) => {
                                 shared = config.map(|name| (name, Ok(bytes.clone())));
                                 SourceFile::from_historical_bytes(path.clone(), bytes, None, live_cargo_manifest)
@@ -297,7 +353,13 @@ impl PackageInventory {
                     }
                     None => {
                         count_inventory_source_read();
-                        SourceFile::read(&path)
+                        match observer {
+                            None => SourceFile::read(&path),
+                            Some(_) => match observed_read(observer, &path) {
+                                Ok(bytes) => SourceFile::from_historical_bytes(path.clone(), bytes, None, live_cargo_manifest),
+                                Err(error) => Err(TreeHuggerError::Io { path: path.clone(), source: error }),
+                            },
+                        }
                     }
                 };
                 let file = match source {
@@ -316,6 +378,30 @@ impl PackageInventory {
                 Err(error) => inaccessible.push(error),
             }
             supplied.extend(shared);
+        }
+        if let Some(observer) = observer {
+            for name in CONFIG_FILES {
+                if supplied.contains_key(name) {
+                    continue;
+                }
+                let path = root.join(name);
+                if !observer.admit(&path, LocalProbe::Path) {
+                    supplied.insert(name, Err(REFUSED.to_string()));
+                    continue;
+                }
+                match observed_read(Some(observer), &path) {
+                    Ok(bytes) => {
+                        count_inventory_source_read();
+                        supplied.insert(name, Ok(bytes));
+                    }
+                    // Absent (or not a file): left to the live reader, which
+                    // finds nothing either.
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory) => {}
+                    Err(error) => {
+                        supplied.insert(name, Err(error.to_string()));
+                    }
+                }
+            }
         }
         let mut config = PackageConfig::read_live_with(&scope.root, supplied);
         if let Some(manifest) = config.get("Cargo.toml") {

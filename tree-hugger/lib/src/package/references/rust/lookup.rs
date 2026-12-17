@@ -10,12 +10,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 use super::facts::{self, ItemKind, MemberKind, ModFacts, UseEntry, UseKind, Vis, ANY, TYPE, VALUE};
-use super::{Applicability, Argument, Cand, ImplMember, ImplSite, Res, RustResolver, StandardPointer};
+use super::{Applicability, Argument, Cand, ExternTrail, ImplMember, ImplSite, Res, RustResolver, StandardPointer};
 use crate::package::manifest::RustEdition;
 use crate::package::references::resolver::{ResolutionLimit, RouteKind, RouteStep};
 
 /// Hops a lookup may follow before it gives up.
 const MAX_DEPTH: usize = 48;
+
+/// The `from` module of a lookup made by another crate of another package:
+/// only `pub` is visible to it. No module has this index.
+pub(super) const FOREIGN: usize = usize::MAX;
 
 /// Memoized [`RustResolver::bindings`] answers by `(module, name, from)`.
 pub(super) type Memo = HashMap<(usize, String, usize), Vec<Cand>>;
@@ -184,14 +188,14 @@ fn standard_binding(module: &str, name: &str) -> Option<Cand> {
         return Some(Cand::of(res, TYPE));
     }
     let (res, ns) = match (module, name) {
-        ("edition prelude", "String" | "Vec") => (Res::Extern, TYPE),
+        ("edition prelude", "String" | "Vec") => (Res::Extern(ExternTrail::default()), TYPE),
         ("edition prelude" | "core edition prelude", "Some" | "None" | "Ok" | "Err") => (Res::StandardVariant, TYPE | VALUE),
         ("edition prelude" | "core edition prelude", "drop" | "align_of" | "align_of_val" | "size_of" | "size_of_val") => {
-            (Res::Extern, VALUE)
+            (Res::Extern(ExternTrail::default()), VALUE)
         }
         ("edition prelude" | "core edition prelude", "Option" | "Result" | "Copy" | "Send" | "Sized" | "Sync" | "Unpin"
             | "Drop" | "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Eq"
-            | "FromIterator") => (Res::Extern, TYPE),
+            | "FromIterator") => (Res::Extern(ExternTrail::default()), TYPE),
         _ => return None,
     };
     Some(Cand::of(res, ns))
@@ -297,6 +301,9 @@ impl RustResolver {
     }
 
     fn visible(&self, vis: &Vis, owner: usize, from: usize) -> bool {
+        if from == FOREIGN {
+            return *vis == Vis::Pub;
+        }
         let graph = &self.graph;
         let same_crate = graph.mods[owner].krate == graph.mods[from].krate;
         match vis {
@@ -389,7 +396,7 @@ impl RustResolver {
                 .unwrap_or(Res::Item { file: node.file, local: node.local, index, module });
             explicit.push(Cand { res, ns: item.ns, route: Vec::new(), cfg: item.cfg });
         }
-        if node.parent.is_none() && self.graph.mods[from].krate == node.krate
+        if node.parent.is_none() && from != FOREIGN && self.graph.mods[from].krate == node.krate
             && self.graph.edition_of(module) == RustEdition::Rust2015 && definitely_bound(&explicit) & TYPE == 0
             && name == if self.has_std(module) { "std" } else { "core" }
             && let Some(root) = facts::standard_root(name)
@@ -469,7 +476,7 @@ impl RustResolver {
             Res::StandardModule(path) => standard_binding(path, name)
                 .or_else(|| standard_glob_may_export(path, name).then(|| Cand::of(Res::OpaqueGlob, ANY)))
                 .into_iter().collect(),
-            Res::Extern | Res::OpaqueGlob => vec![Cand::of(Res::OpaqueGlob, ANY)],
+            Res::Extern(_) | Res::OpaqueGlob => vec![Cand::of(Res::OpaqueGlob, ANY)],
             Res::Unbound => Vec::new(),
             _ => vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         };
@@ -499,7 +506,7 @@ impl RustResolver {
         let mut active = cx.active_block_paths.borrow_mut();
         let cut_short = active.pop().is_some_and(|(_, cut_short)| cut_short);
         if cut_short {
-            found.retain(|candidate| !matches!(candidate.res, Res::Extern | Res::OpaqueGlob));
+            found.retain(|candidate| !matches!(candidate.res, Res::Extern(_) | Res::OpaqueGlob));
         }
         if !cut_short {
             cx.block_paths.borrow_mut().insert(key, found.clone());
@@ -531,7 +538,7 @@ impl RustResolver {
         {
             let roots = self.external_roots(module, name);
             if roots.is_empty() {
-                return vec![Cand::of(Res::Extern, TYPE)];
+                return vec![Cand::of(Res::Extern(ExternTrail::root(name)), TYPE)];
             }
             return roots;
         }
@@ -586,7 +593,7 @@ impl RustResolver {
             };
             for endpoint in endpoints {
                 match endpoint.res {
-                    Res::Extern | Res::OpaqueGlob | Res::Limit(_) if endpoint.ns & TYPE != 0 => return true,
+                    Res::Extern(_) | Res::OpaqueGlob | Res::Limit(_) if endpoint.ns & TYPE != 0 => return true,
                     Res::StandardTrait(trait_name)
                         if standard_trait_method(trait_name, name).is_none_or(|method| method.is_some()) => return true,
                     Res::StandardModule("iter" | "future" | "ops" | "clone" | "convert" | "cmp" | "fmt" | "borrow" | "string") if glob => return true,
@@ -925,7 +932,7 @@ impl RustResolver {
         match original {
             "self" => Res::Module(self.graph.root_of(module)),
             name => self.library(module, name).map(|candidate| candidate.res)
-                .or_else(|| facts::standard_root(name).map(Res::StandardModule)).unwrap_or(Res::Extern),
+                .or_else(|| facts::standard_root(name).map(Res::StandardModule)).unwrap_or_else(|| Res::Extern(ExternTrail::root(name))),
         }
     }
 
@@ -964,7 +971,7 @@ impl RustResolver {
                 let Some(name) = segments.get(1) else { return Vec::new() };
                 let mut found = self.external_roots(module, name);
                 if found.is_empty() {
-                    found.push(Cand::of(Res::Extern, TYPE));
+                    found.push(Cand::of(Res::Extern(ExternTrail::root(name)), TYPE));
                 }
                 (found, 2)
             }
@@ -990,7 +997,7 @@ impl RustResolver {
                 let head = if segments.len() > 1 { TYPE } else { ns };
                 let mut found = self.scope_lookup(cx, module, name, ScopeLookup::Namespace(head), site, depth);
                 if found.is_empty() && segments.len() > 1 && graph.mods[module].implicit_prelude {
-                    found.push(Cand::of(Res::Extern, TYPE));
+                    found.push(Cand::of(Res::Extern(ExternTrail::root(name)), TYPE));
                 }
                 (found, 1)
             }
@@ -1033,10 +1040,10 @@ impl RustResolver {
                 }
             }
             Res::Item { .. } => self.qualified_members(cx, site, (&owner.res, arguments), segment),
-            Res::StandardModule(path) => vec![standard_binding(path, segment).unwrap_or_else(|| Cand::of(Res::Extern, ANY))],
+            Res::StandardModule(path) => vec![standard_binding(path, segment).unwrap_or_else(|| Cand::of(Res::Extern(ExternTrail::default()), ANY))],
             Res::StandardPointer(_) | Res::StandardTrait(_) | Res::StandardVariant => vec![Cand::limit(ResolutionLimit::OutsideScope)],
             Res::Unbound => Vec::new(),
-            Res::Extern => vec![Cand::of(Res::Extern, ANY)],
+            Res::Extern(ref trail) => vec![Cand::of(Res::Extern(trail.child(segment)), ANY)],
             _ => vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         };
         inherit_path(&mut found, owner);
@@ -1184,7 +1191,7 @@ impl RustResolver {
                     found.push(Cand { res: Res::Field { file, name_start: field.name_start }, ns: ANY, route: Vec::new(), cfg: field.cfg });
                 }
             }
-            Res::Extern => {}
+            Res::Extern(_) => {}
             _ => return vec![Cand::limit(ResolutionLimit::UnsupportedForm)],
         }
         found
@@ -1215,5 +1222,54 @@ impl RustResolver {
                         })
                 })))
             || self.unplaced_deref
+    }
+}
+
+impl RustResolver {
+    /// Every binding of `segments` written below this package's library by
+    /// a crate of another package: each module step sees only `pub` items
+    /// and `pub use` re-exports, and an associated item is kept only when
+    /// a trait supplies it or its inherent declaration is `pub`.
+    pub(super) fn exported_path(&self, segments: &[String]) -> Vec<Cand> {
+        let Some(root) = self.graph.lib else { return vec![Cand::limit(ResolutionLimit::ModuleNotInTree)] };
+        let cx = Cx::new(None, Some(&self.memo));
+        let mut current = vec![Cand::of(Res::Module(root), TYPE)];
+        for segment in segments {
+            current.retain(|cand| cand.ns & TYPE != 0);
+            let owner = match Self::binding(&current) {
+                Ok(Some(owner)) => owner.clone(),
+                Ok(None) => return Vec::new(),
+                Err(limit) => return vec![Cand::limit(limit)],
+            };
+            current = match owner.res {
+                Res::Module(module) => {
+                    let mut found = self.bindings(&cx, module, segment, FOREIGN, 0);
+                    if found.is_empty() && self.decls(module).has_item_macro {
+                        found.push(Cand::limit(ResolutionLimit::UnsupportedForm));
+                    }
+                    inherit_path(&mut found, &owner);
+                    found
+                }
+                Res::Item { module, .. } => self
+                    .step(&cx, module, vec![owner.clone()], segment, None, 0)
+                    .into_iter()
+                    .filter_map(|cand| self.foreign_member(cand))
+                    .collect(),
+                _ => self.step(&cx, root, vec![owner.clone()], segment, None, 0),
+            };
+        }
+        current
+    }
+
+    /// `cand` as another package sees it: `None` for a non-`pub` inherent
+    /// member, a limit for one whose declaration is not indexed.
+    fn foreign_member(&self, cand: Cand) -> Option<Cand> {
+        let Res::Assoc { file, name_start, inherent: true, .. } = cand.res else { return Some(cand) };
+        let member = self.impls.values().flatten().find(|member| member.file == file && member.name_start == name_start);
+        match member {
+            Some(member) if member.vis == Vis::Pub => Some(cand),
+            Some(_) => None,
+            None => Some(Cand::limit(ResolutionLimit::UnsupportedForm)),
+        }
     }
 }

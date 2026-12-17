@@ -128,6 +128,21 @@ post-lookup predicates.
   `context` (impl header minus trait and body) into the header. Any
   `ERROR`/`MISSING` node gives `Unanalyzable` with its byte.
   `comparison_facts` (L1) pins the fingerprint invariants.
+- **Input reads** (`package/references/rust/reads.rs`, public types and
+  `package_input_reads` in `package/references/input_reads.rs`):
+  `Capability::InputReads` (prerequisite `Declarations`) sets
+  `FileSymbolIndex::input_reads` (`#[serde(skip)]`; `None` = not computed;
+  empty outside Rust; `coverage::project` clears it; needs a parse to
+  widen). `reads::extract` flattens the tree to leaf tokens (string literals
+  whole, comments and attributes dropped) so macro token trees read like
+  expressions, collects block-scoped `let` and zero-argument `fn … -> PathBuf`
+  root bindings, then records embeds, root-join chain ends and listed
+  literals. Facts hold anchor-relative paths only; `package_input_reads`
+  resolves them against the checkout and places them through the Rust
+  resolver's `site_placements`/`placement_identity` plus
+  `placement_test_gated` (a `#[cfg(test)]` `mod` on the route). Bump
+  `INPUT_READS_REVISION` with any change to what is extracted. User
+  contract: `tree-hugger/docs/input-reads.md`; L1: `rust_input_reads`.
 - **Symbol comparison** (`change/matching.rs`, `change/compare.rs`):
   `compare_changes` preflights with `StatusPolicy::Symbols`, captures both
   sides, and pairs exact moves (a unique delete/add pair with the same language

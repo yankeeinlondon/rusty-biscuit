@@ -66,10 +66,12 @@ pub enum SectionKind {
     Docs = 7,
     /// Each record's metrics facet.
     Metrics = 8,
+    /// The repository files the source reads by a path it spells.
+    InputReads = 9,
 }
 
 impl SectionKind {
-    pub(crate) const ALL: [SectionKind; 8] = [
+    pub(crate) const ALL: [SectionKind; 9] = [
         SectionKind::Items,
         SectionKind::Locals,
         SectionKind::Imports,
@@ -78,6 +80,7 @@ impl SectionKind {
         SectionKind::Comparison,
         SectionKind::Docs,
         SectionKind::Metrics,
+        SectionKind::InputReads,
     ];
 
     pub(crate) fn code(self) -> i64 {

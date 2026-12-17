@@ -8,11 +8,15 @@
 //! conditional, ambiguous or unmodeled route is a [`ResolutionLimit`].
 
 mod crates;
+pub(crate) mod dependencies;
+pub(crate) mod exports;
 mod facts;
 mod generics;
 mod lookup;
 mod members;
-mod placement;
+pub(crate) mod placement;
+pub(crate) mod reads;
+pub(crate) mod workspace;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -73,10 +77,52 @@ enum Res {
     OpaqueGlob,
     /// A written type whose package route supplied no binding.
     Unbound,
-    /// Something outside the package whose identity is opaque.
-    Extern,
+    /// Something outside the package whose identity is opaque here; the
+    /// trail keeps the written path below its crate root for
+    /// [`workspace`] to follow into another captured package.
+    Extern(ExternTrail),
     Limit(ResolutionLimit),
 }
+
+/// A path written below an external crate root (`dep::a::B` is root `dep`,
+/// segments `[a, B]`), the root spelled as the extern crate name the code
+/// used.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ExternPath {
+    pub root: String,
+    pub segments: Vec<String>,
+}
+
+/// The [`ExternPath`] an outside binding was reached by, when the resolver
+/// saw its crate root (`None` for standard-library leftovers).
+///
+/// Every trail compares equal: within one package an outside binding is
+/// opaque, so two routes into outside code must stay one candidate, as
+/// they were before trails existed. Only [`workspace`] reads the path.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ExternTrail(Option<Arc<ExternPath>>);
+
+impl ExternTrail {
+    fn root(name: &str) -> Self {
+        Self(Some(Arc::new(ExternPath { root: facts::name_key(name).into_owned(), segments: Vec::new() })))
+    }
+
+    fn child(&self, segment: &str) -> Self {
+        Self(self.0.as_ref().map(|path| {
+            let mut path = ExternPath::clone(path);
+            path.segments.push(facts::name_key(segment).into_owned());
+            Arc::new(path)
+        }))
+    }
+}
+
+impl PartialEq for ExternTrail {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ExternTrail {}
 
 /// One candidate binding with the route that reached it.
 #[derive(Debug, Clone)]
@@ -613,7 +659,7 @@ impl RustResolver {
             Res::Module(module) => {
                 Some(self.graph.mods[*module].decl.unwrap_or((usize::MAX, self.graph.root_of(*module) as u32)))
             }
-            Res::Extern | Res::Unbound | Res::StandardModule(_) | Res::StandardPointer(_) | Res::StandardTrait(_)
+            Res::Extern(_) | Res::Unbound | Res::StandardModule(_) | Res::StandardPointer(_) | Res::StandardTrait(_)
             | Res::StandardVariant | Res::OpaqueGlob | Res::Limit(_) => None,
         }
     }
@@ -623,7 +669,11 @@ impl RustResolver {
     fn conclude(&self, cands: Vec<Cand>) -> Lookup {
         match Self::binding(&cands) {
             Ok(None) | Ok(Some(Cand { res: Res::Unbound, .. })) => Lookup::Missing,
-            Ok(Some(Cand { res: Res::Extern | Res::StandardModule(_) | Res::StandardPointer(_)
+            Ok(Some(Cand { res: Res::Extern(trail), route, .. })) => {
+                note_extern(trail, route);
+                Lookup::Outside
+            }
+            Ok(Some(Cand { res: Res::StandardModule(_) | Res::StandardPointer(_)
                 | Res::StandardTrait(_) | Res::StandardVariant, .. })) => Lookup::Outside,
             Ok(Some(one)) => match self.target(&one.res) {
                 Some(target) => {
@@ -827,6 +877,39 @@ thread_local! {
     static SCOPED: RefCell<Option<Vec<ScopedContext>>> = const { RefCell::new(None) };
     /// The last endpoint a [`capturing_endpoint`] lookup concluded.
     static ENDPOINT: RefCell<Option<Option<(Target, usize)>>> = const { RefCell::new(None) };
+    /// The outside trails a [`capturing_extern`] lookup concluded.
+    static EXTERN: RefCell<Option<Vec<ExternConclusion>>> = const { RefCell::new(None) };
+}
+
+/// An outside conclusion: its trail and the route that reached it.
+type ExternConclusion = (ExternTrail, Vec<RouteStep>);
+
+fn note_extern(trail: &ExternTrail, route: &[RouteStep]) {
+    EXTERN.with(|slot| {
+        if let Some(found) = slot.borrow_mut().as_mut() {
+            found.push((trail.clone(), route.to_vec()));
+        }
+    });
+}
+
+/// `lookup`'s answer and, when it is [`Lookup::Outside`] and every outside
+/// conclusion on the way named one crate path, that path and the route of
+/// the first conclusion. Lookups run on the calling thread.
+fn capturing_extern(lookup: impl FnOnce() -> Lookup) -> (Lookup, Option<(ExternPath, Vec<RouteStep>)>) {
+    let outer = EXTERN.with(|slot| slot.borrow_mut().replace(Vec::new()));
+    let answer = lookup();
+    let found = EXTERN.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), outer)).unwrap_or_default();
+    if answer != Lookup::Outside {
+        return (answer, None);
+    }
+    // Several module contexts (or a nested conclusion) may each name a
+    // path; only one agreed path is followed.
+    let mut paths = found.iter().map(|(trail, _)| trail.0.as_deref());
+    let path = match paths.next() {
+        Some(Some(first)) if paths.all(|other| other == Some(first)) => Some((first.clone(), found[0].1.clone())),
+        _ => None,
+    };
+    (answer, path)
 }
 
 /// Runs `lookup` and returns the module contexts its outermost
@@ -877,6 +960,10 @@ fn relation_segments(target: &SymbolRef) -> Vec<String> {
 }
 
 impl PackageResolver for RustResolver {
+    fn as_rust(&self) -> Option<&RustResolver> {
+        Some(self)
+    }
+
     fn resolve(&self, site: &UseSite<'_>, occurrence: &Occurrence) -> Lookup {
         if self.config_limit.is_some() {
             return Lookup::Limited(ResolutionLimit::UnsupportedConfig);
@@ -915,6 +1002,10 @@ impl PackageResolver for RustResolver {
 
     fn placement_identity(&self, key: PlacementKey) -> Option<PlacementIdentity> {
         Some(self.rust_placement_identity(key))
+    }
+
+    fn placement_test_gated(&self, key: PlacementKey) -> bool {
+        self.rust_placement_test_gated(key)
     }
 
     fn site_placements(&self, site: &UseSite<'_>, byte: u32) -> (Vec<PlacementKey>, Vec<UnresolvedContext>) {

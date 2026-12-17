@@ -116,6 +116,11 @@ pub struct FileSymbolIndex {
     /// Never serialized, so the index JSON is the same with or without it.
     #[serde(skip)]
     pub comparison: Option<crate::change::ComparisonFacts>,
+    /// The repository files the source reads by a path it spells, in source
+    /// order; present exactly when `Capability::InputReads` was computed.
+    /// Never serialized, like `comparison`.
+    #[serde(skip)]
+    pub input_reads: Option<Vec<crate::package::references::input_reads::InputReadFact>>,
     /// Whether the file's syntax tree holds an error or missing node
     /// anywhere: the parser recovered, so declarations, imports and
     /// forwarding read from it may be incomplete. Recorded by every

@@ -59,6 +59,10 @@ types, so a dependent is never claimed with more certainty than the source
 proves. [What is not covered yet](#what-is-not-covered-yet) lists the known
 gaps.
 
+For a report over a whole checkout rather than one package, including
+documents, manifests and files without a grammar, see
+[Repository Facts](./repository-facts.md).
+
 ## How a report is built
 
 ```mermaid
@@ -770,6 +774,107 @@ The base package is read only when a removal is searched: no base work runs for 
 `--no-dependents`, or a selection without removals. JSON marks the
 dependent with `"dangling": true`.
 
+## Dependents in other packages of a workspace
+
+`hug blast-radius` reports one package, so it does not list these. The
+repository-wide [`repository_facts`](./repository-facts.md#tests-and-dependents-of-each-changed-declaration)
+does: each changed declaration lists its dependents in other packages and
+the consumer tests they lead to, at their total distance. **Planned:** the
+repository blast-radius report built on those facts carries them in its
+JSON; `hug blast-radius` stays a one-package report.
+
+In a Cargo workspace, a change to one package (the **provider**) can break
+code in another package that depends on it (a **consumer**). A consumer's
+use is proven only through a dependency the consumer's `Cargo.toml`
+declares, never because a name looks the same:
+
+```toml
+# app/Cargo.toml
+[dependencies]
+p = { path = "../prov", package = "prov" }   # app's code writes `p::…`
+shared = { workspace = true }                # path from the root's [workspace.dependencies]
+```
+
+```rust
+// app/src/lib.rs
+pub fn run() -> u8 { p::helper() }   // resolved: prov's `pub fn helper`
+```
+
+How a use is followed:
+
+```mermaid
+flowchart LR
+    use["p::helper() in app"] --> edge{"app's Cargo.toml:<br/>a path dependency named p<br/>usable from this target?"}
+    edge -- no --> none["not a dependent"]
+    edge -- "yes, but optional or [target.…]" --> lead["name_only lead"]
+    edge -- yes --> lib["prov's library:<br/>is helper pub and reachable<br/>from its lib root?"]
+    lib -- "pub use of another package" --> edge2["repeat with prov's<br/>own dependencies"]
+    lib -- yes --> proven["resolved"]
+    lib -- no --> none
+```
+
+- **The edge.** The first segment of the path (`p`) must be the extern
+  crate name of a `path` dependency that stays inside the checkout and
+  names a captured package whose `package.name` matches. The name is the
+  dependency's key when `package = "…"` renames it, else the provider's
+  library name (`[lib] name`, else the package name), with `-` written
+  `_`. An inherited `workspace = true` entry takes its `path` from the
+  workspace manifest's `[workspace.dependencies]`, relative to the
+  workspace root.
+- **The target kind.** Normal dependencies serve library and binary code;
+  dev dependencies serve integration tests, examples, benches and test-only
+  code (`#[cfg(test)]` modules); build dependencies serve only the build
+  script. A dev dependency used from library code proves nothing.
+- **The provider's exports.** The rest of the path is looked up below the
+  provider's library root as another crate sees it: only `pub` items and
+  `pub use` re-exports, and only `pub` inherent members (`p::Thing::new`).
+  A `pub(crate)` item is not a dependent's target.
+- **Re-exports across packages.** When the provider re-exports another
+  package's item (`pub use prov::helper as assist;` in `mid`), the lookup
+  continues in that package with the provider's own dependencies, so a
+  use of `mid::assist()` in `top` is a dependent of `prov`'s `helper`.
+  The search also looks for every name such a renaming import gives the
+  declaration. A chain that returns to a package and path it already
+  visited stops.
+- **Deeper levels.** A consumer's use is always one step from what it
+  uses. To go further, the consumer package is searched again from the
+  declaration that holds the use, for the remaining depth, so a consumer
+  test that calls a consumer helper that calls the change is at distance 2.
+- **Evidence.** A proven use is `resolved` at distance 1, in the
+  consumer's file and owner. Its route lists the consumer's imports and
+  each provider's re-export statements in order, and each package
+  boundary records the consumer, the dependency name, its declaration in
+  the consumer's `Cargo.toml` (a JSON Pointer such as
+  `/dependencies/p`), and the provider.
+- **Removed exports.** A current use of a removed declaration is
+  `dangling` when nothing in the current provider binds its path and the
+  base commit's manifests and provider bound it to the removed
+  declaration. A use the current provider now binds to something else is
+  not a dependent.
+
+What stays a `name_only` lead, with its reason:
+
+| Situation | Limit on the evidence | Dependency limitation |
+| --- | --- | --- |
+| an `optional = true` dependency (it exists only under a feature) | `conditional_declaration` | `optional` |
+| a `[target.'cfg(…)'.dependencies]` entry | `conditional_declaration` | `target_conditional` |
+| `workspace = true` with no matching `[workspace.dependencies]` entry | `unsupported_config` | `missing_workspace_entry` |
+| a method call on a value (`thing.go()`), or another form the package resolver cannot prove | the resolver's own limit | |
+| a consumer or provider with an unreadable or damaged Rust source | `incomplete_sources` | |
+
+Dependencies that never lead to a captured package are reported as
+limitations of the search, located in their manifest, and prove nothing:
+registry versions (`registry`), Git repositories (`git`), a table naming
+no source (`unspecified_source`), a `path` leaving the checkout
+(`path_outside_checkout`) or naming no captured package
+(`path_not_captured`), a `package` the manifest at `path` does not
+declare (`package_mismatch`), `[patch]` and `[replace]` overrides (`patch`,
+`replace`), the legacy `dev_dependencies` spelling (`unmodeled_config`),
+and a manifest that does not load (`invalid_manifest`). A package with no
+dependency path to the provider is not searched at all, so a same-named
+function there, or a registry dependency that happens to share the
+provider's name, is never a dependent.
+
 ## Following dependents further
 
 `--depth N` follows dependents of dependents, up to `N` steps; the default
@@ -1417,7 +1522,8 @@ Other boundaries:
 
 - **Other packages are not searched.** A caller in a sibling crate or a
   nested package is not a dependent; run the command in that package to see
-  its changes.
+  its changes. The repository-wide facts follow Cargo workspace edges (see
+  [Dependents in other packages of a workspace](#dependents-in-other-packages-of-a-workspace)).
 - **A dependent file that parsed only with recovery** (it has a syntax
   error) contributes no evidence, because its references cannot be trusted.
   It is listed under `limited_files` in JSON and in the listing:
