@@ -2319,9 +2319,9 @@ CREATE TRIGGER analysis_evict_index BEFORE DELETE ON analysis BEGIN
     UPDATE file_version SET analysis_key = NULL, read_state = 'evicted' WHERE analysis_key = OLD.key; END;
 ```
 
-Executed against SQLite 3.46.1 (the bundled `libsqlite3-sys 0.28.0` ships
-3.45.0), a fresh database holds 124 schema objects, reports
-`auto_vacuum` 2 and passes `integrity_check`.
+Executed against SQLite 3.46.1 and against the bundled SQLite 3.45.0
+(`libsqlite3-sys 0.28.0`), a fresh database holds 124 schema objects,
+reports `auto_vacuum` 2 and passes `integrity_check`.
 
 ### What each table holds
 
@@ -2613,6 +2613,8 @@ files first, the order that published the first useful names after
 -- The claim is still live; no row means superseded or cleared: ROLLBACK and stop.
 SELECT 1 FROM capture WHERE capture_id = :capture AND state = 'staging' AND claim = :claim;
 -- Facts once per (analysis, fact revision); skipped entirely while a marker exists.
+-- Without a marker, rows left by an interrupted or damaged write go first.
+DELETE FROM symbol_fact WHERE analysis_key = :analysis AND revision = :fact_revision;
 INSERT INTO symbol_fact (analysis_key, revision, kind, qualified_name, ordinal, name,
                          authored_struct, docblocked, commented, local, start_byte, end_byte,
                          start_line, start_column, end_line, end_column)
@@ -2630,7 +2632,10 @@ INSERT INTO file_version (scope_id, path_key, version_key, analysis_key, fact_re
                           portable, display, read_state, first_capture_id)
 VALUES (:scope, :path, :version, :analysis, :fact_revision, :portable, :display, 'analyzed', :capture)
 ON CONFLICT (scope_id, path_key, version_key) DO NOTHING;
--- Instances only when the statement above inserted (changes() = 1).
+-- A repair capture of a version a read reported damaged restages its instances.
+DELETE FROM symbol_instance WHERE file_version_id = (SELECT file_version_id FROM file_version
+    WHERE scope_id = :scope AND path_key = :path AND version_key = :version);
+-- Instances only when the version insert above added a row (changes() = 1), or when repairing.
 INSERT INTO symbol_instance (file_version_id, scope_id, kind, qualified_name, ordinal, symbol_id)
 SELECT file_version_id, :scope, :kind, :qualified, :ordinal, :symbol_id FROM file_version
 WHERE scope_id = :scope AND path_key = :path AND version_key = :version;
@@ -2646,8 +2651,14 @@ UPDATE capture SET progress_at = :now WHERE capture_id = :capture;
 
 The statements in the middle repeat for every declaration and file of the
 batch. Fact rows are written only for an analysis whose
-`symbol_fact_marker` is absent at this fact revision, and instances only
-when the `file_version` insert added a row. A version found in state
+`symbol_fact_marker` is absent at this fact revision, after deleting any
+fact rows that analysis already has at that revision (an interrupted
+write, or a row a read found damaged, would otherwise survive
+`ON CONFLICT DO NOTHING`). Instances are written only when the
+`file_version` insert added a row, or when a foreground repair recaptures
+a version that a read reported as a damaged unit: the repair deletes and
+restages that version's instances, whose delete trigger withdraws the
+markers of every capture that listed the damaged version. A version found in state
 `evicted` (same bytes, analysis evicted earlier) is revived in the same
 batch with `UPDATE file_version SET analysis_key = :analysis, read_state =
 'analyzed' WHERE file_version_id = …`; its instances were kept, and its
@@ -3076,7 +3087,8 @@ projection, touch or repair. The plans below are real
 `EXPLAIN QUERY PLAN` output on the populated `darkmatter/lib` sample
 without `ANALYZE` statistics (production never runs `ANALYZE`); medians
 are five warm runs through Python's `sqlite3` (SQLite 3.46.1), shown only
-to compare access paths. Without statistics SQLite chose weak index
+to compare access paths. The bundled SQLite 3.45.0 prints the same plan
+for every lookup below. Without statistics SQLite chose weak index
 prefixes on the measured layout, so the name, kind and link lookups pin
 their index with `INDEXED BY`, which also turns a missing index into an
 error (a damaged schema) instead of a silent full scan.
@@ -3342,18 +3354,22 @@ SEARCH p USING PRIMARY KEY (capture_id=?)
 ```sql
 SELECT s.rank, s.spelling, fv.path_key, fv.portable, i.qualified_name
 FROM public_suggestion AS s
-JOIN symbol_instance AS i ON i.instance_id = s.instance_id
-JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
+LEFT JOIN symbol_instance AS i ON i.instance_id = s.instance_id
+LEFT JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
 WHERE s.capture_id = :capture ORDER BY s.rank
 ```
 
 ```text
 SEARCH s USING PRIMARY KEY (capture_id=?)
-SEARCH i USING INTEGER PRIMARY KEY (rowid=?)
-SEARCH fv USING INTEGER PRIMARY KEY (rowid=?)
+SEARCH i USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN
+SEARCH fv USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN
 ```
 
-5,000 rows in 5.2 ms (6.6 ms median through the Rust reader). The reader
+5,000 rows in 5.2 ms (6.6 ms median through the Rust reader). The joins
+are `LEFT JOIN`s because `public_suggestion.instance_id` has no declared
+foreign key: a row whose instance or file version is gone comes back with
+`NULL` path columns and is reported as a damaged row, where an inner join
+would drop it silently. The reader
 applies admission per row (the target's file and every route step's
 input), deduplicates by spelling, and applies the cap after admission, so
 denied rows never consume slots. The route of a spelling:
