@@ -9,7 +9,7 @@ required-rulings: []
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-12
-review-iterations: 0
+review-iterations: 3
 implemented: true
 related:
     - 2026-12-04-blast-radius
@@ -38,6 +38,8 @@ $schema:
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
 implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # A symbol index for Tree Hugger

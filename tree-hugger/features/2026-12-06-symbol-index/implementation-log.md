@@ -800,7 +800,7 @@ Reconciliations between the drafts:
    favor of `resolution_limit`/`region_limit` with detail).
 2. `CaptureId { database: Uuid, sequence }`, text form
    `{database_uuid}/{sequence}`; another database's ID yields
-   `capture_other_database`, a retired one `capture_not_retained`.
+   `capture_other_database`, an evicted or absent one `capture_not_retained`.
 3. `Links` refresh work writes no rows; the report computes an `OnDemand`
    marker whose state says whether the on-demand inputs were captured.
 4. Candidate results: 64 per checkout, LRU, at most 4,096 rows each; a larger
@@ -814,6 +814,14 @@ Reconciliations between the drafts:
 8. `extends` is never revalidated by the body guard: an edit in its package
    discards a retained answer, a foreground query re-resolves, and the editor
    worker rebuilds it in the background.
+
+**Review correction (2026-12-17).** Item 2 previously said a retired
+capture produces `capture_not_retained`. Retirement keeps the capture
+readable until maintenance removes it. The review executed the topic's
+claim and declaration-publication SQL twice, then its named-capture
+coverage witness against the first capture: it returned `retired` with
+its `complete` declaration marker still present. An evicted or absent
+capture, rather than a merely retired one, produces that limitation.
 
 My own edits after integration: a "supporting types" block defining
 `SymbolIndexCheckout`, `SymbolIndexCapture`, `ObservationWitness`,
@@ -1317,7 +1325,9 @@ The plan's final task removes the trial code, databases and drafts once the evid
 - **Deleted the trial databases** under `/tmp/symbol-index-trial/` and `/tmp/storage-draft-check/`. No trial database was ever under the repository or at the shared `TREE_HUGGER_DB` path.
 - **Kept** the plan, this log, `spikes.md`, the design topic and its link from `docs/cache-design.md`, `trial/measurements/`, `trial/inputs.md`, `trial/fixtures.md`, `trial/packages.tsv` and the Phase 4 patch.
 
-With the trial gone, nothing tests the topic's SQL until production stage 2 ships the real layout-2 code.
+At the end of Phase 5, removing the trial left no continuously compiled test of the topic's SQL. The first review's repair subsequently added `lib/tests/l1/symbol_index_design.rs`, which executes the documented SQL against bundled SQLite before production stage 2 ships.
+
+**Correction verified 2026-12-17 (review 2).** The earlier statement that nothing would test the topic's SQL until production stage 2 is no longer true. The `l1` target declares `symbol_index_design`; `just test-slice 'test(/^symbol_index_design::/)'` selected and passed all 17 tests on Linux (longest: 0.067 s), and `just check-tier-coverage tree-hugger` reported zero stranded tests. The production index remains planned.
 
 **Final diff check.** Against `main` (merge base `00c8d9edb`), this feature's files on the branch are now: the spec, the plan, this log, `spikes.md`, the design topic `docs/cache-design/symbol-index.md` and its link in `docs/cache-design.md`, `trial/measurements/`, `trial/{inputs,fixtures}.md`, `trial/packages.tsv`, and `trial/phase4-harness.patch`. No trial code remains under `tree-hugger/lib` or `tree-hugger/cli`. The branch's other Tree Hugger changes belong to `2026-12-04-runnable-test-dependents` and `2026-12-06-blast-radius-search-loops`.
 
