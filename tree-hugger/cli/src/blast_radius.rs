@@ -346,7 +346,7 @@ fn change_meta<'a>(entry: &'a BlastEntry, root: &Path) -> ChangeMeta<'a> {
                 dependents,
             }))
         }
-        BlastEntry::FileLevel(file) => ChangeMeta::FileLevel {
+        BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => ChangeMeta::FileLevel {
             base_path: file.base_path.as_deref().map(|path| portable_relative(path, root)),
             current_path: file.current_path.as_deref().map(|path| portable_relative(path, root)),
             base_ranges: &file.base_ranges,
@@ -430,7 +430,7 @@ fn write_terminal(out: &mut dyn Write, renderer: &Renderer, report: &BlastRadius
         writeln!(out)?;
         match entry {
             BlastEntry::Symbol(symbol) => write_symbol(out, renderer, symbol)?,
-            BlastEntry::FileLevel(file) => write_file_level(out, renderer, file)?,
+            BlastEntry::FileLevel(file) => write_file_level(out, renderer, &file.change)?,
         }
     }
     let coverage = &report.coverage;

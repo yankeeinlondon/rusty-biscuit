@@ -1644,6 +1644,7 @@ fn run_blast_radius(cli: &Cli, args: &BlastRadiusArgs, root_dir: &Path) -> Resul
             tree_hugger::DependentSearch::Search {
                 depth: args.depth.unwrap_or(std::num::NonZeroUsize::MIN),
                 include_name_only,
+                include_name_only_test_paths: false,
             }
         },
     });

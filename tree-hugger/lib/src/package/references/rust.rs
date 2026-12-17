@@ -12,7 +12,9 @@ mod facts;
 mod generics;
 mod lookup;
 mod members;
+mod placement;
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,7 +24,8 @@ use tree_sitter::Tree;
 
 use super::config::ConfigLimit;
 use super::resolver::{
-    ImplClause, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteStep, Target, UseSite,
+    ImplClause, Lookup, LookupResult, PackageResolver, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
+    TestPlacementFact, UnresolvedContext, UseSite,
 };
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
 use lookup::SiteScope;
@@ -207,6 +210,8 @@ pub(crate) struct RustResolver {
     records: Vec<HashMap<u32, (String, String)>>,
     graph: Graph,
     config_limit: Option<ConfigLimit>,
+    /// Whether a usable `Cargo.toml` declares a `[package]`.
+    cargo_package: bool,
     impls: HashMap<DeclKey, Vec<ImplMember>>,
     /// Member names some `impl` block declares for a self type that could
     /// not be resolved: a member lookup by such a name is not provable.
@@ -268,6 +273,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         }
         None => Graph::default(),
     };
+    let cargo_package = manifest.as_ref().is_some_and(|(manifest, _)| manifest.package.is_some());
     let mut resolver = RustResolver {
         by_path: paths.iter().enumerate().map(|(at, path)| (path.clone(), at)).collect(),
         paths,
@@ -275,6 +281,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
         records,
         graph,
         config_limit,
+        cargo_package,
         impls: HashMap::new(),
         unplaced_members: HashMap::new(),
         unplaced_deref: false,
@@ -619,7 +626,12 @@ impl RustResolver {
             Ok(Some(Cand { res: Res::Extern | Res::StandardModule(_) | Res::StandardPointer(_)
                 | Res::StandardTrait(_) | Res::StandardVariant, .. })) => Lookup::Outside,
             Ok(Some(one)) => match self.target(&one.res) {
-                Some(target) => Lookup::Unique { target, route: one.route.clone() },
+                Some(target) => {
+                    if let Some(module) = self.endpoint_module(&one.res) {
+                        note_endpoint(&target, module);
+                    }
+                    Lookup::Unique { target, route: one.route.clone() }
+                }
                 None => Lookup::Limited(ResolutionLimit::UnsupportedForm),
             },
             Err(limit) => Lookup::Limited(limit),
@@ -691,9 +703,42 @@ impl RustResolver {
         Ok(found)
     }
 
+    /// [`conclude`](Self::conclude) for field candidates of `owner`: a
+    /// field's placement is its struct's module.
+    fn conclude_field(&self, cands: Vec<Cand>, owner: &Res) -> Lookup {
+        let lookup = self.conclude(cands);
+        if let (Lookup::Unique { target, .. }, Res::Item { module, .. }) = (&lookup, owner) {
+            note_endpoint(target, *module);
+        }
+        lookup
+    }
+
     /// Runs `at` in every module position of `byte` and keeps an answer
-    /// only when all agree.
+    /// only when all agree. Inside [`scoped`], also resolves every definite
+    /// module context of the site, even where the positions disagree or
+    /// the file has another, limited route, and records each context's
+    /// proven endpoint.
     fn across(&self, file: usize, facts: &FileFacts, byte: u32, at: impl Fn(usize) -> Lookup) -> Lookup {
+        let Some(mut contexts) = SCOPED.with(|scoped| scoped.borrow_mut().take()) else {
+            return self.across_positions(file, facts, byte, at);
+        };
+        let modules = if self.graph.incomplete {
+            Vec::new()
+        } else {
+            self.graph.at.get(&(file, facts.module_at(byte))).cloned().unwrap_or_default()
+        };
+        let answers: HashMap<usize, (Lookup, Option<(Target, usize)>)> =
+            modules.iter().map(|&module| (module, capturing_endpoint(|| at(module)))).collect();
+        let lookup = self.across_positions(file, facts, byte, |module| match answers.get(&module) {
+            Some((answer, _)) => answer.clone(),
+            None => at(module),
+        });
+        contexts.extend(modules.iter().map(|module| (*module, answers[module].1.clone())));
+        SCOPED.with(|scoped| *scoped.borrow_mut() = Some(contexts));
+        lookup
+    }
+
+    fn across_positions(&self, file: usize, facts: &FileFacts, byte: u32, at: impl Fn(usize) -> Lookup) -> Lookup {
         let positions = match self.positions(file, facts, byte) {
             Ok(positions) => positions,
             Err(limit) => return Lookup::Limited(limit),
@@ -749,6 +794,49 @@ impl RustResolver {
     }
 }
 
+/// A definite module context of a scoped lookup and the declaration and
+/// module it proved there.
+type ScopedContext = (usize, Option<(Target, usize)>);
+
+thread_local! {
+    /// The contexts of the running [`scoped`] lookup.
+    static SCOPED: RefCell<Option<Vec<ScopedContext>>> = const { RefCell::new(None) };
+    /// The last endpoint a [`capturing_endpoint`] lookup concluded.
+    static ENDPOINT: RefCell<Option<Option<(Target, usize)>>> = const { RefCell::new(None) };
+}
+
+/// Runs `lookup` and returns the module contexts its outermost
+/// [`RustResolver::across`] resolved.
+fn scoped(lookup: impl FnOnce() -> Lookup) -> (Lookup, Vec<ScopedContext>) {
+    let outer = SCOPED.with(|scoped| scoped.borrow_mut().replace(Vec::new()));
+    let answer = lookup();
+    let contexts = SCOPED.with(|scoped| std::mem::replace(&mut *scoped.borrow_mut(), outer)).unwrap_or_default();
+    (answer, contexts)
+}
+
+/// `lookup`'s answer and, when it is unique, the module of the declaration
+/// it concluded.
+fn capturing_endpoint(lookup: impl FnOnce() -> Lookup) -> (Lookup, Option<(Target, usize)>) {
+    let outer = ENDPOINT.with(|slot| slot.borrow_mut().replace(None));
+    let answer = lookup();
+    let found = ENDPOINT.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), outer)).flatten();
+    // A nested conclusion may have been overwritten by a later answer that
+    // did not conclude; only an endpoint naming the answer counts.
+    let endpoint = match (&answer, found) {
+        (Lookup::Unique { target, .. }, Some((found, module))) if *target == found => Some((found, module)),
+        _ => None,
+    };
+    (answer, endpoint)
+}
+
+fn note_endpoint(target: &Target, module: usize) {
+    ENDPOINT.with(|slot| {
+        if let Some(slot) = slot.borrow_mut().as_mut() {
+            *slot = Some((target.clone(), module));
+        }
+    });
+}
+
 /// Use stable evidence when several contexts reach the same declaration.
 fn route_order(left: &[RouteStep], right: &[RouteStep]) -> std::cmp::Ordering {
     fn key(step: &RouteStep) -> (&Path, u32, u32, super::resolver::RouteKind) {
@@ -790,6 +878,46 @@ impl PackageResolver for RustResolver {
         let form = members::written_form(node, source);
         let cx = self.site_cx(file, site, &syntax.facts);
         self.across(file, &syntax.facts, span.start_byte, |module| self.resolve_form(&cx, module, &syntax, source, node, &form))
+    }
+
+    fn resolve_capturing(&self, site: &UseSite<'_>, lookup: &mut dyn FnMut() -> Lookup) -> LookupResult {
+        let (lookup, contexts) = scoped(lookup);
+        self.scoped_result(self.by_path.get(site.path).copied(), lookup, contexts)
+    }
+
+    fn test_placements(&self, site: &UseSite<'_>, record: &SymbolRecord) -> Vec<TestPlacementFact> {
+        self.rust_test_placements(site, record)
+    }
+
+    fn site_placements(&self, site: &UseSite<'_>, byte: u32) -> (Vec<PlacementKey>, Vec<UnresolvedContext>) {
+        self.rust_site_placements(site, byte)
+    }
+
+    fn lexical_pairs(
+        &self, site: &UseSite<'_>, use_byte: u32, decl_byte: u32,
+    ) -> (Vec<(PlacementKey, PlacementKey)>, Vec<UnresolvedContext>) {
+        self.rust_lexical_pairs(site, use_byte, decl_byte)
+    }
+
+    fn same_file_route(&self, left: PlacementKey, right: PlacementKey) -> bool {
+        self.rust_same_file_route(left, right)
+    }
+
+    fn name_only_compatible(&self, using: PlacementKey, endpoint: PlacementKey) -> bool {
+        self.rust_name_only_compatible(using, endpoint)
+    }
+
+    fn in_import(&self, site: &UseSite<'_>, byte: u32) -> bool {
+        self.site_syntax(site).is_some_and(|syntax| {
+            let mut node = syntax.tree.root_node().descendant_for_byte_range(byte as usize, byte as usize);
+            while let Some(at) = node {
+                if at.kind() == "use_declaration" {
+                    return true;
+                }
+                node = at.parent();
+            }
+            false
+        })
     }
 
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {

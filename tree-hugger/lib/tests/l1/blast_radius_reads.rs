@@ -18,8 +18,14 @@ use tree_hugger::package::checkout::ChangedBase;
 use tree_hugger::package::references::{CapturedSource, PackageInventory, PackageScope};
 use tree_hugger::scanner::SourceSelection;
 use tree_hugger::{
-    BlastEntry, BlastRadiusReport, BlastRadiusRequest, DependentSearch, SymbolQuery, SymbolScope, WorkCounters,
-    portable_relative, work_counters,
+    BlastCoverage, BlastEntry, BlastRadiusReport, BlastRadiusRequest, DependentSearch, NamePattern, SymbolKindV2,
+    SymbolQuery, SymbolScope, TestDiscoveryCoverage, TestDiscoveryStatus, WorkCounters, portable_relative,
+    work_counters,
+};
+
+use crate::blast_radius_tests::{MANIFEST, line, tests as found_tests};
+use crate::resolution_support::{
+    Repo as Scratch, dependents as resolved_dependents, request as scratch_request, symbol,
 };
 
 const MAIN: &str = "refs/heads/main";
@@ -108,7 +114,7 @@ fn request<'a>(start: &'a Path, cache: CachePolicy<'a>) -> BlastRadiusRequest<'a
         changes: BTreeSet::new(),
         classes: BTreeSet::new(),
         include_formatting: false,
-        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false, include_name_only_test_paths: false },
     }
 }
 
@@ -130,7 +136,7 @@ fn names(report: &BlastRadiusReport) -> Vec<String> {
         .iter()
         .map(|entry| match entry {
             BlastEntry::Symbol(symbol) => format!("{:?} {}", symbol.change.kind, symbol.change.name),
-            BlastEntry::FileLevel(file) => format!(
+            BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => format!(
                 "file-level {}",
                 portable_relative(file.current_path.as_deref().or(file.base_path.as_deref()).unwrap(), &report.root)
             ),
@@ -560,4 +566,339 @@ fn a_captured_swift_manifest_read_failure_is_also_its_configuration_limit() {
     let limits: Vec<(&Path, &str)> =
         inventory.config.unreadable.iter().map(|limit| (limit.path.as_path(), limit.reason.as_str())).collect();
     assert_eq!(limits, [(manifest.as_path(), "cannot be read: permission denied")]);
+}
+
+// ─── Runnable test discovery ────────────────────────────────────────────
+//
+// The tests a change reaches reuse the ordinary search's lookups: a
+// declaration several changes reach at one level is looked up once
+// (`package_search_seeds`), a skipped search discovers nothing, and the
+// cache and the change selectors never change what a shared change reports.
+
+/// `depth`-bounded search with name-only test paths off, on `cache`.
+fn tests_request<'a>(start: &'a Path, depth: usize, cache: CachePolicy<'a>) -> BlastRadiusRequest<'a> {
+    let mut request = scratch_request(start, depth);
+    request.cache = cache;
+    request.dependents = DependentSearch::Search {
+        depth: NonZeroUsize::new(depth).unwrap(),
+        include_name_only: false,
+        include_name_only_test_paths: false,
+    };
+    request
+}
+
+const SHARED: &str = "\
+pub fn a() -> u32 {
+    11
+}
+
+pub fn b() -> u32 {
+    22
+}
+
+pub fn shared() -> u32 {
+    a() + b()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_shared() {
+        assert_eq!(shared(), 33);
+    }
+}
+";
+
+const USES_SHARED: &str =
+    "ReferencePath @2 Established src/lib.rs#tests::uses_shared -> package(=demo) & kind(lib) & binary(=demo) & test(=tests::uses_shared)";
+
+/// Rule 14: each seed is looked up once at its level, `shared` once however
+/// many changes reach it, and the test walk adds no lookup of its own.
+#[test]
+fn a_helper_two_changes_reach_is_searched_once() {
+    let mut seeds = Vec::new();
+    for both in [false, true] {
+        let repo = Scratch::committed(&[("Cargo.toml", MANIFEST), ("src/lib.rs", SHARED)]);
+        repo.edit("src/lib.rs", "    11\n", "    12\n");
+        if both {
+            repo.edit("src/lib.rs", "    22\n", "    23\n");
+        }
+        let (report, work) = counted(tests_request(repo.path(), 2, CachePolicy::Disabled));
+        let changed: &[&str] = if both { &["a", "b"] } else { &["a"] };
+        for name in changed {
+            assert_eq!(found_tests(&report, name), [USES_SHARED], "{name}, both {both}");
+        }
+        seeds.push(work.package_search_seeds);
+    }
+    // One change: `a`, then `shared`. Two: `a` and `b`, then `shared` once.
+    assert_eq!(seeds, [2, 3]);
+    assert_eq!(seeds[1] - seeds[0], 1, "the second change adds its own lookup alone");
+}
+
+const STATUSES: &str = "\
+pub fn lonely() -> u32 {
+    1
+}
+
+pub fn spaced(x: u32) -> u32 {
+    x + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks() {
+        assert_eq!(spaced(1), 2);
+    }
+}
+";
+
+const NOTE: &str = "pub fn note() -> u32 {\n    0\n}\n";
+
+/// `lonely` (unreferenced) and `tests::checks` edited, `spaced` reformatted,
+/// and a comment added at the top of `src/note.rs` (file-level).
+fn statuses() -> Scratch {
+    let repo = Scratch::committed(&[("Cargo.toml", MANIFEST), ("src/lib.rs", STATUSES), ("src/note.rs", NOTE)]);
+    repo.edit("src/lib.rs", "    1\n}", "    2\n}");
+    repo.edit("src/lib.rs", "x + 1", "x  +  1");
+    repo.edit("src/lib.rs", "spaced(1), 2", "spaced(2), 3");
+    repo.write("src/note.rs", format!("// a note\n{NOTE}"));
+    repo
+}
+
+/// Every symbol entry's `(name, status, depth, opt-in, listed tests)`, and
+/// each file-level entry's `(path, status, depth, opt-in)`.
+fn discovery(report: &BlastRadiusReport) -> Vec<String> {
+    report
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            BlastEntry::Symbol(symbol) => {
+                let found = symbol.tests.as_ref().map(|tests| tests.iter().map(|test| line(report, test)).collect::<Vec<_>>());
+                let coverage = &symbol.test_discovery;
+                format!(
+                    "{} {:?} {:?} {} {found:?}",
+                    symbol.change.qualified_name, coverage.status, coverage.depth, coverage.include_name_only_test_paths
+                )
+            }
+            BlastEntry::FileLevel(file) => {
+                let coverage = &file.test_discovery;
+                let path = file.change.current_path.as_deref().or(file.change.base_path.as_deref()).unwrap();
+                format!(
+                    "file-level {} {:?} {:?} {}",
+                    portable_relative(path, &report.root),
+                    coverage.status,
+                    coverage.depth,
+                    coverage.include_name_only_test_paths
+                )
+            }
+        })
+        .collect()
+}
+
+/// Every entry's discovery counters, which only a searched change may set.
+fn discovery_counters(report: &BlastRadiusReport) -> Vec<(usize, usize, usize, usize)> {
+    report
+        .entries
+        .iter()
+        .map(|entry| {
+            let coverage = match entry {
+                BlastEntry::Symbol(symbol) => &symbol.test_discovery,
+                BlastEntry::FileLevel(file) => &file.test_discovery,
+            };
+            (
+                coverage.name_only_helper_sites_unfollowed,
+                coverage.unexpanded_helpers,
+                coverage.ownerless_sites_without_tests,
+                coverage.unresolved_placement_sites,
+            )
+        })
+        .collect()
+}
+
+const CHECKS: &str =
+    "ChangedTest @0 - src/lib.rs#tests::checks -> package(=demo) & kind(lib) & binary(=demo) & test(=tests::checks)";
+
+/// Rule 18: a skipped search lists no tests and runs no package lookup;
+/// file-level outranks formatting, which outranks skip; Skip has no depth,
+/// while unavailable entries of a search keep its settings. Only a searched
+/// change has a list, possibly empty.
+#[test]
+fn a_skipped_search_discovers_no_tests_and_unavailable_entries_say_why() {
+    let repo = statuses();
+    for include_formatting in [false, true] {
+        let mut skipped = tests_request(repo.path(), 1, CachePolicy::Disabled);
+        skipped.dependents = DependentSearch::Skip;
+        skipped.include_formatting = include_formatting;
+        let (report, work) = counted(skipped);
+        let mut expected = vec!["lonely Skipped None false None", "tests::checks Skipped None false None"];
+        if include_formatting {
+            expected.insert(1, "spaced FormattingOnly None false None");
+            expected.push("file-level src/note.rs FileLevel None false");
+        }
+        assert_eq!(discovery(&report), expected, "formatting {include_formatting}");
+        assert!(discovery_counters(&report).iter().all(|counters| *counters == (0, 0, 0, 0)));
+        assert_eq!(report.coverage.test_search, None);
+        assert_eq!((work.package_search_seeds, work.package_occurrence_loads), (0, 0));
+    }
+
+    let mut searched = tests_request(repo.path(), 2, CachePolicy::Disabled);
+    searched.include_formatting = true;
+    let (report, work) = counted(searched);
+    assert_eq!(discovery(&report), [
+        "lonely Searched Some(2) false Some([])",
+        "spaced FormattingOnly Some(2) false None",
+        &format!("tests::checks Searched Some(2) false Some([{CHECKS:?}])"),
+        "file-level src/note.rs FileLevel Some(2) false",
+    ]);
+    assert!(discovery_counters(&report).iter().all(|counters| *counters == (0, 0, 0, 0)));
+    assert!(report.coverage.test_search.is_some());
+    assert!(work.package_search_seeds > 0);
+}
+
+const PLACED: &str = "\
+pub struct Limit {
+    pub max: u32,
+}
+
+pub fn parse(x: u32) -> u32 {
+    x + 1
+}
+
+pub fn helper() -> u32 {
+    parse(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct() {
+        assert_eq!(parse(1), 2);
+    }
+
+    #[test]
+    fn via_helper() {
+        assert_eq!(helper(), 2);
+    }
+}
+";
+
+const INTEGRATION: &str = "#[test]\nfn integration() {\n    assert_eq!(demo::helper(), 2);\n}\n";
+
+/// A library with unit tests and one integration test (`tests/it.rs`);
+/// `parse`, `helper` and the field `Limit::max` edited.
+fn placed() -> Scratch {
+    let repo = Scratch::committed(&[("Cargo.toml", MANIFEST), ("src/lib.rs", PLACED), ("tests/it.rs", INTEGRATION)]);
+    repo.edit("src/lib.rs", "x + 1", "x + 2");
+    repo.edit("src/lib.rs", "    parse(1)\n", "    parse(1) + 0\n");
+    repo.edit("src/lib.rs", "max: u32", "max: u64");
+    repo
+}
+
+/// `parse`'s complete public result: its tests, discovery coverage,
+/// ordinary dependents, and the report's coverage.
+type Shape = (Vec<String>, TestDiscoveryCoverage, Vec<String>, BlastCoverage);
+
+fn parse_shape(report: &BlastRadiusReport) -> Shape {
+    (
+        found_tests(report, "parse"),
+        symbol(report, "parse").test_discovery.clone(),
+        resolved_dependents(report, "parse"),
+        report.coverage.clone(),
+    )
+}
+
+/// The analysis work of a run: parsers built, definition and reference
+/// queries executed, occurrence resolutions.
+fn analysis(work: &WorkCounters) -> (u64, u64, u64, u64) {
+    (work.parser_constructions, work.definition_captures, work.reference_captures, work.occurrence_resolutions)
+}
+
+/// Rules 14 and 17: the cache and the change selectors never change a
+/// shared change's tests, discovery, dependents or coverage; a warm run
+/// analyzes nothing.
+#[test]
+fn tests_are_the_same_uncached_cold_warm_narrowed_and_widened() {
+    let repo = placed();
+    let db = TempDir::new().unwrap();
+    let cache = SymbolCache::open(db.path().join("cache.db"));
+    let all = || tests_request(repo.path(), 2, CachePolicy::Use(&cache));
+
+    let (uncached, _) = counted(tests_request(repo.path(), 2, CachePolicy::Disabled));
+    assert_eq!(names(&uncached), ["Modified max", "Modified parse", "Modified helper"]);
+    let expected = parse_shape(&uncached);
+    assert_eq!(expected.0, [
+        "ReferencePath @1 Established src/lib.rs#tests::direct -> package(=demo) & kind(lib) & binary(=demo) & test(=tests::direct)",
+        "ReferencePath @2 Established src/lib.rs#tests::via_helper -> package(=demo) & kind(lib) & binary(=demo) & test(=tests::via_helper)",
+        "ReferencePath @2 Resolved tests/it.rs#integration -> package(=demo) & kind(test) & binary(=it) & test(=integration)",
+    ]);
+    assert_eq!(expected.1.status, TestDiscoveryStatus::Searched);
+
+    let (cold, _) = counted(all());
+    assert_eq!(parse_shape(&cold), expected, "cold");
+    let (warm, work) = counted(all());
+    assert_eq!(parse_shape(&warm), expected, "warm");
+    assert_eq!(analysis(&work), (0, 0, 0, 0), "a warm hit analyzes nothing");
+
+    let mut functions = all();
+    functions.query = SymbolQuery::new().kinds([SymbolKindV2::Function]).scopes([SymbolScope::Item, SymbolScope::Member]);
+    functions.has_declaration_selectors = true;
+    let (functions, _) = counted(functions);
+    assert_eq!(names(&functions), ["Modified parse", "Modified helper"]);
+    assert_eq!(parse_shape(&functions), expected, "functions only");
+
+    let mut one = all();
+    one.query = one.query.name(NamePattern::exact("parse"));
+    one.has_declaration_selectors = true;
+    let (one, _) = counted(one);
+    assert_eq!(names(&one), ["Modified parse"]);
+    assert_eq!(parse_shape(&one), expected, "parse only");
+
+    let (widened, work) = counted(all());
+    assert_eq!(parse_shape(&widened), expected, "widened again");
+    assert_eq!(analysis(&work), (0, 0, 0, 0));
+    for name in ["helper", "max"] {
+        assert_eq!(
+            (found_tests(&widened, name), &symbol(&widened, name).test_discovery),
+            (found_tests(&uncached, name), &symbol(&uncached, name).test_discovery),
+            "{name}"
+        );
+    }
+}
+
+/// Rules 19 and 21: a test placement comes from the manifest as it is now,
+/// so renaming the integration test target on a warm cache changes its
+/// selector without analyzing any source again.
+#[test]
+fn a_manifest_only_change_moves_the_selector_without_reanalysis() {
+    let repo = placed();
+    let db = TempDir::new().unwrap();
+    let cache = SymbolCache::open(db.path().join("cache.db"));
+    let run = || counted(tests_request(repo.path(), 2, CachePolicy::Use(&cache)));
+    let (cold, _) = run();
+    let integration = |report: &BlastRadiusReport| {
+        found_tests(report, "parse").into_iter().filter(|line| line.contains("tests/it.rs")).collect::<Vec<_>>()
+    };
+    assert_eq!(integration(&cold), [
+        "ReferencePath @2 Resolved tests/it.rs#integration -> package(=demo) & kind(test) & binary(=it) & test(=integration)",
+    ]);
+    let (_, work) = run();
+    assert_eq!(analysis(&work), (0, 0, 0, 0), "warm");
+
+    repo.write("Cargo.toml", format!("{MANIFEST}\n[[test]]\nname = \"suite\"\npath = \"tests/it.rs\"\n"));
+    let (renamed, work) = run();
+    assert_eq!(integration(&renamed), [
+        "ReferencePath @2 Resolved tests/it.rs#integration -> package(=demo) & kind(test) & binary(=suite) & test(=integration)",
+    ]);
+    let unit = |report: &BlastRadiusReport| {
+        found_tests(report, "parse").into_iter().filter(|line| !line.contains("tests/it.rs")).collect::<Vec<_>>()
+    };
+    assert_eq!(unit(&renamed), unit(&cold), "the library target is unchanged");
+    assert_eq!(analysis(&work), (0, 0, 0, 0), "no source is analyzed again");
 }

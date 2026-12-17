@@ -451,6 +451,23 @@ impl members as candidates. A caller inside the gate can keep its scoped ID.
 The graph tracks
 authored trait impls hidden by cut module edges per crate, so dot and
 qualified member fallback account for omitted defaults;
+each crate root also keeps the Cargo targets built from it
+(`crates::TargetDescriptor`, Cargo's defaults applied; targets sharing a
+root file share one crate and its nodes, so ordinary resolution is
+unchanged) and `Graph::limited_mounts`, the per-crate routes into a file
+that no node follows (competing or recursive declarations, conditional
+paths). `rust/placement.rs` places a runnable test by module node and
+target (`PlacementKey`), naming it from the declared module names, never
+file names, and printing raw identifiers as rustc does for the target's
+edition; an unfollowed route is an unresolved placement beside the known
+ones, never a guessed name. It also builds the nextest filter and its
+escaping. `PackageResolver::resolve_scoped` returns the ordinary `Lookup`
+unchanged plus `PlacedEdge`s: inside a `rust.rs::scoped` lookup, `across`
+also resolves every definite context of the site (even where the ordinary
+answer is limited) and `conclude` records each answer's endpoint module in
+a thread-local slot. A same-crate edge stays inside each target; only a
+crate-name binding crosses into the library's targets (tests:
+`rust/placement/tests.rs`, oracle `tests/l1/runnable_nextest.rs`);
 `resolver.rs`: the `PackageResolver` contract (`Lookup`, `ResolutionLimit`,
 `RouteStep`; `ResolverFamily::of` is total:
 every language has a family); one resolver module per family, built per

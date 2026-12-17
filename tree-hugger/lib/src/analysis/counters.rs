@@ -30,6 +30,7 @@ static NAME_MATCH_QUERIES: AtomicU64 = AtomicU64::new(0);
 static NAME_LOOKUP_KEYS_CHECKED: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_EVIDENCE_INDEX_ENTRIES: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_EVIDENCE_MATCH_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static PACKAGE_SEARCH_SEEDS: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -136,6 +137,10 @@ pub struct WorkCounters {
     /// whole-collection scan per seed shows up here as growth with the
     /// number of seeds.
     pub package_evidence_match_entries: u64,
+    /// Declarations a package search looked up the references of: one per
+    /// declaration per search level. A declaration that several changes, or
+    /// both the dependent and the test search, reach at one level counts once.
+    pub package_search_seeds: u64,
 }
 
 impl WorkCounters {
@@ -167,6 +172,7 @@ impl WorkCounters {
                 - earlier.package_evidence_index_entries,
             package_evidence_match_entries: self.package_evidence_match_entries
                 - earlier.package_evidence_match_entries,
+            package_search_seeds: self.package_search_seeds - earlier.package_search_seeds,
         }
     }
 }
@@ -202,6 +208,7 @@ pub fn work_counters() -> WorkCounters {
         name_lookup_keys_checked: NAME_LOOKUP_KEYS_CHECKED.load(Ordering::Relaxed),
         package_evidence_index_entries: PACKAGE_EVIDENCE_INDEX_ENTRIES.load(Ordering::Relaxed),
         package_evidence_match_entries: PACKAGE_EVIDENCE_MATCH_ENTRIES.load(Ordering::Relaxed),
+        package_search_seeds: PACKAGE_SEARCH_SEEDS.load(Ordering::Relaxed),
     }
 }
 
@@ -293,4 +300,8 @@ pub(crate) fn count_package_evidence_index_entries(entries: usize) {
 
 pub(crate) fn count_package_evidence_match_entries(entries: usize) {
     PACKAGE_EVIDENCE_MATCH_ENTRIES.fetch_add(entries as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_package_search_seeds(seeds: usize) {
+    PACKAGE_SEARCH_SEEDS.fetch_add(seeds as u64, Ordering::Relaxed);
 }

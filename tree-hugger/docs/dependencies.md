@@ -61,6 +61,10 @@ no L1 test compiles a nested Cargo package. It adds `guppy`,
 `nextest-metadata`, `target-spec`, `miette` and their dependencies to the
 lockfile for tests only, and raises the workspace's `regex` to 1.12.4,
 `regex-syntax` to 0.8.11 and `winnow` to 1.0.3, the minimums it declares.
+`nextest-filtering` matches only compiled filtersets, and compiling one needs
+a package graph, so the tests also name `guppy` 0.17 (the graph type) and
+`nextest-metadata` 0.14 (binary and test-name types) as dev-dependencies, at
+the versions `nextest-filtering` already brings in; they add no package.
 
 The CLI uses `pulldown-cmark` 0.13 as a dev-dependency to parse Markdown export
 output in integration tests. Runtime Markdown writing uses the CLI's escaping

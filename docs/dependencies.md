@@ -249,7 +249,10 @@
   `guppy`, `nextest-metadata`, `target-spec`, `miette` and their dependencies
   to the lockfile, and raises the workspace's `regex` (1.12.4),
   `regex-syntax` (0.8.11) and `winnow` (1.0.3) to the patch releases it
-  requires. See `tree-hugger/docs/dependencies.md`.
+  requires. Its tests also name `guppy` and `nextest-metadata` as
+  dev-dependencies (at the versions `nextest-filtering` already brings in;
+  no new package) to compile filtersets against a fixture package graph.
+  See `tree-hugger/docs/dependencies.md`.
 
 - `tree-hugger` adds a direct `unicode-normalization = "0.1"` edge for Rust
   identifier NFC comparison. It was already present in the workspace graph;

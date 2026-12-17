@@ -80,7 +80,7 @@ fn report(start: &Path, cache: CachePolicy<'_>) -> String {
         changes: BTreeSet::new(),
         classes: BTreeSet::new(),
         include_formatting: false,
-        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: true },
+        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: true, include_name_only_test_paths: false },
     };
     format!("{:#?}", tree_hugger::blast_radius(request).unwrap())
 }

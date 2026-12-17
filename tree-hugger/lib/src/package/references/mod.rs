@@ -64,6 +64,7 @@ pub(crate) mod scala;
 mod search;
 pub(crate) mod shell;
 pub(crate) mod swift;
+mod test_walk;
 pub(crate) mod zsh;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -75,7 +76,7 @@ use serde::Serialize;
 use crate::change::CachePolicy;
 use crate::error::TreeHuggerError;
 use crate::shared::{
-    FieldAccess, ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolScope, TextSpan,
+    FieldAccess, ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolRecord, SymbolScope, TextSpan,
 };
 
 pub use config::{ConfigFile, ConfigLimit, PackageConfig};
@@ -84,6 +85,8 @@ pub use resolver::{ResolutionLimit, RouteKind, RouteStep};
 
 use resolver::ResolverFamily;
 use search::{LevelSeed, Side};
+use test_walk::SearchMemo;
+pub(crate) use test_walk::SeedTests;
 
 /// Name-only dependents in at most this many files are listed; above it
 /// only their counts are, unless listing was requested.
@@ -173,6 +176,25 @@ pub struct DependentOwner {
     /// The in-file qualified name.
     pub qualified_name: String,
     pub kind: SymbolKindV2,
+    /// The record's `visibility.is_test`: test-only code.
+    pub is_test: bool,
+    /// The record's `visibility.is_runnable_test`: a test entry point.
+    pub is_runnable_test: bool,
+}
+
+impl DependentOwner {
+    /// The owner `record` describes. Its flags are read as computed, so the
+    /// record must come from a query with [`Capability::Flags`](crate::file::query::Capability::Flags).
+    pub(crate) fn from_record(record: &SymbolRecord) -> Self {
+        Self {
+            id: record.id.clone(),
+            name: record.identity.name.clone(),
+            qualified_name: record.identity.qualified_name.clone(),
+            kind: record.kind,
+            is_test: record.visibility.is_test,
+            is_runnable_test: record.visibility.is_runnable_test,
+        }
+    }
 }
 
 /// One dependent of a seed.
@@ -274,6 +296,31 @@ pub fn package_references(request: PackageReferenceRequest<'_>) -> Result<Packag
 pub(crate) fn package_references_with_base_ids(
     request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>],
 ) -> Result<PackageReferenceReport, TreeHuggerError> {
+    references(request, base_ids, None).map(|(report, _)| report)
+}
+
+/// What the test search found: per request seed, and the sources and
+/// configuration that limited it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TestsFound {
+    pub seeds: Vec<SeedTests>,
+    pub coverage: crate::blast_radius::TestSearchCoverage,
+}
+
+/// [`package_references_with_base_ids`] and, beside it, the runnable tests
+/// each seed reaches. `include_name_only_test_paths` follows name-only
+/// references through helpers for the test search alone; the ordinary
+/// report is the same either way, and the same as without a test search.
+pub(crate) fn package_references_with_tests(
+    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>], include_name_only_test_paths: bool,
+) -> Result<(PackageReferenceReport, TestsFound), TreeHuggerError> {
+    references(request, base_ids, Some(include_name_only_test_paths))
+        .map(|(report, tests)| (report, tests.unwrap_or_default()))
+}
+
+fn references(
+    request: PackageReferenceRequest<'_>, base_ids: &[Option<SymbolId>], tests: Option<bool>,
+) -> Result<(PackageReferenceReport, Option<TestsFound>), TreeHuggerError> {
     let inventory = request.inventory;
     let mut report = PackageReferenceReport {
         seeds: vec![SeedDependents::default(); request.seeds.len()],
@@ -283,7 +330,15 @@ pub(crate) fn package_references_with_base_ids(
         config_limits: Vec::new(),
     };
     if request.seeds.is_empty() {
-        return Ok(report);
+        let found = tests.map(|_| TestsFound {
+            seeds: Vec::new(),
+            coverage: crate::blast_radius::TestSearchCoverage {
+                limited_files: Vec::new(),
+                inaccessible: report.inaccessible.clone(),
+                config_limits: Vec::new(),
+            },
+        });
+        return Ok((report, found));
     }
     let families: BTreeSet<ResolverFamily> = request.seeds.iter().map(|seed| ResolverFamily::of(seed.language)).collect();
     let removed: BTreeSet<ResolverFamily> = request
@@ -293,6 +348,7 @@ pub(crate) fn package_references_with_base_ids(
         .map(|seed| ResolverFamily::of(seed.language))
         .collect();
     let mut current = Side::build(inventory, request.cache, &families);
+    current.capture_tests = tests.is_some();
     absorb(&mut report, current.damaged.clone(), current.failed.clone());
     let base = request.base.filter(|_| !removed.is_empty()).map(|base| Side::build(base, request.cache, &removed));
 
@@ -312,12 +368,39 @@ pub(crate) fn package_references_with_base_ids(
         found.limits = search::limits(seed, &current);
         report.seeds[position] = found;
     }
+    let mut memo = SearchMemo::new();
     if request.depth.get() > 1 {
-        deepen(&mut current, &mut report, request.seeds, &first.sites, request.depth.get());
+        deepen(&mut current, &mut report, request.seeds, &first.sites, request.depth.get(), &mut memo);
     }
     for found in &mut report.seeds {
         search::order(&mut found.dependents);
     }
+    // The test walk runs after the ordinary search is final, so nothing it
+    // searches alone (or finds limited) can change the ordinary report.
+    let found_tests = tests.map(|include_name_only_test_paths| {
+        let walked = test_walk::walk(&mut current, &mut memo, &test_walk::TestSearch {
+            seeds: request.seeds,
+            first: &first.sites,
+            depth: request.depth.get(),
+            include_name_only_test_paths,
+        });
+        let mut coverage = crate::blast_radius::TestSearchCoverage {
+            limited_files: report.limited_files.clone(),
+            inaccessible: report.inaccessible.clone(),
+            config_limits: Vec::new(),
+        };
+        for file in walked.limited {
+            if !coverage.limited_files.iter().any(|known| known.path == file.path) {
+                coverage.limited_files.push(file);
+            }
+        }
+        for file in walked.inaccessible {
+            if !coverage.inaccessible.iter().any(|known| known.path == file.path) {
+                coverage.inaccessible.push(file);
+            }
+        }
+        TestsFound { seeds: walked.seeds, coverage }
+    });
     report.config_limits = current.config_limits();
     if let Some(base) = &base {
         for limit in base.config_limits() {
@@ -328,7 +411,13 @@ pub(crate) fn package_references_with_base_ids(
     }
     report.limited_files.sort_by(|left, right| left.path.cmp(&right.path));
     report.inaccessible.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(report)
+    let found_tests = found_tests.map(|mut found| {
+        found.coverage.config_limits = report.config_limits.clone();
+        found.coverage.limited_files.sort_by(|left, right| left.path.cmp(&right.path));
+        found.coverage.inaccessible.sort_by(|left, right| left.path.cmp(&right.path));
+        found
+    });
+    Ok((report, found_tests))
 }
 
 /// A package declaration a reference was proven to bind to.
@@ -436,7 +525,13 @@ struct Reached {
 /// with the strongest of the weakest tiers along its shortest paths.
 /// Name-only evidence and code without an owner are never expanded, and an
 /// edge back to the seed is not followed again.
-fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[ReferenceSeed], first: &[Vec<search::RawSite>], depth: usize) {
+///
+/// Each level searches a declaration once, however many walks reach it,
+/// and records its sites in `memo` for the test walk.
+fn deepen(
+    current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[ReferenceSeed], first: &[Vec<search::RawSite>],
+    depth: usize, memo: &mut SearchMemo,
+) {
     struct Walk {
         root: search::OwnerKey,
         visited: HashMap<search::OwnerKey, usize>,
@@ -464,11 +559,24 @@ fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[
     }
     for distance in 2..=depth {
         let mut level: Vec<LevelSeed> = Vec::new();
-        let mut owners: Vec<(usize, Tier)> = Vec::new();
+        let mut level_keys: Vec<Option<test_walk::SeedKey>> = Vec::new();
+        let mut owners: Vec<(usize, Tier, usize)> = Vec::new();
+        let mut positions: HashMap<test_walk::SeedKey, usize> = HashMap::new();
         for (walk_at, walk) in walks.iter().enumerate() {
             for (seed, tier) in &walk.frontier {
-                level.push(level_seed(current, seed, None));
-                owners.push((walk_at, *tier));
+                let key = test_walk::seed_key(seed);
+                let at = match key.as_ref().and_then(|key| positions.get(key)) {
+                    Some(&at) => at,
+                    None => {
+                        if let Some(key) = &key {
+                            positions.insert(key.clone(), level.len());
+                        }
+                        level.push(level_seed(current, seed, None));
+                        level_keys.push(key);
+                        level.len() - 1
+                    }
+                };
+                owners.push((walk_at, *tier, at));
             }
         }
         if level.is_empty() {
@@ -476,10 +584,16 @@ fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[
         }
         let found = search::search_level(current, None, &level);
         absorb(report, found.limited, found.inaccessible);
+        let found: Vec<std::sync::Arc<Vec<search::RawSite>>> = found.sites.into_iter().map(std::sync::Arc::new).collect();
+        for (key, sites) in level_keys.into_iter().zip(&found) {
+            if let Some(key) = key {
+                memo.insert(key, sites.clone());
+            }
+        }
         let mut reached: Vec<BTreeMap<search::OwnerKey, Reached>> = (0..walks.len()).map(|_| BTreeMap::new()).collect();
-        for ((walk_at, parent_tier), sites) in owners.into_iter().zip(found.sites) {
+        for (walk_at, parent_tier, at) in owners {
             let walk = &walks[walk_at];
-            for site in sites.into_iter().filter(|site| site.tier != Tier::NameOnly) {
+            for site in found[at].iter().filter(|site| site.tier != Tier::NameOnly) {
                 let key = search::owner_key(&site.path, site.owner.as_ref(), &site.region);
                 if key == walk.root || walk.visited.get(&key).is_some_and(|&at| at < distance) {
                     continue;
@@ -497,7 +611,7 @@ fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[
                 });
                 entry.tier = entry.tier.min(tier);
                 if !entry.evidence.iter().any(|known| known.span == site.site.span && known.kind == site.site.kind) {
-                    entry.evidence.push(site.site);
+                    entry.evidence.push(site.site.clone());
                 }
             }
         }

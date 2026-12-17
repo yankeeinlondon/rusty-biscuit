@@ -1,0 +1,25 @@
+# A standalone package (not a workspace member) whose `cargo nextest list`
+# is frozen in `listing.json`; see `tests/l1/runnable_nextest.rs`.
+[package]
+name = "hug-selector-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+autotests = false
+
+[workspace]
+
+[lib]
+name = "fixture_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fixture_lib"
+path = "src/main.rs"
+
+[[test]]
+name = "l1"
+path = "tests/suite/main.rs"
+
+[dev-dependencies]
+rstest = { version = "=0.25.0", default-features = false }

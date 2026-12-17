@@ -901,7 +901,7 @@ impl RustResolver {
                 ResolutionLimit::ConditionalDeclaration
             });
         }
-        self.conclude(fields)
+        self.conclude_field(fields, owner)
     }
 
     /// Fields declared by the written owner. Only value receivers admit implicit dereferencing.
@@ -937,7 +937,7 @@ impl RustResolver {
                     let receiver = self.type_of_text(&cx, module, TypeText::Expression(text(field.receiver, source)), Some(holder.start_byte() as u32), &self_type);
                     match receiver {
                         Ok(receiver) => match receiver.direct() {
-                            Ok(owner) => self.conclude(self.field_candidates(owner, name)),
+                            Ok(owner) => self.conclude_field(self.field_candidates(owner, name), owner),
                             Err(limit) => Lookup::Limited(limit),
                         },
                         Err(limit) => Lookup::Limited(limit),

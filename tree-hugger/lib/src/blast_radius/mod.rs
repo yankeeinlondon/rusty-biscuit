@@ -7,7 +7,10 @@
 //! filters apply); the changes are narrowed by the request's change,
 //! class and declaration filters; and, unless the search is skipped or no
 //! selected change can have dependents, the scope's sources are captured
-//! and searched ([`package_references`]). Each source is read once per run:
+//! and searched ([`package_references`]), together with the runnable tests
+//! each searched change reaches (see [`TestDependent`]; skipped,
+//! formatting-only and file-level entries say why they have no test list
+//! in [`TestDiscoveryCoverage`]). Each source is read once per run:
 //! the inventories take every side the comparison read
 //! ([`ChangeReport::captured`](crate::change::ChangeReport::captured)),
 //! whether or not it produced a reported change. User contract:
@@ -25,15 +28,15 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use crate::change::{
-    CachePolicy, ChangeClass, ChangeFileError, ChangeKind, ChangeRequest, ChangeSideKind, FileLevelChange, SymbolChange,
+    CachePolicy, ChangeClass, ChangeFileError, ChangeKind, ChangeRequest, ChangeSideKind, SymbolChange,
     compare_changes,
 };
-use crate::file::query::SymbolQuery;
+use crate::file::query::{Capability, SymbolQuery};
 use crate::file::source_file::{SourceFile, file_identity};
 use crate::package::checkout::{ChangeRequestError, ChangedBase, ResolvedChangedBase};
 use crate::package::references::{
     CapturedSource, ConfigLimit, InaccessibleSource, LimitedFile, PackageInventory, PackageReferenceRequest, PackageScope, ReferenceSeed,
-    SeedDependents, package_references_with_base_ids,
+    SeedDependents, package_references_with_tests,
 };
 use crate::scanner::SourceSelection;
 use crate::error::TreeHuggerError;
@@ -46,10 +49,14 @@ pub enum DependentSearch {
     Skip,
     Search {
         /// Steps to follow from each changed declaration; 1 searches direct
-        /// dependents only.
+        /// dependents only. The test search has the same bound.
         depth: NonZeroUsize,
         /// List name-only dependents whatever the number of their files.
         include_name_only: bool,
+        /// Follow name-only references through helpers to tests. Only the
+        /// test lists change; by default a name-only reference selects a
+        /// test it names directly and is otherwise counted, not followed.
+        include_name_only_test_paths: bool,
     },
 }
 
@@ -95,13 +102,19 @@ pub struct SymbolBlast {
     /// `None` when its dependents were not searched (the search was
     /// skipped, or the change is formatting-only).
     pub dependents: Option<SeedDependents>,
+    /// The runnable tests the change reaches, in report order; `None`
+    /// exactly when `test_discovery` is not
+    /// [`Searched`](TestDiscoveryStatus::Searched). An empty list is a
+    /// search that found none within `test_discovery`'s limits.
+    pub tests: Option<Vec<TestDependent>>,
+    pub test_discovery: TestDiscoveryCoverage,
 }
 
 /// One entry of a blast-radius report.
 #[derive(Debug, Clone)]
 pub enum BlastEntry {
     Symbol(Box<SymbolBlast>),
-    FileLevel(FileLevelChange),
+    FileLevel(FileBlast),
 }
 
 /// The dependent search's coverage.
@@ -115,6 +128,9 @@ pub struct BlastCoverage {
     pub inaccessible: Vec<InaccessibleSource>,
     /// Package configuration that limited a resolver.
     pub config_limits: Vec<ConfigLimit>,
+    /// What limited the test search, kept apart from the dependent search's
+    /// coverage above; `None` when no change was searched.
+    pub test_search: Option<TestSearchCoverage>,
 }
 
 /// What [`blast_radius`] reports.
@@ -162,7 +178,27 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
     let mut captured: HashMap<PathBuf, CapturedSource> = std::mem::take(&mut report.captured.current);
     let base_captured = std::mem::take(&mut report.captured.base);
 
-    let seed_query = request.query.clone().scan_root(&scope.root);
+    let mut seed_query = request.query.clone().scan_root(&scope.root);
+    if let DependentSearch::Search { .. } = request.dependents {
+        // A changed test selects itself: its record needs the test flags.
+        let capabilities = seed_query.required_capabilities().into_iter().chain([Capability::Flags]);
+        seed_query = seed_query.capabilities(capabilities);
+    }
+    let unavailable = |status| TestDiscoveryCoverage {
+        status,
+        depth: match request.dependents {
+            DependentSearch::Search { depth, .. } => Some(depth.get()),
+            DependentSearch::Skip => None,
+        },
+        include_name_only_test_paths: matches!(
+            request.dependents,
+            DependentSearch::Search { include_name_only_test_paths: true, .. }
+        ),
+        name_only_helper_sites_unfollowed: 0,
+        unexpanded_helpers: 0,
+        ownerless_sites_without_tests: 0,
+        unresolved_placement_sites: 0,
+    };
     let mut entries = Vec::new();
     for file in report.files {
         let language = file.language;
@@ -187,7 +223,18 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
                 && (request.classes.is_empty() || change.classes.iter().any(|class| request.classes.contains(class)));
             if selected {
                 change.record = record;
-                entries.push(BlastEntry::Symbol(Box::new(SymbolBlast { language, change, dependents: None })));
+                let status = if change.classes == [ChangeClass::Formatting] {
+                    TestDiscoveryStatus::FormattingOnly
+                } else {
+                    TestDiscoveryStatus::Skipped
+                };
+                entries.push(BlastEntry::Symbol(Box::new(SymbolBlast {
+                    language,
+                    change,
+                    dependents: None,
+                    tests: None,
+                    test_discovery: unavailable(status),
+                })));
             }
         }
         if let Some(file_level) = file.file_level
@@ -195,7 +242,10 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
             && request.changes.is_empty()
             && request.classes.is_empty()
         {
-            entries.push(BlastEntry::FileLevel(file_level));
+            entries.push(BlastEntry::FileLevel(FileBlast {
+                change: file_level,
+                test_discovery: unavailable(TestDiscoveryStatus::FileLevel),
+            }));
         }
         if let (Some(path), Some(source)) = (file.current_path, file.current_source) {
             captured.insert(path, CapturedSource::Source(source));
@@ -211,7 +261,7 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
             _ => None,
         })
         .collect();
-    if let DependentSearch::Search { include_name_only, depth } = request.dependents
+    if let DependentSearch::Search { include_name_only, depth, include_name_only_test_paths } = request.dependents
         && !searchable.is_empty()
     {
         let inventory = PackageInventory::capture(scope.clone(), captured).map_err(ChangeRequestError::Selection)?;
@@ -237,18 +287,28 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
             }
             _ => None,
         }).collect();
-        let found = package_references_with_base_ids(PackageReferenceRequest {
+        let (found, tests) = package_references_with_tests(PackageReferenceRequest {
             inventory: &inventory,
             seeds: &seeds,
             cache: request.cache,
             include_name_only,
             depth,
             base: base_inventory.as_ref(),
-        }, &base_ids)
+        }, &base_ids, include_name_only_test_paths)
         .map_err(ChangeRequestError::Selection)?;
-        for (&position, dependents) in searchable.iter().zip(found.seeds) {
+        for ((&position, dependents), seed_tests) in searchable.iter().zip(found.seeds).zip(tests.seeds) {
             if let BlastEntry::Symbol(symbol) = &mut entries[position] {
                 symbol.dependents = Some(dependents);
+                symbol.tests = Some(seed_tests.tests);
+                symbol.test_discovery = TestDiscoveryCoverage {
+                    status: TestDiscoveryStatus::Searched,
+                    depth: Some(depth.get()),
+                    include_name_only_test_paths,
+                    name_only_helper_sites_unfollowed: seed_tests.name_only_helper_sites_unfollowed,
+                    unexpanded_helpers: seed_tests.unexpanded_helpers,
+                    ownerless_sites_without_tests: seed_tests.ownerless_sites_without_tests,
+                    unresolved_placement_sites: seed_tests.unresolved_placement_sites,
+                };
             }
         }
         coverage = BlastCoverage {
@@ -257,6 +317,7 @@ pub fn blast_radius(request: BlastRadiusRequest<'_>) -> Result<BlastRadiusReport
             limited_files: found.limited_files,
             inaccessible: found.inaccessible,
             config_limits: found.config_limits,
+            test_search: Some(tests.coverage),
         };
     }
 

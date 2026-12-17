@@ -71,7 +71,7 @@ fn request<'a>(start: &'a Path, cache: CachePolicy<'a>) -> BlastRadiusRequest<'a
         changes: BTreeSet::new(),
         classes: BTreeSet::new(),
         include_formatting: false,
-        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false, include_name_only_test_paths: false },
     }
 }
 
@@ -124,7 +124,7 @@ fn names(report: &BlastRadiusReport) -> Vec<String> {
         .iter()
         .map(|entry| match entry {
             BlastEntry::Symbol(symbol) => format!("{:?} {}", symbol.change.kind, symbol.change.name),
-            BlastEntry::FileLevel(file) => format!(
+            BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => format!(
                 "file-level {}",
                 file.current_path.as_deref().or(file.base_path.as_deref()).map_or(String::new(), |path| {
                     portable_relative(path, &report.root)
@@ -310,7 +310,7 @@ fn name_only_dependents_in_five_files_are_listed_and_in_six_only_counted() {
     assert!(found.dependents.iter().all(|dependent| dependent.tier == Tier::Established));
 
     let mut listed = request(repo.path(), CachePolicy::Disabled);
-    listed.dependents = DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: true };
+    listed.dependents = DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: true, include_name_only_test_paths: false };
     let listed = tree_hugger::blast_radius(listed).unwrap();
     let found = symbol(&listed, "parse").dependents.as_ref().unwrap();
     assert!(found.name_only_listed);
@@ -381,7 +381,7 @@ fn file_level_paths(report: &BlastRadiusReport) -> Vec<(Option<String>, Option<S
         .entries
         .iter()
         .filter_map(|entry| match entry {
-            BlastEntry::FileLevel(file) => Some(file),
+            BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => Some(file),
             BlastEntry::Symbol(_) => None,
         })
         .map(|file| {
