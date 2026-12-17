@@ -5,7 +5,7 @@ spec: ./spec.md
 total-phases: 5
 created: 2026-12-13
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -23,8 +23,37 @@ docs_created_during_phase_1:
     - tree-hugger/features/2026-12-06-symbol-index/trial/fixtures.md
     - tree-hugger/features/2026-12-06-symbol-index/trial/packages.tsv
 skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/symbol_index_trial/mod.rs
+    - tree-hugger/lib/src/symbol_index_trial/model.rs
+    - tree-hugger/lib/src/symbol_index_trial/index.rs
+    - tree-hugger/lib/src/symbol_index_trial/measure.rs
+    - tree-hugger/lib/src/symbol_index_trial/index_tests.rs
+    - tree-hugger/lib/src/symbol_index_trial/expected.rs
+    - tree-hugger/lib/examples/symbol_index_trial.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2:
+    - tree-hugger/features/2026-12-06-symbol-index/spikes.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/size.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/upkeep.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/upkeep-equivalence.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/suggestions.json
+    - tree-hugger/features/2026-12-06-symbol-index/trial/measurements/size-estimate.txt
+skills_files_updated_during_phase_2: []
 packages:
     - tree-hugger
+source_files_during_phase_3: []
+docs_updated_during_phase_3:
+    - tree-hugger/docs/cache-design.md
+docs_created_during_phase_3:
+    - tree-hugger/docs/cache-design/symbol-index.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/storage.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/interfaces.md
+skills_files_updated_during_phase_3: []
 ---
 
 # Design the Tree Hugger symbol index
@@ -83,23 +112,23 @@ This feature delivers a measured design. Completion requires [spikes.md](./spike
 
 Build a disposable release harness in `tree-hugger/lib/src/symbol_index_trial.rs` with a temporary public hidden entry called by `tree-hugger/lib/examples/symbol_index_trial.rs`. Use `cargo build --locked --release -p tree-hugger --example symbol_index_trial` once from the root. Pass the pinned revision and private database paths as arguments. Run the three measurements sequentially on that binary to avoid load interference. Use `work_counters` from `analysis/counters.rs` and elapsed monotonic time. Record source reads, parses, affected rows, and phase boundaries.
 
-- [ ] **Build trial harness**
+- [x] **Build trial harness**
   - Build the trial over existing layout-1 source analyses in a private database with the first-pass DDL using the table and key contracts in Phase 3. Start with all four proven evidence kinds, separate declaration-fact and declaration-instance tables and source/target/owner indexes, plus the scope public-name index and bounded suggestion projection. Phase 3 promotes this trial DDL, incorporating the measured retention and lookup decisions. Reuse the capture, analysis, candidate eligibility, proof, and attribution paths identified above. Keep one model per scope. Validate both graph directions against `package_references` and `file_targets`, including duplicate aliases, unsupported evidence, and ownerless attribution. Keep the temporary wrapper limited to the measurement and disposable schema checks.
   - Prove the Rust body guard on the controls before timing. Compare both directions, evidence tiers, route and site spans, current endpoint spans, and limitations after a full refresh and a file-only refresh. Require package rebuilds for alias, impl, manifest, and opaque macro changes. A failing proof excludes the affected kind from file-only upkeep regardless of speed.
 
-- [ ] **Measure occupied pages**
+- [x] **Measure occupied pages**
   - Run one size sample for `darkmatter/lib`, with a 300 s budget. Populate the file cache first, then add declaration and link projections to the same database. Measure rows, `dbstat` pages by table and index, occupied main bytes, main-file length, and separate WAL bytes. Populate one analysis per distinct key and one mapping per eligible native path.
   - Append one comment to the edited file from the upkeep workload and stage that single-file edit at the same logical path. Record the occupied peak while the original declaration snapshot still supports reads, then the occupied bytes after new publication and bounded cleanup. Attribute fixed, per-file, and per-kind data/index bytes. Estimate repository-wide bytes by scaling fixed, per-file and per-analysis components against pinned eligible Rust and other-source counts, preserving one shared analysis key per distinct sampled content and counting one path per checkout. Extrapolate link storage from sampled Rust sites per eligible Rust path. Assign the observed ratio of table/index bytes to encoded row bytes to shared evidence-kind estimates. Report estimated overhead and peak edit cost separately. Treat evidence for unsampled languages as unavailable for persistence selection.
 
-- [ ] **Measure link upkeep**
+- [x] **Measure link upkeep**
   - Run one paired sample in `darkmatter/lib`, with a 180 s budget. In path and span order choose the first ordinary callable with a parsed body, no declarations or opaque macro/input in the body, and a decimal single-digit integer literal. Replace its first such digit with the next modulo ten. Preserve the module path, signatures, captured config, and inventory. Use `SourceFile::from_historical_bytes` over the original logical path, supplying manifest-presence answers from the pinned input. Compare full rebuild and edited-file outgoing rebuild starting from equal cache state and captured bytes.
   - Record capture, analysis, model, edge resolution and publication timing, counting shared setup in both runs. Report marginal resolution costs and site counts for each `EvidenceKind`; charge shared model and shared proof work in full for each kind's eligibility comparison. Compare normalized graph, endpoint versions, ownerless evidence, and coverage across the two paths.
 
-- [ ] **Measure editor suggestions**
+- [x] **Measure editor suggestions**
   - Run one empty-to-stored sample for `claudine`, with a 90 s budget. Time the immediate empty advisory response, first useful permitted names, and full declaration publication. Discover only that area and process `claudine/lib` first, prioritizing its captured library root, then other files in native path order in batches of 32. Finish each remaining package in path order. Schedule relationships after requested declarations. Publish a partial list only from a batch that has proved its positive public routes.
   - Run five warm stored advisory reads after publication and report the median, including open, admitted evidence check, deduplication, ordering and cap, row materialization and result preparation. Keep a fixed admitted policy and reuse its captured path/decision evidence without memoizing the result across runs. Record SQLite query plans and the number of sources read and parsed during stored reads, which must be zero. Compare against 200 ms. This measures the library and worker handoff, with DMLS delivery covered by the later integration tests.
 
-- [ ] **Record measured outcomes**
+- [x] **Record measured outcomes**
   - Write [spikes.md](./spikes.md) with commands, input selection, profile, timings, counts, occupied bytes and estimates, equivalence results, chosen persistence kinds, and lookup plans. A deadline records a lower bound and preserves the completed measurements. Continue with the next independent sample. Use the decision table in order. Fixture correctness checks after this phase use small data and make no additional performance measurements.
 
 | Evidence | Required outcome |
@@ -122,7 +151,7 @@ Build a disposable release harness in `tree-hugger/lib/src/symbol_index_trial.rs
 
 Run the two drafts concurrently in non-interactive subagents. Give each draft its own scratch file.
 
-- [ ] **Specify storage schema**
+- [x] **Specify storage schema**
   - Draft `storage.md` in the trial directory. Write full migration and fresh layout-2 DDL for the tables below. Use the layout-1 analysis cache as the physical basis. Specify primary/foreign keys, unique constraints, fixed-width BLOB validation, revision and state fields, and invalidation triggers. Keep placement, evidence, and endpoint source versions distinct. Charge every table and index to maintenance.
   - Stage declarations against a capture token; use transactions of up to 32 files. Stage link sites in transactions of up to 4,096 rows. Compare-and-swap scope and observation tokens at the head update. Include the capability profile and actual revision in each proof, so a newer writer cannot reuse older coverage. On publication add or replace all affected coverage markers in the same transaction as head activation. Record incomplete inventory, completed empty results and eviction explicitly. Treat verified empty as reusable data and count it as last use. Retain up to 64 distinct candidate results per checkout by normalized query and observed input versions, with LRU removal. Remember evidence-family and support-input versions in each result.
   - Describe the exact lock and recovery mechanics from rules 11–13, including layout-1 read-only inspection, atomic migration, old binaries, exclusive deletion, layout-1 recreation for rollback, failure in each step, and recovery after a vanished provider. Use at most eight automatic deletion batches of 32 units each and four separate reclaim batches of 64 pages, with one zero-timeout checkpoint attempt and connection release between batches. Invalidate visibility of a derived unit atomically before deleting its rows in bounded chunks of 4,096. Keep old snapshots reusable until their invalidation commits. Preserve the eviction plan's manual prune and clear semantics.
@@ -142,14 +171,14 @@ Run the two drafts concurrently in non-interactive subagents. Give each draft it
   | `index_coverage` | Scope capture and projection/family; version, state, counts, and typed limitation details. Any write affecting complete facts invalidates or replaces the marker in the same transaction. |
   | `candidate_result`, `candidate_match` | Capture/input witness plus normalized selector digest; match and evidence rows, typed coverage, and LRU order. |
 
-- [ ] **Specify consumer interfaces**
+- [x] **Specify consumer interfaces**
   - Draft `interfaces.md` in the trial directory. Write Rust signatures and result fields for the shared query, refresh, and evidence types from rules 4, 7–9, and 14–15. Include examples for `depends_on`, `dependants`, compound selectors, aliases, exact empty, partial, and captured views. Invalidated relations fall back to the same candidate rules as `search_level` for incoming evidence, including aliases, dynamic loaders, and unknown indexes. For outgoing lookups start at selected owners and resolve their sites. A caller using depth stays on the existing traversal API, with pinned-base dangling evidence resolved from the base tree and current surviving uses.
   - Define CLI examples and exit status, including `hug index query 'darkmatter/lib/src/**#*Event' --checkout --json` and `hug index query --at ID 'run'`. Define host adapter methods for the observations and checks in rule 9, plus the scope, policy and generation handoff between the worker and suggestion slots. Show `get_symbols`, `find_symbol`, and `get_public_symbols` catalog signatures and a lifecycle `when: "err.code == 'expression/symbol-index/incomplete'"` example using its typed details. Add a Mermaid diagram for capture, guarded publication, query, and invalidation.
   - Draft the public-entry validation in Phase 4. Put the selector field-shape tests at the shared query validator, the storage shape tests behind the public index read, and one CLI control with two invalid argument cases. Declared wildcard spelling and exact semantics remain the same on both surfaces.
 
 ### Integration
 
-- [ ] **Publish design topic**
+- [x] **Publish design topic**
   - Integrate the two drafts as a self-contained planned topic at [symbol-index.md](tree-hugger/docs/cache-design/symbol-index.md). Link it from [cache design](tree-hugger/docs/cache-design.md) as planned. Include every measured design outcome and exact DDL, transaction sketches, and SQL lookup paths. Keep the feature names out of the canonical topic. List the public actions and coverage meanings first and use concrete examples for path, alias, and relationship behavior.
 
 ## Phase 4 — Verify the design
