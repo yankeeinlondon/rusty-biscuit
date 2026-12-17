@@ -189,26 +189,37 @@ decisions-for-review:
         give identical sites. Reusing it would save one search per changed helper; changing it means keying the
         first level into the memo in `package/references/mod.rs`.
     - |-
-        When the resolver proves a binding but did not record which module contexts proved it (for example some
-        impl-path forms), the test walk connects the use to the declaration by target compatibility (same Cargo
-        target, or an integration/bin/test target binding into the library), not by exact module placement. The plan
-        wants an exact placement pair. Alternative: treat such sites as unresolved and only count them, which loses
-        tests reachable through those forms. Changing it is the `by_target` branch in `search.rs::site_tests` and
-        `test_walk.rs::admissible`.
+        The Phase 3 implementation used target compatibility when exact placement pairs were missing.
+        Correction, 2026-12-16 (review 2): this no longer describes the implementation. The first repair removed
+        `by_target`; a proven site without captured pairs is unresolved with `unproven_module_route`.
+        Verified by reading `search.rs::site_tests` and `test_walk.rs::admissible`, and by the passing
+        moved-target and renamed-module public-API tests in `blast_radius_test_placements`.
     - |-
-        For a removed declaration, the first hop pairs every current placement of a surviving (dangling) use with
-        the removed declaration, relying on the ordinary dangling proof, which already requires every current
-        context to find nothing and every base context to bind the removed ID. The plan (rule 13) asks for route-by-
-        route pairing of current and base contexts by target and module route. Alternative: implement the explicit
-        per-route pairing, which would only differ when the current and base packages mount the using file through
-        different routes. Changing it is in `search.rs::settle_lookup`.
+        The Phase 3 implementation paired all current contexts using aggregate historical proof.
+        Correction, 2026-12-16 (review 2): the first repair replaced that behavior with per-context trusted
+        absence and matching base `PlacementIdentity` values in `search.rs::removed_pairs`. Verified by the
+        passing removed-call, usage, field, impl and supertrait shared-target fixtures. The statement that this
+        only matters when routes move was wrong: the original shared-target fixture also needs per-context
+        proof when target `b` retains its own declaration. Stable identity across unrelated inline-module edits
+        is now repaired.
+        Correction, 2026-12-16 (review 3): the statement that stable identity still needed repair was superseded
+        by the second repair. Authored name/file routes replace file-wide ordinals, with written-attribute
+        discriminators for repeated names. Verified by reading `rust/facts.rs::inline_route`/`module_by_route`,
+        `rust.rs::across`, `rust/lookup.rs::uses`, and `rust/placement.rs::rust_placement_identity`, and rerunning
+        the inserted/deleted/reordered-sibling and swapped-cfg-twin public-API tests.
     - |-
-        `unresolved_placement_sites` counts a site only when no known placement of it could be followed and it has
-        an unresolved context. A site with one known placement and one limited route (for example a file mounted
-        normally and also through a conditional `#[path]`) is followed through the known placement and is not
-        counted; the test still lists its unresolved placement. Alternative: count every site that has any
-        unresolved context (noisier: every site in a package with a module-generating macro would count). Changing
-        it is one condition in `test_walk.rs::advance`.
+        `unresolved_placement_sites` counts unresolved contexts when no placement is followed, and also counts
+        a reference's own unproven route beside a proven route (a changed historical route or proof without
+        placement pairs). An undecided binding in a known placement is instead a `name_only` candidate;
+        an unfollowed helper site counts under `name_only_helper_sites_unfollowed`. File graph-level uncertainty
+        alone does not count a followed site; its selected tests retain their unresolved placements.
+        Correction, 2026-12-16 (review 2): the earlier statement said the counter was always zero when any route
+        was followed. The first repair refined that rule. Verified by the passing undecided-route and
+        `a_followed_site_is_not_counted_for_its_files_graph_level_unresolved_contexts` public-API tests.
+        Correction, 2026-12-16 (review 3): the second repair stopped classifying undecided bindings beside
+        proven routes as unresolved placements. Verified by reading `search.rs::site_tests` and
+        `test_walk.rs::admissible`/`counted_unresolved`, and rerunning the modified/removed mixed-context,
+        direct-test, ownerless-fallback, and graph-level-uncertainty public-API tests.
     - |-
         A reached test lists, beside the placement the path proved, all of its own unresolved placements (the ones
         with no known module route). The alternative, listing only placements the path proved, would hide that the
@@ -247,23 +258,18 @@ decisions-for-review:
         Alternative: always print it in full (duplicates in the common case). Changing it is in
         `cli/src/blast_radius.rs::write_terminal`.
     - |-
-        `hug refs --json` owners do not carry `is_test` / `is_runnable_test`. The plan (rule 5) assumed
-        `cli/src/refs.rs` serializes the library's `DependentOwner` directly, but it converts owners into its own
-        `SymbolRef` type, which it also uses for candidate declarations, so the flags stop at the library. I left the
-        `refs` output contract unchanged (its report version also stays put); blast-radius owners and the library's
-        `refs` results do carry both flags. Alternative: add the two flags to `refs` owners (a `refs` JSON change,
-        probably with its own report-version bump and golden updates in `cli/tests/symbols/refs.rs`).
+        `hug refs --json` owners now carry `is_test` / `is_runnable_test`, including local, resolved, suggestion
+        and coverage owners and the callers/callees modes. Targets and candidates retain `SymbolRef`.
+        Correction, 2026-12-16 (review 2): the previous statement described the initial omission. The first repair
+        added `OwnerMeta` and requested Flags; the report version remains 2. Verified by the passing CLI tests
+        `reference_owners_carry_the_test_flags` and
+        `a_tests_declaration_callees_and_own_file_resolved_rows_carry_the_test_flags`, plus the owner projections.
     - |-
-        I did not fix a gap in the ordinary dependent search that the final checks exposed. A unit test written as
-        `mod tests { use super::helper; ... helper(1) ... }` (or `use crate::helper;`) in the same file as `helper`
-        is reported neither as a dependent nor as a test, because the shared rule in
-        `package/references/search.rs::occurrence_tier` treats an import in the changed declaration's own file as
-        naming something elsewhere. `use super::*;` and `super::helper(...)` are found. The baseline behaves the
-        same, and this plan requires the ordinary output to match the baseline, so I documented the limit and the
-        workaround in `docs/blast-radius.md` ("What is excluded") instead. Alternative: let the Rust resolver decide
-        own-file imports (a Rust import that resolves to the same file becomes `established`). That changes ordinary
-        dependents (more rows for Rust; other languages need checking), needs new tests in the reference suites, and
-        would remove the new doc paragraph.
+        Same-file named imports now reach the Rust resolver: `use super::helper`, `use crate::helper`, aliases
+        and grouped imports select the affected inline tests. Imports of another declaration remain excluded.
+        Correction, 2026-12-16 (review 2): the initial implementation documented a gap instead of repairing it.
+        The first repair changed `occurrence_tier` and removed the workaround. Verified by all eleven import
+        selection/control tests in `blast_radius_tests`, the library resolver test and the CLI refs test.
 source_files_during_phase_5:
     - tree-hugger/lib/src/package/references/rust/placement.rs
     - tree-hugger/lib/src/package/references/rust/placement/tests.rs
@@ -816,15 +822,18 @@ binary used its own `TREE_HUGGER_DB`.
 
 - **Versions**: JSON envelope `report_schema_version: 2` and `schema_version: {major: 5, minor: 4}` (baseline 1
   and 5.3). Every JSON Lines line carries the same `2` and `5.4`.
-- **Ordinary output unchanged**: I removed `tests`, `test_discovery`, `coverage.test_search`, the owner
+- **Ordinary output unchanged at Phase 5**: I removed `tests`, `test_discovery`, `coverage.test_search`, the owner
   `is_test`/`is_runnable_test` fields and the version fields. After that the JSON equals the baseline exactly: 508
   changes, 1989 dependents. In `--plain`, with the `Tests` blocks and the `Test search (also limited by)` blocks
   removed, all 3998 non-blank lines match the baseline. `--count` prints `508` from both binaries. A bad `--change`
-  value exits 2 from both.
+  value exits 2 from both. Correction, 2026-12-16 (review 2): this is historical evidence for the initial
+  implementation, not a claim about the repaired tree. The first repair intentionally adds ordinary dependents
+  for same-file named imports; the passing import regression tests verify that difference.
 - **JSON / JSON Lines parity**: 508 lines; each line's `change` equals the JSON `changes[i]`, and each line's
   `coverage`/`scope`/`base` equals the JSON envelope.
-- **Owner Booleans**: present on every blast-radius owner (dependents, test owners, evidence owners). `hug refs`
-  owners omit them by design, as recorded in Phase 4's decision.
+- **Owner Booleans**: present on every blast-radius owner (dependents, test owners, evidence owners) and on
+  `hug refs --json` owners. Correction, 2026-12-16 (review 2): the refs omission recorded here was repaired;
+  the CLI owner-flag tests and serialization code verify the current behavior described above.
 - **No host-absolute paths in new facts**: I scanned every string under `tests`, `test_discovery` and
   `coverage.test_search`; none contains the checkout path, a drive prefix or a backslash. `root_dir` is absolute in
   both versions, so it is not new.
@@ -883,16 +892,14 @@ guard passes and the placement slice passes (15 of 15). I ran the suite directly
 `BISCUIT_ARCHIVE_GUARD_PLAN=<plan> scripts/ci/companion_suites.py --suites '["archive-path-guard"]' --environment
 ubuntu-latest --gate lint`.
 
-### Pre-existing gap found (documented, not fixed)
+### Pre-existing gap found (repaired after review 1)
 
-In `src/lib.rs`, `mod tests { use super::helper; #[test] fn t() { helper(1); } }` reports neither a dependent nor
-a test for a change to `helper`. `use crate::helper;` behaves the same, while `use super::*;` and
-`super::helper(…)` are found as `established`. The baseline binary behaves the same. The cause is the shared
-ordinary-search rule in `package/references/search.rs::occurrence_tier`: "an import in the seed's own file names
-something elsewhere". That rule is false for a Rust inline module importing an item from its own file. Fixing it
-changes ordinary dependents for every language, and this plan requires ordinary output to match the baseline, so it
-is recorded as a decision for review. `docs/blast-radius.md` ("What is excluded") now states the consequence and
-the workaround.
+In the initial implementation, a same-file named import from an inline test module hid both the dependent and
+the test. Correction, 2026-12-16 (review 2): the first repair fixed the exclusion in
+`package/references/search.rs::occurrence_tier`. Named, renamed and grouped imports now select the affected test,
+as do the existing glob and qualified-call controls. Imports of another declaration still select nothing.
+Verified in this review's full L1 run by the corresponding `blast_radius_tests` fixtures and the library and CLI
+reference regression tests. The current docs describe the repair and no longer give the workaround.
 
 ### Representative output
 
