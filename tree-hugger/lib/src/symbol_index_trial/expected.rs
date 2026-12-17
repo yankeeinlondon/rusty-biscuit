@@ -485,7 +485,20 @@ pub fn rust_ownerless() -> ExpectedOutcome {
         leads: vec![],
         limits: vec![],
         aliases: vec![],
-        suggestions: vec![],
+        // Public structs and functions first, then the trait, the public
+        // modules and the public members of `Kid`, each by spelling.
+        suggestions: vec![
+            suggestion("Kid", INNER, "Kid"),
+            suggestion("Local", USER, "Local"),
+            suggestion("Pick", INNER, "Pick"),
+            suggestion("run", USER, "run"),
+            suggestion("Shape", INNER, "Shape"),
+            suggestion("inner", "src/lib.rs", "inner"),
+            suggestion("inner::Kid::area", INNER, "Kid::area"),
+            suggestion("inner::Kid::make", INNER, "Kid::make"),
+            suggestion("inner::Kid::x", INNER, "Kid::x"),
+            suggestion("user", "src/lib.rs", "user"),
+        ],
         suggestion_limits: vec![],
         selections: vec![
             // The ownerless site is kept as evidence but matches no declaration.

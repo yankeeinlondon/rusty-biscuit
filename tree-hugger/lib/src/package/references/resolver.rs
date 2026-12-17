@@ -322,6 +322,13 @@ pub(crate) trait PackageResolver: Send + Sync {
         Lookup::Limited(ResolutionLimit::UnsupportedForm)
     }
 
+    /// A path written at `byte` of `site` (a re-export's source path),
+    /// looked up in every namespace. Only the disposable symbol index
+    /// trial asks; resolvers without a module model cannot answer.
+    fn trial_resolve_written(&self, _site: &UseSite<'_>, _byte: u32, _path: &[String]) -> Lookup {
+        Lookup::Limited(ResolutionLimit::UnsupportedForm)
+    }
+
     /// A self type's declaration name-token start when file-local lookup proves it.
     fn local_impl_owner(&self, _site: &UseSite<'_>, _self_name: u32) -> Option<u32> {
         None

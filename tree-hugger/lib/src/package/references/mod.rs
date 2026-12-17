@@ -485,6 +485,80 @@ pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cac
     found
 }
 
+/// Direct dependents of `request.seeds` over one model of the whole
+/// inventory, searched group by group: each group names seed positions and
+/// the candidate files to search for them (`None`: every file). A seed in
+/// no group has no dependents. A hook for the disposable symbol index
+/// trial, which searches a file's locals in that file alone and rebuilds
+/// one file's outgoing evidence; `request.depth` and `request.base` are
+/// ignored.
+#[doc(hidden)]
+pub(crate) fn trial_references_grouped(
+    request: PackageReferenceRequest<'_>, groups: &[(Option<BTreeSet<PathBuf>>, Vec<usize>)],
+) -> PackageReferenceReport {
+    let families: BTreeSet<ResolverFamily> = request.seeds.iter().map(|seed| ResolverFamily::of(seed.language)).collect();
+    let mut current = Side::build(request.inventory, request.cache, &families);
+    let mut report = PackageReferenceReport {
+        seeds: vec![SeedDependents::default(); request.seeds.len()],
+        files_searched: request.inventory.files.len(),
+        inaccessible: request.inventory.inaccessible.clone(),
+        ..PackageReferenceReport::default()
+    };
+    absorb(&mut report, current.damaged.clone(), current.failed.clone());
+    for (sources, positions) in groups {
+        let level_seeds: Vec<LevelSeed> = positions.iter().map(|&at| level_seed(&current, &request.seeds[at], None)).collect();
+        let found = search::search_level_in(&mut current, None, &level_seeds, sources.as_ref());
+        absorb(&mut report, found.limited, found.inaccessible);
+        for (&at, sites) in positions.iter().zip(&found.sites) {
+            let mut settled = search::settle(&request.seeds[at], sites, request.include_name_only);
+            search::order(&mut settled.dependents);
+            report.seeds[at] = settled;
+        }
+    }
+    report.config_limits = current.config_limits();
+    report
+}
+
+#[doc(hidden)]
+pub(crate) type TrialFileQueries = (PathBuf, Vec<(u32, Vec<String>)>);
+
+/// For each file of `queries`, the declaration each of its written paths
+/// (a byte and the path's segments) names, over one package model of
+/// `language`. A hook for the disposable symbol index trial.
+#[doc(hidden)]
+pub(crate) fn trial_resolve_paths(
+    inventory: &PackageInventory, cache: CachePolicy<'_>, language: ProgrammingLanguage,
+    queries: &[TrialFileQueries],
+) -> Vec<Vec<Option<ResolvedTarget>>> {
+    let side = Side::build(inventory, cache, &BTreeSet::from([ResolverFamily::of(language)]));
+    queries.iter().map(|(path, paths)| search::trial_resolve_paths(&side, path, paths)).collect()
+}
+
+/// Builds the package model (every source's declarations and the
+/// resolvers of `languages`) and drops it: the shared setup every search
+/// pays, timed alone by the disposable symbol index trial.
+#[doc(hidden)]
+pub(crate) fn trial_build_model(inventory: &PackageInventory, cache: CachePolicy<'_>, languages: &[ProgrammingLanguage]) -> usize {
+    let families: BTreeSet<ResolverFamily> = languages.iter().map(|language| ResolverFamily::of(*language)).collect();
+    Side::build(inventory, cache, &families).resolvers.len()
+}
+
+/// [`package_targets`] for each of `paths`, over one package model. A hook
+/// for the disposable symbol index trial's direction check.
+#[cfg(test)]
+pub(crate) fn trial_targets_many(
+    inventory: &PackageInventory, paths: &[PathBuf], cache: CachePolicy<'_>,
+) -> Vec<Vec<(TextSpan, ResolvedTarget)>> {
+    let families: BTreeSet<ResolverFamily> = inventory
+        .files
+        .iter()
+        .filter(|file| paths.contains(&file.path))
+        .map(|file| ResolverFamily::of(file.source.language()))
+        .collect();
+    let mut side = Side::build(inventory, cache, &families);
+    paths.iter().map(|path| search::file_targets(&mut side, path)).collect()
+}
+
 fn level_seed(side: &Side<'_>, seed: &ReferenceSeed, base_id: Option<&SymbolId>) -> LevelSeed {
     let family = ResolverFamily::of(seed.language);
     let mut target = resolver::Target::named(seed.file.clone(), seed.qualified_name.clone());
