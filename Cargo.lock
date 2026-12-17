@@ -3301,6 +3301,7 @@ dependencies = [
  "toml 1.1.2+spec-1.1.0",
  "tracing",
  "tracing-test",
+ "tree-hugger",
  "two-face",
  "unicode-script",
  "url",

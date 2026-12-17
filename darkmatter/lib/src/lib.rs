@@ -77,6 +77,7 @@
 //! - [`testing`] - Testing utilities for terminal output verification
 //! - [`yaml_edit`] - Text-preserving edits of plain YAML files
 
+pub mod blast_radius;
 pub mod catalog;
 pub mod config;
 pub mod diff;

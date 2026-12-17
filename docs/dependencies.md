@@ -7,6 +7,15 @@
 
 ## Recent Dependency Notes
 
+- `darkmatter` adds a path dependency on `tree-hugger` with only the Core
+  grammar tier (2026-12-17), and `tree-hugger` makes each of its sixteen
+  `tree-sitter-<language>` grammar crates optional behind a `lang-<name>`
+  feature, grouped as `core` and `extended` (the library default).
+  `tree-hugger-cli` selects `extended` explicitly. Every crate was already in
+  the lockfile; `md`, DMLS, Claudine, and every other package that links
+  Darkmatter gain `tree-sitter`, the seven Core grammars, `zstd`, `postcard`,
+  and `rusqlite` 0.31 (`libsqlite3-sys` 0.28, already shared by DMLS,
+  Claudine, `biscuit-icon`, and `tree-hugger`).
 - `tools/test-toolkit` adds `syn` 2 (`full`, `parsing`, `visit`) and
   `proc-macro2` 1 with `span-locations` as regular dependencies (2026-11-20)
   for `serializer_guard`, which parses a package's production source once and

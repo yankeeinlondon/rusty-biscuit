@@ -161,6 +161,11 @@ getrandom = "0.4"
 
 # System detection (OS, hardware, repo, docs)
 sniff = { path = "../../sniff/lib", features = ["remote"] }
+# Code facts for the repository blast-radius report and the symbol
+# expression functions. Core tier only (about 6 MB of grammar tables); a file
+# in another language is still recognized and reported as changed. Shares
+# the 0.31 `rusqlite` binding with DMLS and Claudine.
+tree-hugger = { path = "../../tree-hugger/lib", default-features = false, features = ["core"] }
 serde_yaml_ng = "0.10"
 
 # Unicode Script lookup for cleanup's join-separator decision (spaceless scripts
