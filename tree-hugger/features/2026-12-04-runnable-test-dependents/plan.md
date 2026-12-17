@@ -4,9 +4,53 @@ feature: 2026-12-04-runnable-test-dependents
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/blast_radius/tests_report.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/file/extract/attributes.rs
+    - tree-hugger/lib/src/file/extract/flags.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/tree_file.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/shared/schema_v2/facets.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/src/shared/schema_v2/types.rs
+    - tree-hugger/lib/tests/l1/manifest_loaders.rs
+    - tree-hugger/lib/tests/l1/symbols_flags.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/symbols/report.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - tree-hugger/cli/tests/symbols/wiring.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+docs_updated_during_phase_1:
+    - docs/dependencies.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/symbol-records.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/documentation-flags-and-metrics.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+packages:
+    - tree-hugger
+    - tree-hugger-cli
 ---
 
 # Report runnable test dependents
@@ -345,7 +389,7 @@ specification](./spec.md) defines the scope.
 
 ### Wave 1 — Independent source and manifest changes
 
-- [ ] Extract test flags
+- [x] Extract test flags
   - Implement rules 3–4 and the symbol/cache changes of rule 6 in extraction, capability
     projection and storage. Use the layer that builds the `VisibilityFacet`, so the result
     reaches both the selective and complete APIs.
@@ -361,7 +405,7 @@ specification](./spec.md) defines the scope.
     goldens in `cli/tests/symbols/{report,reports,refs,wiring,golden}.rs` and
     `cli/tests/fixtures/golden/` for the global symbol-shape change. Verify that only the
     expected schema, flag and provenance fields changed.
-- [ ] Read target metadata
+- [x] Read target metadata
   - Implement rules 7–9 in `lib/src/package/manifest.rs` and its existing callers. Reuse the
     strict TOML path, `locate_toml` and `child` so `/bin/0/required-features/1` and comparable
     pointers are located.
@@ -372,12 +416,12 @@ specification](./spec.md) defines the scope.
 
 ### Integration
 
-- [ ] Define report types
+- [x] Define report types
   - Add `blast_radius/tests_report.rs` with the types in rules 18–19 so placement and traversal
     share one contract. Wire the public re-exports and add the two dependencies from rule 23 to
     `lib/Cargo.toml`, updating the root lockfile and dependency docs together. Phase 3 wires the
     new fields into `blast_radius` and its callers.
-- [ ] Verify source contracts
+- [x] Verify source contracts
   - From `tree-hugger/`, run separate `just test-slice` invocations selecting
     `test(/^symbols_flags::/) | test(/^manifest_loaders::/) | test(/^symbols_cache::.*wire/)`,
     then `binary(symbols) & test(/^cache_upgrade::/)`, then `binary(symbols) &
