@@ -620,31 +620,6 @@ impl RustResolver {
 
     /// Outside candidates limit a proof of absence as well as a proof of a
     /// package target. Only an empty route can enter historical settlement.
-    /// A path written at `byte` of `site`, looked up in the namespaces of
-    /// `ns` from that position's module scope.
-    fn resolve_written_path(&self, site: &UseSite<'_>, byte: u32, path: &[String], ns: u8) -> Lookup {
-        if self.config_limit.is_some() {
-            return Lookup::Limited(ResolutionLimit::UnsupportedConfig);
-        }
-        let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
-        if !path.iter().all(|segment| segment.is_empty() || facts::is_identifier(segment)) {
-            return Lookup::Limited(ResolutionLimit::UnsupportedForm);
-        }
-        let syntax;
-        let facts = if self.hashes[file] == site.source.hash() {
-            self.facts[file].as_ref()
-        } else {
-            let Some(overlay) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
-            syntax = overlay;
-            &syntax.facts
-        };
-        let cx = self.site_cx(file, site, facts);
-        self.across(file, facts, byte, |module| {
-            let scope = SiteScope { facts, byte };
-            self.conclude(self.resolve_path(&cx, module, path, ns, Some(&scope), 0))
-        })
-    }
-
     fn conclude(&self, cands: Vec<Cand>) -> Lookup {
         match Self::binding(&cands) {
             Ok(None) | Ok(Some(Cand { res: Res::Unbound, .. })) => Lookup::Missing,
@@ -982,11 +957,26 @@ impl PackageResolver for RustResolver {
     }
 
     fn resolve_impl_path(&self, site: &UseSite<'_>, byte: u32, path: &[String]) -> Lookup {
-        self.resolve_written_path(site, byte, path, facts::TYPE)
-    }
-
-    fn trial_resolve_written(&self, site: &UseSite<'_>, byte: u32, path: &[String]) -> Lookup {
-        self.resolve_written_path(site, byte, path, facts::TYPE | facts::VALUE | facts::MACRO)
+        if self.config_limit.is_some() {
+            return Lookup::Limited(ResolutionLimit::UnsupportedConfig);
+        }
+        let Some(&file) = self.by_path.get(site.path) else { return Lookup::Limited(ResolutionLimit::ModuleNotInTree) };
+        if !path.iter().all(|segment| segment.is_empty() || facts::is_identifier(segment)) {
+            return Lookup::Limited(ResolutionLimit::UnsupportedForm);
+        }
+        let syntax;
+        let facts = if self.hashes[file] == site.source.hash() {
+            self.facts[file].as_ref()
+        } else {
+            let Some(overlay) = self.site_syntax(site) else { return Lookup::Limited(ResolutionLimit::UnsupportedForm) };
+            syntax = overlay;
+            &syntax.facts
+        };
+        let cx = self.site_cx(file, site, facts);
+        self.across(file, facts, byte, |module| {
+            let scope = SiteScope { facts, byte };
+            self.conclude(self.resolve_path(&cx, module, path, facts::TYPE, Some(&scope), 0))
+        })
     }
 
     fn local_impl_owner(&self, site: &UseSite<'_>, self_name: u32) -> Option<u32> {

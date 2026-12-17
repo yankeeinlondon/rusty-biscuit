@@ -490,15 +490,6 @@ pub(super) struct LevelResult {
 /// Searches the direct dependents of `seeds` in `current`. `base` (when
 /// given) traces surviving uses of removed seeds through the base package.
 pub(super) fn search_level(current: &mut Side<'_>, base: Option<&Side<'_>>, seeds: &[LevelSeed]) -> LevelResult {
-    search_level_in(current, base, seeds, None)
-}
-
-/// As [`search_level`], judging only the candidate files in `only` when
-/// given. The disposable symbol index trial uses it to rebuild one file's
-/// outgoing evidence over the whole package model.
-pub(super) fn search_level_in(
-    current: &mut Side<'_>, base: Option<&Side<'_>>, seeds: &[LevelSeed], only: Option<&BTreeSet<PathBuf>>,
-) -> LevelResult {
     let inventory = current.inventory;
     let mut result = LevelResult { sites: vec![Vec::new(); seeds.len()], limited: Vec::new(), inaccessible: Vec::new() };
     if seeds.is_empty() {
@@ -509,7 +500,6 @@ pub(super) fn search_level_in(
     let relevant: Vec<(&InventoryFile, &LanguageSeeds)> = inventory
         .files
         .iter()
-        .filter(|file| only.is_none_or(|only| only.contains(&file.path)))
         .filter_map(|file| level.languages.get(&file.source.language()).map(|seeds| (file, seeds)))
         .collect();
     if relevant.is_empty() {
@@ -1923,31 +1913,6 @@ pub(super) fn file_targets(side: &mut Side<'_>, path: &Path) -> Vec<(TextSpan, s
         }));
     }
     found
-}
-
-/// The declaration each written path of `queries` (a byte of the file at
-/// `path` and the path's segments) names, as the model proves it: the
-/// disposable symbol index trial's re-export lookup.
-pub(super) fn trial_resolve_paths(side: &Side<'_>, path: &Path, queries: &[(u32, Vec<String>)]) -> Vec<Option<super::ResolvedTarget>> {
-    let Some((file, index)) = side.model(path) else { return vec![None; queries.len()] };
-    let Some(resolver) = side.resolver(index.language) else { return vec![None; queries.len()] };
-    let site = UseSite { path, source: &file.source, index };
-    queries
-        .iter()
-        .map(|(byte, segments)| {
-            let lookup = side.judged(resolver, path, index.language, |resolver| resolver.trial_resolve_written(&site, *byte, segments));
-            let Lookup::Unique { target, route } = lookup else { return None };
-            let record = side.record(&target)?;
-            Some(super::ResolvedTarget {
-                path: target.path,
-                id: record.id.clone(),
-                qualified_name: record.identity.qualified_name.clone(),
-                kind: record.kind,
-                span: record.source.declaration_span.clone(),
-                route,
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
