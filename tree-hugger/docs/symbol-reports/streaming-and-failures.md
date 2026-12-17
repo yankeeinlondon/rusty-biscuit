@@ -50,7 +50,9 @@ reported three ways:
 1. on stderr, as `error: <message>`, in the order files are analyzed (see
    [Streaming](#streaming));
 2. as one entry in `errors`, with a portable `file`, the error `kind` (`io`,
-   `parse_failed`, `unsupported_language`, `too_many_generic_parameters`
+   `parse_failed`, `unsupported_language`, `grammar_unavailable` for a
+   recognized language whose grammar the build omits (see
+   [Grammar tiers](../grammar-tiers.md)), `too_many_generic_parameters`
    for a selected declaration whose generic parameter positions do not fit
    in `u16`, …) and the `message`;
 3. through the exit status, which becomes `1`.

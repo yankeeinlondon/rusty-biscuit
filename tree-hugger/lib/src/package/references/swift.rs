@@ -26,7 +26,7 @@ use facts::{Access, Local, Syntax, TypeKind, local_binding, text};
 use super::config::ConfigLimit;
 use super::resolver::{DisabledResolver, Lookup, PackageResolver, ResolutionLimit, ResolverContext, RouteKind, RouteStep, Target, UseSite};
 use crate::package::manifest::SourceLocation;
-use crate::shared::{Occurrence, SymbolScope};
+use crate::shared::{Occurrence, ProgrammingLanguage, SymbolScope};
 
 use ResolutionLimit as Limit;
 
@@ -162,11 +162,20 @@ fn custom_layout(path: &Path, bytes: &[u8]) -> Option<ConfigLimit> {
 /// list cannot be read, so neither the conventional layout nor the label
 /// scan of [`custom_layout`] is evidence. Located at the first error or
 /// missing node; a manifest the parser could not read at all limits too,
-/// unlocated. A non-UTF-8 manifest is [`custom_layout`]'s limit.
+/// unlocated, as does every manifest in a build without the Swift grammar.
+/// A non-UTF-8 manifest is [`custom_layout`]'s limit.
 fn recovered_manifest(path: &Path, bytes: &[u8]) -> Option<ConfigLimit> {
     let text = std::str::from_utf8(bytes).ok()?;
+    let Ok(grammar) = ProgrammingLanguage::Swift.tree_sitter_language() else {
+        return Some(ConfigLimit {
+            path: path.to_path_buf(),
+            pointer: String::new(),
+            location: None,
+            reason: "is not read: this build omits the Swift grammar".to_string(),
+        });
+    };
     let mut parser = tree_sitter::Parser::new();
-    let tree = parser.set_language(&tree_sitter_swift::LANGUAGE.into()).ok().and_then(|()| parser.parse(text, None));
+    let tree = parser.set_language(&grammar).ok().and_then(|()| parser.parse(text, None));
     let error = match &tree {
         Some(tree) if !tree.root_node().has_error() => return None,
         Some(tree) => first_error(tree.root_node()),

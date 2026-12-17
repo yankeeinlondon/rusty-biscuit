@@ -117,6 +117,8 @@ overview.
 - [Declared Type Relations](./docs/type-relations.md) and
   [Cyclomatic Complexity](./docs/cyclomatic-complexity.md)
 - [Tree Hugger's Persistent Symbol Cache](./docs/cache-design.md)
+- [Grammar Tiers](./docs/grammar-tiers.md): which grammars a build
+  carries (`core`, `extended`, `lang-*` features)
 - [Tree-sitter Queries](./docs/queries.md): the query files behind every
   report, and what is vendored from nvim-treesitter
 - [Testing Tree Hugger](./docs/testing.md): running the tests, for

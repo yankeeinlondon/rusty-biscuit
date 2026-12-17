@@ -10,7 +10,7 @@ use tree_sitter::{Node, Parser};
 
 use super::super::java::namespaces::{Member, MemberKind, TypeDecl, TypeScope, Vis, all_children, named_children, text};
 use crate::file::extract::text_span_for_node;
-use crate::shared::TextSpan;
+use crate::shared::{ProgrammingLanguage, TextSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum UseKind {
@@ -136,7 +136,7 @@ const MAGIC: &[&str] = &["__call", "__callstatic", "__get", "__set", "__isset", 
 impl Facts {
     pub fn parse(source: &str, path: &Path) -> Self {
         let mut parser = Parser::new();
-        let tree = parser.set_language(&tree_sitter_php::LANGUAGE_PHP.into()).ok().and_then(|()| parser.parse(source, None));
+        let tree = ProgrammingLanguage::Php.tree_sitter_language().ok().and_then(|grammar| parser.set_language(&grammar).ok()).and_then(|()| parser.parse(source, None));
         let mut walker = Walker { source, path, facts: Facts::default() };
         walker.facts.blocks.push(Block { name: String::new(), start: 0, end: source.len(), span: None });
         if let Some(tree) = tree {

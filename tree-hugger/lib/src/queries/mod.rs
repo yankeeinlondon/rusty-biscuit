@@ -453,7 +453,7 @@ mod tests {
     }
 
     fn default_grammar_ref(language: ProgrammingLanguage) -> (Language, &'static str) {
-        (language.tree_sitter_language(), language.query_name())
+        (language.tree_sitter_language().expect("grammar compiled in"), language.query_name())
     }
 
     use crate::language_cases::language_tests;

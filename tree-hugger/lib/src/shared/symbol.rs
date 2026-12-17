@@ -5,6 +5,18 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::Language;
 
 use super::DiagnosticMetadata;
+
+/// The grammar `$grammar` as `Some` when the `$feature` Cargo feature is on,
+/// else `None`; the grammar crate is never named in a build without it.
+macro_rules! grammar {
+    ($feature:literal, $grammar:expr) => {{
+        #[cfg(feature = $feature)]
+        let grammar: Option<Language> = Some($grammar.into());
+        #[cfg(not(feature = $feature))]
+        let grammar: Option<Language> = None;
+        grammar
+    }};
+}
 use super::schema_v2::SymbolScope;
 
 /// Programming languages supported by tree-hugger.
@@ -132,26 +144,61 @@ impl ProgrammingLanguage {
         Self::from_extension(extension)
     }
 
-    /// Returns the tree-sitter language definition.
-    pub fn tree_sitter_language(&self) -> Language {
+    /// The tree-hugger Cargo feature that compiles this language's grammar
+    /// in (`lang-rust`, `lang-csharp`, …).
+    pub fn cargo_feature(&self) -> &'static str {
         match self {
-            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
-            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Self::Go => tree_sitter_go::LANGUAGE.into(),
-            Self::Python => tree_sitter_python::LANGUAGE.into(),
-            Self::Java => tree_sitter_java::LANGUAGE.into(),
-            Self::Php => tree_sitter_php::LANGUAGE_PHP.into(),
-            Self::Perl => tree_sitter_perl::LANGUAGE.into(),
-            Self::Bash => tree_sitter_bash::LANGUAGE.into(),
-            Self::Zsh => tree_sitter_zsh::LANGUAGE.into(),
-            Self::C => tree_sitter_c::LANGUAGE.into(),
-            Self::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-            Self::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-            Self::Swift => tree_sitter_swift::LANGUAGE.into(),
-            Self::Scala => tree_sitter_scala::LANGUAGE.into(),
-            Self::Lua => tree_sitter_lua::LANGUAGE.into(),
+            Self::Rust => "lang-rust",
+            Self::JavaScript => "lang-javascript",
+            Self::TypeScript => "lang-typescript",
+            Self::Go => "lang-go",
+            Self::Python => "lang-python",
+            Self::Java => "lang-java",
+            Self::Php => "lang-php",
+            Self::Perl => "lang-perl",
+            Self::Bash => "lang-bash",
+            Self::Zsh => "lang-zsh",
+            Self::C => "lang-c",
+            Self::Cpp => "lang-cpp",
+            Self::CSharp => "lang-csharp",
+            Self::Swift => "lang-swift",
+            Self::Scala => "lang-scala",
+            Self::Lua => "lang-lua",
         }
+    }
+
+    /// Whether this build carries the language's grammar. Recognition
+    /// ([`Self::from_path`]) does not depend on it.
+    pub fn grammar_available(&self) -> bool {
+        self.tree_sitter_language().is_ok()
+    }
+
+    /// Returns the tree-sitter language definition.
+    ///
+    /// ## Errors
+    ///
+    /// [`GrammarUnavailable`] when the build omits the language's
+    /// `lang-<name>` feature.
+    pub fn tree_sitter_language(&self) -> Result<Language, GrammarUnavailable> {
+        let grammar = match self {
+            Self::Rust => grammar!("lang-rust", tree_sitter_rust::LANGUAGE),
+            Self::JavaScript => grammar!("lang-javascript", tree_sitter_javascript::LANGUAGE),
+            Self::TypeScript => grammar!("lang-typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+            Self::Go => grammar!("lang-go", tree_sitter_go::LANGUAGE),
+            Self::Python => grammar!("lang-python", tree_sitter_python::LANGUAGE),
+            Self::Java => grammar!("lang-java", tree_sitter_java::LANGUAGE),
+            Self::Php => grammar!("lang-php", tree_sitter_php::LANGUAGE_PHP),
+            Self::Perl => grammar!("lang-perl", tree_sitter_perl::LANGUAGE),
+            Self::Bash => grammar!("lang-bash", tree_sitter_bash::LANGUAGE),
+            Self::Zsh => grammar!("lang-zsh", tree_sitter_zsh::LANGUAGE),
+            Self::C => grammar!("lang-c", tree_sitter_c::LANGUAGE),
+            Self::Cpp => grammar!("lang-cpp", tree_sitter_cpp::LANGUAGE),
+            Self::CSharp => grammar!("lang-csharp", tree_sitter_c_sharp::LANGUAGE),
+            Self::Swift => grammar!("lang-swift", tree_sitter_swift::LANGUAGE),
+            Self::Scala => grammar!("lang-scala", tree_sitter_scala::LANGUAGE),
+            Self::Lua => grammar!("lang-lua", tree_sitter_lua::LANGUAGE),
+        };
+        grammar.ok_or(GrammarUnavailable { language: *self })
     }
 
     /// Returns true for all current programming-language variants.
@@ -185,16 +232,15 @@ impl ProgrammingLanguage {
         ]
     }
 
-    /// Returns the tree-sitter language for an extension.
+    /// Returns the tree-sitter language for an extension; `None` for an
+    /// unrecognized extension and for a language whose grammar this build
+    /// omits.
     pub fn tree_sitter_language_for_extension(extension: &str) -> Option<Language> {
-        let ext = extension.to_ascii_lowercase();
-
-        match ext.as_str() {
-            "ts" | "mts" | "cts" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-            "tsx" => Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
-            "jsx" => Some(tree_sitter_javascript::LANGUAGE.into()),
-            _ => Self::from_extension(&ext).map(|language| language.tree_sitter_language()),
-        }
+        let language = Self::from_extension(extension)?;
+        language
+            .grammar_for_path(Path::new("file").with_extension(extension).as_path())
+            .ok()
+            .map(|(grammar, _)| grammar)
     }
 
     /// Returns the tree-sitter grammar and a stable grammar identifier for this
@@ -207,10 +253,12 @@ impl ProgrammingLanguage {
     /// different language (or is absent), the forced language's default grammar
     /// is used and the identifier is the language's query name.
     ///
-    /// ## Returns
-    /// Returns the grammar to parse and query with, and a cache identifier that
-    /// is unique per grammar variant across all languages.
-    pub fn grammar_for_path(&self, path: &Path) -> (Language, &'static str) {
+    /// The identifier is unique per grammar variant across all languages.
+    ///
+    /// ## Errors
+    ///
+    /// [`GrammarUnavailable`] when the build omits the language's grammar.
+    pub fn grammar_for_path(&self, path: &Path) -> Result<(Language, &'static str), GrammarUnavailable> {
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -218,13 +266,16 @@ impl ProgrammingLanguage {
 
         // TSX is the only grammar that diverges from its language's default.
         if *self == Self::TypeScript && extension.as_deref() == Some("tsx") {
-            return (tree_sitter_typescript::LANGUAGE_TSX.into(), "tsx");
+            let tsx = grammar!("lang-typescript", tree_sitter_typescript::LANGUAGE_TSX);
+            return tsx.map(|grammar| (grammar, "tsx")).ok_or(GrammarUnavailable { language: *self });
         }
 
-        (self.tree_sitter_language(), self.query_name())
+        Ok((self.tree_sitter_language()?, self.query_name()))
     }
 
-    /// Detects the language and tree-sitter grammar for a file.
+    /// Detects the language and tree-sitter grammar for a file; `None` for
+    /// an unrecognized extension and for a language whose grammar this
+    /// build omits ([`Self::from_path`] still recognizes the latter).
     pub fn detect(path: &Path) -> Option<(Self, Language)> {
         let extension = path.extension()?.to_str()?;
         let language = Self::from_extension(extension)?;
@@ -232,6 +283,15 @@ impl ProgrammingLanguage {
 
         Some((language, tree_sitter_language))
     }
+}
+
+/// A recognized language whose grammar this build does not carry: its
+/// `lang-<name>` Cargo feature (see [`ProgrammingLanguage::cargo_feature`])
+/// is off. The file is still recognized; it cannot be parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the {language} grammar is not compiled into this build (tree-hugger feature `{feature}`)", feature = language.cargo_feature())]
+pub struct GrammarUnavailable {
+    pub language: ProgrammingLanguage,
 }
 
 impl fmt::Display for ProgrammingLanguage {

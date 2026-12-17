@@ -16,7 +16,7 @@ fn lint_captures() -> Captures {
     ProgrammingLanguage::all()
         .into_iter()
         .map(|language| {
-            let grammar = language.tree_sitter_language();
+            let grammar = language.tree_sitter_language().expect("grammar compiled in");
             let grammar_ref = GrammarRef { language, grammar: &grammar, id: language.query_name() };
             let query = query_for(grammar_ref, QueryKind::Lint).expect("lint query compiles");
             let ids = query

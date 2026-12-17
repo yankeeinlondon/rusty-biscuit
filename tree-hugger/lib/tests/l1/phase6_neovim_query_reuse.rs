@@ -25,7 +25,7 @@ language_tests!(all_queries_compile_with_provenance => check_query_provenance);
 /// Every supported language must have queries that compile, and every
 /// query must carry a provenance record with a recorded upstream revision.
 fn check_query_provenance(language: ProgrammingLanguage) {
-    let grammar = language.tree_sitter_language();
+    let grammar = language.tree_sitter_language().expect("grammar compiled in");
     let grammar_ref = GrammarRef {
         language,
         grammar: &grammar,
@@ -102,7 +102,7 @@ language_tests!(every_locals_definition_capture_is_inventoried => check_locals_i
 fn check_locals_inventory(language: ProgrammingLanguage) {
     let inventory = QueryInventory::new();
     let mut checked = 0;
-    let grammar = language.tree_sitter_language();
+    let grammar = language.tree_sitter_language().expect("grammar compiled in");
     let grammar_ref = GrammarRef {
         language,
         grammar: &grammar,

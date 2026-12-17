@@ -58,7 +58,9 @@ impl FingerprintInputs {
     ///
     /// Returns an error when a query's inherited text cannot be resolved.
     pub fn shipped(language: ProgrammingLanguage, path: &Path) -> Result<Self, TreeHuggerError> {
-        let (grammar, grammar_id) = language.grammar_for_path(path);
+        let (grammar, grammar_id) = language
+            .grammar_for_path(path)
+            .map_err(|source| TreeHuggerError::GrammarUnavailable { path: path.to_path_buf(), source })?;
         let query_texts = RECORD_QUERIES
             .iter()
             .chain(&DIAGNOSTIC_QUERIES)
@@ -657,7 +659,9 @@ impl SymbolCache {
 
     fn fingerprints(&self, source: &SourceFile) -> Result<Arc<Fingerprints>, TreeHuggerError> {
         let language = source.language();
-        let (_, grammar_id) = language.grammar_for_path(source.path());
+        let (_, grammar_id) = language
+            .grammar_for_path(source.path())
+            .map_err(|error| TreeHuggerError::GrammarUnavailable { path: source.path().to_path_buf(), source: error })?;
         let memo_key = (language, grammar_id);
         if let Some(found) = self.lock_fingerprints().get(&memo_key) {
             return Ok(Arc::clone(found));

@@ -7,7 +7,7 @@ use tree_sitter::{Parser, Tree};
 
 fn parse(language: ProgrammingLanguage, source: &str) -> Tree {
     let mut parser = Parser::new();
-    parser.set_language(&language.tree_sitter_language()).expect("grammar loads");
+    parser.set_language(&language.tree_sitter_language().expect("grammar compiled in")).expect("grammar loads");
     parser.parse(source, None).expect("source parses")
 }
 

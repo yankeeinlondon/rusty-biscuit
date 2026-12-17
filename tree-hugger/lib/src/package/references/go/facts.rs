@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::file::extract::text_span_for_node;
-use crate::shared::TextSpan;
+use crate::shared::{ProgrammingLanguage, TextSpan};
 
 /// How an import spec names its package in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub(super) struct Syntax {
 
 pub(super) fn parse(text: &str) -> Option<Syntax> {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_go::LANGUAGE.into()).ok()?;
+    parser.set_language(&ProgrammingLanguage::Go.tree_sitter_language().ok()?).ok()?;
     let tree = parser.parse(text, None)?;
     let facts = extract(tree.root_node(), text);
     Some(Syntax { tree, text: text.to_string(), facts })

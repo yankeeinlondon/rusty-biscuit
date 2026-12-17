@@ -18,6 +18,14 @@ pub enum TreeHuggerError {
     #[error("Unsupported language for `{path}`")]
     UnsupportedLanguage { path: PathBuf },
 
+    /// The file's language is recognized, but this build omits its grammar.
+    #[error("Cannot parse `{path}`: {source}")]
+    GrammarUnavailable {
+        path: PathBuf,
+        #[source]
+        source: crate::shared::GrammarUnavailable,
+    },
+
     #[error("Failed to parse `{path}`")]
     ParseFailed { path: PathBuf },
 

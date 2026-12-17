@@ -306,7 +306,7 @@ impl FileFacts {
 
 pub(super) fn parse(source: &str) -> Option<Tree> {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_rust::LANGUAGE.into()).ok()?;
+    parser.set_language(&ProgrammingLanguage::Rust.tree_sitter_language().ok()?).ok()?;
     parser.parse(source, None)
 }
 

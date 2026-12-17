@@ -58,9 +58,12 @@ impl IgnoreDirectives {
     ///
     /// ## Returns
     /// Returns `IgnoreDirectives` with all parsed suppression rules.
-    /// Falls back to line-based parsing if no comments query is available.
+    /// Falls back to line-based parsing if no comments query or grammar is
+    /// available.
     pub fn parse_with_tree(source: &str, tree: &Tree, language: ProgrammingLanguage) -> Self {
-        let grammar = language.tree_sitter_language();
+        let Ok(grammar) = language.tree_sitter_language() else {
+            return Self::parse(source);
+        };
         Self::parse_with_grammar(
             source,
             tree,

@@ -124,6 +124,7 @@ pub(crate) fn error_kind(error: &TreeHuggerError) -> &'static str {
     match error {
         TreeHuggerError::Io { .. } => "io",
         TreeHuggerError::UnsupportedLanguage { .. } => "unsupported_language",
+        TreeHuggerError::GrammarUnavailable { .. } => "grammar_unavailable",
         TreeHuggerError::ParseFailed { .. } => "parse_failed",
         TreeHuggerError::MissingQuery { .. } => "missing_query",
         TreeHuggerError::MissingVendorQuery { .. } => "missing_vendor_query",

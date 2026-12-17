@@ -19,6 +19,15 @@ Rust implementation works across supported platforms, and it was already in
 the workspace dependency graph. ECMAScript identifiers use a separate escape
 decoder because literal composed and decomposed Unicode identifiers are distinct.
 
+The sixteen `tree-sitter-<language>` grammar crates are optional. Each is
+enabled by its own `lang-<name>` feature, and the `core` and `extended`
+features are lists of them (see [Grammar tiers](./grammar-tiers.md)). The
+library's default is `extended`, so a caller that names no feature keeps every
+grammar. `tree-hugger-cli` asks for `extended` explicitly with
+`default-features = false`; `darkmatter` asks for `core`. A workspace build
+that compiles both unifies the features and carries every grammar; a single
+package's build (an install or a release archive) keeps its own tier.
+
 The `tree-hugger` library depends on `sniff` via `../../sniff/lib` with
 `default-features = false` for the changed-file checkout
 (`package::checkout`): `GitRepo::discover`, `GitRepo::changed_paths` and

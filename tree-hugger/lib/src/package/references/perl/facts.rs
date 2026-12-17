@@ -97,9 +97,10 @@ impl Facts {
     pub fn parse(source: &str) -> Self {
         let mut facts = Self::default();
         let mut parser = Parser::new();
-        let tree = parser
-            .set_language(&ProgrammingLanguage::Perl.tree_sitter_language())
+        let tree = ProgrammingLanguage::Perl
+            .tree_sitter_language()
             .ok()
+            .and_then(|grammar| parser.set_language(&grammar).ok())
             .and_then(|()| parser.parse(source, None));
         let Some(tree) = tree else {
             facts.string_eval = true;
