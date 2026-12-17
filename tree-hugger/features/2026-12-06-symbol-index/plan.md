@@ -5,9 +5,26 @@ spec: ./spec.md
 total-phases: 5
 created: 2026-12-13
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/symbol_index_trial/mod.rs
+    - tree-hugger/lib/src/symbol_index_trial/pin.rs
+    - tree-hugger/lib/src/symbol_index_trial/fixtures.rs
+    - tree-hugger/lib/src/symbol_index_trial/expected.rs
+    - tree-hugger/lib/src/symbol_index_trial/observe.rs
+    - tree-hugger/lib/src/symbol_index_trial/tests.rs
+    - tree-hugger/lib/examples/symbol_index_trial.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1:
+    - tree-hugger/features/2026-12-06-symbol-index/trial/inputs.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/fixtures.md
+    - tree-hugger/features/2026-12-06-symbol-index/trial/packages.tsv
+skills_files_updated_during_phase_1: []
+packages:
+    - tree-hugger
 ---
 
 # Design the Tree Hugger symbol index
@@ -54,11 +71,11 @@ This feature delivers a measured design. Completion requires [spikes.md](./spike
 
 16. **Fix trial scope and related-work disposition now.** Run size and upkeep on `darkmatter/lib`, and first-use/stored suggestions on `claudine`. A planning count of supported-extension regular HEAD paths assigned to the deepest Sniff package or area gives 1,225 for `darkmatter/lib`, 1,751 for `claudine`, and 1,744 for `darkmatter`. These select workloads. The trial records actual scanner-admitted counts. Measure on one Linux host at one pinned HEAD. The old search and cache-growth figures remain baselines, and the 26 ms editor result settles the existing completion-cap question. Omit additional small-package, second-area, all-repo population, all-OS timing, and binary-size runs. Production tests still cover supported operating systems. In the current tree, `cache/store/reader.rs::lookup` probes names individually and `package/references/search.rs::search_level` runs `collect_sites` per compatible seed. There is no `test_walk.rs`, `rust/placement.rs`, or `blast_radius/tests_report.rs`. `SchemaVersion::CURRENT` is 5.3, `EXTRACTOR_REVISION` is 71, and `SECTION_WIRE_VERSION` is 3. `cache_command.rs::CacheAction` has no prune and layout-1 collection is dormant in normal requests. The three related specs remain delivery work. Preserve their contracts and assign their residual work in Phase 5. This replaces the prior plan's assumption that search-loop and runnable-test changes had shipped.
 
-- [ ] **Pin trial inputs**
+- [x] **Pin trial inputs**
   - Record `git rev-parse HEAD` and Sniff's detected host and package structure. Pass the recorded hash as `ChangedBase::Reference` to `ChangedCheckout::preflight` with `StatusPolicy::Symbols`, then open one `BaseTree`. Keep the measurement inputs pinned to that commit's bytes. Use a temporary directory for all databases, artifacts, and generated fixtures. Set `TREE_HUGGER_DB` explicitly to a private path for every cache-enabled run. Keep the source tree and the developer's shared database out of trial writes.
   - Classify paths using `ProgrammingLanguage::from_extension`, scanner ignores and the pinned inventory. Report actual counts for analyzed, unsupported, ignored, nested-boundary, symlink, and inaccessible paths. Use the same count method for the sample and estimate denominators. Flag excluded inputs that can affect an exact answer as coverage limits. Capture Git paths using the pinned tree. Use Sniff's package table for scope assignment and record it alongside the pinned revision. Count repository-wide paths from entry metadata alone; the size estimate opens source blobs only in the selected sample package.
 
-- [ ] **Define control fixtures**
+- [x] **Define control fixtures**
   - Create one minimal Rust fixture with two private modules declaring `parse`, a public `pub use` alias to the first, an inbound caller, and a second forwarding alias. Use the proven ownerless Rust impl site from `tree-hugger/lib/tests/l1/resolution_rust_self_types.rs::r6_f1_rust_cross_file_impl_type_hidden_by_inner_glob_leaves_site_ownerless` as a separate control. Add a documented type and an undocumented struct. Create one Python fixture with a docstring and adjacent, detached, and trailing ordinary comments.
   - Derive Rust variants one edit at a time. Insert a line before the target and preserve its ID. Change an ordinary body and preserve outside bindings. Retarget the public alias to the other `parse`. Change the implemented trait while keeping the method spelling. Change an item macro input to trigger expansion-limited coverage. Change a captured edition or workspace manifest with identical source bytes. Copy one analysis into a second worktree at another path. Write expected source, owner, target, span, routes, candidates, and coverage for each variant before timing.
 
