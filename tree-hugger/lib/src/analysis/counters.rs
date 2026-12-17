@@ -26,6 +26,10 @@ static MANIFEST_READS: AtomicU64 = AtomicU64::new(0);
 static INDEX_REBUILDS: AtomicU64 = AtomicU64::new(0);
 static NAME_INDEX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static PACKAGE_OCCURRENCE_LOADS: AtomicU64 = AtomicU64::new(0);
+static NAME_MATCH_QUERIES: AtomicU64 = AtomicU64::new(0);
+static NAME_LOOKUP_KEYS_CHECKED: AtomicU64 = AtomicU64::new(0);
+static PACKAGE_EVIDENCE_INDEX_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static PACKAGE_EVIDENCE_MATCH_ENTRIES: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -112,6 +116,26 @@ pub struct WorkCounters {
     /// outgoing targets were asked for, on either side. Judging a target,
     /// a route hop or a consulted source loads none.
     pub package_occurrence_loads: u64,
+    /// Executions of a set-based statement matching requested names against
+    /// a name index: one per projection per batch of trusted keys and batch
+    /// of names. Adding requested names adds batches, never per-name
+    /// statements.
+    pub name_match_queries: u64,
+    /// Distinct analysis keys whose name-index trust a name lookup
+    /// evaluated: one per distinct key per lookup request, however many
+    /// sources share the key or names are requested.
+    pub name_lookup_keys_checked: u64,
+    /// Entries a package search examined while indexing an eligible file's
+    /// evidence by name (imports, module-bound locals, impl clauses,
+    /// declared relations and occurrences), counting rejected entries. It
+    /// grows with the files' evidence, not with the number of seeds.
+    pub package_evidence_index_entries: u64,
+    /// Entries a package search visited while matching seeds to an indexed
+    /// file's evidence: alias-origin probes, populated evidence groups and
+    /// their entries, and occurrences read for a bounded context check. A
+    /// whole-collection scan per seed shows up here as growth with the
+    /// number of seeds.
+    pub package_evidence_match_entries: u64,
 }
 
 impl WorkCounters {
@@ -137,6 +161,12 @@ impl WorkCounters {
             index_rebuilds: self.index_rebuilds - earlier.index_rebuilds,
             name_index_fallbacks: self.name_index_fallbacks - earlier.name_index_fallbacks,
             package_occurrence_loads: self.package_occurrence_loads - earlier.package_occurrence_loads,
+            name_match_queries: self.name_match_queries - earlier.name_match_queries,
+            name_lookup_keys_checked: self.name_lookup_keys_checked - earlier.name_lookup_keys_checked,
+            package_evidence_index_entries: self.package_evidence_index_entries
+                - earlier.package_evidence_index_entries,
+            package_evidence_match_entries: self.package_evidence_match_entries
+                - earlier.package_evidence_match_entries,
         }
     }
 }
@@ -168,6 +198,10 @@ pub fn work_counters() -> WorkCounters {
         index_rebuilds: INDEX_REBUILDS.load(Ordering::Relaxed),
         name_index_fallbacks: NAME_INDEX_FALLBACKS.load(Ordering::Relaxed),
         package_occurrence_loads: PACKAGE_OCCURRENCE_LOADS.load(Ordering::Relaxed),
+        name_match_queries: NAME_MATCH_QUERIES.load(Ordering::Relaxed),
+        name_lookup_keys_checked: NAME_LOOKUP_KEYS_CHECKED.load(Ordering::Relaxed),
+        package_evidence_index_entries: PACKAGE_EVIDENCE_INDEX_ENTRIES.load(Ordering::Relaxed),
+        package_evidence_match_entries: PACKAGE_EVIDENCE_MATCH_ENTRIES.load(Ordering::Relaxed),
     }
 }
 
@@ -243,4 +277,20 @@ pub(crate) fn count_name_index_fallbacks(files: usize) {
 
 pub(crate) fn count_package_occurrence_loads(files: usize) {
     PACKAGE_OCCURRENCE_LOADS.fetch_add(files as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_name_match_queries(statements: usize) {
+    NAME_MATCH_QUERIES.fetch_add(statements as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_name_lookup_keys_checked(keys: usize) {
+    NAME_LOOKUP_KEYS_CHECKED.fetch_add(keys as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_package_evidence_index_entries(entries: usize) {
+    PACKAGE_EVIDENCE_INDEX_ENTRIES.fetch_add(entries as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn count_package_evidence_match_entries(entries: usize) {
+    PACKAGE_EVIDENCE_MATCH_ENTRIES.fetch_add(entries as u64, Ordering::Relaxed);
 }

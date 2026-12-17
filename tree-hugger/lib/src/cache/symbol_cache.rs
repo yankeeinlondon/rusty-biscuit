@@ -611,22 +611,21 @@ impl SymbolCache {
         let store = self.store().inspect_err(|error| unavailable(error)).ok()?;
         let keys: Vec<Option<AnalysisKey>> = sources.iter().map(|source| self.analysis_key(source).ok()).collect();
         let known: Vec<AnalysisKey> = keys.iter().flatten().copied().collect();
-        let used = store.lookup_used_names(&known, names).inspect_err(|error| unavailable(error)).ok()?;
-        let imported = store.lookup_imported_names(&known, names).inspect_err(|error| unavailable(error)).ok()?;
-        let mut answers: HashMap<AnalysisKey, Option<Vec<String>>> = HashMap::new();
-        for ((key, used), (_, imported)) in used.into_iter().zip(imported) {
-            let answer = match (used, imported) {
-                (super::store::NameMatch::Known(mut used), super::store::NameMatch::Known(imported)) => {
-                    used.extend(imported);
-                    used.sort_unstable();
-                    used.dedup();
-                    Some(used)
-                }
-                _ => None,
-            };
-            answers.insert(key, answer);
-        }
-        Some(keys.into_iter().map(|key| key.and_then(|key| answers.get(&key).cloned().flatten())).collect())
+        let mut answers = store
+            .lookup_reference_names(&known, names)
+            .inspect_err(|error| unavailable(error))
+            .ok()?
+            .into_iter();
+        // The store answers each known key in order, so a source without a
+        // key consumes no answer.
+        Some(
+            keys.into_iter()
+                .map(|key| match key.and_then(|_| answers.next()) {
+                    Some((_, super::store::NameMatch::Known(names))) => Some(names),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
     fn store(&self) -> Result<&Store, &StoreError> {

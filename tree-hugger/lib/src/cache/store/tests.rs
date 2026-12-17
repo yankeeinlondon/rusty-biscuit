@@ -274,6 +274,127 @@ fn name_lookups_trust_only_an_intact_projection() {
     assert_eq!(used, vec![(key(1), NameMatch::Unknown), (key(3), NameMatch::Unknown)]);
 }
 
+/// A key distinct from every [`key`], for requests wider than one batch.
+fn wide_key(index: u16) -> AnalysisKey {
+    let mut bytes = [0xA5; 32];
+    bytes[..2].copy_from_slice(&index.to_be_bytes());
+    AnalysisKey(bytes)
+}
+
+fn reference_bundle(key: AnalysisKey, used: &[&str], imported: &[&str]) -> WriteBundle {
+    WriteBundle {
+        projections: Projections {
+            imports: imported.iter().map(|name| (Some("api".to_owned()), (*name).to_owned())).collect(),
+            used_names: Some(names(used)),
+            ..Projections::default()
+        },
+        ..bundle(key, coverage(None, &[Capability::Occurrences], None))
+    }
+}
+
+/// One reference lookup spanning both batch limits answers every requested
+/// key in input order with the sorted union of both indexes' matches. It
+/// decides each distinct key's trust once and runs one statement per
+/// projection, key batch and name batch, never one per name.
+#[test]
+fn a_reference_lookup_matches_both_indexes_in_bounded_batches() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    let store = Store::open_unshared(&path).unwrap();
+    const HELD: u16 = 130;
+    for index in 0..HELD {
+        let own = format!("n{index}");
+        // "alpha" twice: several rows for one name.
+        store
+            .write(reference_bundle(wide_key(index), &["alpha", "alpha", "shared", &own], &["beta", "shared"]))
+            .unwrap();
+    }
+    let (empty, damaged, unrelated, absent) = (key(1), key(2), key(3), key(4));
+    store.write(reference_bundle(empty, &[], &[])).unwrap();
+    store.write(reference_bundle(damaged, &["alpha"], &["beta"])).unwrap();
+    store.write(reference_bundle(unrelated, &["alpha", "shared"], &["beta"])).unwrap();
+    with_test_connection(&path, |connection| {
+        connection.execute("DELETE FROM projection WHERE analysis_key = ?1 AND projection = 2", [&damaged.0[..]])
+    })
+    .unwrap();
+
+    // Reverse order, with a key and a name repeated.
+    let mut keys: Vec<AnalysisKey> = (0..HELD).rev().map(wide_key).collect();
+    keys.extend([empty, damaged, absent, wide_key(7), empty]);
+    let mut requested = names(&["shared", "alpha", "beta", "alpha"]);
+    requested.extend((0..770).map(|index| format!("n{index}")));
+    let distinct_names: usize = 773;
+    let trusted_keys = usize::from(HELD) + 1;
+    let distinct_keys = usize::from(HELD) + 3;
+
+    let before = crate::analysis::counters::work_counters();
+    let answers = store.lookup_reference_names(&keys, &requested).unwrap();
+    let work = crate::analysis::counters::work_counters().since(before);
+
+    let held = |index: u16| NameMatch::Known(names(&["alpha", "beta", &format!("n{index}"), "shared"]));
+    let mut expected: Vec<(AnalysisKey, NameMatch)> = (0..HELD).rev().map(|index| (wide_key(index), held(index))).collect();
+    expected.extend([
+        (empty, NameMatch::Known(Vec::new())),
+        (damaged, NameMatch::Unknown),
+        (absent, NameMatch::Unknown),
+        (wide_key(7), held(7)),
+        (empty, NameMatch::Known(Vec::new())),
+    ]);
+    assert_eq!(answers, expected);
+    assert_eq!(work.name_lookup_keys_checked, distinct_keys as u64, "one trust decision per distinct key");
+    assert_eq!(
+        work.name_match_queries,
+        (2 * trusted_keys.div_ceil(reader::LOOKUP_KEY_BATCH) * distinct_names.div_ceil(reader::LOOKUP_NAME_BATCH)) as u64
+    );
+    assert_eq!(work.name_match_queries, 8, "two projections, two key batches, two name batches");
+
+    // The damaged key's use-name index alone is intact: the single-index
+    // lookup still trusts it, the reference lookup needs both.
+    assert_eq!(
+        store.lookup_used_names(&[damaged], &names(&["alpha"])).unwrap(),
+        vec![(damaged, NameMatch::Known(names(&["alpha"])))]
+    );
+
+    let before = crate::analysis::counters::work_counters();
+    let answers = store.lookup_reference_names(&keys, &[]).unwrap();
+    let work = crate::analysis::counters::work_counters().since(before);
+    assert_eq!(answers.len(), keys.len());
+    assert_eq!(answers[0], (wide_key(HELD - 1), NameMatch::Known(Vec::new())));
+    assert_eq!(answers[usize::from(HELD) + 1], (damaged, NameMatch::Unknown));
+    assert_eq!(work.name_lookup_keys_checked, distinct_keys as u64, "trust is still decided without names");
+    assert_eq!(work.name_match_queries, 0, "no names, no matching statement");
+
+    let before = crate::analysis::counters::work_counters();
+    assert_eq!(store.lookup_reference_names(&[], &requested).unwrap(), Vec::new());
+    assert_eq!(crate::analysis::counters::work_counters().since(before).name_lookup_keys_checked, 0, "no keys, no job");
+}
+
+/// Both production projections' matching statement searches by the key
+/// index, so it reads only the requested analyses' rows.
+#[test]
+fn the_name_matching_statements_search_by_analysis_key() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    Store::open_unshared(&path).unwrap().write(bundle(key(1), declarations_only())).unwrap();
+    for projection in [Projection::Used, Projection::Import] {
+        let table = projection.table();
+        let plan = with_test_connection(&path, |connection| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", reader::match_names_sql(projection, 3, 2));
+            let mut statement = connection.prepare(&sql)?;
+            let parameters = rusqlite::params![&key(1).0[..], &key(2).0[..], &key(3).0[..], "alpha", "beta"];
+            let rows = statement.query_map(parameters, |row| row.get::<_, String>(3))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap();
+        let searched = format!("INDEX {table}_key (analysis_key=?)");
+        assert!(
+            plan.iter().any(|detail| detail.starts_with(&format!("SEARCH {table} ")) && detail.contains(&searched)),
+            "{table}: {plan:?}"
+        );
+        assert!(!plan.iter().any(|detail| detail.starts_with(&format!("SCAN {table}"))), "{table}: {plan:?}");
+    }
+}
+
 fn markers(path: &Path, key: AnalysisKey) -> Vec<(i64, i64, i64, i64, Vec<u8>)> {
     with_test_connection(path, |connection| {
         let mut statement = connection.prepare(

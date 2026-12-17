@@ -877,11 +877,17 @@ fn a_required_member_alias_is_resolved_in_both_reports() {
 
 /// A type annotation on the declarator does not hide the literal `require`:
 /// the TypeScript call is resolved in both reports, as is a literal
-/// computed key. A renamed local with a default, or one destructured in a
-/// dynamic import's callback, stays a limited use of the written member,
-/// which `hug refs` does not list.
+/// computed key. A renamed local with a default, one destructured in a
+/// dynamic import's callback, or one read through a computed member of the
+/// required module stays a limited use of the written member, which `hug
+/// refs` does not list. Files whose name indexes lack `read` are still
+/// searched because they load modules by call, so a warm cache reports
+/// byte for byte what `--no-cache` does.
 #[test]
 fn annotated_and_defaulted_required_member_aliases_in_both_reports() {
+    use tree_hugger::SourceFile;
+    use tree_hugger::cache::{SymbolCache, testing};
+
     let api = "function read() {\n  return 1;\n}\n\nmodule.exports = { read };\n";
     let repo = Repo::committed(&[
         ("package.json", "{\"name\": \"calc\"}\n"),
@@ -890,9 +896,47 @@ fn annotated_and_defaulted_required_member_aliases_in_both_reports() {
         ("fallback.js", "const { read: parse = () => 0 } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
         ("keyed.js", "const { [\"read\"]: parse } = require(\"./api\");\n\nfunction run() {\n  return parse();\n}\n"),
         ("lazy.js", "function load() {\n  return import(\"./api\").then(({ read: parse }) => parse());\n}\n"),
+        (
+            "computed.js",
+            "const key = process.argv[2];\nconst pick = require(\"./api\")[key]; // read\nfunction computed() { return pick(); }\n",
+        ),
     ]);
     repo.write("api.js", &api.replace("return 1", "return 2"));
-    let report = repo.json(&["blast-radius", "--json"]);
+    let modes: [&[&str]; 4] = [
+        &["blast-radius", "--depth", "2", "--json"],
+        &["blast-radius", "--depth", "2", "--jsonl"],
+        &["blast-radius", "--depth", "2", "--plain"],
+        &["--json", "refs", "read"],
+    ];
+    let uncached: Vec<String> = modes.iter().map(|args| repo.stdout(&[*args, &["--no-cache"]].concat())).collect();
+    let db = crate::db_in(repo.temp.path());
+    assert!(!db.exists());
+    // The cold run fills the cache; the warm run answers from its indexes.
+    for state in ["cold", "warm"] {
+        for (args, expected) in modes.iter().zip(&uncached) {
+            assert_eq!(&repo.stdout(args), expected, "{state} cache, hug {args:?}");
+        }
+    }
+
+    let cache = SymbolCache::open(db.clone());
+    let indexed = |file: &str, table: &str| {
+        let key = cache.key(&SourceFile::read(repo.dir.path().join(file)).unwrap()).unwrap();
+        let projection = if table == "used_name" { 5 } else { 2 };
+        let trusted = testing::query_i64(
+            &db,
+            &format!("SELECT COUNT(*) FROM projection WHERE analysis_key = X'{key}' AND projection = {projection}"),
+        );
+        assert_eq!(trusted, 1, "{file} has a {table} projection");
+        testing::query_i64(&db, &format!("SELECT COUNT(*) FROM {table} WHERE analysis_key = X'{key}' AND name = 'read'"))
+    };
+    // Neither name index holds `read` for any loading file: each is admitted
+    // by the loader rule (it calls `require` or `import()` and spells a seed
+    // name), not by the index.
+    for file in ["typed.ts", "fallback.js", "keyed.js", "lazy.js", "computed.js"] {
+        assert_eq!((indexed(file, "used_name"), indexed(file, "import_name")), (0, 0), "{file}");
+    }
+
+    let report = json_of(&uncached[0]);
     let dependents = report["changes"][0]["dependents"].as_array().expect("dependents");
     let caller = |file: &str| dependents.iter().find(|dependent| dependent["file"] == file).unwrap_or_else(|| panic!("{file}: {report}"));
     let typed = caller("typed.ts");
@@ -912,8 +956,14 @@ fn annotated_and_defaulted_required_member_aliases_in_both_reports() {
         (Some("name_only"), Some("parse"), Some("dynamic_import")),
         "{report}"
     );
+    let computed = caller("computed.js");
+    assert_eq!(
+        (computed["tier"].as_str(), computed["evidence"][0]["written"].as_str(), computed["evidence"][0]["limit"].as_str()),
+        (Some("name_only"), Some("pick"), Some("unsupported_form")),
+        "{report}"
+    );
 
-    let refs = repo.json(&["--json", "refs", "read"]);
+    let refs = json_of(&uncached[3]);
     let files: Vec<&str> = refs["files"].as_array().unwrap().iter().map(|file| file["file"].as_str().unwrap()).collect();
     assert_eq!(files, ["api.js", "keyed.js", "typed.ts"], "only the proven uses are listed: {refs}");
     assert_eq!(refs["files"][2]["resolved"][0]["written"], "parse", "{refs}");

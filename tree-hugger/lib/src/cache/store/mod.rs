@@ -16,7 +16,7 @@
 //! [`Store::begin_scope`], and [`Store::collect_if_due`] removes missing or
 //! idle roots and unreferenced idle analyses at most once a day.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
@@ -751,24 +751,38 @@ impl Store {
         self.ask_writer(|reply| writer::WriteJob::Collect { doomed, reply }).map(Some)
     }
 
+    /// Which of `names` each of `keys` uses or imports, from the use-name
+    /// and import-name indexes (imported names, not aliases) read in one
+    /// snapshot, in the order of `keys`: the union of both indexes' matches,
+    /// or [`NameMatch::Unknown`] unless both indexes are trusted.
+    pub(crate) fn lookup_reference_names(
+        &self,
+        keys: &[AnalysisKey],
+        names: &[String],
+    ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
+        self.lookup(reader::LookupProjections::References, keys, names)
+    }
+
     /// Which of `names` the use-name index of each of `keys` holds, in the
     /// order of `keys`.
+#[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
     pub(crate) fn lookup_used_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Used, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Used), keys, names)
     }
 
     /// Which of `names` the import index (imported names, not aliases) of
     /// each of `keys` holds, in the order of `keys`.
+#[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
     pub(crate) fn lookup_imported_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Import, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Import), keys, names)
     }
 
     /// Which of `names` the declaration index of each of `keys` holds, in
@@ -779,28 +793,38 @@ impl Store {
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
-        self.lookup(schema::Projection::Declared, keys, names)
+        self.lookup(reader::LookupProjections::One(schema::Projection::Declared), keys, names)
     }
 
+    /// Sends one reader job for the distinct `keys` and answers in the order
+    /// of `keys`, repeating the answer of a key listed more than once.
     fn lookup(
         &self,
-        projection: schema::Projection,
+        projections: reader::LookupProjections,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
-        let keys = keys.to_vec();
+        let mut seen = HashSet::with_capacity(keys.len());
+        let distinct: Vec<AnalysisKey> = keys.iter().copied().filter(|key| seen.insert(*key)).collect();
         let mut names = names.to_vec();
         names.sort_unstable();
         names.dedup();
-        self.ask_reader(|reply| reader::ReadJob::Lookup {
-            projection,
-            keys,
-            names,
-            reply,
-        })
+        let answers: HashMap<AnalysisKey, NameMatch> = self
+            .ask_reader(|reply| reader::ReadJob::Lookup {
+                projections,
+                keys: distinct,
+                names,
+                reply,
+            })?
+            .into_iter()
+            .collect();
+        Ok(keys
+            .iter()
+            .map(|key| (*key, answers.get(key).cloned().unwrap_or(NameMatch::Unknown)))
+            .collect())
     }
 
     /// Every stored analysis key, sorted.
