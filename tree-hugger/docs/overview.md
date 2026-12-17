@@ -163,7 +163,7 @@ or dumps the database. See [The Persistent Symbol Cache](./cache-design.md).
 | Use the `hug` command line | [Using the `hug` CLI](./cli.md) |
 | Understand `functions`, `types`, `symbols` and `classes` in depth | [Symbol Reports](./symbol-reports.md) |
 | Find callers, callees and usages | [Scope-Aware References](./references.md) |
-| See what a change touches and what depends on it | [Blast Radius](./blast-radius.md) |
+| See what a change touches, what depends on it, and which tests to run | [Blast Radius](./blast-radius.md) |
 | Call Tree Hugger from Rust | [Using the Library](./library.md) |
 | Read or consume the JSON records | [Symbol Records](./symbol-records.md) |
 | Know what a kind, visibility or `static` flag means per language | [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md) |

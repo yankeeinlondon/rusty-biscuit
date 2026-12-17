@@ -161,11 +161,11 @@ The records must agree with the coverage, or the analysis is
 `Inconsistent`:
 
 - a record of a kind the analysis does not cover;
-- a `true` `is_test` or `is_deprecated` in an analysis that does not cover
-  `flags`: without the capability those fields mean "not computed", so no
-  writer stores such a value. Metrics live in their own section, which exists
-  exactly when the analysis covers `metrics` and holds one entry, never
-  empty, per record;
+- a `true` `is_test`, `is_runnable_test` or `is_deprecated` in an analysis
+  that does not cover `flags`: without the capability those fields mean "not
+  computed", so no writer stores such a value. Metrics live in their own
+  section, which exists exactly when the analysis covers `metrics` and holds
+  one entry, never empty, per record;
 - a re-export report without the `reexports` capability, the capability
   without a report, or an import's `reexported` marker set without it;
 - diagnostics whose stored fingerprint disagrees with the coverage's.

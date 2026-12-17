@@ -17,7 +17,7 @@ file is the implementation map and the invariants.
 | `symbol_cache.rs` | `SymbolCache` (`open`, `configured`, `key`, `with_query_text`, `query`, `query_retaining`, `unavailable_reason`), `FingerprintInputs`, `CacheLookup`, `CacheMiss`, the analysis key, `sections_for`, `read_stored`/`decode_stored`/`assemble` (every read-side consistency check), `publish` (the 3-attempt merge loop) |
 | `database.rs` (public) | `configured_db_path`, `clear`/`Cleared`, `dump`/`CacheDump`/`DumpError`, `DATABASE_VARIABLE` (`TREE_HUGGER_DB`), `DATABASE_FILE_NAME` (`.tree-hugger.db`); what `hug cache` calls |
 | `sections.rs` | one analysis ↔ its sections: `implied_sections`, `encode_sections`, `decode_section`, `merge_records` (local slots), `projections` (name index rows) |
-| `storage/mod.rs` | `Frame` (postcard → zstd 3 → length + BLAKE3 of compressed bytes), `SECTION_WIRE_VERSION` (3), `MAX_SECTION_BYTES` (512 MiB), `Locator`, `LinkTable` (write: ID → locator), `Binding` (read: locator → stable key/ID at the reading path), `EncodeError`/`DecodeError` |
+| `storage/mod.rs` | `Frame` (postcard → zstd 3 → length + BLAKE3 of compressed bytes), `SECTION_WIRE_VERSION` (4), `MAX_SECTION_BYTES` (512 MiB), `Locator`, `LinkTable` (write: ID → locator), `Binding` (read: locator → stable key/ID at the reading path), `EncodeError`/`DecodeError` |
 | `storage/records.rs` | positional stored mirrors of `SymbolRecord` and its facets (without docs and metrics), `StoredRecordFacet<T>` (the Docs and Metrics sections: item and local entry lists, each with an `identities_digest` over kind, in-file qualified name and ordinal), `StoredRecordDocs` (`docs` plus `SymbolKindData::doc_slots` in order), `StoredValue` (tagged tree for JSON extension values), `StoredDiagnostics` |
 | `storage/evidence.rs` | `StoredImports` (imports, exports, re-export report, import inventory), `StoredReferenceEvidence` (occurrences with `path_start_byte`/`import_start_byte`, coverage) |
 | `storage/comparison.rs` | `StoredComparison` (positional `ComparisonFacts`, ranges as pairs, `COMPARISON_REVISION` checked on decode), `decode` (source-free checks), `validate` (ranges within the source; declarations of the covered kinds/read scopes match the records by kind, scope and locator, in order) |
@@ -39,7 +39,7 @@ file is the implementation map and the invariants.
   `<crate>+rev.<EXTRACTOR_REVISION>`, grammar identity read from the
   `Language`, grammar ID, and the effective `locals`/`imports`/`references`
   text. Kinds and capabilities are not key inputs; they are the coverage.
-- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `62`) with any
+- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `72`) with any
   change to extracted records; that is the only way a stored analysis of
   unchanged bytes stops matching. Old analyses are simply never addressed
   again (no migration, no refusal path to maintain).
@@ -81,7 +81,8 @@ file is the implementation map and the invariants.
   checked, only when the Locals were read). A new section kind needs a
   code, `implied_sections`, `sections_for`, encode/decode, `testing`
   naming and a dump arm.
-- **Read-side checks** (`assemble`): local slots; kinds; flags only under
+- **Read-side checks** (`assemble`): local slots; kinds; flags
+  (`is_test`, `is_runnable_test`, `is_deprecated`) only under
   their capability (metrics are structural: their section exists iff
   `Metrics` and holds one `Some` per record); Docs/Metrics entry counts,
   identity digests and doc-slot counts; when Imports were read, re-export
@@ -213,6 +214,12 @@ file is the implementation map and the invariants.
   (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_reference_names` is
   wired: `SymbolCache::indexed_name_matches` serves the package search.
   Docs mark collection **planned**.
+- **Only source facts are stored.** A record's `is_runnable_test` Boolean
+  (positional, next to `is_test` in `StoredVisibility`) is stored; the Rust
+  test marker kind, Cargo target placement, runtime test names, nextest
+  filters and reached-test paths are rebuilt per invocation from the
+  captured package (`rust/placement.rs`, `test_walk.rs`) and never enter a
+  section, so cold, warm and disabled runs give the same test lists.
 - Query text is injectable for tests (`SymbolCache::with_query_text`).
   Assert `CacheLookup::Hit` (not just equal output) in any warm-run test: an
   undecodable analysis still produces equal output.

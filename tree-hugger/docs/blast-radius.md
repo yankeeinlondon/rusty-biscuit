@@ -4,7 +4,8 @@
 this change touch, and what else might it break?" It compares your package
 with a Git base, lists every declaration that was added, removed or
 modified, and, for each one, the declarations and code regions in the same
-package that refer to it.
+package that refer to it. For Rust, it also lists the tests those references
+lead to, each with a [nextest](https://nexte.st/) filter that runs it.
 
 ```text
 $ hug --plain blast-radius
@@ -17,6 +18,9 @@ Modified (signature)
       - src/parse.rs#run 5:1 — Call parse 6:5
     resolved
       - src/cli.rs#main 3:1 — Call parse 4:5
+    Tests (depth 1)
+      (no tests found)
+      Limits: 2 helpers at the depth bound not expanded.
 
 1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
 ```
@@ -27,7 +31,10 @@ and the file's scope rules prove that call names this `parse`
 `use crate::parse::parse;` and calls it; the package's import resolution
 proves that call names this `parse` too (`resolved`). Each dependent shows
 its file and owning declaration (`src/parse.rs#run`), where that
-declaration starts, and each piece of evidence (`Call parse 6:5`).
+declaration starts, and each piece of evidence (`Call parse 6:5`). Neither
+`run` nor `main` is a test, and the search stopped at them, so the `Tests`
+block finds none and says so; `--depth 2` would follow their callers to the
+tests ([Tests a change reaches](#tests-a-change-reaches)).
 
 Use it:
 
@@ -36,7 +43,8 @@ Use it:
 - **when reviewing a branch** (`--base default`), to read the changes
   together with the code they affect;
 - **from scripts and agents** (`--json`, `--jsonl`, `--count`), for example
-  to decide which tests or files deserve a closer look.
+  to decide which files deserve a closer look, or to run just the tests a
+  change reaches ([Tests a change reaches](#tests-a-change-reaches)).
 
 ```bash
 hug blast-radius                                    # uncommitted changes and their dependents
@@ -70,8 +78,9 @@ flowchart TD
     B -- no --> E
     H --> E{--depth above 1?}
     E -- yes --> W[Follow proven dependents breadth first]
-    E -- no --> O
-    W --> O
+    E -- no --> T
+    W --> T[Follow references to runnable tests and place them in Cargo targets]
+    T --> O
 ```
 
 1. **Scope.** The command works on one package: the nearest one enclosing
@@ -114,7 +123,10 @@ flowchart TD
    [Dangling uses](#dangling-uses-of-a-removed-declaration).
 6. **Depth.** With `--depth N`, proven dependents are followed further,
    up to `N` steps; see [Following dependents further](#following-dependents-further).
-7. **Output.** One listing, JSON document, JSON Lines stream or count.
+7. **Tests.** The same references are followed, within the same depth, to
+   the runnable tests they reach, and each test is named for nextest; see
+   [Tests a change reaches](#tests-a-change-reaches).
+8. **Output.** One listing, JSON document, JSON Lines stream or count.
 
 ## Choosing a base
 
@@ -615,6 +627,13 @@ else:
 | a module-path segment that only qualifies a longer path | the `parse` in `demo::parse::parse()` is the module, not the function |
 | in Rust, C and C++, a method-call form for a free function | `p.parse()`, `p->parse()` |
 
+The own-file import rule also drops a Rust import that names a declaration
+of the same file from an inline module. In `src/lib.rs`, a
+`mod tests { use super::helper; … }` that calls `helper` is excluded, so
+neither the call nor that unit test is reported for a change to `helper`
+(`use crate::helper;` is the same). Write `use super::*;`, as most test
+modules do, or call `super::helper(…)` and the call is `established`.
+
 A lowercase qualifier is a module path that may lead to the declaration,
 so the resolver follows it: in Rust `other::parse("m")` is proven when the
 path reaches the declaration, and a first segment that names nothing in the
@@ -742,8 +761,9 @@ is). Deleting the forwarding module as well is still a proof:
 ```text
 src/entry.ts unreadable   → src/caller.ts#main  name_only (incomplete_sources)
 src/entry.ts deleted      → src/caller.ts#main  resolved, dangling
-``` The base package is read
-only when a removal is searched: no base work runs for `--count`,
+```
+
+The base package is read only when a removal is searched: no base work runs for `--count`,
 `--no-dependents`, or a selection without removals. JSON marks the
 dependent with `"dangling": true`.
 
@@ -774,6 +794,489 @@ Modified (signature)
 - Owners are compared by file and declaration ID (or file and span for
   code without an owner), and each keeps every distinct site that reaches
   it.
+- The test search has the same bound: a test further than `N` steps away is
+  not listed, and the change's `Tests` block counts the helpers left
+  unexpanded (see [Tests a change reaches](#tests-a-change-reaches)).
+
+## Tests a change reaches
+
+After the dependents, each searched change lists the **tests** its
+references lead to, and how to run each one with
+[nextest](https://nexte.st/). Take a package `demo` whose `helper` is
+called by a unit test, and by a helper `wrap` that an integration test
+calls. `src/lib.rs`:
+
+```rust
+pub fn helper(x: u32) -> u32 { x + 1 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn helper_adds() { assert_eq!(helper(1), 2); }
+}
+```
+
+`tests/it.rs`:
+
+```rust
+use demo::helper;
+fn wrap() -> u32 { helper(2) }
+#[test]
+fn integration() { assert_eq!(wrap(), 3); }
+```
+
+After an edit to `helper`'s body:
+
+```text
+$ hug blast-radius --plain --depth 2
+Base: HEAD at 9ea58ce
+Scope: package demo (.); references from other packages are not searched.
+
+Modified (body)
+  public function helper(x: u32) -> u32  src/lib.rs:1:1
+    established
+      - src/lib.rs#tests::helper_adds 7:5 — Usage helper 7:35
+    resolved
+      - tests/it.rs#wrap 2:1 — Call helper 2:20
+      - tests/it.rs#integration 4:1 (2 steps) — Usage wrap 4:31
+    Tests (depth 2)
+      - src/lib.rs#tests::helper_adds 7:5 reference path, 1 step, established
+        via src/lib.rs#tests::helper_adds Usage helper 7:35
+        nextest: package(=demo) & kind(lib) & binary(=demo) & test(=tests::helper_adds)
+      - tests/it.rs#integration 4:1 reference path, 2 steps, resolved
+        via tests/it.rs#wrap Call helper 2:20 → tests/it.rs#integration Usage wrap 4:31
+        nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)
+
+1 change (1 declaration, 0 file-level); 3 dependents listed, 2 files searched.
+```
+
+Each test shows how it was selected, its distance and tier, the **witness**
+(`via`: the chain of references, from the change to the test, that selected
+it) and its nextest **filter**: a
+[filterset](https://nexte.st/docs/filtersets/reference/) naming the Cargo
+package, the target kind, the test binary and the test's name inside that
+binary. The test's name is its module path from the crate root
+(`tests::helper_adds`), the way the test harness prints it, never derived
+from the file's path.
+
+At the default `--depth 1`, `integration` is not listed, because it is two
+references away. The block says why the list may be incomplete instead:
+
+```text
+    Tests (depth 1)
+      - src/lib.rs#tests::helper_adds 7:5 reference path, 1 step, established
+        …
+      Limits: 1 helper at the depth bound not expanded.
+```
+
+A listed test is a **candidate**: a source declaration the change's
+references reach. Tree Hugger never compiles your code, expands macros,
+evaluates features or runs nextest, so it cannot promise that a build
+contains the test, nor that no other test can fail. Dynamic calls,
+generated tests, unreadable sources and the depth bound can all hide a
+test. [Running the selected tests](#running-the-selected-tests) shows how to
+check the filters against a real build, and
+[Reading an empty list](#reading-an-empty-list) when to run more than the
+list.
+
+Only Rust tests are recognized so far. A change in another language is
+searched the same way, but no declaration in it is a test entry point, so
+its list is empty; for such a change an empty list says nothing about which
+tests to run.
+
+### What counts as a test
+
+A test is a declaration whose record has
+[`visibility.is_runnable_test`](./symbol-kinds-and-visibility/documentation-flags-and-metrics.md#deprecation-and-test-flags):
+a **test entry point**, which the test harness calls as a test. That is
+narrower than `is_test` (test-only code): a fixture helper inside
+`#[cfg(test)] mod tests` is test-only, but it is not run as a test, so the
+search goes through it to the tests that use it.
+
+In Rust, a test entry point is a free function at module level (in the file
+itself or in an inline `mod`, at any depth) whose outer attributes include
+one of these paths, with or without arguments:
+
+| Attribute | Selects |
+| --- | --- |
+| `#[test]`, `#[tokio::test]` | the one test of the function's name (`name_match: exact`) |
+| `#[rstest]`, `#[rstest::rstest]` | the function's name and every test below it (`name_match: prefix`): `rstest` adds a test per `#[case]` or value |
+
+```rust
+#[test]
+fn plain() {}                               // test
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connects() {}                      // test
+
+#[rstest::rstest]
+#[case(1)]
+#[case(2)]
+fn parses(#[case] n: u8) {}                 // test family: parses, parses::case_1, parses::case_2
+
+#[cfg_attr(feature = "net", test)]
+fn online() {}                              // test: the condition is not evaluated
+
+#[test]
+#[ignore]
+fn slow() {}                                // test: ignored tests stay candidates
+
+#[rstest::fixture]
+fn value() -> u8 { 1 }                      // not a test: a fixture
+
+#[test_log::test]
+fn logged() {}                              // not a test: only the paths above are recognized
+
+fn outer() {
+    #[test]
+    fn nested() {}                          // not a test: nested in a function
+}
+
+impl Point {
+    #[test]
+    fn method() {}                          // not a test: a method
+}
+```
+
+An `rstest` family's filter matches the name and its `::` descendants and
+nothing else, so `test(/^tests::parses($|::)/)` selects `tests::parses` and
+`tests::parses::case_1`, never `tests::parses_more`. Case names are never
+guessed. Whether to run an ignored test (`--run-ignored`) is your choice;
+the report lists it like any other. Attribute aliases (`use tokio::test as
+t;`), other test generators, and the absolute spelling `#[::tokio::test]`
+are not recognized.
+
+### How tests are found
+
+The search starts from the changed declaration and follows the same
+evidence as the dependents. When a reference's owner is a test, that test
+is selected; when it is a helper, the helper's own references are searched
+next, one step further, until `--depth` is reached:
+
+```mermaid
+flowchart TD
+    C[Changed declaration] --> S{"An added or modified test?"}
+    S -- yes --> CT["Select it: changed_test, distance 0"]
+    C --> R["Search its references, one step further"]
+    R --> O{"Who owns the reference?"}
+    O -- a test --> T["Select the test: reference_path"]
+    O -- a helper --> D{"Below --depth?"}
+    T --> D
+    D -- yes --> R
+    D -- "no, a helper" --> L1["Limit: helper at the depth bound"]
+    O -- no declaration --> E{"Inside a function body?"}
+    E -- yes --> O2["The enclosing function owns it"] --> O
+    E -- "no, an import" --> X[Not followed]
+    E -- "no, other code" --> F["Select every test in the same file and target: file_fallback"]
+```
+
+- **Distance.** A direct reference is distance 1, and each helper on the
+  way adds one. `--depth N` bounds the whole path; the default is 1. A test
+  can itself be referenced by another test, so a test below the bound is
+  followed too.
+- **Tier.** A test's tier is the weakest tier along its path. When several
+  equally short paths reach it, the one with the strongest weakest tier is
+  kept, and the report shows one witness for it, not every path.
+- **One entry per test and placement.** A test is listed once for each
+  place it runs (a file mounted in two targets is two places), with its
+  shortest path. The same test can appear under several changes; when you
+  run the tests of a whole report, deduplicate the filters.
+- **Changed tests.** An added or modified test selects itself, at distance
+  0 and with no witness, even when nothing calls it. After editing
+  `integration`'s body:
+
+  ```text
+  Modified (body)
+    private function integration()  tests/it.rs:4:1
+      (no dependents found)
+      Tests (depth 1)
+        - tests/it.rs#integration 4:1 changed test
+          nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)
+  ```
+
+- **Removed declarations.** A removed test is never listed, since there is
+  nothing left to run. A surviving use of a removed declaration
+  ([dangling](#dangling-uses-of-a-removed-declaration)) is the first step of
+  a path, marked `dangling` in the witness, and the search goes on through
+  today's code from there. After deleting `wrap` from `tests/it.rs`:
+
+  ```text
+  Removed
+    private function wrap() -> u32  tests/it.rs (base 2:1)
+      established
+        - tests/it.rs#integration 3:1 dangling — Usage wrap 3:31
+      Tests (depth 1)
+        - tests/it.rs#integration 3:1 reference path, 1 step, established
+          via tests/it.rs#integration Usage wrap 3:31 dangling
+          nextest: package(=demo) & kind(test) & binary(=it) & test(=integration)
+  ```
+
+- **Paths follow module placement.** A file mounted by two targets, or
+  twice in one target, is two placements, and a path never joins a helper
+  in one placement to a test in another unless the resolver proves the
+  reference crosses (an integration test calling the library, for example).
+  A reference whose placement cannot be proved is not followed; it is
+  counted under `unresolved_placement_sites`, and a test it names directly
+  is listed as unplaced.
+
+#### Code without a declaration owner
+
+A reference in a closure or other anonymous code has no declaration owner
+in the dependent list. For the test search alone, it belongs to the
+function whose body contains it, so a closure inside a test selects that
+test, and a closure inside a helper continues through the helper's users.
+In `tests/amb.rs`:
+
+```rust
+use demo::*;
+use demo::alt::*;
+fn go() -> u32 { helper(1) }
+#[test] fn amb() { go(); }
+#[test] fn closure() { let f = |x| demo::helper(x); f(1); }
+```
+
+The closure inside `closure` is code without a declaration owner in the
+dependent list, yet it selects the test:
+
+```text
+    resolved
+      - tests/amb.rs code without a declaration owner [5:32–5:51] — Call demo::helper 5:42
+    Tests (depth 1)
+      - tests/amb.rs#closure 5:9 reference path, 1 step, resolved
+        via tests/amb.rs#closure Call demo::helper 5:42
+```
+
+A reference outside every function, such as a `const` or `static`
+initializer, cannot be tied to one test. Rather than miss its tests, the
+search selects **every test in the same file and placement**, as a
+`file fallback`. The witness ends at the ownerless site, and no tier is
+claimed, because no test is proven to use it. `tests/table.rs`:
+
+```rust
+const START: fn(u32) -> u32 = demo::helper;
+#[test] fn uses_table() { assert_eq!(START(1), 2); }
+#[test] fn unrelated() {}
+```
+
+```text
+      - tests/table.rs#uses_table 2:9 file fallback, 1 step
+        via tests/table.rs (no declaration owner) Usage demo::helper 1:37
+        nextest: package(=demo) & kind(test) & binary(=table) & test(=uses_table)
+      - tests/table.rs#unrelated 3:9 file fallback, 1 step
+        via tests/table.rs (no declaration owner) Usage demo::helper 1:37
+        nextest: package(=demo) & kind(test) & binary(=table) & test(=unrelated)
+```
+
+A fallback adds no step: its distance is the ownerless site's. An ownerless
+`use` line selects nothing (it only imports the name). An ownerless site in
+a file with no tests, such as a shared support file, selects nothing and is
+counted as a limit (`1 site without a declaration owner with no test in its
+file`), so the empty list does not look complete. When a precise path and a
+fallback reach the same test, the precise path is reported, even when it is
+longer.
+
+#### Uncertain references: `--include name-only-test-paths`
+
+By default the search follows only proven (`established` and `resolved`)
+references, like `--depth` does for dependents. A `name_only` reference is
+used only when its owner is a test the change reaches directly; that test is
+listed with tier `name_only`. (A direct `name_only` site with no declaration
+owner still selects its file's tests as a fallback.) A `name_only` reference
+whose owner is a helper is not followed, and is counted. In the
+`tests/amb.rs` above, two glob imports bring a `helper` (the library's and
+`demo::alt`'s), so `go`'s call is `name_only`, and `amb` is not found by
+default:
+
+```text
+$ hug --plain blast-radius
+…
+      Limits: 1 name_only helper site not followed (follow with --include name-only-test-paths); …
+```
+
+`--include name-only-test-paths` follows those references through helpers
+too, within `--depth`. Every test reached that way has tier `name_only`, and
+the heading says the mode is on:
+
+```text
+$ hug --plain blast-radius --depth 2 --include name-only-test-paths
+…
+    Tests (depth 2, name-only paths followed)
+      …
+      - tests/amb.rs#amb 4:9 reference path, 2 steps, name_only
+        via tests/amb.rs#go Call helper 3:18 → tests/amb.rs#amb Call go 4:20
+        nextest: package(=demo) & kind(test) & binary(=amb) & test(=amb)
+```
+
+The option changes only the test lists. The dependents stay exactly as they
+are, and `--include name-only` (which lists more `name_only` dependents) has
+no effect on which tests are found. A common name can connect unrelated
+helpers, so expect more, and less certain, tests with the option on.
+
+### Where a test runs: Cargo targets
+
+To run a test, nextest needs to know which compiled binary holds it. Tree
+Hugger reads the package's `Cargo.toml` and follows the `mod` declarations
+from each target's crate root (`src/lib.rs`, `src/main.rs`, each file in
+`tests/`, …) to the test. The test's name is the chain of declared module
+names from the crate root, never the file's name: a `mod checks;` in
+`tests/suite/main.rs` puts `tests/suite/checks.rs`'s `parses` at
+`checks::parses` in binary `suite`. A literal `#[path = "…"]` changes the
+file a module loads, not its name. Names are spelled the way the harness
+prints them for the target's edition: a raw identifier that needs its
+prefix keeps it (`mod r#type` gives `r#type::…`), and one that does not
+loses it (`fn r#ordinary` is `ordinary`).
+
+Every placed test carries its target's settings, with Cargo's defaults
+filled in for anything the manifest omits:
+
+| Target | `kind` | Binary name | `test` default | `harness` default |
+| --- | --- | --- | --- | --- |
+| `[lib]` | `lib`, or `proc-macro` for a procedural-macro crate | the library name, with `-` written `_` | `true` | `true` |
+| `[[bin]]`, `src/main.rs` | `bin` | the binary name | `true` | `true` |
+| `[[test]]`, `tests/*.rs` | `test` | the test name | `true` | `true` |
+| `[[example]]`, `examples/*.rs` | `example` | the example name | `false` | `true` |
+| `[[bench]]`, `benches/*.rs` | `bench` | the bench name | `false` | `true` |
+
+A library and a binary may share a name (`demo`); `kind(lib)` and
+`kind(bin)` keep their tests apart. Explicit paths, `autotests = false` and
+the other automatic-discovery switches are respected. A build script is
+never a test target.
+
+**Gating is reported, not decided.** A target that only some builds
+contain keeps its filter, with the setting that gates it, so you decide
+whether your run includes it:
+
+```toml
+[[test]]
+name = "heavy"
+path = "tests/heavy.rs"
+required-features = ["slow"]   # still placed; "required_features": ["slow"]
+
+[[test]]
+name = "custom"
+path = "tests/custom.rs"
+harness = false                # unplaced: unsupported_harness
+```
+
+```text
+      - tests/custom.rs#custom 1:9 reference path, 1 step, resolved
+        via tests/custom.rs#custom Call demo::helper 1:37
+        unplaced: unsupported_harness in test custom
+      - tests/heavy.rs#heavy 1:9 reference path, 1 step, resolved
+        via tests/heavy.rs#heavy Usage demo::helper 1:39
+        nextest: package(=demo) & kind(test) & binary(=heavy) & test(=heavy)
+```
+
+- `required-features` lists the features the target needs; without them
+  Cargo does not build it (a library's `required-features` is ignored, as
+  Cargo ignores it, and reported as `[]`).
+- `test = false` (the default for examples and benches) means `cargo test`
+  and `cargo nextest` skip the target unless asked (`--examples`,
+  `--all-targets`). The test is still placed, with `"test": false`.
+- `harness = false` means the target writes its own `main`, so its tests
+  have no harness names to filter on. The test is listed **unplaced**, with
+  its package and target, and no filter.
+- A `#[cfg(…)]` on a module or test, for a feature or a platform, never
+  removes a placement: the name is still definite, and your build decides
+  whether it exists.
+
+#### Unplaced tests
+
+A test whose placement cannot be proved is still listed, as **unplaced**,
+with a typed reason and no filter. Tree Hugger never guesses a name. Where
+the target is known, the listing names it (`unplaced: conditional_module_path
+in lib demo`) and JSON keeps its facts.
+
+| Reason | Meaning, by example |
+| --- | --- |
+| `no_cargo_package` | no Cargo package encloses the file: no `Cargo.toml`, a workspace-only manifest with no `[package]`, or a manifest the resolver could not use |
+| `no_crate_root` | no crate root reaches the file: `src/orphan.rs` with no `mod orphan;` anywhere |
+| `conditional_module_path` | a conditional `#[cfg_attr(unix, path = "gated.rs")]` decides which file a module loads |
+| `ambiguous_module_route` | competing module declarations could each load the file, or a module mounts itself recursively |
+| `incomplete_module_graph` | the module tree could not be fully followed: an item-level macro call that might declare a module, an unreadable module file, or the graph's size limit |
+| `missing_package_name` | the manifest names no package, so `package(=…)` (and a library's binary name) cannot be written |
+| `build_script` | the file is compiled into the build script (`build.rs`), which never runs tests |
+| `unsupported_harness` | the target sets `harness = false` |
+| `unsupported_language` | the test's language has no runner placement yet; no language but Rust recognizes tests today, so it does not occur yet |
+
+An unplaced entry sits beside any placements that could be proved, so one
+test can have both. `incomplete_module_graph` is package-wide: one
+item-level macro call anywhere in the package, such as `thread_local! {}`,
+might declare a module the graph cannot see, so every test in that package
+gets an extra unplaced entry beside its known placements.
+
+### Running the selected tests
+
+A filter is data, not a shell command. Pass it to nextest as one argument
+(`-E`), and **check it against the build you mean to run**, with the same
+features, target platform and target selection:
+
+```bash
+# Collect the distinct filters of every placed test.
+hug blast-radius --base main --depth 2 --json \
+  | jq -r '[.changes[] | (.tests // [])[] | .placement.nextest.filter // empty] | unique | .[]' \
+  > filters.txt
+
+# For each filter, count the tests it selects in this build.
+while IFS= read -r filter; do
+  matches=$(cargo nextest list --features slow --run-ignored all -E "$filter" --message-format json \
+    | jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length')
+  [ "${matches:-0}" -gt 0 ] || echo "unresolved: $filter"
+done < filters.txt
+```
+
+The listing has every test of the build, each with a `filter-match` status,
+so count the matches rather than the rows. `--run-ignored all` counts
+`#[ignore]` tests as matches; leave it out if you do not run them.
+
+A filter that selects **no test** in your listing is an **unresolved**
+selection, never a passing one. It means the test is not in that build: a
+target whose `required-features` you did not enable, a `test = false` target
+you did not select, a test compiled out by a `#[cfg]` for another platform
+or feature, or code that changed since the report was made. Report it, and
+decide whether to widen the run; do not count it as tested. When every
+filter matches, run them together:
+
+```bash
+cargo nextest run --features slow -E 'package(=demo) & kind(test) & binary(=heavy) & test(=heavy)' \
+  -E 'package(=demo) & kind(lib) & binary(=demo) & test(/^tests::helper_cases($|::)/)'
+```
+
+Several `-E` options select the union of their tests.
+
+### Reading an empty list
+
+An empty list is good news only when the search ran and nothing limited it.
+Each change says which:
+
+| Listing | JSON `tests` | `test_discovery.status` | Meaning |
+| --- | --- | --- | --- |
+| `Tests (depth N)` with entries | `[ … ]` | `searched` | tests were found |
+| `Tests (depth N)` then `(no tests found)` | `[]` | `searched` | searched, and nothing found within the limits below |
+| no `Tests` block | `null` | `skipped` | `--no-dependents` or `--count`: nothing was searched |
+| `(formatting only; dependents not searched)` | `null` | `formatting_only` | a formatting-only edit cannot change behavior |
+| a `File-level` or `Moved` entry | `null` | `file_level` | changes outside every declaration have no declaration to search from |
+
+`null` never means "no tests". For a file-level change (an edited `use`
+line, for example) run the tests of the affected target yourself.
+
+A searched list then states its limits. Each counter is also a reason to
+widen the run:
+
+| Counter (JSON) | Listing | Meaning |
+| --- | --- | --- |
+| `name_only_helper_sites_unfollowed` | `N name_only helper sites not followed (follow with --include name-only-test-paths)` | uncertain references through helpers were not followed |
+| `unexpanded_helpers` | `N helpers at the depth bound not expanded` | helpers reached at `--depth` whose users were not searched; raise `--depth` |
+| `ownerless_sites_without_tests` | `N sites without a declaration owner with no test in its file` | code with no owner, in a file whose placement has no test |
+| `unresolved_placement_sites` | `N reference sites with an unproved module placement` | references whose module placement could not be proved, so their paths stop |
+
+The listing prints only nonzero counters, on one `Limits:` line. Sources
+and configuration that limited the test search, and that the dependent
+search did not already list, are printed once after every change, under
+`Test search (also limited by)`. A recovered parse, an unreadable file or
+unusable configuration there can hide a test just as it hides a dependent
+(see [What is not covered yet](#what-is-not-covered-yet)).
 
 ## What is not covered yet
 
@@ -897,7 +1400,9 @@ Choose at most one of the listing (the default), `--json`, `--jsonl` and
 The listing starts with the base (the commit abbreviated to seven
 characters, with `(merge base with HEAD)` for `upstream` and `default`),
 the scope and, when dependents were searched, the cross-file limit. Then
-comes one block per change, and a summary line:
+comes one block per change (its dependents, then its `Tests` block when it
+was searched; see [Tests a change reaches](#tests-a-change-reaches)), and a
+summary line:
 
 ```text
 File-level
@@ -910,6 +1415,8 @@ Modified (signature)
 Added
   private function more()  tools/a.rs:2:1
     (no dependents found)
+    Tests (depth 1)
+      (no tests found)
 
 3 changes (2 declarations, 1 file-level); 1 dependent listed, 10 files searched.
 ```
@@ -928,14 +1435,15 @@ at the top of this page; `record` holds the full
 
 ```json
 {
-  "report_schema_version": 1,
-  "schema_version": { "major": 5, "minor": 3 },
+  "report_schema_version": 2,
+  "schema_version": { "major": 5, "minor": 4 },
   "root_dir": "/home/me/demo",
   "base": { "requested": "head", "selected_ref": "HEAD",
             "commit_id": "4def73f2c1…", "merge_base": false },
   "scope": { "kind": "package", "name": "demo", "path": "." },
   "coverage": { "dependents_searched": true, "files_searched": 3,
-                "limited_files": [], "inaccessible": [], "config_limits": [] },
+                "limited_files": [], "inaccessible": [], "config_limits": [],
+                "test_search": { "limited_files": [], "inaccessible": [], "config_limits": [] } },
   "changes": [
     {
       "entry": "symbol",
@@ -961,7 +1469,8 @@ at the top of this page; `record` holds the full
           "distance": 1,
           "dangling": false,
           "file": "src/parse.rs",
-          "owner": { "id": "0c41d2…", "name": "run", "qualified_name": "run", "kind": "Function" },
+          "owner": { "id": "0c41d2…", "name": "run", "qualified_name": "run", "kind": "Function",
+                     "is_test": false, "is_runnable_test": false },
           "span": { … },
           "evidence": [ { "kind": "call", "written": "parse", "span": { … } } ]
         },
@@ -970,21 +1479,29 @@ at the top of this page; `record` holds the full
           "distance": 1,
           "dangling": false,
           "file": "src/cli.rs",
-          "owner": { "id": "e7e7cb…", "name": "main", "qualified_name": "main", "kind": "Function" },
+          "owner": { "id": "e7e7cb…", "name": "main", "qualified_name": "main", "kind": "Function",
+                     "is_test": false, "is_runnable_test": false },
           "span": { … },
           "evidence": [ { "kind": "call", "written": "parse", "span": { … },
                           "route": [ { "kind": "import", "file": "src/cli.rs", "span": { … } } ] } ]
         }
-      ]
+      ],
+      "tests": [],
+      "test_discovery": {
+        "status": "searched", "depth": 1, "include_name_only_test_paths": false,
+        "name_only_helper_sites_unfollowed": 0, "unexpanded_helpers": 0,
+        "ownerless_sites_without_tests": 0, "unresolved_placement_sites": 0
+      }
     }
   ],
   "errors": []
 }
 ```
 
-- `report_schema_version` is this report's own version, independent of the
-  declaration reports' versions; `schema_version` is the symbol-record
-  schema.
+- `report_schema_version` is this report's own version (`2`, which added
+  `tests`, `test_discovery`, `coverage.test_search` and the owner flags),
+  independent of the declaration reports' versions; `schema_version` is the
+  symbol-record schema.
 - `root_dir` is the checkout root. Every other path is relative to it and
   uses `/`. `scope.path` is the scope root relative to it (`.` for the
   root itself); `scope.name` is `null` for a directory scope.
@@ -997,7 +1514,9 @@ at the top of this page; `record` holds the full
   probable rename, as for `--changed`.
 - `coverage.name_only_counts` and `name_only_listed` are present only when
   the declaration was searched. `owner` is `null` for code without a
-  declaration owner. `distance` is `1` for direct dependents and grows
+  declaration owner; otherwise it names the declaration and copies its
+  record's `is_test` (test-only code) and `is_runnable_test` (a test entry
+  point) flags. `distance` is `1` for direct dependents and grows
   with `--depth`; `dangling` is `true` for a surviving use of a removed
   declaration.
 - An evidence site carries `route` (resolved and dangling evidence, each
@@ -1006,9 +1525,66 @@ at the top of this page; `record` holds the full
   they apply.
 - `coverage.config_limits` lists package configuration that limited a
   resolver: `{"file", "pointer", "line", "column", "reason"}`.
+- `coverage.test_search` holds the same three lists for the searches only
+  the test search ran (declarations the dependent search did not search); it
+  is `null` when nothing was searched.
+- `tests` and `test_discovery` sit beside `dependents` in every symbol
+  change; `tests` is `null` unless `test_discovery.status` is `searched`
+  (see [Reading an empty list](#reading-an-empty-list)), and
+  `test_discovery.depth` is `null` when the search was skipped. Each test
+  is shaped as below.
 - A file-level change is
   `{"entry": "file_level", "base_path", "current_path", "base_ranges",
-  "current_ranges", "moved", "formatting"}`.
+  "current_ranges", "moved", "formatting", "tests": null,
+  "test_discovery"}`, its status `file_level`.
+
+A test entry, for the `rstest` family `tests::helper_cases` (spans elided):
+
+```json
+{
+  "file": "src/lib.rs",
+  "owner": { "id": "3fa070…", "name": "helper_cases", "qualified_name": "tests::helper_cases",
+             "kind": "Function", "is_test": true, "is_runnable_test": true },
+  "span": { … },
+  "selection": "reference_path",
+  "distance": 1,
+  "tier": "established",
+  "evidence": [
+    { "file": "src/lib.rs", "owner": { … }, "span": { … },
+      "site": { "kind": "usage", "written": "helper", "span": { … },
+                "route": [ { "kind": "glob", "file": "src/lib.rs", "span": { … } } ] },
+      "dangling": false }
+  ],
+  "placement": {
+    "state": "placed",
+    "reason": null,
+    "nextest": {
+      "package": "demo",
+      "target": { "kind": "lib", "name": "demo", "root": "src/lib.rs", "test": true,
+                  "harness": true, "required_features": [], "proc_macro": false },
+      "test_name": "tests::helper_cases",
+      "name_match": "prefix",
+      "filter": "package(=demo) & kind(lib) & binary(=demo) & test(/^tests::helper_cases($|::)/)"
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `file`, `owner`, `span` | the test's file, declaration and declaration span |
+| `selection` | `changed_test` (the change is the test), `reference_path` (a chain of references) or `file_fallback` (an ownerless site in the test's file) |
+| `distance` | references from the change: `0` for a changed test; a fallback has its ownerless site's distance |
+| `tier` | the weakest tier along the path; `null` for a changed test and a file fallback |
+| `evidence` | the witness, from the change toward the test: each step's `file`, `owner` (`null` for an ownerless site), `span`, `site` (shaped like dependent evidence) and `dangling`; empty for a changed test |
+| `placement.state` | `placed` (a filter exists) or `unplaced` |
+| `placement.reason` | `null` when placed; else one of the [unplaced reasons](#unplaced-tests) |
+| `placement.nextest` | the Cargo and nextest facts, or `null` when none is known; in an unplaced test any unknown fact is `null` (a `harness = false` test keeps `package` and `target`) |
+| `nextest.target` | `kind` (`lib`, `proc-macro`, `bin`, `test`, `example`, `bench`), `name` (the binary; `null` when it would come from a missing package name), `root` (the crate root file), `test`, `harness`, `required_features` and `proc_macro` |
+| `nextest.test_name`, `name_match`, `filter` | the test's name from the crate root, `exact` or `prefix` (an `rstest` family), and the filterset |
+
+Runner facts sit under the runner's own key (`nextest`), so another runner
+can be added beside it for another language.
 - `errors` is always last. Each names a `file`, a `kind`
   (`base_unanalyzable` or `current_unanalyzable`) and a `message`.
 
@@ -1016,21 +1592,24 @@ at the top of this page; `record` holds the full
 
 `--jsonl` writes one self-contained object per change: the two versions,
 `root_dir`, `base`, `scope`, the package `coverage` (the same object as
-in `--json`, repeated on every line so a line read alone still names the
-configuration and files that limited its dependents), and the change
-under `change`. An empty
+in `--json`, `test_search` included, repeated on every line so a line read
+alone still names the configuration and files that limited its dependents
+and tests), and the change under `change`. An empty
 comparison writes nothing, and file errors go to stderr.
 
 `--count` prints the number of entries, symbol and file-level together,
-followed by a newline. It never searches dependents, so it is cheap.
+followed by a newline. It never searches dependents or tests, so it is
+cheap.
 
 ### When nothing is searched
 
 The package is not captured at all for `--no-dependents`, for `--count`,
 when no change is selected, and when every selected change is
-formatting-only. JSON then reports `"dependents_searched": false` and
-`"files_searched": 0`, and the listing leaves out the cross-file line and
-the "dependents listed" part of the summary.
+formatting-only. JSON then reports `"dependents_searched": false`,
+`"files_searched": 0` and `"test_search": null`, each change has
+`"tests": null` with its `test_discovery.status` (`skipped` or
+`formatting_only`), and the listing leaves out the cross-file line, the
+`Tests` blocks and the "dependents listed" part of the summary.
 
 ## Ordering
 
@@ -1044,6 +1623,13 @@ disabled.
   then the file-level entry.
 - **Dependents** are ordered by distance, tier (`established`, `resolved`,
   `name_only`), path, the owner's position, then the owner's ID.
+- **Tests** are ordered by distance, selection (`changed_test`,
+  `reference_path`, `file_fallback`), tier (`established`, `resolved`,
+  `name_only`, then none), path, the test's position, then the target's
+  kind (`lib`, `proc-macro`, `bin`, `test`, `example`, `bench`), the
+  target's name and the test's name, each missing fact last, then the
+  target's root and the unplaced reason (in the order of the
+  [reason table](#unplaced-tests)).
 - **Evidence** is ordered by position.
 
 ## Exit status
@@ -1052,7 +1638,7 @@ disabled.
 | --- | --- |
 | `0` | The report was written, including an empty one and one with `inaccessible` or `limited_files` |
 | `1` | A Git, base or manifest failure (nothing on stdout), a changed source that could not be analyzed (the other entries are still written, with errors last in JSON and on stderr otherwise), or stdout could not be written |
-| `2` | An argument error: `--json-full`; two output modes; `--class formatting` without `--include formatting-changes`; `--include name-only` or `--depth` with `--count` or `--no-dependents`; a `--depth` that is not a positive integer; an empty `--base=` |
+| `2` | An argument error: `--json-full`; two output modes; `--class formatting` without `--include formatting-changes`; `--include name-only`, `--include name-only-test-paths` or `--depth` with `--count` or `--no-dependents`; a `--depth` that is not a positive integer; an empty `--base=` |
 
 `--count --no-dependents` is allowed. Argument errors are found before any
 repository or file is read.
@@ -1066,7 +1652,9 @@ files can mention a changed name, and only those files are analyzed for
 their uses.
 
 The search runs once for the changed declarations and once more for each
-deeper level of `--depth`. Each run asks the database one question for all
+deeper level of `--depth`. The test search reuses those results; a
+declaration only the test search needs is searched once per level, however
+many changes reach it. Each run asks the database one question for all
 of its files and all of their names together: the names come from every
 declaration being searched at that level, normalized the way each file's
 language compares identifiers. The database reads both indexes from one
@@ -1122,6 +1710,11 @@ cache: uncached fallback: corrupt database: file is not a database
 
 Without `--verbose` nothing is printed.
 
+Only facts read from one file's source are stored, such as a declaration's
+`is_runnable_test` flag. Test placements, names and paths depend on the
+manifest and on other files, so they are worked out again on every run from
+the sources the run captured; Cargo is never invoked.
+
 ## From Rust
 
 The command is a thin layer over `tree_hugger::blast_radius`:
@@ -1145,22 +1738,33 @@ let report = blast_radius(BlastRadiusRequest {
     changes: BTreeSet::new(),
     classes: BTreeSet::new(),
     include_formatting: false,
-    dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+    dependents: DependentSearch::Search {
+        depth: NonZeroUsize::MIN,
+        include_name_only: false,
+        include_name_only_test_paths: false,
+    },
 })?;
 for entry in &report.entries {
     if let BlastEntry::Symbol(symbol) = entry {
         let found = symbol.dependents.as_ref().map_or(0, |found| found.dependents.len());
         println!("{:?} {}: {found} dependents", symbol.change.kind, symbol.change.qualified_name);
+        for test in symbol.tests.iter().flatten() {
+            println!("  test {} ({:?})", test.owner.qualified_name, test.selection);
+        }
     }
 }
 ```
 
 `blast_radius` fails with a `ChangeRequestError` for a request failure and
-reports unanalyzable sources in `report.errors`. The search alone is
-`tree_hugger::package_references`, over a `PackageInventory` captured from a
-`PackageScope` (both in `tree_hugger::package::references`); pass a base
-`PackageInventory` (`PackageInventory::capture_base`) to trace removed
-declarations, and a `depth` above one to follow dependents further.
+reports unanalyzable sources in `report.errors`. Each `SymbolBlast` carries
+`tests` (`Option<Vec<TestDependent>>`) and `test_discovery`
+(`TestDiscoveryCoverage`), and a file-level entry is a `FileBlast`. The
+dependent search alone is `tree_hugger::package_references`, over a
+`PackageInventory` captured from a `PackageScope` (both in
+`tree_hugger::package::references`); pass a base `PackageInventory`
+(`PackageInventory::capture_base`) to trace removed declarations, and a
+`depth` above one to follow dependents further. It finds no tests: test
+discovery is available only through `blast_radius`.
 [Using the Library](./library.md#blast-radius) has more.
 
 ## Related pages

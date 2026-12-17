@@ -31,7 +31,7 @@ Then enable shell completions (see [completions](#completions)).
 | `symbols` | List all discovered symbols (locals hidden unless `--all-scopes`) |
 | `classes` | List classes, structs, interfaces and traits with members partitioned by static/instance |
 | `refs` | List the references to one declaration within its package, or its callers or callees |
-| `blast-radius` | List the declarations changed against a Git base and what depends on them in the same package |
+| `blast-radius` | List the declarations changed against a Git base, what depends on them in the same package, and the tests they reach |
 | `imports` | List imported symbols |
 | `lint` | Run lint and syntax diagnostics |
 | `god-files` | Identify oversized source files that are strong candidates for refactoring |
@@ -185,7 +185,7 @@ With `--json`, `functions`, `types`, `symbols` and `classes` print one report:
 ```json
 {
   "report_schema_version": 1,
-  "schema_version": { "major": 5, "minor": 1 },
+  "schema_version": { "major": 5, "minor": 4 },
   "root_dir": "/path/to/project",
   "files": [
     {
@@ -388,7 +388,8 @@ The full contract is in [`hug refs` in full](./references/hug-refs.md).
 
 `hug blast-radius` compares the package you run it in with a Git base,
 lists every declaration that was added, removed or modified, and for each
-one the declarations and code regions of the same package that refer to it:
+one the declarations and code regions of the same package that refer to it
+and the Rust tests those references reach:
 
 ```bash
 hug blast-radius                                    # uncommitted changes and their dependents
@@ -408,6 +409,9 @@ Modified (signature)
       - src/parse.rs#run 5:1 — Call parse 6:5
     resolved
       - src/cli.rs#main 3:1 — Call parse 4:5
+    Tests (depth 1)
+      (no tests found)
+      Limits: 2 helpers at the depth bound not expanded.
 
 1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
 ```
@@ -418,6 +422,24 @@ receiver-type resolution, by the declaration's language
 ([what each language proves](./references/language-support.md#package-resolution));
 `name_only` ones share its name but are not proven. A surviving use of a
 removed declaration is marked `dangling`.
+
+The `Tests` block lists the runnable tests (`#[test]`, `#[tokio::test]`,
+`#[rstest]` functions) that the change's references reach within `--depth`,
+each with the witness path that selected it and a nextest filter, or the
+reason no filter could be given. Here `run` and `main` are not tests, and
+the default depth stops at them, so the block says the list may be
+incomplete. With `--depth 2` a test calling `run` would be listed:
+
+```text
+    Tests (depth 2)
+      - src/parse.rs#tests::runs 13:5 reference path, 2 steps, established
+        via src/parse.rs#run Call parse 6:5 → src/parse.rs#tests::runs Call run 14:9
+        nextest: package(=demo) & kind(lib) & binary(=demo) & test(=parse::tests::runs)
+```
+
+Check each filter against `cargo nextest list` for the build you run; one
+that selects nothing is unresolved, not passed. See
+[Tests a change reaches](./blast-radius.md#tests-a-change-reaches).
 
 A method is proven only through a receiver whose written type settles which
 declaration runs. In Java, `p.norm()` on a written `Point p` stays
@@ -435,6 +457,9 @@ Modified (body)
     Uses through a value (p.member) are tied to this member only where the value's type is written; the rest are name_only.
     name_only
       - src/app/Use.java#app.Use.a 6:5 — Call p.norm 6:31
+    Tests (depth 1)
+      (no tests found)
+      Limits: 1 name_only helper site not followed (follow with --include name-only-test-paths).
 
 1 change (1 declaration, 0 file-level); 1 dependent listed, 2 files searched.
 ```
@@ -457,19 +482,21 @@ error: --base=upstream failed: the 'upstream' base needs a checked-out branch, b
 | `--class signature\|body\|docs\|formatting` | Keep only modified declarations with this class (repeatable); `formatting` needs `--include formatting-changes` |
 | `--include formatting-changes` | Also report edits that change only whitespace or ordinary comments |
 | `--include name-only` | List every name-only dependent, not just when they span at most five files |
-| `--no-dependents` | Report the changes only; no package is searched |
-| `--depth <N>` | Follow proven dependents up to `N` steps (a positive integer; default `1`); each owner is listed once, at its shortest distance |
+| `--include name-only-test-paths` | Also follow name-only references through helpers when looking for tests; only the test lists change |
+| `--no-dependents` | Report the changes only; no package is searched for dependents or tests |
+| `--depth <N>` | Follow proven dependents up to `N` steps (a positive integer; default `1`); each owner is listed once, at its shortest distance. The test search has the same bound |
 | `--jsonl` | One self-contained JSON object per change (errors on stderr) |
-| `--count` | Print only the number of reported changes, file-level entries included; no package is searched |
+| `--count` | Print only the number of reported changes, file-level entries included; no package is searched for dependents or tests |
 | `--exported`, `--exclude-symbols` and the [selectors](#selectors) `--file`, `--name`, `--exact`, `--kind`, `--scope`, `--all-scopes`, `--visibility`, `--in`, `--exclude-tests`, `--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params` | Keep only the declarations they select, matched on the current record (the base record for a removal); any of them drops file-level entries |
 | `--exclude-files`, `--language`, `--no-cache` | As for the other commands; `--language` narrows the changes, not the search |
 
 The output is the listing, `--json`, `--jsonl` or `--count`; choose at most
 one. `--plain` removes styles, hyperlinks and wrapping from the listing.
 `--json-full` is rejected, as are `--class formatting` without
-`--include formatting-changes`, `--include name-only` or `--depth` with
-`--count` or `--no-dependents`, and a `--depth` that is not a positive
-integer (all exit `2`).
+`--include formatting-changes`, `--include name-only`,
+`--include name-only-test-paths` or `--depth` with `--count` or
+`--no-dependents`, and a `--depth` that is not a positive integer (all
+exit `2`).
 
 The command exits `0` for any report, including an empty one; `1` when Git,
 the base or a package manifest fails (nothing is written to stdout), or
@@ -478,7 +505,8 @@ written, with the errors last in `--json` and on stderr otherwise); and `2`
 for an argument error.
 
 [Blast Radius](./blast-radius.md) has the scope rules, every filter, the
-tiers, evidence and exclusions, the JSON shape, ordering and the limits.
+tiers, evidence and exclusions, the test search and its nextest filters,
+the JSON shape (report version `2`), ordering and the limits.
 
 ## imports
 

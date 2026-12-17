@@ -4,6 +4,51 @@ Changes to Tree Hugger that alter what it reports or how its output looks,
 newest first. Each note shows the change with a before/after example where
 the output changed; the linked pages describe the current behavior.
 
+## `blast-radius` lists the tests a change reaches
+
+- **Each searched change has a `Tests` block.** The references that make up
+  the dependents are followed, within `--depth`, to Rust test entry points
+  (`#[test]`, `#[tokio::test]`, `#[rstest]`, `#[rstest::rstest]`), and each
+  test is placed in its Cargo target with a nextest filter, or listed as
+  unplaced with a reason. A searched change with no tests says
+  `(no tests found)` and the limits that may hide one.
+- **`--include name-only-test-paths`** also follows name-only references
+  through helpers, for the test lists only.
+- **JSON report version 2.** Each symbol change gains `tests` and
+  `test_discovery`, a file-level change gains `"tests": null` and its
+  `test_discovery`, the envelope's `coverage` gains `test_search`, and every
+  `owner` gains `is_test` and `is_runnable_test`.
+- **Symbol schema 5.4.** Records gain the required
+  `visibility.is_runnable_test` flag. Analyses stored by earlier versions
+  are recomputed on first use.
+
+Before:
+
+```text
+$ hug --plain blast-radius
+…
+    resolved
+      - src/cli.rs#main 3:1 — Call parse 4:5
+
+1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
+```
+
+After:
+
+```text
+$ hug --plain blast-radius
+…
+    resolved
+      - src/cli.rs#main 3:1 — Call parse 4:5
+    Tests (depth 1)
+      (no tests found)
+      Limits: 2 helpers at the depth bound not expanded.
+
+1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
+```
+
+See [Tests a change reaches](./blast-radius.md#tests-a-change-reaches).
+
 ## `dead-code` reads every language's exits and keeps reachable code
 
 - **Swift, Scala, Perl, Bash and Zsh report dead code.** The rule looked for

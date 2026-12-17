@@ -14,7 +14,9 @@ the engine behind the [`hug` CLI](../cli/README.md).
   JavaScript, each with a confidence, and followed through a package's
   imports, includes and module paths in every supported language.
 - **Blast radius**: the declarations changed against a Git base, with what
-  depends on them in the same package, to any depth (`blast_radius`).
+  depends on them in the same package, to any depth, and the Rust tests
+  those references reach, each placed in its Cargo target with a nextest
+  filter (`blast_radius`).
 - **Diagnostics**, ignore comments and oversized-file ("god file") analysis.
 
 ## Install
@@ -62,8 +64,8 @@ The output is trimmed; [the guide](../docs/library.md#quick-start) shows the ful
   how each language's declarations map to kinds and access levels.
 - [Scope-Aware References](../docs/references.md): occurrences, confidence
   and coverage.
-- [Blast Radius](../docs/blast-radius.md): changed declarations and their
-  dependents.
+- [Blast Radius](../docs/blast-radius.md): changed declarations, their
+  dependents and the tests they reach.
 - [Tree Hugger's Persistent Symbol Cache](../docs/cache-design.md): the
   database, keys and invalidation.
 

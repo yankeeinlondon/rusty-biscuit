@@ -71,6 +71,33 @@ When modifying queries or symbol extraction:
    `symbols_coverage::every_language_has_one_row_in_each_report_matrix`
    requires one row per language in each
 
+## Blast-radius test discovery tests
+
+- **Library facts** go through the public `blast_radius` API on scratch
+  Cargo packages: `lib/tests/l1/blast_radius_tests.rs` (selection kinds,
+  depth, tiers, witnesses, the `TestDiscoveryCoverage` counters, skipped
+  versus searched-empty) and `blast_radius_test_placements.rs` (Cargo
+  targets, module names, unplaced reasons, file fallback). Reuse their
+  `pub(crate)` helpers (`run`, `tests`, `line`, `witness`, `limits`)
+  instead of inventing new fixtures. Ordinary dependents must stay
+  identical with and without `include_name_only_test_paths`; assert it when
+  a walk change could touch them.
+- **Selectors are checked against nextest itself, offline.**
+  `tests/l1/runnable_nextest.rs` and `rust/placement/tests.rs` compile each
+  filter with `nextest-filtering`'s `Filterset::parse` over a small `guppy`
+  package graph and match it against every row of the frozen
+  `lib/tests/fixtures/runnable_nextest/listing.json`; no L1 run builds that
+  package. Refresh the listing only when the fixture package changes: one
+  bounded run, in a temporary copy, of the command recorded in its
+  `invocation` field, normalized to the existing row shape.
+- **CLI output**: `cli/tests/changed/blast_radius.rs` (listing, JSON and
+  JSON Lines per-entry equivalence, include modes, count and exit status) and
+  the L2 `check_blast_radius_tests` in `cli/tests/level2_declarations.rs`
+  (the styled `Tests` block and its unplaced row) on all three backends.
+- **Work bounds**: `WorkCounters::package_search_seeds` proves a helper that
+  several changes reach is searched once per level
+  (`lib/tests/l1/blast_radius_reads.rs`).
+
 ## Cache tests
 
 The behavior these tests pin is in
@@ -132,6 +159,10 @@ The behavior these tests pin is in
   Revision 70 leaves qualified Rust member uses outside their declaration's
   feature gate open to package lookup instead of storing a scoped target.
   See `entry_from_extractor_revision_sixty_nine_is_not_served_for_a_qualified_call_outside_its_impl_gate`.
+  Revision 72 (schema 5.4, section wire version 4) adds the positional
+  `is_runnable_test` flag; a revision-71 entry stored under schema 5.3
+  (`OldKey::ComputedSchema`) must miss and be refilled
+  (`entry_from_extractor_revision_seventy_one_is_not_served_after_runnable_tests_are_recognized`).
   Revision 62 added the parse fact
   `parsed_with_recovery`.
 - **Store-level behavior** (identity refusals leave files byte-identical,

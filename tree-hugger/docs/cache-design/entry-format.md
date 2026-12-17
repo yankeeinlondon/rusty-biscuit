@@ -319,7 +319,7 @@ Each section row holds one **frame**:
 - compressed with zstd at level 3;
 - with the uncompressed length and a BLAKE3 checksum of the compressed
   bytes;
-- tagged with the **section wire version**, currently `3`.
+- tagged with the **section wire version**, currently `4`.
 
 A reader verifies the checksum, refuses a length over 512 MiB (so a damaged
 length cannot make it allocate without bound), checks that the decompressed

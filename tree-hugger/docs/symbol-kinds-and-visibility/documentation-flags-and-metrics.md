@@ -17,7 +17,7 @@ impl Point {
 `hug --json-full` reports (trimmed):
 
 ```json
-{ "visibility": { "is_deprecated": true, "is_test": false },
+{ "visibility": { "is_deprecated": true, "is_test": false, "is_runnable_test": false },
   "docs": {},
   "metrics": { "parameters": 1, "has_docs": false, "lines": 3, "cyclomatic": 2 } }
 ```
@@ -363,7 +363,9 @@ is exactly one of these paths, with or without arguments:
   add tests below the function's name).
 
 A marker inside `cfg_attr`, at any nesting, counts too; its condition is not
-evaluated. `#[ignore]` does not remove the flag.
+evaluated. `#[ignore]` does not remove the flag. The path is compared token
+by token, so `#[r#test]` and `#[tokio :: test]` count, while the absolute
+spelling `#[::tokio::test]` does not.
 
 ```rust
 #[tokio::test(flavor = "multi_thread")]
@@ -395,6 +397,9 @@ A nested function, a function in a `mod` declared inside a block, a method, a
 trait item, and a function whose only attributes are decorators such as
 `#[serial_test::serial]` or `#[tracing::instrument]` are never entry points.
 Attribute aliases and other test generators are not recognized.
+`hug blast-radius` reads this flag to find the tests a change reaches and
+name them for nextest; see
+[Tests a change reaches](../blast-radius.md#tests-a-change-reaches).
 
 The rules are a syntax and file-name heuristic, not a claim that a test
 runner executes the symbol. Only the attributes named here are read; nothing

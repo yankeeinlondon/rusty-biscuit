@@ -36,7 +36,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 - [Re-exports](../../../tree-hugger/docs/reexports.md): the forwarding report per language, evidence, coverage states and limit reasons
 - [Declared Type Relations](../../../tree-hugger/docs/type-relations.md): `extends`/`implements`/`unclassified_bases` per language
 - [Scope-Aware References](../../../tree-hugger/docs/references.md): occurrences, confidence, coverage reasons, recursion, `hug refs`
-- [Blast Radius](../../../tree-hugger/docs/blast-radius.md): `hug blast-radius` and `blast_radius`: package scope, change filters, dependent tiers, evidence, exclusions, limits, JSON, exit status
+- [Blast Radius](../../../tree-hugger/docs/blast-radius.md): `hug blast-radius` and `blast_radius`: package scope, change filters, dependent tiers, evidence, exclusions, the tests a change reaches (recognized test macros, Cargo placement, nextest filters, unplaced reasons, discovery limits), JSON (report version 2), exit status
 - [Cyclomatic Complexity](../../../tree-hugger/docs/cyclomatic-complexity.md): counting rules, when the value is `null`
 - [Cache Design](../../../tree-hugger/docs/cache-design.md): how the cache is used and maintained, with detail pages for the key and database layout, the lookup, and damaged stored data
 - [Using the Library](../../../tree-hugger/docs/library.md): the Rust API guide (canonical; `lib/README.md` is only an overview)
@@ -49,7 +49,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 |---------|---------|
 | `functions`, `types`, `symbols`, `classes` | Declaration reports (`classes` splits static/instance members) |
 | `refs <symbol>` / `refs --id <id>` | References to one declaration: its own file, plus uses the package resolvers prove from the package's other files and in its own file (field uses, typed method calls) (`--callers` / `--callees`) |
-| `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` (default `head`), with dependents (`established`/`resolved`/`name_only`, `dangling` for removals) to `--depth N`; `--change`, `--class`, `--include`, `--no-dependents`, `--jsonl`, `--count` |
+| `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` (default `head`), with dependents (`established`/`resolved`/`name_only`, `dangling` for removals) to `--depth N`, and the Rust tests they reach with nextest filters (`--include name-only-test-paths` follows uncertain helper paths); `--change`, `--class`, `--include`, `--no-dependents`, `--jsonl`, `--count` |
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics (`--deny`/`--warn`/`--allow <rule>`, `--strict`, `--experimental-semantics`) |
 | `god-files [DIR]` | Oversized files ripe for refactoring (`--high-risk`) |
@@ -98,6 +98,7 @@ Field, Property, Macro, Constant, Unknown.
 - **Extraction** (`lib/src/file/extract/`): kinds, containers, visibility and `static` flags are decided once, from each declaration node
 - **Analysis** (`lib/src/analysis/`, `lib/src/file/query.rs`): one planner runs only the passes a `SymbolQuery` needs
 - **Cache** (`lib/src/cache/`): one SQLite database of content-addressed, sectioned, strictly validated analyses, shared by every scan root and checkout
+- **Test discovery** (`lib/src/package/references/test_walk.rs`, after the ordinary dependent walk): a breadth-first walk over (declaration, Cargo module placement) states that selects `is_runnable_test` owners, reusing the ordinary walk's searches through a per-invocation memo; placement and nextest names come from `rust/placement.rs` over the resolver's module graph, never from the cache. Public report types are in `lib/src/blast_radius/tests_report.rs` (see [cli-architecture.md](./cli-architecture.md))
 - **Package reference search** (`lib/src/package/references/search.rs::search_level`, shared by `hug blast-radius` and incoming `hug refs`): per level, `LevelNames` maps each inventory language to its compatible seeds' normalized names; one `SymbolCache::indexed_name_matches` lookup answers every file; a coverage pass in inventory order applies one eligibility rule (`LanguageSeeds::eligible`, with the JS/TS `require`/`import(` loader exception) to stored and analyzed names, and records failures and recovered parses, before any site is resolved; each eligible clean file is then indexed once by name (`FileEvidence`) and only the seeds it names are dispatched to `collect_sites`, in ordinal order, so absent seeds add no per-file work (see [cache.md](./cache.md), [cli-architecture.md](./cli-architecture.md))
 - **CLI** (`cli/src/`): parallel scan with an ordered sliding window; workers analyze and render, one thread writes
 

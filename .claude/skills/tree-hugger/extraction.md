@@ -257,6 +257,13 @@ pins both.
   inside `cfg_attr` payloads at any depth (`rust_cfg_attr_payload`, shared with
   `conditional_module_attributes`); `RustTestMarker::Rstest` outranks `Exact`,
   but only the Boolean is stored (`symbols_flags::runnable_test_flags_*`).
+  Path tokens are compared after name-key normalization, so `#[r#test]` and
+  `#[tokio /* c */ :: test]` count, while `#[::tokio::test]` and other paths
+  ending in `::test` (`test_log::test`) do not. `rust/placement.rs` calls the
+  same classifier on the resolver's captured tree to choose an exact or
+  `rstest` family (`NameMatch::Prefix`) nextest matcher; that choice is never
+  cached. A change to the recognized spellings is an `EXTRACTOR_REVISION`
+  bump.
   `parameters` = own list (all curried Scala lists) minus Rust `self`
   (`declared_parameters` returns `None` when no list exists and names a
   pattern-bound parameter by its pattern text, Rust `(a, b)`/`_`, JS/TS

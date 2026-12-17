@@ -681,8 +681,8 @@ persistent cache; the report is identical to `CachePolicy::Disabled`.
 
 `tree_hugger::blast_radius` runs the comparison above for the package
 enclosing `start`, narrows the changes with the request's filters, and
-searches the same package for the dependents of each selected declaration.
-It is the engine of `hug blast-radius`:
+searches the same package for the dependents of each selected declaration
+and the runnable tests they reach. It is the engine of `hug blast-radius`:
 
 ```rust
 use std::collections::BTreeSet;
@@ -691,7 +691,10 @@ use std::path::Path;
 use tree_hugger::change::CachePolicy;
 use tree_hugger::package::checkout::ChangedBase;
 use tree_hugger::scanner::SourceSelection;
-use tree_hugger::{BlastEntry, BlastRadiusRequest, DependentSearch, SymbolQuery, SymbolScope, blast_radius};
+use tree_hugger::{
+    BlastEntry, BlastRadiusRequest, DependentSearch, RunnerPlacement, SymbolQuery, SymbolScope, TestPlacement,
+    blast_radius,
+};
 
 let report = blast_radius(BlastRadiusRequest {
     start: Path::new("."),
@@ -703,12 +706,21 @@ let report = blast_radius(BlastRadiusRequest {
     changes: BTreeSet::new(),         // empty keeps every ChangeKind
     classes: BTreeSet::new(),         // empty keeps every ChangeClass
     include_formatting: false,
-    dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+    dependents: DependentSearch::Search {
+        depth: NonZeroUsize::MIN,
+        include_name_only: false,
+        include_name_only_test_paths: false,
+    },
 })?;
 for entry in &report.entries {
     if let BlastEntry::Symbol(symbol) = entry {
         for dependent in symbol.dependents.iter().flat_map(|found| &found.dependents) {
             println!("{} <- {:?} {}", symbol.change.name, dependent.tier, dependent.path.display());
+        }
+        for test in symbol.tests.iter().flatten() {
+            if let TestPlacement::Placed(RunnerPlacement::Nextest(nextest)) = &test.placement {
+                println!("{} test {}", symbol.change.name, nextest.filter.as_deref().unwrap_or_default());
+            }
         }
     }
 }
@@ -724,6 +736,29 @@ traced through it (`Dependent::dangling`). A request failure (Git, base,
 manifest) is a `ChangeRequestError`; unanalyzable sources are
 `report.errors`; package configuration a resolver could not use is
 `report.coverage.config_limits`.
+
+Each `SymbolBlast` also carries `tests: Option<Vec<TestDependent>>` and
+`test_discovery: TestDiscoveryCoverage`. `tests` is `Some` exactly when
+`test_discovery.status` is `TestDiscoveryStatus::Searched`, and an empty
+list means searched and found nothing within the counted limits
+(`name_only_helper_sites_unfollowed`, `unexpanded_helpers`,
+`ownerless_sites_without_tests`, `unresolved_placement_sites`). A
+`TestDependent` has the test's `file`, `owner` (a `DependentOwner`, whose
+`is_test` and `is_runnable_test` copy the record's flags), `span`,
+`selection` (`TestSelection::{ChangedTest, ReferencePath, FileFallback}`),
+`distance`, `tier` (`None` for a changed test or a file fallback), its
+witness `evidence` (`TestEvidenceStep`s from the change toward the test)
+and its `placement`: `TestPlacement::Placed(RunnerPlacement::Nextest(_))`,
+where every `NextestPlacement` field is `Some`, or
+`TestPlacement::Unplaced { reason: UnplacedReason, nextest }`. A file-level
+entry is `BlastEntry::FileLevel(FileBlast)`, whose `test_discovery` status
+is `FileLevel`. `include_name_only_test_paths` follows name-only references
+through helpers for the test lists only, and `report.coverage.test_search`
+(`TestSearchCoverage`) lists what limited the searches only the test search
+ran. The work counter `WorkCounters::package_search_seeds` (read with
+`tree_hugger::work_counters()`) counts each declaration a package search
+looked up, once per search level, so it shows that a helper several changes
+reach is searched once.
 
 The search on its own is `tree_hugger::package_references`: capture a
 `PackageInventory` from a `PackageScope` (`PackageScope::discover`, then
@@ -766,7 +801,13 @@ the deciding manifest is malformed. It reads only a `Cargo.toml` or
 `find_package_root` keep treating a malformed manifest as "not a package".
 `load_cargo_manifest` and `load_node_manifest` read the facts a
 package-scoped resolver needs (Cargo targets and `auto*` flags; Node
-`name`, `workspaces` and `exports`). The Node loader accepts standard JSON
+`name`, `workspaces` and `exports`). Each `CargoTarget` carries its `kind`
+(`CargoTargetKind::{Lib, ProcMacro, Bin, Test, Example, Bench}`), `name`,
+`path`, `edition`, and its `test`, `harness`, `required_features` and
+`proc_macro` settings, with Cargo's defaults applied where the manifest
+omits them (`effective_required_features()` is empty for a library, where
+Cargo ignores the setting); a setting of the wrong type is a located
+`ManifestError`. The Node loader accepts standard JSON
 only: comments, trailing commas, duplicate keys and trailing text are
 errors. `blast_radius` decides its package scope with
 `classify_package_root`, and the package resolvers read the Cargo targets,

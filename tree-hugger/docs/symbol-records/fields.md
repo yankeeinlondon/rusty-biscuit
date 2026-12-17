@@ -19,7 +19,7 @@ Two conventions apply throughout:
 ## Header
 
 ```json
-"schema_version": { "major": 5, "minor": 1 },
+"schema_version": { "major": 5, "minor": 4 },
 "id": "ea8352547f52deac7db272b1651b1c84bfec409adcff861bcc69d19350062cd9",
 "language": "Rust",
 "kind": "Method",
@@ -589,7 +589,7 @@ definitions are in
 ## Provenance
 
 ```json
-"provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.50", "parse_pass": "docs" }
+"provenance": { "extractor": "tree-sitter", "extractor_version": "0.1.0+rev.72", "parse_pass": "docs" }
 ```
 
 | Field | Holds |

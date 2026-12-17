@@ -380,7 +380,8 @@ non-context containers. JSON adds `FileEntry.changes_by_id`; JSONL adds
 declaration paths. It rejects every argument error with exit 2 before any
 repository is read (`--json-full`, two of `--json`/`--jsonl`/`--count`,
 `--class formatting` without `--include formatting-changes`,
-`--include name-only` with `--count`/`--no-dependents`; the empty
+`--include name-only` or `--include name-only-test-paths` with
+`--count`/`--no-dependents`; the empty
 `--base=` in the `blast_base` value parser), then builds one
 `tree_hugger::BlastRadiusRequest` and calls the library. The base goes
 through `changed::ChangedRequest::new(ChangedFlag::BlastBase, base)`, so
@@ -391,7 +392,9 @@ request's `SymbolQuery` (`Declarations::Symbols.query`), and
 `has_declaration_selectors` is any record flag, positional name,
 `--exported` or `--exclude-symbols`. `--count` and `--no-dependents` both
 map to `DependentSearch::Skip`; `--depth N` (`NonZeroUsize`, default 1)
-is rejected with either of them (exit 2).
+is rejected with either of them (exit 2). `IncludeArg::NameOnlyTestPaths`
+sets `DependentSearch::Search::include_name_only_test_paths`, which changes
+only the test lists.
 
 The library owns every decision: `lib/src/blast_radius/mod.rs`
 (`blast_radius`: scope, `compare_changes`, filtering, seeds) and
@@ -513,7 +516,20 @@ consulted file loads no occurrences (`WorkCounters::package_occurrence_loads`
 counts the package search's occurrence analyses); `file_targets` refuses a
 recovered selected file before loading it, tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
 `mod.rs`: `package_references`, the breadth-first `deepen` walk,
-`package_targets`). The base side is
+`package_targets`, and the crate-private `package_references_with_tests`
+that `blast_radius` calls: it runs the ordinary walk first, filling a
+per-invocation `SearchMemo` keyed by searched declaration, then
+`test_walk.rs::walk`, so a test-only search (and a recovered file it
+discovers) can never change the ordinary report. `test_walk.rs` (read its
+module doc) is a per-change breadth-first walk over (declaration,
+`PlacementKey`) states over the raw `SiteTests` facts that `search.rs`
+keeps before ordinary consolidation; it batches every declaration a level
+needs that the memo lacks into one `search_level` call, selects
+`is_runnable_test` owners (`select`: `changed_test` > `reference_path` >
+`file_fallback` per declaration and placement), gives ownerless sites the
+enclosing callable (`search.rs::test_owner`) or a same-file fallback, and
+counts the `TestDiscoveryCoverage` limits; `order` is the report order.
+Public report types live in `lib/src/blast_radius/tests_report.rs`. The base side is
 `PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
 when a searched change is a removal (`base_inventory_walks`,
 `base_source_reads`). Both inventories take `ChangeReport::captured`
@@ -537,17 +553,29 @@ inventory order before `FileEvidence` indexes each eligible clean file's
 evidence by name and `collect_sites` resolves the matched seeds; the
 `name_match_queries`, `name_lookup_keys_checked`,
 `package_evidence_index_entries` and `package_evidence_match_entries`
-counters bound that work (`package/references/search/tests.rs` proves that
+counters bound that work, and `package_search_seeds` (one per declaration
+per level, ordinary and test searches together) proves a helper several
+changes reach is searched once (`package/references/search/tests.rs` proves that
 absent seeds add none). With the cache disabled every
 related file is analyzed, and the report must stay byte-identical. `cli/src/blast_radius.rs` only
 writes the report (listing, `--json` envelope with
-`BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit
-status (1 when `report.errors` is nonempty).
+`BLAST_REPORT_SCHEMA_VERSION` (2), `--jsonl`, `--count`) and returns the exit
+status (1 when `report.errors` is nonempty). One `change_meta` encoder
+serves `--json` and `--jsonl` (`TestMeta`, `PlacementMeta`, `NextestMeta`,
+`TestDiscoveryMeta`; every nested path through `portable_relative`), and
+`CoverageMeta::test_search` rides on every JSON Lines line. The listing's
+`write_tests` prints a `Tests (depth N[, name-only paths followed])` block
+only for a searched change (`(no tests found)` when empty, then one
+`Limits:` line of nonzero counters); skipped and formatting-only changes
+print none, and `write_terminal` prints test-search coverage not already in
+the ordinary coverage under `Test search (also limited by)`.
 
 Tests: `cli/tests/changed/blast_radius.rs` (exact listing, JSON, exit
 codes, worker/cache equivalence), `lib/tests/l1/blast_radius.rs` (scope,
-tiers, exclusions, threshold, freshness) and the L2 `check_blast_radius`
-in `cli/tests/level2_declarations.rs`. User contract:
+tiers, exclusions, threshold, freshness), `lib/tests/l1/blast_radius_tests.rs`
+and `blast_radius_test_placements.rs` (test selection, witnesses, limits,
+placements and selectors through the public API), and the L2
+`check_blast_radius` in `cli/tests/level2_declarations.rs`. User contract:
 [Blast Radius](../../../tree-hugger/docs/blast-radius.md).
 
 ## Package identity for reports

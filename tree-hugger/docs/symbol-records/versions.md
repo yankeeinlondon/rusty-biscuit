@@ -48,7 +48,6 @@ Neither the schema version nor the extractor revision is part of a record's
 | 5.1 | the optional `import_span` on an occurrence, naming the particular import binding a reference uses |
 | 5.2 | the required `imports[].reexported` marker and the optional file-index `reexports` report |
 | 5.3 | the optional `field_use` on an occurrence: a field read, write, struct-literal field or (Rust) struct-pattern field in Rust, Go, C or C++, with its receiver as written |
-
 | 5.4 (current) | the required `visibility.is_runnable_test` flag: a test entry point (Rust: a module-level `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[rstest::rstest]` function) |
 
 Only 5.4 is emitted today.
@@ -126,7 +125,7 @@ fails only for a record with an empty name).
 The kind and visibility conversions cover every variant on both sides. The
 conversion does not carry `keyword`, `declaration_text`, `signature_text`,
 `relations` (`extends` and `implements` included), `semantics`, the
-`is_test` and `is_deprecated` flags, `metrics`, `attributes`, any modifier
+`is_test`, `is_runnable_test` and `is_deprecated` flags, `metrics`, `attributes`, any modifier
 other than `Static`, `StaticStorage` and `Async`,
 `type_info.generic_params` and `type_info.constraints`,
 `TypeMetadata::type_parameters`, or a type alias's aliased type. A record
