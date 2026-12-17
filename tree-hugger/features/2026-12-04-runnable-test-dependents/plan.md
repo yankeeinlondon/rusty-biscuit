@@ -4,7 +4,7 @@ feature: 2026-12-04-runnable-test-dependents
 total-phases: 5
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -51,6 +51,54 @@ skills_files_updated_during_phase_1:
 packages:
     - tree-hugger
     - tree-hugger-cli
+source_files_during_phase_2:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/rust/placement/tests.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/runnable_nextest.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.toml
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/Cargo.lock
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/listing.json
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/lib.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/src/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/main.rs
+    - tree-hugger/lib/tests/fixtures/runnable_nextest/tests/suite/checks.rs
+docs_updated_during_phase_2:
+    - docs/dependencies.md
+    - tree-hugger/docs/dependencies.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/tree-hugger/cli-architecture.md
+source_files_during_phase_3:
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/test_walk.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/blast_radius_tests.rs
+    - tree-hugger/lib/tests/l1/blast_radius_test_placements.rs
+    - tree-hugger/lib/tests/l1/blast_radius_reads.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/historical_test_files.rs
+    - tree-hugger/lib/tests/l1/cache_index_repair.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/blast_radius.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 ---
 
 # Report runnable test dependents
@@ -434,7 +482,7 @@ specification](./spec.md) defines the scope.
 
 ### Wave 2 — Graph implementation and fixture capture
 
-- [ ] Model module placements
+- [x] Model module placements
   - Implement rules 10–12 and 21 at the resolver boundary in
     `package/references/{resolver.rs,rust.rs,rust/crates.rs,rust/placement.rs,rust/members.rs}`
     and the placement-aware resolver tests. Continue working from `PackageInventory` and
@@ -452,7 +500,7 @@ specification](./spec.md) defines the scope.
     two targets. A binding in target A and a helper user in target B must never form a proven
     path. Include the positive case of a distinctly resolved library dependency from an
     integration root to prove that valid cross-target evidence still works.
-- [ ] Freeze nextest listing
+- [x] Freeze nextest listing
   - Place the small standalone workspace under `lib/tests/fixtures/runnable_nextest/`. Use
     package `hug-selector-fixture`, library name `fixture_lib`, a binary of the same name, and
     `[[test]] name = "l1"` whose `tests/suite/main.rs` declares `checks`. Set edition 2024 and
@@ -481,7 +529,7 @@ specification](./spec.md) defines the scope.
 
 ### Integration
 
-- [ ] Verify target contracts
+- [x] Verify target contracts
   - Register the fixture module and integrate the graph and listing work. Put graph placement
     unit cases under `package::references::rust::placement::tests`. Verify canonical
     crate-root selections and typed limitations with targeted L1 tests and the existing
@@ -493,7 +541,7 @@ specification](./spec.md) defines the scope.
 
 ## Phase 3 — Test discovery in the library
 
-- [ ] Share reference search
+- [x] Share reference search
   - Implement rules 12–17 in `package/references/{mod.rs,search.rs,test_walk.rs}`. Feed
     potential test endpoints and helper states from the candidate index that already serves
     ordinary dependents. Reuse search results per invocation, including duplicate helpers
@@ -504,7 +552,7 @@ specification](./spec.md) defines the scope.
     `WorkCounters`: adding multiple original seeds that meet a common helper may add distinct
     incoming sites, but searches that helper once. Verify `Skip` never runs placement, model
     Flags, or traversal, using `blast_radius_reads.rs`'s capture accounting.
-- [ ] Expose test results
+- [x] Expose test results
   - Wire the Phase 1 report types into `blast_radius/mod.rs` and implement the state mapping and
     ordering in rules 18–20. Align each walked result by seed index, retaining the selected
     current or pinned-base declaration identity. Expose unplaced candidates and limits without
@@ -515,7 +563,7 @@ specification](./spec.md) defines the scope.
     library-to-integration route and an incompatible shared-file route. Include a
     feature/platform-gated definite path alongside an unresolved placement and assert both
     appear.
-- [ ] Verify graph cases
+- [x] Verify graph cases
   - Pin depths 1 and 2, a helper with two tests, shared helper reuse, cycles, duplicate
     references and equally short paths with different weakest tiers. Use a longer precise route
     and a shorter fallback for one test and assert the precise result survives. Include a
