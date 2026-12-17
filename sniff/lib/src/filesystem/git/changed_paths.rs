@@ -1,5 +1,7 @@
 //! The changed-path observation: one pinned `HEAD`, one resolved base, one
-//! status walk. See [`GitRepo::observe_changed_paths`].
+//! status walk. See [`GitRepo::observe_changed_paths`] and, for a repository
+//! report that keeps Git's rename edges,
+//! [`GitRepo::observe_changed_paths_with_renames`].
 
 use std::path::{Path, PathBuf};
 
@@ -127,7 +129,43 @@ impl GitRepo {
         self.observe(base, StatusFilters::Disabled)
     }
 
+    /// [`Self::observe_changed_paths`] for a repository report: the same
+    /// pinned `HEAD`, base, index observation and path set, with Git's
+    /// rename edges retained and joined into moves.
+    ///
+    /// Each comparison tracks renames with Git's defaults (50% similarity,
+    /// at most 1,000 candidates, no copies, empty files never paired): the
+    /// base commit to `HEAD`, the `HEAD` tree to the index, and the index to
+    /// the working tree, where a destination is a nonignored untracked file.
+    /// Content filters stay disabled. Reading blobs for similarity is the
+    /// only work this adds to [`Self::observe_changed_paths`].
+    ///
+    /// Edges of consecutive comparisons that share a path are joined into
+    /// one [`ChangedPathMove`] when the chain is unique, its first source
+    /// exists only in the base tree and its last destination only on the
+    /// current side. Every other edge stays in
+    /// [`ChangedPathsWithRenames::renames`] unpaired: an intermediate path
+    /// that is neither base nor current, a source that is back on the
+    /// current side, or a destination the base already held.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::observe_changed_paths`]; a blob read failure during
+    /// similarity scoring is [`SniffError::Git`].
+    pub fn observe_changed_paths_with_renames(&self, base: ChangedBase) -> Result<ChangedPathsWithRenames> {
+        self.observe_inner(base, StatusFilters::Disabled, true)
+    }
+
     fn observe(&self, base: ChangedBase, filters: StatusFilters) -> Result<ChangedPaths> {
+        self.observe_inner(base, filters, false).map(|observed| observed.changed)
+    }
+
+    fn observe_inner(
+        &self,
+        base: ChangedBase,
+        filters: StatusFilters,
+        track_renames: bool,
+    ) -> Result<ChangedPathsWithRenames> {
         if self.is_bare() {
             return Err(SniffError::BareRepository {
                 path: self.repo_root().to_path_buf(),
@@ -145,14 +183,20 @@ impl GitRepo {
                     .detach(),
                 None => gix::ObjectId::empty_tree(repo.object_hash()),
             };
-            let observed = match filters {
-                StatusFilters::Configured => {
-                    super::status::collect_path_status_at(repo, Some(head_tree))?
-                }
+            let unfiltered;
+            let walked = match filters {
+                StatusFilters::Configured => repo,
                 StatusFilters::Disabled => {
-                    let unfiltered = without_filter_drivers(repo)?;
-                    super::status::collect_path_status_at(&unfiltered, Some(head_tree))?
+                    unfiltered = without_filter_drivers(repo)?;
+                    &unfiltered
                 }
+            };
+            let (observed, walk_renames) = if track_renames {
+                let (observed, renames) =
+                    super::status::collect_path_status_with_renames_at(walked, Some(head_tree), report_rewrites())?;
+                (observed, Some(renames))
+            } else {
+                (super::status::collect_path_status_at(walked, Some(head_tree))?, None)
             };
             if !observed.conflicted.is_empty() {
                 let mut conflicted: Vec<PathBuf> = observed
@@ -169,11 +213,19 @@ impl GitRepo {
 
             let mut union = observed.staged;
             union.extend(observed.unstaged);
-            union.extend(observed.untracked);
+            union.extend(observed.untracked.iter().cloned());
+            let mut committed_renames = Vec::new();
             if let Some(base_commit) = base_commit
                 && Some(base_commit) != head
             {
-                union.extend(super::discovery::tip_diff_paths(repo, base_commit, head)?);
+                if track_renames {
+                    let (paths, renames) =
+                        super::discovery::tip_diff_paths_with_renames(repo, base_commit, head)?;
+                    union.extend(paths);
+                    committed_renames = renames;
+                } else {
+                    union.extend(super::discovery::tip_diff_paths(repo, base_commit, head)?);
+                }
             }
 
             let mut paths = union
@@ -181,12 +233,225 @@ impl GitRepo {
                 .map(|path| GitPath::new(Vec::from(path)))
                 .collect::<Result<Vec<_>>>()?;
             paths.sort();
-            Ok(ChangedPaths {
+            let changed = ChangedPaths {
                 base: resolved,
                 paths,
+            };
+            let Some(walk_renames) = walk_renames else {
+                return Ok(ChangedPathsWithRenames {
+                    changed,
+                    renames: Vec::new(),
+                    moves: Vec::new(),
+                });
+            };
+            let sides = Sides {
+                base_tree: match base_commit {
+                    Some(id) => Some(
+                        repo.find_commit(id)
+                            .map_err(|e| SniffError::git("base", e))?
+                            .tree()
+                            .map_err(|e| SniffError::git("base", e))?,
+                    ),
+                    None => None,
+                },
+                head_tree: repo.find_tree(head_tree).map_err(|e| SniffError::git("head", e))?,
+                renames: &walk_renames,
+                untracked: &observed.untracked,
+            };
+            let mut renames = Vec::new();
+            for (stage, edges) in [
+                (RenameStage::Committed, committed_renames),
+                (RenameStage::Staged, walk_renames.staged.clone()),
+                (RenameStage::Unstaged, walk_renames.unstaged.clone()),
+            ] {
+                for (source, destination, exact) in edges {
+                    renames.push(RenameEdge {
+                        stage,
+                        source: GitPath::new(Vec::from(source))?,
+                        destination: GitPath::new(Vec::from(destination))?,
+                        exact,
+                    });
+                }
+            }
+            renames.sort_by(|a, b| (a.stage, &a.source, &a.destination).cmp(&(b.stage, &b.source, &b.destination)));
+            let moves = join_moves(&renames, |path| sides.in_base(path), |path| sides.in_current(path))?;
+            Ok(ChangedPathsWithRenames {
+                changed,
+                renames,
+                moves,
             })
         })
     }
+}
+
+/// Git's default rename detection (`diff.renames`, `-M`): the committed
+/// comparison's settings without copies.
+fn report_rewrites() -> gix::diff::Rewrites {
+    gix::diff::Rewrites {
+        copies: None,
+        percentage: Some(0.5),
+        limit: 1000,
+        track_empty: false,
+    }
+}
+
+/// Which comparison of a repository-report observation reported a rename.
+/// Ordered as the comparisons chain: base, `HEAD`, index, working tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum RenameStage {
+    /// The base commit to the `HEAD` commit.
+    Committed,
+    /// The `HEAD` tree to the index.
+    Staged,
+    /// The index to the working tree.
+    Unstaged,
+}
+
+/// One rename edge Git's similarity detection reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenameEdge {
+    pub stage: RenameStage,
+    pub source: GitPath,
+    pub destination: GitPath,
+    /// Both sides hold the same object (content and, for the walk, the
+    /// same Git form after end-of-line conversion).
+    pub exact: bool,
+}
+
+/// A base path joined to the current path it moved to through a unique
+/// chain of [`RenameEdge`]s.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub struct ChangedPathMove {
+    /// Present in the base tree, absent on the current side.
+    pub base: GitPath,
+    /// Present on the current side, absent from the base tree.
+    pub current: GitPath,
+}
+
+/// [`ChangedPaths`] with the rename evidence of
+/// [`GitRepo::observe_changed_paths_with_renames`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChangedPathsWithRenames {
+    /// Exactly what [`GitRepo::observe_changed_paths`] reports.
+    pub changed: ChangedPaths,
+    /// Every edge, joined or not, by stage then source and destination.
+    pub renames: Vec<RenameEdge>,
+    /// Joined moves, by base path.
+    pub moves: Vec<ChangedPathMove>,
+}
+
+/// Where a path exists, for deciding the ends of a rename chain.
+struct Sides<'a, 'repo> {
+    base_tree: Option<gix::Tree<'repo>>,
+    head_tree: gix::Tree<'repo>,
+    renames: &'a super::status::StatusRenames,
+    untracked: &'a std::collections::HashSet<gix::bstr::BString>,
+}
+
+impl Sides<'_, '_> {
+    fn in_base(&self, path: &GitPath) -> Result<bool> {
+        match &self.base_tree {
+            Some(tree) => tree_holds(tree, path),
+            None => Ok(false),
+        }
+    }
+
+    /// Present in the working tree as Git sees it: untracked, or tracked by
+    /// the index and not deleted from disk.
+    fn in_current(&self, path: &GitPath) -> Result<bool> {
+        let key = gix::bstr::BStr::new(path.as_bytes());
+        if self.untracked.contains(key) {
+            return Ok(true);
+        }
+        if self.renames.unstaged_deleted.contains(key) {
+            return Ok(false);
+        }
+        if self.renames.staged_added.contains(key) {
+            return Ok(true);
+        }
+        if self.renames.staged_deleted.contains(key) {
+            return Ok(false);
+        }
+        tree_holds(&self.head_tree, path)
+    }
+}
+
+fn tree_holds(tree: &gix::Tree<'_>, path: &GitPath) -> Result<bool> {
+    let entry = tree
+        .lookup_entry(path.as_bytes().split(|byte| *byte == b'/'))
+        .map_err(|e| SniffError::git("tree", e))?;
+    Ok(entry.is_some_and(|entry| !entry.mode().is_tree()))
+}
+
+/// Joins `edges` (sorted by stage) into moves. An edge is joinable only
+/// when no other edge of its stage shares its source or destination; a
+/// chain starts at an edge whose source no earlier edge produced and takes
+/// the one later edge leaving each destination.
+pub(crate) fn join_moves(
+    edges: &[RenameEdge],
+    in_base: impl Fn(&GitPath) -> Result<bool>,
+    in_current: impl Fn(&GitPath) -> Result<bool>,
+) -> Result<Vec<ChangedPathMove>> {
+    use std::collections::HashMap;
+
+    let mut sources: HashMap<(RenameStage, &GitPath), usize> = HashMap::new();
+    let mut destinations: HashMap<(RenameStage, &GitPath), usize> = HashMap::new();
+    for edge in edges {
+        *sources.entry((edge.stage, &edge.source)).or_default() += 1;
+        *destinations.entry((edge.stage, &edge.destination)).or_default() += 1;
+    }
+    let unique = |edge: &RenameEdge| {
+        sources[&(edge.stage, &edge.source)] == 1 && destinations[&(edge.stage, &edge.destination)] == 1
+    };
+    let joinable: Vec<&RenameEdge> = edges.iter().filter(|edge| unique(edge)).collect();
+    let next = |from: &RenameEdge| -> Vec<&RenameEdge> {
+        joinable
+            .iter()
+            .copied()
+            .filter(|edge| edge.stage > from.stage && edge.source == from.destination)
+            .collect()
+    };
+    let mut moves = Vec::new();
+    for start in &joinable {
+        let produced_earlier = joinable
+            .iter()
+            .any(|edge| edge.stage < start.stage && edge.destination == start.source);
+        if produced_earlier {
+            continue;
+        }
+        let mut end = *start;
+        let mut ambiguous = false;
+        loop {
+            let following = next(end);
+            match following.as_slice() {
+                [] => break,
+                [only] => end = only,
+                _ => {
+                    ambiguous = true;
+                    break;
+                }
+            }
+        }
+        if ambiguous || start.source == end.destination {
+            continue;
+        }
+        if in_base(&start.source)?
+            && !in_current(&start.source)?
+            && in_current(&end.destination)?
+            && !in_base(&end.destination)?
+        {
+            moves.push(ChangedPathMove {
+                base: start.source.clone(),
+                current: end.destination.clone(),
+            });
+        }
+    }
+    moves.sort();
+    Ok(moves)
 }
 
 /// A copy of `repo` whose in-memory configuration has no `filter` section,

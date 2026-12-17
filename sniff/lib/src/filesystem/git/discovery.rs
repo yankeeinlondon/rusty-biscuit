@@ -570,6 +570,73 @@ pub(crate) fn tip_diff_paths(
     Ok(paths)
 }
 
+/// One rename gix's rewrite tracker reported: `(source, destination, exact)`,
+/// where `exact` means both sides name the same object.
+pub(crate) type RawRename = (gix::bstr::BString, gix::bstr::BString, bool);
+
+/// [`tip_diff_paths`] with rename tracking: the same path set (a rename
+/// contributes its source and its destination), plus every rename edge.
+///
+/// Renames use [`committed_rewrites`] with copy tracking off, so no
+/// destination has two sources.
+///
+/// ## Errors
+///
+/// As [`tip_diff_paths`].
+pub(crate) fn tip_diff_paths_with_renames(
+    repo: &gix::Repository,
+    base: gix::ObjectId,
+    head: Option<gix::ObjectId>,
+) -> Result<(Vec<gix::bstr::BString>, Vec<RawRename>)> {
+    use gix::object::tree::diff::ChangeDetached;
+
+    let base_tree = commit_tree(repo, base)?;
+    let head_tree = match head {
+        Some(id) => commit_tree(repo, id)?,
+        None => repo.empty_tree(),
+    };
+    let rewrites = gix::diff::Rewrites {
+        copies: None,
+        ..committed_rewrites()
+    };
+    let mut platform = base_tree.changes().map_err(|e| SniffError::git("diff", e))?;
+    platform.options(|opts| {
+        opts.track_path().track_rewrites(Some(rewrites));
+    });
+
+    let mut paths = Vec::new();
+    let mut renames = Vec::new();
+    let mut cache = super::open::tree_diff_cache(repo)?;
+    platform
+        .for_each_to_obtain_tree_with_cache(
+            &head_tree,
+            &mut cache,
+            |change| -> gix::Result<std::ops::ControlFlow<()>> {
+                if change.entry_mode().is_tree() {
+                    return Ok(std::ops::ControlFlow::Continue(()));
+                }
+                match change.detach() {
+                    ChangeDetached::Rewrite {
+                        source_location,
+                        location,
+                        source_id,
+                        id,
+                        copy: false,
+                        ..
+                    } => {
+                        paths.push(source_location.clone());
+                        paths.push(location.clone());
+                        renames.push((source_location, location, source_id == id));
+                    }
+                    other => paths.push(other.location().to_owned()),
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            },
+        )
+        .map_err(|e| SniffError::git("diff", e))?;
+    Ok((paths, renames))
+}
+
 /// A commit's own tree.
 fn commit_tree(repo: &gix::Repository, commit_id: gix::ObjectId) -> Result<gix::Tree<'_>> {
     repo.find_object(commit_id)

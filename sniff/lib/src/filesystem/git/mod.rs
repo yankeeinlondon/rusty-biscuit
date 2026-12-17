@@ -50,7 +50,9 @@ pub use recent_commits::{
     RecentCommitFileKind, RecentCommitFileTypes, RecentCommitPackages, RecentCommits,
     RecentCommitsOptions, RecentCommitsProjection, RecentCommitsVerbosity, Selection,
 };
-pub use changed_paths::{ChangedPaths, ResolvedChangedBase};
+pub use changed_paths::{
+    ChangedPathMove, ChangedPaths, ChangedPathsWithRenames, RenameEdge, RenameStage, ResolvedChangedBase,
+};
 pub use committed_tree::{
     CommittedEntry, CommittedEntryKind, CommittedPathKind, CommittedTreeEntry, CommittedTreeSnapshot,
 };

@@ -417,6 +417,18 @@ README documents the wire vocabulary; this section covers how the work is shaped
   `repo::jsonc::from_str` only, which allows comments and trailing commas and nothing else looser
   than JSON. `serde_json` rejects them; `jsonc-parser`'s defaults accept too much.
 
+- **Strict dependency projection.** `repo::parse_cargo_lock_dependencies(path, bytes)` reads the
+  same typed document for a caller that compares two versions of a `Cargo.lock` (Tree Hugger's
+  repository report does). It returns every package record, identified by name, version and source,
+  with the dependency references Cargo wrote (`"itoa"`, `"itoa 1.0.18"`, or
+  `"itoa 1.0.18 (registry+…)"`); `CargoLockDependencies::resolve` finds the one record a reference
+  names. An omitted `source` is a local package record, and an omitted `dependencies` list is
+  empty. Unlike version enrichment, which skips a malformed entry, it rejects one: invalid UTF-8,
+  TOML errors (duplicate keys and trailing text included), a wrong-typed `package`, `name`,
+  `version`, `source` or `dependencies` (whole or per element), a malformed dependency spelling,
+  and a record written twice are each a `CargoLockError` variant that names the key path
+  (`package[2].dependencies[0]`) and, where known, the line.
+
 Presence probes run even when corroboration is declined, a deliberate bounded cost that adds no
 walk. `filesystem.repo.lockfile_probes` counts them; `filesystem.repo.lockfile_reads` and
 `filesystem.repo.lockfile_parses` stay at zero for a structure request.
@@ -480,7 +492,8 @@ dirty-flag, and identity requests load no blobs at all.
 
 Two methods answer "which repository-relative paths are changed, and against which commit?" Neither
 computes line statistics, patch text, rename similarity, history or inventory, and neither touches
-the network.
+the network. A third, for repository reports, adds Git's rename detection to the same observation
+(see [Renames and moves](#renames-and-moves)).
 
 - `GitRepo::observe_changed_paths(base)` returns a `ChangedPaths`: the `ResolvedChangedBase` it
   compared against and the changed paths as byte-native `GitPath`s. Use it when you will read the
@@ -586,7 +599,7 @@ Errors are failures, never empty results: a bare repository
 ([`SniffError::BareRepository`](../lib/src/error.rs)), any unmerged index entry
 ([`SniffError::MergeConflicts`](../lib/src/error.rs), naming every conflicted path anywhere in the
 repository), an unresolved or non-commit reference, and wrapped gix failures. Renames surface as
-delete/add pairs, and nothing inside a submodule or nested repository entry is descended into.
+delete/add pairs (only `observe_changed_paths_with_renames` also reports the edges), and nothing inside a submodule or nested repository entry is descended into.
 
 Malformed or truncated indexes return `SniffError::Git` from status-bearing APIs,
 including changed paths, dirty checks, category counts, rich status, and detailed
@@ -601,6 +614,53 @@ For example, `changed_paths(ChangedBase::Omitted)` fails on a
 truncated index while `detect_with_request(&GitRequest::identity())` still reports
 the repository's branch. Existing compatibility wrappers retain their documented
 error-suppression behavior.
+
+#### Renames and moves
+
+`GitRepo::observe_changed_paths_with_renames(base)` is for a report that must show a moved file as
+one change rather than a deletion and an addition. It makes the same observation as
+`observe_changed_paths` (same base, same pinned `HEAD`, one status walk, filters disabled) and
+returns a `ChangedPathsWithRenames`:
+
+- `changed`: exactly the `ChangedPaths` `observe_changed_paths` reports for the same checkout;
+- `renames`: every rename edge Git's similarity detection reported, each a `RenameEdge` with its
+  `stage`, `source`, `destination` and whether both sides are the same object (`exact`);
+- `moves`: the edges joined into `ChangedPathMove { base, current }` pairs.
+
+Each of the three comparisons tracks renames with Git's defaults: a pair must be at least 50%
+similar, at most 1,000 candidates are scored, copies are not tracked, and empty files are never
+paired. Scoring similarity reads blobs, which is the only extra work.
+
+| `RenameStage` | Compares | A destination is |
+|---|---|---|
+| `Committed` | the base commit with `HEAD` (only when they differ) | a file in `HEAD` |
+| `Staged` | the `HEAD` tree with the index | a staged file |
+| `Unstaged` | the index with the working tree | a nonignored untracked file |
+
+Edges that share a path across stages join into one move. A file committed as `a.rs` → `b.rs`,
+then moved in the index to `c.rs`, then renamed on disk to `d.rs` is one move from `a.rs` to `d.rs`:
+
+```mermaid
+flowchart LR
+    a["a.rs (base)"] -- Committed --> b["b.rs (HEAD)"]
+    b -- Staged --> c["c.rs (index)"]
+    c -- Unstaged --> d["d.rs (working tree)"]
+```
+
+A chain joins only when it is unique, its first source exists in the base tree and not on the
+current side, and its last destination exists on the current side and not in the base tree. Any
+other edge stays in `renames` without a move: for example a rename from a file added after the
+base, or one whose source path holds a new file again.
+
+```rust
+use sniff::filesystem::git::{ChangedBase, GitRepo};
+
+let repo = GitRepo::discover(std::path::Path::new("."))?.unwrap();
+let observed = repo.observe_changed_paths_with_renames(ChangedBase::from_token("main"))?;
+for moved in &observed.moves {
+    println!("{} -> {}", moved.base.escaped(), moved.current.escaped());
+}
+```
 
 ### Working-Tree State
 

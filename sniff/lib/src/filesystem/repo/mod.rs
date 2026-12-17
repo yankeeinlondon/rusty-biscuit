@@ -49,6 +49,10 @@ pub use discovery_inputs::{
 pub use glob::PACKAGE_MANIFEST_FILE_NAMES;
 pub use scope::resolve_package_and_area;
 pub use identity::{RepoIdentity, detect_repo_identity, detect_repo_identity_with_repo};
+pub use lockfile::cargo::{
+    CargoLockDependencies, CargoLockDependencyRef, CargoLockError, CargoLockLocation,
+    CargoLockPackageId, CargoLockRecord, parse_cargo_lock_dependencies,
+};
 pub use lockfile::{
     LockfileObservation, LockfileReason, LockfileStatus, StandaloneLockfileObservation,
     StandaloneLockfileTool,

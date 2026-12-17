@@ -861,3 +861,6 @@ mod index_reads;
 
 #[path = "observe_changed_paths_tests.rs"]
 mod observe;
+
+#[path = "observe_renames_tests.rs"]
+mod observe_renames;
