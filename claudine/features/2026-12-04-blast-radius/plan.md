@@ -3,9 +3,65 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/cli/Cargo.toml
+    - darkmatter/lib/Cargo.toml
+    - tree-hugger/lib/src/shared/symbol.rs
+    - tree-hugger/lib/src/error.rs
+    - tree-hugger/lib/src/file/source_file.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/ignore_directives.rs
+    - tree-hugger/lib/src/queries/mod.rs
+    - tree-hugger/lib/src/file/extract/attributes.rs
+    - tree-hugger/lib/src/file/extract/classify.rs
+    - tree-hugger/lib/src/file/extract/complexity/tests.rs
+    - tree-hugger/lib/src/package/references/c/facts.rs
+    - tree-hugger/lib/src/package/references/csharp/facts.rs
+    - tree-hugger/lib/src/package/references/go/facts.rs
+    - tree-hugger/lib/src/package/references/java/facts.rs
+    - tree-hugger/lib/src/package/references/lua/facts.rs
+    - tree-hugger/lib/src/package/references/perl/facts.rs
+    - tree-hugger/lib/src/package/references/php/facts.rs
+    - tree-hugger/lib/src/package/references/python/facts.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/scala/facts.rs
+    - tree-hugger/lib/src/package/references/shell/facts.rs
+    - tree-hugger/lib/src/package/references/swift.rs
+    - tree-hugger/lib/src/package/references/swift/facts.rs
+    - tree-hugger/cli/src/report.rs
+    - tree-hugger/lib/tests/l1/grammar_tiers.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/phase6_neovim_query_reuse.rs
+    - tree-hugger/lib/tests/l1/query_compile.rs
+    - tree-hugger/lib/tests/l1/rule_registry_consistency.rs
+    - tree-hugger/lib/tests/l1/symbols_occurrences.rs
+    - darkmatter/lib/src/lib.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/report.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/blast_radius_report.rs
+docs_updated_during_phase_1:
+    - tree-hugger/README.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/symbol-reports/streaming-and-failures.md
+    - darkmatter/README.md
+    - darkmatter/docs/dependencies.md
+    - docs/dependencies.md
+docs_created_during_phase_1:
+    - tree-hugger/docs/grammar-tiers.md
+    - darkmatter/docs/topics/blast-radius-report.md
+skills_files_updated_during_phase_1:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+packages:
+    - tree-hugger
+    - tree-hugger-cli
+    - darkmatter
 ---
 
 # Implement repository blast radius
@@ -487,14 +543,14 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Shared dependency wiring
 
-- [ ] **Declare analysis dependency**
+- [x] **Declare analysis dependency**
   - Land the Cargo feature declarations, dependency edges, and lockfile update
     from rules 2 and 3 before Wave 1. Leave grammar dispatch and report types to
     their respective tasks. The Wave 1 checkpoint builds both together.
 
 ### Wave 1 — Grammar tiers and public types
 
-- [ ] **Tier grammar builds**
+- [x] **Tier grammar builds**
   - Own Tree Hugger grammar availability, feature gates, and grammar-call
     migration. Verify isolated Core, Extended, and no-grammar
     builds plus recognition of an unavailable extension. Confirm a Core build and
@@ -503,7 +559,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     `tree-hugger-cli`, `darkmatter-cli`, `dmls`, and `claudine-cli`. Verify individual
     release-package feature closures separately from unified test builds.
 
-- [ ] **Define report types**
+- [x] **Define report types**
   - Own the Darkmatter public report/request/provider types, public export, and
     deterministic version 1 serialization contract. Include fixture assertions
     for both-sided changes, typed coverage, absence, stable ordering, and a provider
