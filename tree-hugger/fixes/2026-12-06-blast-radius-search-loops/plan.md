@@ -5,7 +5,7 @@ spec: spec.md
 total-phases: 4
 created: 2026-12-06
 status: planned
-phase: 4
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -34,6 +34,34 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4: []
+docs_updated_during_phase_4:
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/api-reference.md
+source-code:
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/reader.rs
+    - tree-hugger/lib/src/cache/store/tests.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/search/tests.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+documentation:
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/api-reference.md
+completed-phase: 4
+implemented: true
 ---
 
 # Bound the work of blast-radius searches
@@ -122,15 +150,15 @@ Batch the cache lookup for each search level and group each eligible file's evid
 
 ### Wave 4
 
-- [ ] **Update Search Docs**
+- [x] **Update Search Docs**
   - In `tree-hugger/docs/blast-radius.md` under `Cache`, explain the batched per-level lookup, a trusted empty file that skips occurrence analysis, and the loader exception using the existing require example. Explain the full-analysis and repair paths for unknown answers.
   - In `tree-hugger/docs/cache-design/entry-format.md` under `Name indexes`, describe the shared snapshot, completeness checks, combined names, and repair behavior. Update `.claude/skills/tree-hugger/cache.md` at the projection and lookup descriptions and `.claude/skills/tree-hugger/SKILL.md` at the architecture summary. Explain the per-file evidence groups and coverage pass for repo maintainers. Base the docs on code behavior and keep the fix spec as the historical record.
 
-- [ ] **Run Area Checks**
+- [x] **Run Area Checks**
   - Run `just test --no-fail-fast` and `just lint` from `tree-hugger/`. Verify the existing tests for worker count and cache modes, incoming refs, fallback notices and exit status, depth, removed declarations, clauses and fields. Fix unintended behavior changes within Tree Hugger and rerun the affected slice and final area checks after corrections. No terminal or browser tests are needed for this search-only fix.
 
 ### Final checkpoint
 
-- [ ] **Compare Frozen Reports**
+- [x] **Compare Frozen Reports**
   - After the area checks finish, rebuild the release binary with the Phase 1 command. Save it at `bin/hug-after`, then install it at the same stable invocation path used for `hug-before`. Restore the Phase 1 SQLite backup to the same database path with the reader closed and confirm the fixture index and bytes are the captured ones. Run the seven warm JSON commands again in the same order with the same settings, capturing one `darkmatter/lib` elapsed sample. Compare each report's stdout to the baseline with `cmp` and confirm equal statuses and stderr. Also run the candidate on the Phase 1 small fixture at the same path and compare all four saved modes. Investigate any mismatches and fix the implementation using the evidence and coverage rules before repeating affected verification.
   - In `implementation-log.md`, give the frozen base and HEAD, seven package names, workload and sample command, before and after times, report comparison results, count deltas, and area check results. Record the replacement workload and any observed difference from the profile's workload. Mark all completed tasks and finish with the verified change ready for review.

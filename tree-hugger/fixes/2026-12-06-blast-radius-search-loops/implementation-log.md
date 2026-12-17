@@ -38,28 +38,34 @@ decisions-for-review:
       work, so the test that adds 2,000 absent seeds proves the index cost is fixed.
       Alternative: one function, as planned; same behavior, the counters would be
       attributed inside one call. Redoing it is a local refactor of two private methods.
-message-to-agent: |-
-    Phase 3 landed the per-file evidence index in search.rs; Phase 4 is docs and the
-    frozen-report comparison.
-    - search.rs: private FileEvidence (built once per eligible clean file from &FileCx:
-      impl clauses, flat RelationEntry list, groups of ordinals by normalized name, alias
-      origins, computed module locals, module_bound) and FileEvidence::matches(&LanguageSeeds)
-      -> BTreeMap<position, SeedEvidence>; collect_sites now takes the evidence and the
-      seed's SeedEvidence (Reach {declared, exposed, alias, bound} per entry).
-      qualifies_another seeks with partition_point and stops at end_byte + 4.
-    - Counters are wired: package_evidence_index_entries / _match_entries are published once
-      per level; the dead_code markers in counters.rs are gone.
-    - Observed on the search/tests.rs fixture (two renamed-import callers): control,
-      +16 and +2,000 absent seeds all gave occurrence loads 2, key checks 3, evidence index
-      4, evidence match 6; name_match_queries 2, 2, 6. Trusted empty: keys 3, queries 2,
-      everything else 0. Put these in the docs only as behavior, not numbers.
-    - Area gates at the end of Phase 3: just test --no-fail-fast 7,226 passed, 0 slow;
-      just lint clean. The frozen-report and small-fixture byte comparisons were NOT run in
-      Phase 3 (they are Phase 4's final checkpoint); the evidence dir from Phase 1 is
-      untouched.
-    - The CLI loader-parity test found that typed.ts and keyed.js (which resolve) also lack
-      `read` in both name projections: CommonJS destructuring has no import record, so they
-      too reach the search only through the loader rule. Worth saying in the Cache docs.
+source_files_during_phase_4: []
+docs_updated_during_phase_4:
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/api-reference.md
+source-code:
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/reader.rs
+    - tree-hugger/lib/src/cache/store/tests.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/src/package/references/search/tests.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+documentation:
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/api-reference.md
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation Log for 2026-12-06-blast-radius-search-loops (4 phases)
@@ -76,7 +82,7 @@ it produced lives under the ignored evidence directory
 | Path | Contents |
 | --- | --- |
 | `$E/bin/hug-before` | predecessor release binary (sha256 `7a4e3e81…f1f3`) |
-| `$E/bin/hug` | stable invocation path; currently a copy of `hug-before` |
+| `$E/bin/hug` | stable invocation path; a copy of `hug-before` in Phase 1, replaced with `hug-after` in Phase 4 |
 | `$E/snapshot/` | standalone frozen Git fixture (the workload) |
 | `$E/capture/` | captured index, listings, diffs, status, `summary.json`, per-path `observations.json` |
 | `$E/db/hug.db` | the report database (WAL); now warm |
@@ -452,3 +458,154 @@ reader changed).
   `change_class: package` (the uncommitted tree still holds Phase 2's changes
   too), so the gates were run.
 - No skipped or pre-existing failures; no slow tests.
+
+## Phase 4
+
+`$E` = `target/blast-radius-search-loops-evidence` under the session root.
+
+### Update Search Docs
+
+- `tree-hugger/docs/blast-radius.md` › `Cache`: one database question per
+  search level for all files and names, from one snapshot; *known* answers
+  (a file with no searched name is skipped without analyzing its uses, and a
+  level where every file is skipped analyzes none) versus *unknown* answers
+  (the full-analysis path: a stored analysis is read and repairs a damaged
+  index on the way, else the file is analyzed and stored); extra names add
+  no per-file work; the loader exception with the existing
+  `const { read: parse } = require("./api")` example (indexes hold `require`
+  and `parse`, never `read`).
+- `tree-hugger/docs/cache-design/entry-format.md` › `Name indexes`: who looks
+  the indexes up (blast radius and incoming refs), one-snapshot reads,
+  completeness first (generation once per analysis, both markers, row
+  count; unknown rows never matched), combined sorted names, set-based
+  batches, an empty name request still checks trust, repair happens on the
+  ordinary analysis path, a database error makes every file unknown.
+- `.claude/skills/tree-hugger/cache.md`: new **Reference-name lookup**
+  bullet (call chain, dedup and order restoration, per-key trust, batch
+  sizes and SQL shape, empty-request rules, error handling, counters); the
+  projection bullet and the "Planned, unwired" bullet now name
+  `lookup_reference_names` as the wired lookup and the single-projection
+  lookups as test-only.
+- `.claude/skills/tree-hugger/SKILL.md` › Architecture in brief: a
+  **Package reference search** bullet (`LevelNames`, one lookup per level,
+  coverage pass in inventory order with `LanguageSeeds::eligible`,
+  `FileEvidence` per eligible clean file, seeds dispatched in ordinal order).
+- Drift found and fixed while checking the skill:
+  `.claude/skills/tree-hugger/cli-architecture.md` named a `loader_mentions`
+  helper that no longer exists (the loader rule now lives in
+  `LanguageSeeds::eligible`); the paragraph now describes the per-level
+  lookup, the shared eligibility rule, the coverage pass and the new
+  counters. `.claude/skills/tree-hugger/api-reference.md` › Work Counters
+  lacked the four counters added in Phase 2; they are listed and described.
+- Behavior only, no counts, in the docs (as the Phase 3 handoff asked).
+
+### Run Area Checks
+
+- `just test --no-fail-fast` (tree-hugger, at the start of the phase; no
+  source changed afterwards): 7,226 run, 7,226 passed, 0 skipped;
+  tree-hugger 4,246, tree-hugger-cli 2,980; **no test at or above 5 s**.
+  Log: `$E/logs/phase4-just-test.log`.
+- `just lint` (tree-hugger, after the docs edits): exit 0.
+  Log: `$E/logs/phase4-just-lint.log`.
+- The scope calculator (below) maps the four `.claude/skills/tree-hugger/`
+  files to a darkmatter L1 cell: darkmatter's guards scan the whole
+  `.claude/skills` tree. Ran from `darkmatter/`:
+  `just test-slice 'test(/^shipped_schema_corpus::/) | test(/^current_root_migration_guard::/)'`
+  → 35 run, 35 passed. Log: `$E/logs/phase4-darkmatter-slice.log`.
+
+### Compare Frozen Reports
+
+- Rebuilt with the Phase 1 command at HEAD `4899d56d7`
+  (`cargo build --locked --release -p tree-hugger-cli --bin hug`, clean
+  tree except this phase's docs): `$E/bin/hug-after`
+  (sha256 `06bfa93c…92ef`), copied to the stable path `$E/bin/hug`.
+  `hug-before` is `7a4e3e81…f1f3` (source HEAD `d3cca328d`).
+- Restore: no `hug` process alive; `primed-backup.db` (its WAL is empty,
+  integrity `ok`) copied over `$E/db/hug.db`, `hug.db-wal`/`-shm` deleted,
+  `cmp` equal. Fixture: `$E/snapshot/.git/index` equals `$E/capture/index`;
+  new `$E/scripts/verify_snapshot.py` compared all 22,851 captured paths
+  (bytes, modes, symlink targets, absent paths) with
+  `capture/observations.json`: 0 mismatches.
+- Frozen workload (unchanged from Phase 1): base
+  `ae1fd0feadd47269fc548b62c76e23d27cfe8b41`, fixture HEAD
+  `d3cca328d4a28b247878a949246a05b22748eb9e`, 22,726 tracked paths in the
+  index, 11 nonignored untracked, 2,618 tracked differences from the base
+  (1,487 Rust) plus 2 untracked Rust files. This replaces the profile's
+  workload (1,459 changed files, 799 Rust), which was not available; the
+  frozen tree is about 1.8 times larger by Rust paths.
+- Command, from `$E/snapshot/<pkg>`:
+  `$E/bin/hug blast-radius --base ae1fd0feadd47269fc548b62c76e23d27cfe8b41 --depth 2 --json`,
+  `RAYON_NUM_THREADS=4 NO_COLOR=1 TREE_HUGGER_DB=$E/db/hug.db`, the seven
+  packages in the plan's order; runner
+  `python3 -I $E/scripts/run_reports.py $E warm-after $E/db/hug.db --time darkmatter/lib`.
+  Output: `$E/reports/warm-after/`.
+
+| Package | Status before/after | stdout | stderr | Warm before (s) | Warm after (s) |
+|---|---|---|---|---|---|
+| `darkmatter/lib` | 0 / 0 | identical (57,639,638 B) | identical (empty) | **291.47** | **99.57** (timed sample) |
+| `claudine/cli` | 1 / 1 | identical | identical | 39.1 | 13.1 |
+| `claudine/lib` | 0 / 0 | identical | identical | 69.6 | 19.6 |
+| `darkmatter/dmls` | 0 / 0 | identical | identical | 20.1 | 7.5 |
+| `darkmatter/cli` | 0 / 0 | identical | identical | 7.3 | 2.7 |
+| `simplified-schema/lib` | 0 / 0 | identical | identical | 12.5 | 5.5 |
+| `renderable` | 0 / 0 | identical | identical | 0.6 | 0.6 |
+
+- All 21 stdout/stderr/status files `cmp`-equal to `warm-before`;
+  `warm-before/SHA256SUMS` still verifies. No index events.
+- Timing pair (one monotonic sample each, same host, same restored primed
+  database): `darkmatter/lib` 291.47 s → 99.57 s (about 2.9 times faster).
+  Load average at the start of the after-run was 9.69 (other sessions on
+  the host; none of this session's builds or tests ran during it), 4.21
+  right after the sample; the before-run started at 4.59. The after-run
+  was therefore measured under more load, not less. Non-timed packages
+  drop 2.3–3.6 times, except `renderable` (0.6 s both times).
+- Small CLI fixture (`$E/sample/repo`, unchanged: only `api.js` modified),
+  `python3 -I $E/scripts/sample.py $E run after` → `$E/sample/out/after/`:
+  all 36 files (4 modes × cold/warm/`--no-cache` × stdout/stderr/status)
+  `cmp`-equal to `$E/sample/out/before/`; every status 0.
+- Count deltas (deterministic, from the Phase 3 tests in
+  `package/references/search/tests.rs`; not re-measured here): on the
+  two-caller Rust fixture the control, +16 absent seeds and +2,000 absent
+  seeds each give occurrence loads 2, key checks 3, evidence index entries
+  4, evidence match entries 6; name-match statements 2, 2, 6 (one, one and
+  three name batches × two projections). Trusted empty: key checks 3,
+  statements 2, all else 0.
+
+### Test scope and OS
+
+- Requirement-to-test mapping: this phase changed docs and skills only; the
+  behavior it checks is the byte-identity of the seven frozen reports and
+  the 36 sample outputs above, plus the Phase 2/3 targeted tests that ran
+  inside the full area run.
+- Bracket 1: no changed symbols (no source edit), so it is empty. Bracket 2:
+  the full tree-hugger run above. Bracket 3: skipped. No exported
+  signature, type or output changed this phase. Across the plan the CLI is
+  the only dependent of the `tree-hugger` library, and it is inside the
+  area run. The darkmatter skill-corpus slice is the scope calculator's
+  test-input cell, not a dependent bracket.
+- Scope calculator after all edits (plan, log and spec frontmatter
+  included):
+  `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+  → `packages: ["darkmatter"]`, `change_class: package`, caused only by the
+  `.claude/skills/tree-hugger/*.md` files (each docs page alone gives
+  `[]`, `documentation`). The gates were therefore run, not skipped.
+- Cross-OS check, judged over all four phases: not needed. No phase changed
+  path handling, file-system access, process spawning or terminal output.
+  No phase added `#[cfg]` or OS-specific code. Report text is byte-identical
+  before and after, and the blast radius is two packages (tree-hugger,
+  tree-hugger-cli). CI covers the other OSes.
+- Slow tests: none (0 at or above 5 s in the area run).
+
+### State
+
+All plan tasks are checked. Implementation complete, ready for review.
+
+### Review record correction — 2026-12-16
+
+The Phase 1 evidence-layout table still described the stable `bin/hug` as
+currently a copy of `hug-before`. Phase 4 replaced it with `hug-after`.
+Review verified this by comparing the complete file bytes with Python:
+`bin/hug` equals `bin/hug-after` and differs from `bin/hug-before`.
+The table now distinguishes the Phase 1 and final states. Review also
+rechecked all 21 large-report and 36 small-fixture stdout/stderr/status
+file pairs; every before/after pair is byte-identical.

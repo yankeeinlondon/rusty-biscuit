@@ -6,10 +6,10 @@ area: tree-hugger
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-06"
-review-iterations: 0
-implemented: false
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-06
+review-iterations: 1
+implemented: true
 next-spec: 2026-12-04-runnable-test-dependents
 related:
     - 2026-12-04-blast-radius
@@ -34,6 +34,9 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # Blast radius search with one evidence index per file and level
