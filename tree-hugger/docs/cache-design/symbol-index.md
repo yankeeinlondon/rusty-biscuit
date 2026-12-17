@@ -2302,11 +2302,19 @@ CREATE TRIGGER capture_withdrawn AFTER UPDATE OF state ON capture
     DELETE FROM index_coverage WHERE capture_id = NEW.capture_id; END;
 
 CREATE TRIGGER index_coverage_delete AFTER DELETE ON index_coverage BEGIN
-    DELETE FROM index_coverage WHERE family = OLD.family AND capture_id IN
-        (SELECT capture_id FROM capture_scope WHERE witnessed_capture_id = OLD.capture_id);
+    DELETE FROM index_coverage WHERE family = OLD.family AND capture_id IN (
+        WITH RECURSIVE reader (capture_id) AS (
+            SELECT capture_id FROM capture_scope WHERE witnessed_capture_id = OLD.capture_id
+            UNION
+            SELECT w.capture_id FROM reader AS r JOIN capture_scope AS w ON w.witnessed_capture_id = r.capture_id)
+        SELECT capture_id FROM reader);
     UPDATE candidate_result SET state = 'staging' WHERE state = 'complete' AND OLD.family = 'declarations'
-        AND (declarations_capture_id = OLD.capture_id OR declarations_capture_id IN
-            (SELECT capture_id FROM capture_scope WHERE witnessed_capture_id = OLD.capture_id)); END;
+        AND (declarations_capture_id = OLD.capture_id OR declarations_capture_id IN (
+            WITH RECURSIVE reader (capture_id) AS (
+                SELECT capture_id FROM capture_scope WHERE witnessed_capture_id = OLD.capture_id
+                UNION
+                SELECT w.capture_id FROM reader AS r JOIN capture_scope AS w ON w.witnessed_capture_id = r.capture_id)
+            SELECT capture_id FROM reader)); END;
 
 CREATE TRIGGER candidate_match_insert AFTER INSERT ON candidate_match BEGIN
     UPDATE candidate_result SET state = 'staging' WHERE candidate_id = NEW.candidate_id AND state = 'complete'; END;
@@ -2349,7 +2357,10 @@ checkout). A package or residual scope names its owning area in
 `area_scope_id`; a residual scope with no area holds the checkout-level
 sources outside every area. The empty scope has no row.
 `invalidation_serial` increases whenever an observed change touches any
-input recorded for the scope; publication compares it (see
+input recorded for the scope, whether checkout-relative or absolute, or
+an input of a member capture (published or already retired) that a
+published area or checkout capture of the scope witnessed, directly or
+through another aggregate; publication compares it (see
 [Publishing declarations](#publishing-declarations)).
 
 **`scope_head`** holds, per scope, family and capability profile, the
@@ -2472,9 +2483,27 @@ inserts it after those rows in the same transaction.**
 | `reference_site`, `reference_route_step` | that capture's link-family markers |
 | `coverage_limit` | the marker of that capture and family |
 | `capture.state` → `superseded`, `invalidated`, `evicted` | every marker of that capture |
-| `index_coverage` (delete) | the same family's marker of every area or checkout capture that witnessed it, and marks dependent `candidate_result` rows `staging` (untrusted) |
+| `index_coverage` (delete) | the same family's marker of every area or checkout capture that reads it, directly or through another aggregate (a checkout that witnessed an area that witnessed the package), and marks every `candidate_result` whose endpoint is that capture or one of those aggregates `staging` (untrusted) |
 | `candidate_match` | marks its `candidate_result` `staging` |
 | `analysis` (before delete) | sets its file versions to `evicted`, which (through the rows above) withdraws every marker that relied on it; its facts and fact marker go by `ON DELETE CASCADE` |
+
+The `index_coverage` delete trigger walks the whole witness chain itself,
+with a recursive query over `capture_scope`. It cannot rely on its own
+deletes to fire it again: `PRAGMA recursive_triggers` stays off (see
+[Conventions](#conventions)), so the aggregate markers it deletes fire no
+further trigger. For example, evicting the analysis behind package `P`
+withdraws, in that one transaction, the markers of `P`, of area `A` that
+witnessed `P`, and of checkout `C` that witnessed `A`, and every
+candidate result retained against any of the three:
+
+```mermaid
+flowchart LR
+    E["analysis deleted"] --> F["file_version evicted"]
+    F --> P["P's marker deleted"]
+    P -- "witness closure" --> A["A's marker deleted"]
+    P -- "witness closure" --> C["C's marker deleted"]
+    P --> R["candidates on P, A or C: staging"]
+```
 
 On the `darkmatter/lib` sample, deleting one analysis used by a published
 capture took 2.8 ms and withdrew the capture's three markers, the marker
@@ -2739,50 +2768,114 @@ use like any other. A capture whose inventory was incomplete publishes
 
 #### Publishing an area or checkout
 
-An area capture witnesses the current heads of every member scope its
-inventory recorded. It is `complete` only when every member has a
-complete marker of the same profile and revision; a member with no head
-makes it `partial`, so an area read never certifies a missing package:
+An area or checkout capture witnesses the current heads of the member
+scopes its own inventory recorded. An area's members are its packages
+and its residual scope; a checkout's members are its areas, the packages
+outside every area, and its residual scope. The inventory passes them as
+`:members`, a JSON array of scope IDs; membership is never derived from
+`scope.area_scope_id`, which cannot name a checkout's members and keeps
+the row of a package that no longer exists until maintenance removes it.
+
+The aggregate is `complete` only when its own inventory is complete and
+every member has a complete marker of the same profile and revision. A
+member with no head, or a partial member, makes it `partial`, so an
+aggregate read never certifies a missing package. A complete inventory
+that recorded **no** members is a verified empty aggregate: `complete`,
+with zero files and rows. Its own typed limits (for example
+`missing_inventory`) are written before the marker and counted with the
+members' limits.
 
 ```sql
 SELECT 1 FROM capture WHERE capture_id = :capture AND state = 'staging' AND claim = :claim;
--- Every member scope the area inventory recorded, with the head it witnessed (NULL: none yet).
+-- Every member scope the aggregate's inventory recorded, with the head it witnessed (NULL: none yet).
 INSERT INTO capture_scope (capture_id, member_scope_id, witnessed_capture_id, witnessed_head_serial)
 SELECT :capture, s.scope_id, h.head_capture_id, coalesce(h.head_serial, 0)
-FROM scope AS s LEFT JOIN scope_head AS h
-  ON h.scope_id = s.scope_id AND h.family = 'declarations' AND h.profile_id = :profile
-WHERE s.area_scope_id = :area;
--- Complete only when every member has a complete marker of this profile and revision.
+FROM json_each(:members) AS m
+JOIN scope AS s ON s.scope_id = m.value
+LEFT JOIN scope_head AS h
+  ON h.scope_id = s.scope_id AND h.family = 'declarations' AND h.profile_id = :profile;
+-- Complete only for a complete inventory whose members (possibly none) all have a
+-- complete marker of this profile and revision.
 INSERT INTO index_coverage (capture_id, family, profile_id, revision, state, files, rows, limits, written_at)
 SELECT :capture, 'declarations', :profile, :revision,
-       CASE WHEN count(*) > 0 AND count(*) = sum(v.state IS 'complete') THEN 'complete' ELSE 'partial' END,
-       coalesce(sum(v.files), 0), coalesce(sum(v.rows), 0), coalesce(sum(v.limits), 0), :now
-FROM capture_scope AS cs LEFT JOIN index_coverage AS v
+       CASE WHEN :inventory = 'complete' AND count(cs.member_scope_id) = count(CASE WHEN v.state = 'complete' THEN 1 END)
+            THEN 'complete' ELSE 'partial' END,
+       coalesce(sum(v.files), 0), coalesce(sum(v.rows), 0),
+       coalesce(sum(v.limits), 0)
+           + (SELECT count(*) FROM coverage_limit WHERE capture_id = :capture AND family = 'declarations'),
+       :now
+FROM (SELECT 1) AS one
+LEFT JOIN capture_scope AS cs ON cs.capture_id = :capture
+LEFT JOIN index_coverage AS v
   ON v.capture_id = cs.witnessed_capture_id AND v.family = 'declarations'
- AND v.profile_id = :profile AND v.revision = :revision
-WHERE cs.capture_id = :capture;
+ AND v.profile_id = :profile AND v.revision = :revision;
+-- The previous aggregate head is retired exactly like a package's (readable by ID until evicted).
+UPDATE capture SET state = 'retired'
+WHERE capture_id = (SELECT head_capture_id FROM scope_head
+                    WHERE scope_id = :scope AND family = 'declarations' AND profile_id = :profile);
 UPDATE capture SET state = 'published', claim = NULL, inventory = :inventory, published_at = :now, last_use = :now
 WHERE capture_id = :capture AND state = 'staging' AND claim = :claim;
+-- Compare-and-swap, the same guard as a package, plus: no witnessed member is stale
+-- (its scope's serial moved past the serial it was published at). changes() must be 1,
+-- otherwise ROLLBACK.
 UPDATE scope_head SET head_capture_id = :capture, advisory_capture_id = NULL, head_serial = head_serial + 1
-WHERE scope_id = :area AND family = 'declarations' AND profile_id = :profile AND head_serial = :base_head_serial;
+WHERE scope_id = :scope AND family = 'declarations' AND profile_id = :profile
+  AND head_serial = :base_head_serial
+  AND (SELECT invalidation_serial FROM scope WHERE scope_id = :scope) = :base_invalidation_serial
+  AND NOT EXISTS (SELECT 1 FROM capture_scope AS cs
+                  JOIN capture AS m ON m.capture_id = cs.witnessed_capture_id
+                  JOIN scope AS ms ON ms.scope_id = m.scope_id
+                  WHERE cs.capture_id = :capture AND ms.invalidation_serial <> m.base_invalidation_serial);
 ```
 
+The writer checks `changes()` and rolls back exactly as for a package,
+keeping the earlier head (or none). Two kinds of change refuse the
+publication:
+
+- a change to a listing or other input the aggregate's own capture
+  recorded, observed after its claim;
+- a change to an input of a member it is about to witness. A member
+  head is published only while its scope's `invalidation_serial` still
+  equals the serial it claimed at, so a serial past the member's
+  `base_invalidation_serial` means a change was observed after the
+  member was captured: the member reads `stale`, and the aggregate must
+  not certify it.
+
+The second check matters most for an aggregate's first publication. Its
+`capture_scope` rows are written only in this transaction, so before it a
+change to a member cannot reach the aggregate's own serial. For example:
+package `P` publishes, area `A` claims for the first time, then a source
+file of `P` changes. `P`'s serial moves to 1 while its head was published
+at 0, so `A`'s head update changes no row. The worker refreshes `P` (a
+new claim at serial 1 publishes a fresh head) and retries `A` with a new
+claim under the same one-retry contract as a package. Once an aggregate
+has published, a member change also reaches it through
+[Recording an observed change](#recording-an-observed-change).
+
 If a witnessed member's marker is later withdrawn, the `index_coverage`
-delete trigger withdraws the area's marker in the same transaction.
+delete trigger withdraws the aggregate's marker in the same transaction,
+and the marker of every aggregate that reads that aggregate.
 
 #### Publishing links (dormant)
 
-The same as declarations, plus one condition in the head update: the
-declarations head must still be the capture the links were resolved
-against.
+The same as declarations, including the invalidation-serial guard, plus
+two conditions in the head update: the declarations head must still be
+the capture the links were resolved against, and that capture must not
+have been stale when the links were claimed (it was published at the
+serial the links claim observed). Otherwise links resolved against
+declarations that a change already outdated would publish with a fresh
+serial of their own.
 
 ```sql
 UPDATE scope_head SET head_capture_id = :capture, head_serial = head_serial + 1
 WHERE scope_id = :scope AND family = 'links' AND profile_id = :profile
   AND head_serial = :base_head_serial
+  AND (SELECT invalidation_serial FROM scope WHERE scope_id = :scope) = :base_invalidation_serial
   AND (SELECT head_capture_id FROM scope_head
        WHERE scope_id = :scope AND family = 'declarations' AND profile_id = :profile)
-      = :declarations_capture_id;
+      = :declarations_capture_id
+  AND (SELECT base_invalidation_serial FROM capture WHERE capture_id = :declarations_capture_id)
+      = :base_invalidation_serial;
 ```
 
 #### Retaining a candidate result
@@ -2825,12 +2918,84 @@ advisory read of one reports `stale`, and a `Current` read does not use
 it, because the request's own observations no longer match its
 `capture_input` rows, and answers on demand instead.
 
+A recorded input has two identities, and the change is routed by both:
+
+- `:path` is the changed path's key relative to the checkout that
+  reported it (`:checkout`), or `NULL` when the path lies outside that
+  checkout. It matches `checkout`-anchored inputs of that checkout only,
+  because the same relative path in another checkout is another file.
+- `:absolute_path` is the native absolute key of the same path, always
+  supplied. It matches `absolute`-anchored inputs, such as a global ignore
+  file, in **every** checkout: one such file can be read by captures of
+  several checkouts, and all of them observed it.
+
+An area or checkout capture reads its members' rows, so every published
+aggregate that witnessed an affected capture, directly or through another
+aggregate, is invalidated with it; its advisory and named reads then
+report `stale`.
+
+A witnessed member can already be `retired`: when package `P` publishes
+a replacement `P2`, area `A1` keeps reading the `P1` it witnessed until
+`A` publishes again. The routing therefore also starts from, and passes
+through, `retired` captures, but bumps only the scopes of captures that
+still read as their scope's work (`staging` and `published`; the
+`reader` column). A retired capture's own scope is not bumped for it:
+`P2` may never have read the changed path, and a read of `P1` by ID is
+already `stale` because a newer head exists.
+
+```mermaid
+flowchart RL
+    X["changed input"] --> P1["P1 (retired)"]
+    P1 -- "witnessed by" --> A1["A1 (published): A's serial + 1"]
+    A1 -- "witnessed by" --> C1["C1 (published): C's serial + 1"]
+```
+
 ```sql
 UPDATE scope SET invalidation_serial = invalidation_serial + 1
-WHERE checkout_id = :checkout AND scope_id IN (
-    SELECT c.scope_id FROM capture_input AS i JOIN capture AS c ON c.capture_id = i.capture_id
-    WHERE i.path_key = :path AND i.anchor = 'checkout' AND c.state IN ('staging', 'published'));
+WHERE scope_id IN (
+    WITH RECURSIVE affected (capture_id, scope_id, reader) AS (
+        SELECT c.capture_id, c.scope_id, c.state <> 'retired'
+        FROM capture_input AS i JOIN capture AS c ON c.capture_id = i.capture_id
+        JOIN scope AS s ON s.scope_id = c.scope_id
+        WHERE i.path_key = :path AND i.anchor = 'checkout' AND s.checkout_id = :checkout
+          AND c.state IN ('staging', 'published', 'retired')
+        UNION
+        SELECT c.capture_id, c.scope_id, c.state <> 'retired'
+        FROM capture_input AS i JOIN capture AS c ON c.capture_id = i.capture_id
+        WHERE i.path_key = :absolute_path AND i.anchor = 'absolute'
+          AND c.state IN ('staging', 'published', 'retired')
+        UNION
+        SELECT a.capture_id, a.scope_id, a.state = 'published'
+        FROM affected AS o JOIN capture_scope AS w ON w.witnessed_capture_id = o.capture_id
+        JOIN capture AS a ON a.capture_id = w.capture_id
+        WHERE a.state IN ('published', 'retired'))
+    SELECT scope_id FROM affected WHERE reader);
 ```
+
+```text
+SEARCH scope USING INTEGER PRIMARY KEY (rowid=?)
+LIST SUBQUERY 4
+MATERIALIZE affected
+SETUP
+COMPOUND QUERY
+LEFT-MOST SUBQUERY
+SEARCH i USING COVERING INDEX capture_input_path (path_key=? AND anchor=?)
+SEARCH c USING INTEGER PRIMARY KEY (rowid=?)
+SEARCH s USING INTEGER PRIMARY KEY (rowid=?)
+UNION USING TEMP B-TREE
+SEARCH i USING COVERING INDEX capture_input_path (path_key=? AND anchor=?)
+SEARCH c USING INTEGER PRIMARY KEY (rowid=?)
+RECURSIVE STEP
+SCAN o
+SEARCH w USING COVERING INDEX capture_scope_witnessed (witnessed_capture_id=?)
+SEARCH a USING INTEGER PRIMARY KEY (rowid=?)
+SCAN affected
+```
+
+Both identities reach `capture_input` through its
+`(path_key, anchor, capture_id)` index, and each witnessing aggregate
+through `capture_scope_witnessed`; `SCAN o` and `SCAN affected` read only
+the captures already found.
 
 #### Touching at request finish
 
@@ -2923,8 +3088,9 @@ unit:
 1. **Visibility, atomically.** One transaction per batch, for up to 32
    units: unhook any head or advisory pointer (incrementing
    `head_serial`), set the capture `invalidated` (its trigger deletes its
-   markers and, through the coverage trigger, any area marker and
-   candidate result that relied on it), and delete pinned candidate
+   markers and, through the coverage trigger, the marker of every area or
+   checkout that reads it at any depth and every candidate result that
+   relied on one of them), and delete pinned candidate
    results. Until this commits, the old snapshot is fully readable and
    reusable.
 2. **Rows, in chunks of at most 4,096.** Each chunk is its own
@@ -3127,8 +3293,11 @@ advisory and named reads, by whether a newer head exists or the scope's
 `invalidation_serial` moved past the capture's `base_invalidation_serial`
 (`stale`; otherwise `unknown`). **A zero-row answer is verified empty**
 only with a `complete` marker of the right profile and revision for the
-capture and every family the predicate uses; for an area, that is the
-area capture's marker, which exists only if every member was complete.
+capture and every family the predicate uses; for an area or checkout,
+that is the aggregate capture's marker, which is `complete` only if its
+inventory was complete and every member it recorded was complete. A
+complete inventory that recorded no members is therefore a verified
+empty aggregate, while a member without a head keeps it `partial`.
 
 #### Coverage witness
 
@@ -3176,13 +3345,17 @@ SEARCH coverage_limit USING PRIMARY KEY (capture_id=? AND family=?)
 
 #### Exact name
 
-The selection body is shared by every name and kind lookup.
+The selection body is shared by every name and kind lookup. Its columns
+carry every field of a [record](#records): the ID (`symbol_id`), the
+simple `name`, `qualified_name`, `kind`, the path, and the whole span
+(`start_byte`, `end_byte`, and both line/column points), all from stored
+rows, with no source read.
 
 ```sql
 SELECT i.instance_id, i.kind, i.qualified_name, i.symbol_id,
        fv.path_key, fv.portable, fv.display, fv.read_state,
        f.analysis_key IS NOT NULL AS has_fact, f.authored_struct, f.docblocked, f.commented,
-       f.start_byte, f.start_line, f.start_column, f.end_line, f.end_column
+       f.name, f.start_byte, f.end_byte, f.start_line, f.start_column, f.end_line, f.end_column
 FROM symbol_instance AS i INDEXED BY symbol_instance_qualified
 JOIN capture_file AS cf ON cf.capture_id = :capture AND cf.file_version_id = i.file_version_id
 JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
@@ -3210,6 +3383,40 @@ WHERE p.capture_id = :capture AND p.spelling = :spelling
 SEARCH p USING PRIMARY KEY (capture_id=? AND spelling=?)
 ```
 
+Every lookup that first finds instance IDs (an alias or other public
+spelling, a whole-scope name scan filtered by `glob_match`, a path-glob
+narrowing, either direction of a relationship, and the `match` rows of a
+retained candidate result) materializes its records through the same
+body, keyed by instance ID, so every answer carries the same complete
+record:
+
+```sql
+SELECT i.instance_id, i.kind, i.qualified_name, i.symbol_id,
+       fv.path_key, fv.portable, fv.display, fv.read_state,
+       f.analysis_key IS NOT NULL AS has_fact, f.authored_struct, f.docblocked, f.commented,
+       f.name, f.start_byte, f.end_byte, f.start_line, f.start_column, f.end_line, f.end_column
+FROM json_each(:instances) AS m
+CROSS JOIN symbol_instance AS i ON i.instance_id = m.value
+CROSS JOIN capture_file AS cf ON cf.capture_id = :capture AND cf.file_version_id = i.file_version_id
+CROSS JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
+LEFT JOIN symbol_fact AS f ON f.analysis_key = fv.analysis_key AND f.revision = fv.fact_revision
+     AND f.kind = i.kind AND f.qualified_name = i.qualified_name AND f.ordinal = i.ordinal
+```
+
+```text
+SCAN m VIRTUAL TABLE INDEX 1:
+SEARCH i USING INTEGER PRIMARY KEY (rowid=?)
+SEARCH cf USING PRIMARY KEY (capture_id=? AND file_version_id=?)
+SEARCH fv USING INTEGER PRIMARY KEY (rowid=?)
+SEARCH f USING PRIMARY KEY (analysis_key=? AND revision=? AND kind=? AND qualified_name=? AND ordinal=?) LEFT-JOIN
+```
+
+The `CROSS JOIN`s fix the join order: without them, SQLite chose to scan
+every `capture_file` row of the capture first. The `capture_file` join keeps an instance ID only when its file version
+belongs to the capture being read: an ID retained from another capture
+returns no row, which the reader reports as a damaged row rather than
+answering from another snapshot.
+
 #### Name glob
 
 A glob with a literal prefix (`Config*`, `config::load::*`) becomes a
@@ -3223,7 +3430,7 @@ because SQLite's `GLOB` treats `?` and `[` as wildcards.
 SELECT i.instance_id, i.kind, i.qualified_name, i.symbol_id,
        fv.path_key, fv.portable, fv.display, fv.read_state,
        f.analysis_key IS NOT NULL AS has_fact, f.authored_struct, f.docblocked, f.commented,
-       f.start_byte, f.start_line, f.start_column, f.end_line, f.end_column
+       f.name, f.start_byte, f.end_byte, f.start_line, f.start_column, f.end_line, f.end_column
 FROM symbol_instance AS i INDEXED BY symbol_instance_qualified
 JOIN capture_file AS cf ON cf.capture_id = :capture AND cf.file_version_id = i.file_version_id
 JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
@@ -3257,11 +3464,13 @@ same index. Materializing all 176,262 rows took 529 ms; doing the
 `glob_match` filter on the covering columns first
 (`SELECT i.qualified_name, i.file_version_id … INDEXED BY
 symbol_instance_qualified`, membership joined; 76 ms through Python for
-the whole scope) and joining facts only for matches is the intended order.
+the whole scope) and then materializing only the matches through the
+[record projection by instance ID](#exact-name) is the intended order.
 
 A path glob (`src/markdown/**#*`) with a literal directory prefix narrows
 by the native path range of the file-version unique index, then the
-captured-path matcher filters:
+captured-path matcher filters, and the surviving instance IDs are
+materialized through the record projection by instance ID:
 
 ```sql
 SELECT i.instance_id, i.qualified_name, fv.path_key, fv.portable
@@ -3295,7 +3504,7 @@ Boolean.
 SELECT i.instance_id, i.kind, i.qualified_name, i.symbol_id,
        fv.path_key, fv.portable, fv.display, fv.read_state,
        f.analysis_key IS NOT NULL AS has_fact, f.authored_struct, f.docblocked, f.commented,
-       f.start_byte, f.start_line, f.start_column, f.end_line, f.end_column
+       f.name, f.start_byte, f.end_byte, f.start_line, f.start_column, f.end_line, f.end_column
 FROM symbol_instance AS i INDEXED BY symbol_instance_kind
 JOIN capture_file AS cf ON cf.capture_id = :capture AND cf.file_version_id = i.file_version_id
 JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
@@ -3320,7 +3529,7 @@ The authored `struct` predicate is the `type` kind with
 SELECT i.instance_id, i.kind, i.qualified_name, i.symbol_id,
        fv.path_key, fv.portable, fv.display, fv.read_state,
        f.analysis_key IS NOT NULL AS has_fact, f.authored_struct, f.docblocked, f.commented,
-       f.start_byte, f.start_line, f.start_column, f.end_line, f.end_column
+       f.name, f.start_byte, f.end_byte, f.start_line, f.start_column, f.end_line, f.end_column
 FROM symbol_instance AS i INDEXED BY symbol_instance_kind
 JOIN capture_file AS cf ON cf.capture_id = :capture AND cf.file_version_id = i.file_version_id
 JOIN file_version AS fv ON fv.file_version_id = i.file_version_id
