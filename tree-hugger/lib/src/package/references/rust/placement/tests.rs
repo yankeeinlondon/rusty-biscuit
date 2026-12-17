@@ -206,7 +206,7 @@ impl Oracle {
 /// spelling, and an `rstest` family without its neighboring prefix.
 #[test]
 fn fixture_selectors_select_exactly_their_listed_tests() {
-    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runnable_nextest"));
+    let root = biscuit_test_harness::manifest_dir!().join("tests/fixtures/runnable_nextest");
     let listing = include_str!("../../../../../tests/fixtures/runnable_nextest/listing.json");
     let package = Package::at(&root);
     let oracle = Oracle::new(&root, listing);
@@ -356,6 +356,22 @@ fn shared_source_has_one_placement_per_module_route() {
     assert_eq!(package.described("src/gated.rs", "works"), ["placed lib pkg gated::works exact"]);
 }
 
+/// Placing a test reads its attributes without indexing the whole file:
+/// a large blast radius places thousands of tests, and a whole-file parent
+/// index per test made it about fifteen times slower than the search it
+/// follows. `#[rstest]` and `#[test]` still settle the name match.
+#[test]
+fn placing_a_test_builds_no_whole_file_parent_index() {
+    let package = Package::write(&[
+        ("Cargo.toml", "[package]\nname = \"pkg\"\nedition = \"2021\"\n"),
+        ("src/lib.rs", "mod inner {\n    #[rstest]\n    fn family() {}\n    #[tokio::test]\n    fn single() {}\n}\n"),
+    ]);
+    let before = crate::file::parents::builds_on_this_thread();
+    assert_eq!(package.described("src/lib.rs", "family"), ["placed lib pkg inner::family prefix"]);
+    assert_eq!(package.described("src/lib.rs", "single"), ["placed lib pkg inner::single exact"]);
+    assert_eq!(crate::file::parents::builds_on_this_thread(), before, "no parent index was built");
+}
+
 /// A route the graph cannot follow is an unresolved placement beside the
 /// known ones, in the targets it affects.
 #[test]
@@ -459,7 +475,7 @@ fn runtime_names_are_raw_only_where_the_edition_reserves_the_word() {
 /// its grammar treats specially, and a family stops at a path boundary.
 #[test]
 fn selector_arguments_escape_filter_and_regex_syntax() {
-    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/runnable_nextest"));
+    let root = biscuit_test_harness::manifest_dir!().join("tests/fixtures/runnable_nextest");
     let listing = include_str!("../../../../../tests/fixtures/runnable_nextest/listing.json");
     let oracle = Oracle::new(&root, listing);
     let names = [

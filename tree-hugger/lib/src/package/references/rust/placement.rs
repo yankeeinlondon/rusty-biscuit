@@ -40,7 +40,10 @@ impl RustResolver {
             .and_then(|name| name.parent())
             .filter(|node| node.kind() == "function_item");
         let Some(function) = function else { return unplaced(UnplacedReason::NoCrateRoot) };
-        let name_match = match crate::file::parents::with_parent_index(&syntax.tree, || rust_test_marker(function, source)) {
+        // No parent index here: the marker climbs only a few ancestors, and
+        // building a whole-file index for each placed test dominated large
+        // blast-radius runs.
+        let name_match = match rust_test_marker(function, source) {
             Some(RustTestMarker::Rstest) => NameMatch::Prefix,
             Some(RustTestMarker::Exact) | None => NameMatch::Exact,
         };

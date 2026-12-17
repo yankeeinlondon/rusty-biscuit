@@ -271,7 +271,12 @@ post-lookup predicates.
   a `tree_sitter::Node` in library code: `Node::parent()` descends from the
   root, so a climb is quadratic in depth (a generated 400 KB Rust file took 536
   s). The module holds the crate's only `unsafe` (one `Node::from_raw`, tied to
-  the installed tree).
+  the installed tree). The opposite trap: building an index costs a pass over
+  the whole file, so never install one around a few climbs that run per item.
+  Test placement did that once per placed test and made a 500-change
+  blast radius about fifteen times slower;
+  `placing_a_test_builds_no_whole_file_parent_index` now guards it (with the
+  `#[cfg(test)]` counter `parents::builds_on_this_thread`).
 - **Rust facts built once per file**: the definitions pass's pattern placement
   (`occurrences::RustPatterns`: walk, scope tree, placed sites) is finished by
   the bind pass (`OccurrenceSyntax::resolve` retargets the sites to records),
