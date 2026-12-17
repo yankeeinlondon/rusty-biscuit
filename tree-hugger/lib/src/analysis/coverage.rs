@@ -129,6 +129,7 @@ pub(crate) fn project(mut index: FileSymbolIndex, query: &SymbolQuery) -> Symbol
         if !query.requires(Capability::Flags) {
             symbol.visibility.is_test = false;
             symbol.visibility.is_deprecated = false;
+            symbol.visibility.is_runnable_test = false;
         }
         if !query.requires(Capability::Metrics) {
             symbol.metrics = None;

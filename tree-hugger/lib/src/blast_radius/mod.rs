@@ -13,6 +13,13 @@
 //! whether or not it produced a reported change. User contract:
 //! `tree-hugger/docs/blast-radius.md`.
 
+mod tests_report;
+
+pub use tests_report::{
+    FileBlast, NameMatch, NextestPlacement, NextestTarget, RunnerPlacement, TestDependent, TestDiscoveryCoverage,
+    TestDiscoveryStatus, TestEvidenceStep, TestPlacement, TestSearchCoverage, TestSelection, UnplacedReason,
+};
+
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};

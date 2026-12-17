@@ -961,7 +961,9 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
     // which exists exactly under their capability and holds a facet per
     // record.
     if !capabilities.contains(&Capability::Flags)
-        && records.iter().any(|record| record.visibility.is_test || record.visibility.is_deprecated)
+        && records.iter().any(|record| {
+            record.visibility.is_test || record.visibility.is_deprecated || record.visibility.is_runnable_test
+        })
     {
         return Err(CacheMiss::Inconsistent("a flag set without the flags capability"));
     }

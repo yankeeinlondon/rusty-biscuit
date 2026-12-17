@@ -538,6 +538,7 @@ impl SymbolRecord {
                 is_deprecated: false,
                 is_experimental: false,
                 is_test: false,
+                is_runnable_test: false,
             },
             docs: DocsFacet {
                 raw_doc,

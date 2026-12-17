@@ -561,6 +561,7 @@ struct StoredVisibility {
     is_deprecated: bool,
     is_experimental: bool,
     is_test: bool,
+    is_runnable_test: bool,
 }
 
 impl From<&VisibilityFacet> for StoredVisibility {
@@ -577,6 +578,7 @@ impl From<&VisibilityFacet> for StoredVisibility {
             is_deprecated: visibility.is_deprecated,
             is_experimental: visibility.is_experimental,
             is_test: visibility.is_test,
+            is_runnable_test: visibility.is_runnable_test,
         }
     }
 }
@@ -595,6 +597,7 @@ impl From<StoredVisibility> for VisibilityFacet {
             is_deprecated: visibility.is_deprecated,
             is_experimental: visibility.is_experimental,
             is_test: visibility.is_test,
+            is_runnable_test: visibility.is_runnable_test,
         }
     }
 }

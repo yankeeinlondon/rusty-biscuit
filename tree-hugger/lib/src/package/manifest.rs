@@ -270,15 +270,74 @@ pub enum CargoBuildScript {
     Unsupported(Limitation),
 }
 
-/// One declared target. An omitted `path` asks Cargo to infer it.
+/// One declared target. An omitted `path` asks Cargo to infer it; an omitted
+/// setting carries Cargo's default for the target's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CargoTarget {
+    /// The artifact kind. A `[lib]` is [`CargoTargetKind::ProcMacro`] when
+    /// its `crate-type` is `["proc-macro"]`, or, without a `crate-type`,
+    /// when `proc-macro = true`.
+    pub kind: CargoTargetKind,
     /// `name`; required for every target kind except `[lib]`.
     pub name: Option<String>,
     /// `path`, package-relative and inside the package.
     pub path: Option<String>,
     /// A target-level override of the package's edition.
     pub edition: Option<RustEdition>,
+    /// `test`: whether `cargo test` builds the target by default. Omitted
+    /// means `true`, except for an example or a bench.
+    pub test: bool,
+    /// `harness`: whether libtest supplies `main`. Omitted means `true`.
+    pub harness: bool,
+    /// `required-features` as written, in order (an empty string included).
+    /// Cargo ignores it on a library; see
+    /// [`effective_required_features`](Self::effective_required_features).
+    pub required_features: Vec<String>,
+    /// The library's `proc-macro` setting as written; `false` when omitted
+    /// and on every other kind. An explicit `crate-type` decides
+    /// [`kind`](Self::kind) ahead of it.
+    pub proc_macro: bool,
+}
+
+impl CargoTarget {
+    /// The features Cargo requires before it builds the target: none for a
+    /// library, whose `required-features` Cargo ignores.
+    #[must_use]
+    pub fn effective_required_features(&self) -> &[String] {
+        match self.kind {
+            CargoTargetKind::Lib | CargoTargetKind::ProcMacro => &[],
+            _ => &self.required_features,
+        }
+    }
+}
+
+/// A Cargo target's artifact kind, in nextest's spelling. The order is the
+/// fixed order reports sort targets by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoTargetKind {
+    Lib,
+    #[serde(rename = "proc-macro")]
+    ProcMacro,
+    Bin,
+    Test,
+    Example,
+    Bench,
+}
+
+impl CargoTargetKind {
+    /// The kind's name in a nextest `kind(…)` predicate and on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lib => "lib",
+            Self::ProcMacro => "proc-macro",
+            Self::Bin => "bin",
+            Self::Test => "test",
+            Self::Example => "example",
+            Self::Bench => "bench",
+        }
+    }
 }
 
 /// Loads a `Cargo.toml` strictly.
@@ -329,17 +388,17 @@ pub fn load_cargo_manifest(path: &Path, bytes: &[u8]) -> Result<CargoManifest, M
     };
     let lib = match cx.table(root, "", "lib")? {
         None => None,
-        Some(table) => Some(cx.target(table, "/lib", false)?),
+        Some(table) => Some(cx.target(table, "/lib", CargoTargetKind::Lib)?),
     };
     Ok(CargoManifest {
         package,
         workspace: workspace.is_some(),
         workspace_edition,
         lib,
-        bins: cx.targets(root, "bin")?,
-        tests: cx.targets(root, "test")?,
-        examples: cx.targets(root, "example")?,
-        benches: cx.targets(root, "bench")?,
+        bins: cx.targets(root, "bin", CargoTargetKind::Bin)?,
+        tests: cx.targets(root, "test", CargoTargetKind::Test)?,
+        examples: cx.targets(root, "example", CargoTargetKind::Example)?,
+        benches: cx.targets(root, "bench", CargoTargetKind::Bench)?,
     })
 }
 
@@ -433,9 +492,12 @@ impl TomlCx<'_> {
         Ok(path.to_owned())
     }
 
-    fn target(&self, table: &Table, at: &str, needs_name: bool) -> Result<CargoTarget, ManifestError> {
+    /// A target table of `kind`; for `[lib]`, `kind` is
+    /// [`CargoTargetKind::Lib`] and the table's `crate-type` and
+    /// `proc-macro` settle whether it is a proc-macro.
+    fn target(&self, table: &Table, at: &str, kind: CargoTargetKind) -> Result<CargoTarget, ManifestError> {
         let name = self.nonempty_string(table, at, "name")?;
-        if needs_name && name.is_none() {
+        if kind != CargoTargetKind::Lib && name.is_none() {
             return Err(self.error(at, "needs a name"));
         }
         let path = match table.get("path") {
@@ -444,10 +506,63 @@ impl TomlCx<'_> {
             Some(_) => return Err(self.error(&child(at, "path"), "must be a nonempty string")),
         };
         let edition = table.get("edition").map(|value| self.edition(value, &child(at, "edition"))).transpose()?;
-        Ok(CargoTarget { name, path, edition })
+        let (kind, proc_macro) = if kind == CargoTargetKind::Lib {
+            self.library_kind(table, at)?
+        } else {
+            (kind, false)
+        };
+        Ok(CargoTarget {
+            kind,
+            name,
+            path,
+            edition,
+            test: self.flag(table, at, "test")?
+                .unwrap_or(!matches!(kind, CargoTargetKind::Example | CargoTargetKind::Bench)),
+            harness: self.flag(table, at, "harness")?.unwrap_or(true),
+            required_features: self.strings(table, at, "required-features")?.unwrap_or_default(),
+            proc_macro,
+        })
     }
 
-    fn targets(&self, root: &Table, key: &str) -> Result<Option<Vec<CargoTarget>>, ManifestError> {
+    /// A library's kind and its written `proc-macro` setting. An explicit
+    /// `crate-type` decides the kind; `proc-macro` decides it only without
+    /// one, as in Cargo.
+    fn library_kind(&self, table: &Table, at: &str) -> Result<(CargoTargetKind, bool), ManifestError> {
+        let proc_macro = self.flag(table, at, "proc-macro")?.unwrap_or(false);
+        let kind = match self.strings(table, at, "crate-type")? {
+            None if proc_macro => CargoTargetKind::ProcMacro,
+            None => CargoTargetKind::Lib,
+            Some(types) if types.iter().any(|ty| ty == "proc-macro") => {
+                if types.iter().any(|ty| ty != "proc-macro") {
+                    return Err(self.error(&child(at, "crate-type"), "cannot mix `proc-macro` with other crate types"));
+                }
+                CargoTargetKind::ProcMacro
+            }
+            Some(_) => CargoTargetKind::Lib,
+        };
+        Ok((kind, proc_macro))
+    }
+
+    /// An array of strings, in written order; `None` when absent. An empty
+    /// string is a value, not an omission.
+    fn strings(&self, parent: &Table, at: &str, key: &str) -> Result<Option<Vec<String>>, ManifestError> {
+        let at = child(at, key);
+        match parent.get(key) {
+            None => Ok(None),
+            Some(TomlValue::Array(items)) => items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    TomlValue::String(text) => Ok(text.clone()),
+                    _ => Err(self.error(&format!("{at}/{index}"), "must be a string")),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(self.error(&at, "must be an array of strings")),
+        }
+    }
+
+    fn targets(&self, root: &Table, key: &str, kind: CargoTargetKind) -> Result<Option<Vec<CargoTarget>>, ManifestError> {
         let at = child("", key);
         match root.get(key) {
             None => Ok(None),
@@ -457,7 +572,7 @@ impl TomlCx<'_> {
                 .map(|(index, item)| {
                     let at = format!("{at}/{index}");
                     match item {
-                        TomlValue::Table(table) => self.target(table, &at, true),
+                        TomlValue::Table(table) => self.target(table, &at, kind),
                         _ => Err(self.error(&at, "must be a table")),
                     }
                 })

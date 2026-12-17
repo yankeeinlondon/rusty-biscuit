@@ -2816,3 +2816,22 @@ fn entry_from_extractor_revision_seventy_is_not_served_after_the_dead_code_node_
         revert: |snapshot| rename_record(snapshot, "cleanup", "stale_cleanup"),
     });
 }
+
+/// Revision 71 (schema 5.3) had no `visibility.is_runnable_test`; revision
+/// 72 (schema 5.4) sets it on a module-level `#[test]` function. A revision
+/// 71 entry, whose test function reads `false`, must miss and be refilled.
+#[test]
+fn entry_from_extractor_revision_seventy_one_is_not_served_after_runnable_tests_are_recognized() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "71", key: OldKey::ComputedSchema { schema: SchemaVersion { major: 5, minor: 3 } },
+        file: "runnable.rs", language: "rust",
+        source: "#[test]\nfn runnable_probe() {}\n\npub fn sentinel_helper() {}\n".to_string(),
+        sentinel: "sentinel_helper",
+        probe: |out| {
+            out["indexes"][0]["symbols"].as_array().expect("symbols").iter()
+                .find(|record| record["identity"]["name"] == "runnable_probe").expect("the test")["visibility"]["is_runnable_test"].clone()
+        },
+        repaired: Value::Bool(true), stale: Value::Bool(false),
+        revert: |snapshot| record_named(snapshot, "runnable_probe")["visibility"]["is_runnable_test"] = Value::Bool(false),
+    });
+}
