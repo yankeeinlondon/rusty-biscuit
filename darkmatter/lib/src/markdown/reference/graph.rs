@@ -3040,3 +3040,368 @@ mod tests {
         assert_eq!(graph_mismatch_kind(&err), ReferenceGraphMismatchKind::Options);
     }
 }
+
+/// The passive mode of the reference graph: static links and `::file` edges
+/// read from captured bytes, with nothing composed, interpolated, or run.
+///
+/// The caller supplies every byte through a [`PassiveSource`], so the graph
+/// itself never touches the filesystem; that is where a read policy is
+/// applied. Each document is parsed once per [`PassiveGraph`], so several
+/// callers (every document root, then the test-read closure) share one node
+/// map. Offsets are byte ranges into the document's whole text, frontmatter
+/// included.
+pub(crate) mod passive {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::ops::Range;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, PathIdentity};
+
+    use crate::markdown::compose::ComposeSource;
+    use crate::markdown::compose::directives_api::{DirectiveKind, scan_darkmatter_directives_with_code_regions};
+    use crate::markdown::compose::parse_utils::scan_code_regions;
+    use crate::markdown::reference::types::ReferenceTarget;
+
+    /// What the caller's byte source found at a path.
+    #[derive(Debug, Clone)]
+    pub(crate) enum PassiveRead {
+        Bytes(Arc<[u8]>),
+        /// The read policy refused the path; it was never opened.
+        Denied,
+        Missing,
+        /// The path could not be read.
+        Failed,
+    }
+
+    /// Supplies a file's bytes, applying the caller's read policy.
+    pub(crate) type PassiveSource<'s> = dyn Fn(&Path) -> PassiveRead + 's;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PassiveEdgeKind {
+        /// A Markdown link.
+        Link,
+        /// A static `::file` directive.
+        Transclusion,
+    }
+
+    /// One static edge out of a document.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveEdge {
+        pub kind: PassiveEdgeKind,
+        /// The target as written.
+        pub written: String,
+        /// The target's byte range in the document.
+        pub span: Range<usize>,
+        /// The files the target may name, in resolution order, each inside
+        /// the checkout. A link names its first; a transclusion opens the
+        /// first that exists. Empty for a remote, fragment-only, home, magic,
+        /// vault, recursive, or out-of-checkout target.
+        pub candidates: Vec<PathBuf>,
+    }
+
+    /// An inline code span.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveCodeSpan {
+        /// The whole span in the document, backticks included.
+        pub span: Range<usize>,
+        /// The code, without its backticks and padding.
+        pub code: String,
+    }
+
+    /// One parsed document.
+    #[derive(Debug, Clone)]
+    pub(crate) struct PassiveNode {
+        pub text: Arc<str>,
+        /// Links and static transclusions, in document order.
+        pub edges: Vec<PassiveEdge>,
+        pub code_spans: Vec<PassiveCodeSpan>,
+    }
+
+    /// What the graph holds for one path.
+    #[derive(Debug, Clone)]
+    pub(crate) enum PassiveState {
+        Parsed(Arc<PassiveNode>),
+        /// Read, but not Markdown (or not UTF-8), so never parsed.
+        Opaque,
+        Denied,
+        Missing,
+        Failed,
+    }
+
+    /// A file reached from a document through static `::file` edges.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveReach {
+        /// The index, in the document's `edges`, of the first hop.
+        pub edge: usize,
+        /// Every file on the shortest path, the document first and the
+        /// reached file last.
+        pub chain: Vec<PathBuf>,
+    }
+
+    /// The shared node map of one passive walk.
+    pub(crate) struct PassiveGraph<'s> {
+        context: FileResolutionContext,
+        source: &'s PassiveSource<'s>,
+        nodes: HashMap<PathBuf, PassiveState>,
+    }
+
+    impl<'s> PassiveGraph<'s> {
+        /// `context` is the checkout's resolution context: its repository root
+        /// bounds every candidate and anchors repository-root references.
+        pub(crate) fn new(context: FileResolutionContext, source: &'s PassiveSource<'s>) -> Self {
+            Self { context, source, nodes: HashMap::new() }
+        }
+
+        /// The state of `path`, reading and parsing it on first use.
+        pub(crate) fn node(&mut self, path: &Path) -> PassiveState {
+            let key = lexical_path(path);
+            if let Some(state) = self.nodes.get(&key) {
+                return state.clone();
+            }
+            let state = match (self.source)(&key) {
+                PassiveRead::Bytes(bytes) if is_markdown(&key) => match std::str::from_utf8(&bytes) {
+                    Ok(text) => PassiveState::Parsed(Arc::new(parse_passive(text, &key, &self.context))),
+                    Err(_) => PassiveState::Opaque,
+                },
+                PassiveRead::Bytes(_) => PassiveState::Opaque,
+                PassiveRead::Denied => PassiveState::Denied,
+                PassiveRead::Missing => PassiveState::Missing,
+                PassiveRead::Failed => PassiveState::Failed,
+            };
+            self.nodes.insert(key, state.clone());
+            state
+        }
+
+        /// The file a transclusion edge opens: its first candidate that is
+        /// not missing. A refused or unreadable candidate still stops the
+        /// search, as composition would stop there.
+        pub(crate) fn opened(&mut self, edge: &PassiveEdge) -> Option<PathBuf> {
+            edge.candidates.iter().find(|candidate| !matches!(self.node(candidate), PassiveState::Missing)).cloned()
+        }
+
+        /// Every file `document`'s static `::file` chains reach, each once,
+        /// with its shortest chain. A cycle ends where it meets a visited
+        /// file; a refused, unreadable, or non-Markdown file is reached but
+        /// not expanded, and its siblings are still followed.
+        pub(crate) fn transclusion_closure(&mut self, document: &Path) -> Vec<PassiveReach> {
+            let start = lexical_path(document);
+            let mut visited = HashSet::from([start.clone()]);
+            let mut reached = Vec::new();
+            let mut queue = VecDeque::from([(start, None::<usize>, Vec::<PathBuf>::new())]);
+            while let Some((path, first_edge, chain)) = queue.pop_front() {
+                let PassiveState::Parsed(node) = self.node(&path) else { continue };
+                let mut chain = chain;
+                chain.push(path);
+                for (index, edge) in node.edges.iter().enumerate() {
+                    if edge.kind != PassiveEdgeKind::Transclusion {
+                        continue;
+                    }
+                    let Some(target) = self.opened(edge) else { continue };
+                    if !visited.insert(target.clone()) {
+                        continue;
+                    }
+                    let edge_index = first_edge.unwrap_or(index);
+                    let mut target_chain = chain.clone();
+                    target_chain.push(target.clone());
+                    reached.push(PassiveReach { edge: edge_index, chain: target_chain });
+                    queue.push_back((target, Some(edge_index), chain.clone()));
+                }
+            }
+            reached
+        }
+    }
+
+    /// `path` with `.` dropped and each `..` removing the name before it,
+    /// without touching the filesystem.
+    pub(crate) fn lexical_path(path: &Path) -> PathBuf {
+        let mut normalized = PathBuf::new();
+        for component in path.components() {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir if normalized.file_name().is_some() => {
+                    normalized.pop();
+                }
+                other => normalized.push(other),
+            }
+        }
+        normalized
+    }
+
+    fn is_markdown(path: &Path) -> bool {
+        biscuit_file::detect_from_extension(path) == biscuit_file::FileType::Markdown
+    }
+
+    /// The static edges and inline code spans of `text`, the document at
+    /// `document`. A directive whose target is missing, malformed, or
+    /// dynamic (`{{ … }}`, `$(…)`) adds no edge and leaves the others alone.
+    pub(crate) fn parse_passive(text: &str, document: &Path, context: &FileResolutionContext) -> PassiveNode {
+        let body_start = match biscuit_file::frontmatter::extract_frontmatter_block(text) {
+            Ok(Some(extraction)) => extraction.body_span.start,
+            _ => 0,
+        };
+        let body = &text[body_start..];
+        let regions = scan_code_regions(body);
+        let document_context = context.for_source(document);
+
+        let code_spans = regions
+            .all
+            .iter()
+            .filter(|region| !regions.blocks.contains(region))
+            .map(|&(start, end)| PassiveCodeSpan {
+                span: start + body_start..end + body_start,
+                code: body[start..end].trim_matches('`').trim().to_string(),
+            })
+            .collect();
+
+        let mut edges = Vec::new();
+        for directive in scan_darkmatter_directives_with_code_regions(body, None, &regions.all) {
+            if directive.kind != DirectiveKind::File {
+                continue;
+            }
+            let Some(target) = directive.target else { continue };
+            if target.value.contains("{{") || target.value.contains("$(") {
+                continue;
+            }
+            edges.push(PassiveEdge {
+                kind: PassiveEdgeKind::Transclusion,
+                candidates: local_candidates(&target.value, &document_context),
+                span: target.span.start + body_start..target.span.end + body_start,
+                written: target.value,
+            });
+        }
+
+        let inert = super::super::html::inert_ranges(body);
+        let source = ComposeSource::File(document.to_path_buf());
+        for record in super::super::local::extract_markdown_links_with_inert(body, &source, &inert) {
+            let ReferenceTarget::LocalPath { raw } = &record.target else { continue };
+            let written = raw.to_string_lossy().into_owned();
+            let path = written.split(['#', '?']).next().unwrap_or_default();
+            let candidates =
+                if path.is_empty() { Vec::new() } else { local_candidates(path, &document_context) };
+            edges.push(PassiveEdge {
+                kind: PassiveEdgeKind::Link,
+                span: record.origin.span.start + body_start..record.origin.span.end + body_start,
+                written,
+                candidates,
+            });
+        }
+        edges.sort_by_key(|edge| edge.span.start);
+
+        PassiveNode { text: Arc::from(text), edges, code_spans }
+    }
+
+    /// The unprobed candidates of a local reference, lexically normalized
+    /// and kept only inside the context's repository root.
+    fn local_candidates(written: &str, context: &FileResolutionContext) -> Vec<PathBuf> {
+        let Ok(reference) = FileReference::new(written) else { return Vec::new() };
+        let class = reference.class();
+        let local = matches!(
+            class.kind,
+            FileReferenceKind::ExplicitRelative
+                | FileReferenceKind::ImplicitRelative
+                | FileReferenceKind::RepositoryRoot
+                | FileReferenceKind::Absolute
+        );
+        if !local || class.recursive {
+            return Vec::new();
+        }
+        let Some(root) = context.repository_root().map(PathIdentity::new) else { return Vec::new() };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for candidate in reference.candidate_plan(context).unwrap_or_default() {
+            let identity = PathIdentity::new(candidate.path());
+            let path = lexical_path(candidate.path());
+            if identity.starts_with(&root) && !candidates.contains(&path) {
+                candidates.push(path);
+            }
+        }
+        candidates
+    }
+}
+
+#[cfg(test)]
+mod passive_tests {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use biscuit_file::FileResolutionContext;
+
+    use super::passive::{PassiveEdgeKind, PassiveGraph, PassiveRead, PassiveState, parse_passive};
+
+    fn root() -> PathBuf {
+        if cfg!(windows) { PathBuf::from(r"C:\repo") } else { PathBuf::from("/repo") }
+    }
+
+    fn context() -> FileResolutionContext {
+        FileResolutionContext::from_snapshot(root(), None, HashMap::new()).with_repository_root(root())
+    }
+
+    fn files(entries: &[(&str, &str)]) -> HashMap<PathBuf, Arc<[u8]>> {
+        entries.iter().map(|(path, text)| (root().join(path), Arc::from(text.as_bytes()))).collect()
+    }
+
+    #[test]
+    fn passive_edges_keep_whole_document_offsets() {
+        let text = "---\ntitle: x\n---\nSee [api](./api.md#top) and `Point::norm`.\n\n::file ./part.md\n";
+        let node = parse_passive(text, &root().join("docs/guide.md"), &context());
+        let link = &node.edges[0];
+        assert_eq!(link.kind, PassiveEdgeKind::Link);
+        assert_eq!(&text[link.span.clone()], "[api](./api.md#top)");
+        assert_eq!(link.candidates, vec![root().join("docs/api.md")]);
+        let file = &node.edges[1];
+        assert_eq!(file.kind, PassiveEdgeKind::Transclusion);
+        assert_eq!(&text[file.span.clone()], "./part.md");
+        assert_eq!(node.code_spans[0].code, "Point::norm");
+        assert_eq!(&text[node.code_spans[0].span.clone()], "`Point::norm`");
+    }
+
+    #[test]
+    fn passive_parse_skips_dynamic_and_malformed_directives_but_keeps_their_neighbors() {
+        let text = "::file\n::file {{ fm.part }}\n::file ./kept.md\n`::file ./quoted.md`\n[out](../../../etc/passwd)\n";
+        let node = parse_passive(text, &root().join("docs/guide.md"), &context());
+        let transclusions: Vec<&str> = node
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == PassiveEdgeKind::Transclusion)
+            .map(|edge| edge.written.as_str())
+            .collect();
+        assert_eq!(transclusions, ["./kept.md"]);
+        let outside = node.edges.iter().find(|edge| edge.kind == PassiveEdgeKind::Link).unwrap();
+        assert!(outside.candidates.is_empty(), "an out-of-checkout link names no file");
+    }
+
+    #[test]
+    fn passive_closure_follows_chains_through_cycles_and_around_denied_files() {
+        let store = files(&[
+            ("a.md", "::file ./b.md\n::file ./denied.md\n::file ./c.md\n"),
+            ("b.md", "::file ./a.md\n::file ./d.rs\n"),
+            ("c.md", "text\n"),
+            ("d.rs", "fn d() {}\n"),
+        ]);
+        let source = |path: &Path| {
+            if path.ends_with("denied.md") {
+                return PassiveRead::Denied;
+            }
+            store.get(path).map_or(PassiveRead::Missing, |bytes| PassiveRead::Bytes(Arc::clone(bytes)))
+        };
+        let mut graph = PassiveGraph::new(context(), &source);
+        let reached: Vec<(usize, Vec<PathBuf>)> = graph
+            .transclusion_closure(&root().join("a.md"))
+            .into_iter()
+            .map(|reach| (reach.edge, reach.chain))
+            .collect();
+        let at = |names: &[&str]| names.iter().map(|name| root().join(name)).collect::<Vec<_>>();
+        assert_eq!(
+            reached,
+            vec![
+                (0, at(&["a.md", "b.md"])),
+                (1, at(&["a.md", "denied.md"])),
+                (2, at(&["a.md", "c.md"])),
+                (0, at(&["a.md", "b.md", "d.rs"])),
+            ]
+        );
+        assert!(matches!(graph.node(&root().join("denied.md")), PassiveState::Denied));
+        assert!(matches!(graph.node(&root().join("d.rs")), PassiveState::Opaque));
+    }
+}

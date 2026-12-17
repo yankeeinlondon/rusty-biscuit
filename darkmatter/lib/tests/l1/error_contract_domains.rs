@@ -143,3 +143,23 @@ fn a_fixed_set_of_tokens_is_declared_as_exactly_that_set() {
     let scope = literals(include_str!("../../src/markdown/compose/expression/diagnostics.rs"), "scope: match grant.scope", "}", ARMS);
     assert_domain(&leaves, &scope, 1, |_, path| path == "grants_needed.scope");
 }
+
+#[test]
+fn blast_radius_reasons_are_the_rust_tokens() {
+    let leaves = leaves();
+    let blast_radius = include_str!("../../src/blast_radius/mod.rs");
+    let findings = include_str!("../../src/blast_radius/findings.rs");
+    for (code, source, start, end) in [
+        ("blast-radius/invalid-base", blast_radius, "reason_tokens!(InvalidBaseReason {", "});"),
+        ("blast-radius/git-observation-failed", blast_radius, "reason_tokens!(GitObservationReason {", "});"),
+        ("blast-radius/invalid-document-root", blast_radius, "reason_tokens!(DocumentRootReason {", "});"),
+        ("blast-radius/malformed-entry", findings, "impl MalformedReason", "\n}\n"),
+        ("blast-radius/uncheckable-entry", findings, "impl UncheckableReason", "\n}\n"),
+    ] {
+        let tokens = literals(source, start, end, ARMS);
+        assert_eq!(leaves[&(code.to_string(), "reason".to_string())], tokens, "{code}");
+    }
+    let side = literals(findings, "pub enum EntrySide", "\n}\n", r"\n    ([A-Z][a-z]+),");
+    let side: BTreeSet<String> = side.iter().map(|variant| variant.to_lowercase()).collect();
+    assert_eq!(leaves[&("blast-radius/ambiguous-symbol".to_string(), "side".to_string())], side);
+}

@@ -152,6 +152,8 @@ mod backslash_escape_spans;
 mod binding_contract;
 mod base_schema_end_to_end;
 mod benchmark_fixtures;
+mod blast_radius_brackets;
+mod blast_radius_events;
 mod blast_radius_report;
 #[cfg(feature = "effects-instrumentation")]
 mod blocking_policy;

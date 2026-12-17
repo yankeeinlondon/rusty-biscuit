@@ -645,6 +645,98 @@ precise checker-proven source can call `EventOccurrence::pin_location()` before
 adding its wrapper evidence; subsequent legacy placement keeps that source. None of these adapters
 composes a message body as a document or repeats a source read.
 
+## Read blast-radius findings
+
+A repository blast-radius report (`darkmatter::blast_radius`) carries two
+kinds of `blast-radius/*` event. A finding about one entry of a document's
+`blast-radius` frontmatter list is located at that YAML list item, or at the
+`blast-radius` key when the whole field is wrong, and the report is still
+produced. A fatal error means no report was produced at all.
+
+| Code | Severity | When | Detail |
+| --- | --- | --- | --- |
+| `blast-radius/malformed-entry` | error | the entry, or the whole field, is not a well-formed entry | `entry`, `path`, `reason` |
+| `blast-radius/missing-symbol` | error | a name matches no declaration at the base or in the working tree | `entry`, `path` |
+| `blast-radius/ambiguous-symbol` | error | a name matches more than one declaration on one side | `entry`, `path`, `side`, `candidates` |
+| `blast-radius/missing-path` | error | a path or glob matches no file on either side | `entry`, `path` |
+| `blast-radius/outdated-entry` | warn | the entry matches only at the base: the change removed or moved its target | `entry`, `path`, `side` (`base`) |
+| `blast-radius/uncheckable-entry` | warn | the entry could not be judged | `entry`, `path`, `reason` |
+| `blast-radius/no-checkout` | error | no Git checkout contains the requested directory | `path` |
+| `blast-radius/invalid-base` | error | the base selects no local commit | `requested`, `reason` |
+| `blast-radius/git-observation-failed` | error | the working tree or base could not be read | `reason` |
+| `blast-radius/invalid-document-root` | error | an explicit document root cannot be scanned | `root`, `reason` |
+| `blast-radius/listing-invalid` | error | a structured test listing could not be decoded | `launch_directory`, `reason`, `location` |
+
+`entry` is the item as written (a value that is not a string is rendered as
+text), and `path` is the repository-relative file the entry names, absent when
+it names none. Each `reason` is a token to compare:
+
+- `malformed-entry`: `not_a_list` (the field itself, located at its key),
+  `not_a_string`, `empty`, `empty_path` (`#Name`), `empty_name` (`path#`),
+  `fragment_on_glob` (`src/**/*.rs#Name`: `path#Name` needs one literal file),
+  `invalid_glob`, `invalid_path`.
+- `uncheckable-entry`: `read_denied`, `read_failed`, `grammar_unavailable`,
+  `scope_unavailable`, `outside_checkout`.
+- `invalid-base`: `unresolved_reference`, `non_commit_reference`,
+  `no_upstream`, `detached_head`, `unborn_head`, `missing_base_ref`,
+  `base_ref_not_symbolic`, `no_merge_base`, `incomplete_history`,
+  `multiple_merge_bases`. Every one is fixed by supplying an existing local
+  ref; nothing is fetched.
+- `git-observation-failed`: `bare_repository`, `merge_conflicts`,
+  `base_object_unreadable`, `ownership_unverifiable`, `backend`.
+- `invalid-document-root`: `not_found`, `not_a_directory`,
+  `outside_checkout`, `read_denied`.
+- `listing-invalid`: an open token from the listing decoder, such as
+  `duplicate_key`, `trailing_content`, `wrong_type`, `missing_field`, or
+  `conflicting_binary`; `location` is a JSON pointer into the listing.
+
+`candidates` on `ambiguous-symbol` lists every declaration the name matches on
+`side` (`current` for the working tree, `base` for the base commit), in report
+order:
+
+```json
+{
+  "code": "blast-radius/ambiguous-symbol",
+  "detail": {
+    "entry": "Event",
+    "side": "current",
+    "candidates": [
+      { "qualified_name": "record::Event", "kind": "struct", "path": "lib/src/record.rs",
+        "span": { "line": 12, "column": 1, "end_line": 20, "end_column": 2 } },
+      { "qualified_name": "lifecycle::Event", "kind": "enum", "path": "lib/src/lifecycle.rs",
+        "span": { "line": 40, "column": 1, "end_line": 52, "end_column": 2 } }
+    ]
+  }
+}
+```
+
+A host builds these records with `entry_diagnostic` (an `EntrySite` names the
+document, its text, and the byte range of the list item), `error_diagnostic`
+(a `BlastRadiusError`), and `listing_invalid_diagnostic`. The message is the
+code's template; the record carries only the facts above.
+
+**Planned:** a failed `blast_radius()` call reaches a document's failure
+handler with the fatal code, so an author can tell a missing name apart from
+a bad base:
+
+```yaml
+failed:
+    - when: "err.code == 'blast-radius/invalid-base'"
+      then:
+          - warn: "Base {{ err.detail.requested }} is not a local commit ({{ err.detail.reason }})."
+```
+
+An authored finding is a report diagnostic, not a failure: it reaches a
+handler only where a host delivers report diagnostics as events. Such a
+handler matches the code and reads `err.detail.entry` for the item to fix:
+
+```yaml
+failure:
+    - when: "err.code == 'blast-radius/missing-symbol'"
+      then:
+          - warn: "Fix or remove the blast-radius entry {{ err.detail.entry }}."
+```
+
 ## Read execution and provider occurrences
 
 Execution projections use the typed failure and the operation that established

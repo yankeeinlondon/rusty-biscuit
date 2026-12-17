@@ -30,6 +30,25 @@ macro_rules! classification_table {
                 groups {
                 }
             }
+            BlastRadius => "blast-radius" {
+                leaves {
+                    AmbiguousSymbol => "ambiguous-symbol",
+                    GitObservationFailed => "git-observation-failed",
+                    InvalidBase => "invalid-base",
+                    InvalidDocumentRoot => "invalid-document-root",
+                    ListingInvalid => "listing-invalid",
+                    MalformedEntry => "malformed-entry",
+                    MissingPath => "missing-path",
+                    MissingSymbol => "missing-symbol",
+                    NoCheckout => "no-checkout",
+                    OutdatedEntry => "outdated-entry",
+                    UncheckableEntry => "uncheckable-entry",
+                }
+                optional {
+                }
+                groups {
+                }
+            }
             Body => "body" {
                 leaves {
                     Empty => "empty",

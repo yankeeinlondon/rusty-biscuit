@@ -57,6 +57,13 @@ const ALLOWLIST: &[Allowance] = &[
         1,
         "`compare_trees`, the trusted CI permission-widening check: it judges two pinned commits as object data, with no request, home, or environment, so its context names only the repository root the committed policy files and their references resolve in",
     ),
+    allow(
+        Gate::Construction,
+        "blast_radius/documents.rs",
+        "FileResolutionContext::from_snapshot",
+        1,
+        "`checkout_context`, the blast-radius documents stage: a context over the admitted checkout root with no home and no environment, so authored roots, entries, links, and `::file` targets resolve only inside the checkout and never through the process",
+    ),
     // `RequestSnapshot::from_process`, the only process reader (R2).
     allow(Gate::AmbientState, "markdown/compose/context/request.rs", "std::env::current_dir", 1, "RequestSnapshot::from_process"),
     allow(Gate::AmbientState, "markdown/compose/context/request.rs", "biscuit_file::home_dir", 1, "RequestSnapshot::from_process"),

@@ -967,6 +967,28 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["system/file/not-allowed", "system/file/not-readable", "system/file/not-writable", "internal/bug"],
         supplies: &["reason", "path", "operation", "io_kind", "os_error", "invariant", "certain"],
     },
+    // blast-radius (entries for blast-radius/* go below this line)
+    ProducerContract {
+        id: "darkmatter.blast_radius_entries",
+        owner: "darkmatter/lib/src/blast_radius/findings.rs::entry_diagnostic",
+        codes: &["blast-radius/malformed-entry", "blast-radius/missing-symbol", "blast-radius/ambiguous-symbol",
+            "blast-radius/missing-path", "blast-radius/outdated-entry", "blast-radius/uncheckable-entry"],
+        supplies: &["entry", "path", "reason", "side", "candidates[].qualified_name", "candidates[].kind", "candidates[].path",
+            "candidates[].span.line", "candidates[].span.column", "candidates[].span.end_line", "candidates[].span.end_column"],
+    },
+    ProducerContract {
+        id: "darkmatter.blast_radius_errors",
+        owner: "darkmatter/lib/src/blast_radius/findings.rs::error_diagnostic",
+        codes: &["blast-radius/no-checkout", "blast-radius/invalid-base", "blast-radius/git-observation-failed",
+            "blast-radius/invalid-document-root"],
+        supplies: &["path", "requested", "reason", "root"],
+    },
+    ProducerContract {
+        id: "darkmatter.blast_radius_listing",
+        owner: "darkmatter/lib/src/blast_radius/findings.rs::listing_invalid_diagnostic",
+        codes: &["blast-radius/listing-invalid"],
+        supplies: &["launch_directory", "reason", "location"],
+    },
 ];
 
 /// Every code an expression, call, or collection producer can raise.

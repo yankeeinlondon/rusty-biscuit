@@ -1113,6 +1113,1068 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: blast-radius/ambiguous-symbol
+
+### Terminal
+
+````text
+■ Error: Ambiguous Blast-Radius Symbol: Event (blast-radius/ambiguous-symbol)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `Event` matches more than one declaration in the working
+┃ tree:
+┃
+┃ - `user_events::record::Event` (struct) in `lib/src/user_events/record.rs`
+┃ - `lifecycle::Event` (enum) in `lib/src/lifecycle/mod.rs`
+┃
+┃ Write a longer qualified name, or `path#Name`, that selects exactly one of them.
+┃
+┃ docs/guide.md:4:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Blast-Radius Symbol: Event (blast-radius/ambiguous-symbol) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>blast-radius</code> entry <code>Event</code> matches more than one declaration in the working tree:</p><ul><li><code>user_events::record::Event</code> (struct) in <code>lib/src/user_events/record.rs</code></li><li><code>lifecycle::Event</code> (enum) in <code>lib/src/lifecycle/mod.rs</code></li></ul><p>Write a longer qualified name, or <code>path#Name</code>, that selects exactly one of them.</p><p>docs/guide.md:4:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Ambiguous Blast-Radius Symbol: Event (blast-radius/ambiguous-symbol) 02:34:00 -07:00
+> The `blast-radius` entry `Event` matches more than one declaration in the working tree:
+>
+> - `user_events::record::Event` (struct) in `lib/src/user_events/record.rs`
+> - `lifecycle::Event` (enum) in `lib/src/lifecycle/mod.rs`
+>
+> Write a longer qualified name, or `path#Name`, that selects exactly one of them.
+>
+> docs/guide.md:4:5
+````
+
+### Plain hover
+
+````text
+■ Error: Ambiguous Blast-Radius Symbol: Event (blast-radius/ambiguous-symbol) 02:34:00 -07:00
+┃ The `blast-radius` entry `Event` matches more than one declaration in the working tree:
+┃
+┃ - `user_events::record::Event` (struct) in `lib/src/user_events/record.rs`
+┃ - `lifecycle::Event` (enum) in `lib/src/lifecycle/mod.rs`
+┃
+┃ Write a longer qualified name, or `path#Name`, that selects exactly one of them.
+┃
+┃ docs/guide.md:4:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/ambiguous-symbol",
+  "type": "blast-radius",
+  "subtype": "ambiguous-symbol",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 4,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "Event",
+    "side": "current",
+    "candidates": [
+      {
+        "qualified_name": "user_events::record::Event",
+        "kind": "struct",
+        "path": "lib/src/user_events/record.rs",
+        "span": {
+          "line": 12,
+          "column": 1,
+          "end_line": 20,
+          "end_column": 2
+        }
+      },
+      {
+        "qualified_name": "lifecycle::Event",
+        "kind": "enum",
+        "path": "lib/src/lifecycle/mod.rs",
+        "span": {
+          "line": 40,
+          "column": 1,
+          "end_line": 52,
+          "end_column": 2
+        }
+      }
+    ]
+  },
+  "title": "Ambiguous Blast-Radius Symbol: Event",
+  "message": "The `blast-radius` entry `Event` matches more than one declaration in the working tree:\n\n- `user_events::record::Event` (struct) in `lib/src/user_events/record.rs`\n- `lifecycle::Event` (enum) in `lib/src/lifecycle/mod.rs`\n\nWrite a longer qualified name, or `path#Name`, that selects exactly one of them."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/ambiguous-symbol",
+    "type": "blast-radius",
+    "subtype": "ambiguous-symbol",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 4,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "Event",
+      "side": "current",
+      "candidates": [
+        {
+          "qualified_name": "user_events::record::Event",
+          "kind": "struct",
+          "path": "lib/src/user_events/record.rs",
+          "span": {
+            "line": 12,
+            "column": 1,
+            "end_line": 20,
+            "end_column": 2
+          }
+        },
+        {
+          "qualified_name": "lifecycle::Event",
+          "kind": "enum",
+          "path": "lib/src/lifecycle/mod.rs",
+          "span": {
+            "line": 40,
+            "column": 1,
+            "end_line": 52,
+            "end_column": 2
+          }
+        }
+      ]
+    },
+    "title": "Ambiguous Blast-Radius Symbol: Event",
+    "message": "The `blast-radius` entry `Event` matches more than one declaration in the working tree:\n\n- `user_events::record::Event` (struct) in `lib/src/user_events/record.rs`\n- `lifecycle::Event` (enum) in `lib/src/lifecycle/mod.rs`\n\nWrite a longer qualified name, or `path#Name`, that selects exactly one of them."
+  }
+}
+````
+
+## Catalog: blast-radius/git-observation-failed
+
+### Terminal
+
+````text
+■ Error: Git Comparison Failed (blast-radius/git-observation-failed)     02:34:00 -07:00
+┃ The working tree could not be compared with its base: the index holds unmerged
+┃ entries.
+┃
+┃ Resolve the conflicts, then request the report again.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Git Comparison Failed (blast-radius/git-observation-failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The working tree could not be compared with its base: the index holds unmerged entries.</p><p>Resolve the conflicts, then request the report again.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Git Comparison Failed (blast-radius/git-observation-failed) 02:34:00 -07:00
+> The working tree could not be compared with its base: the index holds unmerged entries.
+>
+> Resolve the conflicts, then request the report again.
+````
+
+### Plain hover
+
+````text
+■ Error: Git Comparison Failed (blast-radius/git-observation-failed) 02:34:00 -07:00
+┃ The working tree could not be compared with its base: the index holds unmerged entries.
+┃
+┃ Resolve the conflicts, then request the report again.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/git-observation-failed",
+  "type": "blast-radius",
+  "subtype": "git-observation-failed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "merge_conflicts"
+  },
+  "title": "Git Comparison Failed",
+  "message": "The working tree could not be compared with its base: the index holds unmerged entries.\n\nResolve the conflicts, then request the report again."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/git-observation-failed",
+    "type": "blast-radius",
+    "subtype": "git-observation-failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "merge_conflicts"
+    },
+    "title": "Git Comparison Failed",
+    "message": "The working tree could not be compared with its base: the index holds unmerged entries.\n\nResolve the conflicts, then request the report again."
+  }
+}
+````
+
+## Catalog: blast-radius/invalid-base
+
+### Terminal
+
+````text
+■ Error: Invalid Blast-Radius Base: release-2026 (blast-radius/invalid-base)
+  02:34:00 -07:00
+┃ The base `release-2026` does not select a local commit: it names no local object, and
+┃ nothing is fetched.
+┃
+┃ Supply an existing local ref as the base, such as `head`, a local branch, or a commit
+┃ hash; fetch first when the ref you want lives only on a remote.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Blast-Radius Base: release-2026 (blast-radius/invalid-base) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The base <code>release-2026</code> does not select a local commit: it names no local object, and nothing is fetched.</p><p>Supply an existing local ref as the base, such as <code>head</code>, a local branch, or a commit hash; fetch first when the ref you want lives only on a remote.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Blast-Radius Base: release-2026 (blast-radius/invalid-base) 02:34:00 -07:00
+> The base `release-2026` does not select a local commit: it names no local object, and nothing is fetched.
+>
+> Supply an existing local ref as the base, such as `head`, a local branch, or a commit hash; fetch first when the ref you want lives only on a remote.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Blast-Radius Base: release-2026 (blast-radius/invalid-base) 02:34:00 -07:00
+┃ The base `release-2026` does not select a local commit: it names no local object, and nothing is fetched.
+┃
+┃ Supply an existing local ref as the base, such as `head`, a local branch, or a commit hash; fetch first when the ref you want lives only on a remote.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/invalid-base",
+  "type": "blast-radius",
+  "subtype": "invalid-base",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "requested": "release-2026",
+    "reason": "unresolved_reference"
+  },
+  "title": "Invalid Blast-Radius Base: release-2026",
+  "message": "The base `release-2026` does not select a local commit: it names no local object, and nothing is fetched.\n\nSupply an existing local ref as the base, such as `head`, a local branch, or a commit hash; fetch first when the ref you want lives only on a remote."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/invalid-base",
+    "type": "blast-radius",
+    "subtype": "invalid-base",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "requested": "release-2026",
+      "reason": "unresolved_reference"
+    },
+    "title": "Invalid Blast-Radius Base: release-2026",
+    "message": "The base `release-2026` does not select a local commit: it names no local object, and nothing is fetched.\n\nSupply an existing local ref as the base, such as `head`, a local branch, or a commit hash; fetch first when the ref you want lives only on a remote."
+  }
+}
+````
+
+## Catalog: blast-radius/invalid-document-root
+
+### Terminal
+
+````text
+■ Error: Invalid Document Root: ./handbook (blast-radius/invalid-document-root)
+  02:34:00 -07:00
+┃ The document root `./handbook` cannot be scanned: it does not exist. Name a directory
+┃ inside the checkout, or omit `document_roots` to scan the default roots.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Document Root: ./handbook (blast-radius/invalid-document-root) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document root <code>./handbook</code> cannot be scanned: it does not exist. Name a directory inside the checkout, or omit <code>document_roots</code> to scan the default roots.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Document Root: ./handbook (blast-radius/invalid-document-root) 02:34:00 -07:00
+> The document root `./handbook` cannot be scanned: it does not exist. Name a directory inside the checkout, or omit `document_roots` to scan the default roots.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Document Root: ./handbook (blast-radius/invalid-document-root) 02:34:00 -07:00
+┃ The document root `./handbook` cannot be scanned: it does not exist. Name a directory inside the checkout, or omit `document_roots` to scan the default roots.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/invalid-document-root",
+  "type": "blast-radius",
+  "subtype": "invalid-document-root",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "root": "./handbook",
+    "reason": "not_found"
+  },
+  "title": "Invalid Document Root: ./handbook",
+  "message": "The document root `./handbook` cannot be scanned: it does not exist. Name a directory inside the checkout, or omit `document_roots` to scan the default roots."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/invalid-document-root",
+    "type": "blast-radius",
+    "subtype": "invalid-document-root",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "root": "./handbook",
+      "reason": "not_found"
+    },
+    "title": "Invalid Document Root: ./handbook",
+    "message": "The document root `./handbook` cannot be scanned: it does not exist. Name a directory inside the checkout, or omit `document_roots` to scan the default roots."
+  }
+}
+````
+
+## Catalog: blast-radius/listing-invalid
+
+### Terminal
+
+````text
+■ Error: Test Listing Invalid (blast-radius/listing-invalid)             02:34:00 -07:00
+┃ The test listing taken in `darkmatter` could not be used: a required field is missing
+┃ at `/rust-suites/darkmatter::l1/testcases`. Rebuild the tests and list them again;
+┃ when the listing still fails, the runner's listing format may have changed.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Test Listing Invalid (blast-radius/listing-invalid) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The test listing taken in `darkmatter` could not be used: a required field is missing at `/rust-suites/darkmatter::l1/testcases`. Rebuild the tests and list them again; when the listing still fails, the runner's listing format may have changed.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Test Listing Invalid (blast-radius/listing-invalid) 02:34:00 -07:00
+> The test listing taken in \`darkmatter\` could not be used: a required field is missing at \`/rust-suites/darkmatter::l1/testcases\`. Rebuild the tests and list them again; when the listing still fails, the runner's listing format may have changed.
+````
+
+### Plain hover
+
+````text
+■ Error: Test Listing Invalid (blast-radius/listing-invalid) 02:34:00 -07:00
+┃ The test listing taken in `darkmatter` could not be used: a required field is missing at `/rust-suites/darkmatter::l1/testcases`. Rebuild the tests and list them again; when the listing still fails, the runner's listing format may have changed.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/listing-invalid",
+  "type": "blast-radius",
+  "subtype": "listing-invalid",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "launch_directory": "darkmatter",
+    "reason": "missing_field",
+    "location": "/rust-suites/darkmatter::l1/testcases"
+  },
+  "title": "Test Listing Invalid",
+  "message": "The test listing taken in \\`darkmatter\\` could not be used: a required field is missing at \\`/rust-suites/darkmatter::l1/testcases\\`. Rebuild the tests and list them again; when the listing still fails, the runner's listing format may have changed."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/listing-invalid",
+    "type": "blast-radius",
+    "subtype": "listing-invalid",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "launch_directory": "darkmatter",
+      "reason": "missing_field",
+      "location": "/rust-suites/darkmatter::l1/testcases"
+    },
+    "title": "Test Listing Invalid",
+    "message": "The test listing taken in \\`darkmatter\\` could not be used: a required field is missing at \\`/rust-suites/darkmatter::l1/testcases\\`. Rebuild the tests and list them again; when the listing still fails, the runner's listing format may have changed."
+  }
+}
+````
+
+## Catalog: blast-radius/malformed-entry
+
+### Terminal
+
+````text
+■ Error: Malformed Blast-Radius Entry: src/**/*.rs#Event (blast-radius/malformed-entry)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `src/**/*.rs#Event` puts a `#` name after a glob, but
+┃ `path#Name` needs one literal file. Name the file, or drop the `#Name` to match every
+┃ path the glob selects.
+┃
+┃ docs/guide.md:4:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Blast-Radius Entry: src/**/*.rs#Event (blast-radius/malformed-entry) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>blast-radius</code> entry <code>src/**/*.rs#Event</code> puts a <code>#</code> name after a glob, but <code>path#Name</code> needs one literal file. Name the file, or drop the <code>#Name</code> to match every path the glob selects.</p><p>docs/guide.md:4:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Blast-Radius Entry: src/\*\*/\*.rs#Event (blast-radius/malformed-entry) 02:34:00 -07:00
+> The `blast-radius` entry `src/**/*.rs#Event` puts a `#` name after a glob, but `path#Name` needs one literal file. Name the file, or drop the `#Name` to match every path the glob selects.
+>
+> docs/guide.md:4:5
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Blast-Radius Entry: src/**/*.rs#Event (blast-radius/malformed-entry) 02:34:00 -07:00
+┃ The `blast-radius` entry `src/**/*.rs#Event` puts a `#` name after a glob, but `path#Name` needs one literal file. Name the file, or drop the `#Name` to match every path the glob selects.
+┃
+┃ docs/guide.md:4:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/malformed-entry",
+  "type": "blast-radius",
+  "subtype": "malformed-entry",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 4,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "src/**/*.rs#Event",
+    "reason": "fragment_on_glob"
+  },
+  "title": "Malformed Blast-Radius Entry: src/**/*.rs#Event",
+  "message": "The `blast-radius` entry `src/**/*.rs#Event` puts a `#` name after a glob, but `path#Name` needs one literal file. Name the file, or drop the `#Name` to match every path the glob selects."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/malformed-entry",
+    "type": "blast-radius",
+    "subtype": "malformed-entry",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 4,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "src/**/*.rs#Event",
+      "reason": "fragment_on_glob"
+    },
+    "title": "Malformed Blast-Radius Entry: src/**/*.rs#Event",
+    "message": "The `blast-radius` entry `src/**/*.rs#Event` puts a `#` name after a glob, but `path#Name` needs one literal file. Name the file, or drop the `#Name` to match every path the glob selects."
+  }
+}
+````
+
+## Catalog: blast-radius/missing-path
+
+### Terminal
+
+````text
+■ Error: Unknown Blast-Radius Path: ./src/old.rs (blast-radius/missing-path)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `./src/old.rs` matches no file at the base or in the working
+┃ tree (it resolves to `docs/src/old.rs`). Correct the path or glob, or remove the
+┃ entry.
+┃
+┃ docs/guide.md:5:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Blast-Radius Path: ./src/old.rs (blast-radius/missing-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>blast-radius</code> entry <code>./src/old.rs</code> matches no file at the base or in the working tree (it resolves to `docs/src/old.rs`). Correct the path or glob, or remove the entry.</p><p>docs/guide.md:5:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Blast-Radius Path: ./src/old.rs (blast-radius/missing-path) 02:34:00 -07:00
+> The `blast-radius` entry `./src/old.rs` matches no file at the base or in the working tree (it resolves to \`docs/src/old.rs\`). Correct the path or glob, or remove the entry.
+>
+> docs/guide.md:5:5
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Blast-Radius Path: ./src/old.rs (blast-radius/missing-path) 02:34:00 -07:00
+┃ The `blast-radius` entry `./src/old.rs` matches no file at the base or in the working tree (it resolves to `docs/src/old.rs`). Correct the path or glob, or remove the entry.
+┃
+┃ docs/guide.md:5:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/missing-path",
+  "type": "blast-radius",
+  "subtype": "missing-path",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 5,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "./src/old.rs",
+    "path": "docs/src/old.rs"
+  },
+  "title": "Unknown Blast-Radius Path: ./src/old.rs",
+  "message": "The `blast-radius` entry `./src/old.rs` matches no file at the base or in the working tree (it resolves to \\`docs/src/old.rs\\`). Correct the path or glob, or remove the entry."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/missing-path",
+    "type": "blast-radius",
+    "subtype": "missing-path",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 5,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "./src/old.rs",
+      "path": "docs/src/old.rs"
+    },
+    "title": "Unknown Blast-Radius Path: ./src/old.rs",
+    "message": "The `blast-radius` entry `./src/old.rs` matches no file at the base or in the working tree (it resolves to \\`docs/src/old.rs\\`). Correct the path or glob, or remove the entry."
+  }
+}
+````
+
+## Catalog: blast-radius/missing-symbol
+
+### Terminal
+
+````text
+■ Error: Unknown Blast-Radius Symbol: UserEvnt (blast-radius/missing-symbol)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `UserEvnt` names no declaration in the document's package
+┃ area, at the base or in the working tree. Correct the name, write it as `path#Name`
+┃ when the declaration is outside the document's package area, or remove the entry.
+┃
+┃ docs/guide.md:4:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Blast-Radius Symbol: UserEvnt (blast-radius/missing-symbol) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>blast-radius</code> entry <code>UserEvnt</code> names no declaration in the document's package area, at the base or in the working tree. Correct the name, write it as `path#Name` when the declaration is outside the document's package area, or remove the entry.</p><p>docs/guide.md:4:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Blast-Radius Symbol: UserEvnt (blast-radius/missing-symbol) 02:34:00 -07:00
+> The `blast-radius` entry `UserEvnt` names no declaration in the document's package area, at the base or in the working tree. Correct the name, write it as \`path#Name\` when the declaration is outside the document's package area, or remove the entry.
+>
+> docs/guide.md:4:5
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Blast-Radius Symbol: UserEvnt (blast-radius/missing-symbol) 02:34:00 -07:00
+┃ The `blast-radius` entry `UserEvnt` names no declaration in the document's package area, at the base or in the working tree. Correct the name, write it as `path#Name` when the declaration is outside the document's package area, or remove the entry.
+┃
+┃ docs/guide.md:4:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/missing-symbol",
+  "type": "blast-radius",
+  "subtype": "missing-symbol",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 4,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "UserEvnt"
+  },
+  "title": "Unknown Blast-Radius Symbol: UserEvnt",
+  "message": "The `blast-radius` entry `UserEvnt` names no declaration in the document's package area, at the base or in the working tree. Correct the name, write it as \\`path#Name\\` when the declaration is outside the document's package area, or remove the entry."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/missing-symbol",
+    "type": "blast-radius",
+    "subtype": "missing-symbol",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 4,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "UserEvnt"
+    },
+    "title": "Unknown Blast-Radius Symbol: UserEvnt",
+    "message": "The `blast-radius` entry `UserEvnt` names no declaration in the document's package area, at the base or in the working tree. Correct the name, write it as \\`path#Name\\` when the declaration is outside the document's package area, or remove the entry."
+  }
+}
+````
+
+## Catalog: blast-radius/no-checkout
+
+### Terminal
+
+````text
+■ Error: No Git Checkout (blast-radius/no-checkout)                      02:34:00 -07:00
+┃ No Git checkout contains `/tmp/notes`, so no blast-radius report can be made. Run the
+┃ report from inside a Git working tree.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: No Git Checkout (blast-radius/no-checkout) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No Git checkout contains <code>/tmp/notes</code>, so no blast-radius report can be made. Run the report from inside a Git working tree.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: No Git Checkout (blast-radius/no-checkout) 02:34:00 -07:00
+> No Git checkout contains `/tmp/notes`, so no blast-radius report can be made. Run the report from inside a Git working tree.
+````
+
+### Plain hover
+
+````text
+■ Error: No Git Checkout (blast-radius/no-checkout) 02:34:00 -07:00
+┃ No Git checkout contains `/tmp/notes`, so no blast-radius report can be made. Run the report from inside a Git working tree.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/no-checkout",
+  "type": "blast-radius",
+  "subtype": "no-checkout",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "path": "/tmp/notes"
+  },
+  "title": "No Git Checkout",
+  "message": "No Git checkout contains `/tmp/notes`, so no blast-radius report can be made. Run the report from inside a Git working tree."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/no-checkout",
+    "type": "blast-radius",
+    "subtype": "no-checkout",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "path": "/tmp/notes"
+    },
+    "title": "No Git Checkout",
+    "message": "No Git checkout contains `/tmp/notes`, so no blast-radius report can be made. Run the report from inside a Git working tree."
+  }
+}
+````
+
+## Catalog: blast-radius/outdated-entry
+
+### Terminal
+
+````text
+■ Warning: Outdated Blast-Radius Entry: LegacyEvent (blast-radius/outdated-entry)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `LegacyEvent` matches `lib/src/user_events/legacy.rs` only
+┃ at the base: the change removed or moved it. Review the document for the change, then
+┃ update or remove the entry.
+┃
+┃ docs/guide.md:6:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Outdated Blast-Radius Entry: LegacyEvent (blast-radius/outdated-entry) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The <code>blast-radius</code> entry <code>LegacyEvent</code> matches `lib/src/user_events/legacy.rs` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry.</p><p>docs/guide.md:6:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Outdated Blast-Radius Entry: LegacyEvent (blast-radius/outdated-entry) 02:34:00 -07:00
+> The `blast-radius` entry `LegacyEvent` matches \`lib/src/user_events/legacy.rs\` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry.
+>
+> docs/guide.md:6:5
+````
+
+### Plain hover
+
+````text
+■ Warning: Outdated Blast-Radius Entry: LegacyEvent (blast-radius/outdated-entry) 02:34:00 -07:00
+┃ The `blast-radius` entry `LegacyEvent` matches `lib/src/user_events/legacy.rs` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry.
+┃
+┃ docs/guide.md:6:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/outdated-entry",
+  "type": "blast-radius",
+  "subtype": "outdated-entry",
+  "severity": "warn",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 6,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "LegacyEvent",
+    "path": "lib/src/user_events/legacy.rs",
+    "side": "base"
+  },
+  "title": "Outdated Blast-Radius Entry: LegacyEvent",
+  "message": "The `blast-radius` entry `LegacyEvent` matches \\`lib/src/user_events/legacy.rs\\` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/outdated-entry",
+    "type": "blast-radius",
+    "subtype": "outdated-entry",
+    "severity": "warn",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 6,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "LegacyEvent",
+      "path": "lib/src/user_events/legacy.rs",
+      "side": "base"
+    },
+    "title": "Outdated Blast-Radius Entry: LegacyEvent",
+    "message": "The `blast-radius` entry `LegacyEvent` matches \\`lib/src/user_events/legacy.rs\\` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry."
+  }
+}
+````
+
+## Catalog: blast-radius/uncheckable-entry
+
+### Terminal
+
+````text
+■ Warning: Unchecked Blast-Radius Entry: scripts/build.zig#main
+  (blast-radius/uncheckable-entry)
+  02:34:00 -07:00
+┃ The `blast-radius` entry `scripts/build.zig#main` could not be checked: its file's
+┃ language has no grammar in this build, so its declarations cannot be listed
+┃ (`scripts/build.zig`), so the report treats it as unchecked.
+┃
+┃ Name the file alone, without `#Name`, to match it as a path.
+┃
+┃ docs/guide.md:7:5
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Unchecked Blast-Radius Entry: scripts/build.zig#main (blast-radius/uncheckable-entry) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The <code>blast-radius</code> entry <code>scripts/build.zig#main</code> could not be checked: its file's language has no grammar in this build, so its declarations cannot be listed (`scripts/build.zig`), so the report treats it as unchecked.</p><p>Name the file alone, without <code>#Name</code>, to match it as a path.</p><p>docs/guide.md:7:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Unchecked Blast-Radius Entry: scripts/build.zig#main (blast-radius/uncheckable-entry) 02:34:00 -07:00
+> The `blast-radius` entry `scripts/build.zig#main` could not be checked: its file's language has no grammar in this build, so its declarations cannot be listed (\`scripts/build.zig\`), so the report treats it as unchecked.
+>
+> Name the file alone, without `#Name`, to match it as a path.
+>
+> docs/guide.md:7:5
+````
+
+### Plain hover
+
+````text
+■ Warning: Unchecked Blast-Radius Entry: scripts/build.zig#main (blast-radius/uncheckable-entry) 02:34:00 -07:00
+┃ The `blast-radius` entry `scripts/build.zig#main` could not be checked: its file's language has no grammar in this build, so its declarations cannot be listed (`scripts/build.zig`), so the report treats it as unchecked.
+┃
+┃ Name the file alone, without `#Name`, to match it as a path.
+┃
+┃ docs/guide.md:7:5
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/uncheckable-entry",
+  "type": "blast-radius",
+  "subtype": "uncheckable-entry",
+  "severity": "warn",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "docs/guide.md",
+    "line": 7,
+    "column": 5
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "entry": "scripts/build.zig#main",
+    "path": "scripts/build.zig",
+    "reason": "grammar_unavailable"
+  },
+  "title": "Unchecked Blast-Radius Entry: scripts/build.zig#main",
+  "message": "The `blast-radius` entry `scripts/build.zig#main` could not be checked: its file's language has no grammar in this build, so its declarations cannot be listed (\\`scripts/build.zig\\`), so the report treats it as unchecked.\n\nName the file alone, without `#Name`, to match it as a path."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/uncheckable-entry",
+    "type": "blast-radius",
+    "subtype": "uncheckable-entry",
+    "severity": "warn",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "docs/guide.md",
+      "line": 7,
+      "column": 5
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "entry": "scripts/build.zig#main",
+      "path": "scripts/build.zig",
+      "reason": "grammar_unavailable"
+    },
+    "title": "Unchecked Blast-Radius Entry: scripts/build.zig#main",
+    "message": "The `blast-radius` entry `scripts/build.zig#main` could not be checked: its file's language has no grammar in this build, so its declarations cannot be listed (\\`scripts/build.zig\\`), so the report treats it as unchecked.\n\nName the file alone, without `#Name`, to match it as a path."
+  }
+}
+````
+
 ## Catalog: body/empty
 
 ### Terminal

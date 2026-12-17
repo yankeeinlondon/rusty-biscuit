@@ -532,6 +532,20 @@ pub enum CoverageReason {
     SeamUnchanged,
     /// The caller turned the stage off (`document_roots: []`).
     Disabled,
+    /// Package configuration (features, module paths, build scripts)
+    /// limited what the reference resolver could prove.
+    ConfigLimited,
+    /// A Cargo dependency declaration proves no edge (optional, registry,
+    /// target-conditional, …), so uses across it are leads at most.
+    DependencyEdgeLimited,
+    /// A package on a cross-package route had a source that could not be
+    /// read or parsed cleanly.
+    IncompleteSources,
+    /// A provider on a cross-package route was not captured.
+    ProviderNotCaptured,
+    /// The package's export view is incomplete (a glob re-export, an item
+    /// macro, an unresolved path), so an interface change could hide there.
+    ExportsLimited,
 }
 
 impl BlastRadiusReport {

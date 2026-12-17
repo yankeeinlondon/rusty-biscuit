@@ -368,6 +368,87 @@
       ]
     },
     {
+      "code": "blast-radius/ambiguous-symbol",
+      "detail": [
+        "entry",
+        "path",
+        "side",
+        "candidates"
+      ]
+    },
+    {
+      "code": "blast-radius/git-observation-failed",
+      "detail": [
+        "reason"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-base",
+      "detail": [
+        "requested",
+        "reason"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-document-root",
+      "detail": [
+        "root",
+        "reason"
+      ]
+    },
+    {
+      "code": "blast-radius/listing-invalid",
+      "detail": [
+        "launch_directory",
+        "reason",
+        "location"
+      ]
+    },
+    {
+      "code": "blast-radius/malformed-entry",
+      "detail": [
+        "entry",
+        "path",
+        "reason"
+      ]
+    },
+    {
+      "code": "blast-radius/missing-path",
+      "detail": [
+        "entry",
+        "path"
+      ]
+    },
+    {
+      "code": "blast-radius/missing-symbol",
+      "detail": [
+        "entry",
+        "path"
+      ]
+    },
+    {
+      "code": "blast-radius/no-checkout",
+      "detail": [
+        "path"
+      ]
+    },
+    {
+      "code": "blast-radius/outdated-entry",
+      "detail": [
+        "entry",
+        "path",
+        "side"
+      ]
+    },
+    {
+      "code": "blast-radius/uncheckable-entry",
+      "detail": [
+        "entry",
+        "path",
+        "reason"
+      ]
+    },
+    {
       "code": "body/empty",
       "detail": [
         "reason",

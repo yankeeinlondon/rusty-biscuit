@@ -163,6 +163,7 @@ const ENTRIES: &[Entry] = &[
     captures(CALL_PRECHECK, "advisory_warnings", 1, "the line is re-proven in the loaded text and its excerpt attached in the same step"),
     captures(UNKNOWN_IDENTIFIERS, "undeclared_warnings", 1, "the occurrence takes the warning's display, which holds the line that proved the position"),
     captures("markdown/compose/member_sites.rs", "MemberCandidates::warnings", 1, "the occurrence takes the display of the warning the call precheck built with its excerpt"),
+    captures("blast_radius/findings.rs", "entry_diagnostic", 1, "captures the YAML list item from the document text its caller holds, at the span the position counts"),
 ];
 
 const fn captures(path: &'static str, item: &'static str, count: usize, how: &'static str) -> Entry {

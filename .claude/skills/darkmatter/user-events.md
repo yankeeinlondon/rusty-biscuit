@@ -323,6 +323,13 @@ guide's "Author and verify a template"; internals:
         - Backticks built inside a `{{ … }}` string with `+` are
           Markdown-escaped in `message` (they render the same); tests that
           compare wording strip the backslashes or read the facts.
+    - `blast-radius/*` producers sit under `// blast-radius`:
+      `darkmatter.blast_radius_{entries,errors,listing}`
+      (`blast_radius/findings.rs::{entry_diagnostic,error_diagnostic,listing_invalid_diagnostic}`);
+      proofs in `lib/tests/l1/blast_radius_events.rs`, reason domains in
+      `error_contract_domains.rs::blast_radius_reasons_are_the_rust_tokens`.
+      An entry finding captures its YAML list item from the document text
+      the caller holds (`EntrySite`); a fatal error is unlocated.
     - Claudine's `attach_classified` calls the three fact modules
       (`lifecycle_facts`, `sequence_facts`, `result_facts`) after
       `wrapper_facts`; each returns `Some` only for its own codes.

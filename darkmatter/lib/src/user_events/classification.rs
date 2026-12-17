@@ -299,9 +299,14 @@ mod tests {
             "lifecycle/not-allowed/resume", "lifecycle/not-allowed/resume-setting", "lifecycle/not-allowed/shell", "lifecycle/not-allowed/shell-call"];
         leaves.extend(lifecycle_refusals.map(str::to_owned));
         draft_prefixes.extend(lifecycle_refusals.map(str::to_owned));
+        let blast_radius_codes = ["ambiguous-symbol", "git-observation-failed", "invalid-base", "invalid-document-root", "listing-invalid",
+            "malformed-entry", "missing-path", "missing-symbol", "no-checkout", "outdated-entry", "uncheckable-entry"];
+        leaves.extend(blast_radius_codes.map(|subtype| format!("blast-radius/{subtype}")));
+        draft_prefixes.insert("blast-radius".to_owned());
+        draft_prefixes.extend(blast_radius_codes.map(|subtype| format!("blast-radius/{subtype}")));
         assert_eq!(leaves, Classification::all().iter().map(|code| code.as_str().to_owned()).collect());
         assert_eq!(draft_prefixes, ClassificationPrefix::all().iter().map(|prefix| prefix.as_str().to_owned()).collect());
-        assert_eq!(Classification::types().len(), 30);
+        assert_eq!(Classification::types().len(), 31);
         assert!(Classification::all().windows(2).all(|pair| pair[0].as_str() < pair[1].as_str()));
         assert!(Classification::types().windows(2).all(|pair| pair[0] < pair[1]));
         assert!(ClassificationPrefix::all().windows(2).all(|pair| pair[0].as_str() < pair[1].as_str()));
@@ -340,7 +345,7 @@ mod tests {
         assert_eq!(schema_values(shipped, "type"), values(|code| Some(code.type_segment())));
         assert_eq!(schema_values(shipped, "subtype"), values(|code| Some(code.subtype())));
         assert_eq!(schema_values(shipped, "kind"), values(Classification::kind));
-        assert_eq!(schema_values(shipped, "prefix").len(), 229);
+        assert_eq!(schema_values(shipped, "prefix").len(), 241);
         let parsed = simplified_schema::parse_standalone_schema_document(shipped, "classification.yaml").unwrap().unwrap();
         assert!(!parsed.exports_schema);
     }

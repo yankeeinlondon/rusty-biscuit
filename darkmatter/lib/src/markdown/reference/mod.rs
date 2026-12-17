@@ -8,6 +8,7 @@ pub mod errors;
 pub mod file_tree;
 mod graph;
 pub(crate) use graph::AuthoredLocator;
+pub(crate) use graph::passive;
 pub(crate) mod html;
 pub(crate) mod local;
 pub mod meta;
