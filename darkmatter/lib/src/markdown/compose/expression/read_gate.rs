@@ -57,6 +57,14 @@ pub(crate) trait ReadGate: Send + Sync + fmt::Debug {
     fn admits_lexically(&self, _target: &ReadTarget) -> bool {
         true
     }
+
+    /// What decides this gate's answers, when it can say: two gates with
+    /// the same authority answer every read alike now, so a request-local
+    /// memo keyed by it may compute one answer for both. `None` keys a memo
+    /// by the gate itself.
+    fn authority(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What a read names.

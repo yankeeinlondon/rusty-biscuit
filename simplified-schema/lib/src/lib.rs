@@ -97,7 +97,7 @@ pub use claims::{ClaimCause, ClaimProblem, claimed_values};
 pub use defaults::{AppliedDefault, DefaultPlan, DefaultPreparation};
 pub use discriminant::select_literal_discriminant_arm;
 pub use errors::{
-    CatalogFault, CatalogRule, CategorySite, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NamespaceCategoryError, NamespaceCategoryReason, NotSchemaReason, PathPatternFailure, SchemaError, SitePosition, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
+    AdditiveFault, CatalogFault, CatalogRule, CategorySite, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NamespaceCategoryError, NamespaceCategoryReason, NotSchemaReason, PathPatternFailure, SchemaError, SitePosition, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
 };
 pub use frontmatter_shape::{
     FrontmatterExpressionValue, expression_atom, frontmatter_expression_values,

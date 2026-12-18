@@ -43,6 +43,23 @@ pub fn configured_db_path() -> Result<PathBuf, CacheError> {
     )
 }
 
+/// [`configured_db_path`] over inputs a caller captured: the value of
+/// `TREE_HUGGER_DB` in its environment, the directory a relative value
+/// resolves from (the launch directory), and the home directory. A host that
+/// captured its request once (Darkmatter) passes those instead of reading
+/// the process.
+///
+/// ## Errors
+///
+/// As [`configured_db_path`].
+pub fn configured_db_path_from(
+    variable: Option<OsString>,
+    current_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, CacheError> {
+    database_path_from(variable, current_dir, home)
+}
+
 /// [`configured_db_path`] over explicit inputs.
 pub(crate) fn database_path_from(
     variable: Option<OsString>,

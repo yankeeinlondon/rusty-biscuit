@@ -379,21 +379,44 @@
     {
       "code": "blast-radius/git-observation-failed",
       "detail": [
-        "reason"
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
       ]
     },
     {
       "code": "blast-radius/invalid-base",
       "detail": [
         "requested",
-        "reason"
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
       ]
     },
     {
       "code": "blast-radius/invalid-document-root",
       "detail": [
         "root",
-        "reason"
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
+      ]
+    },
+    {
+      "code": "blast-radius/invalid-symbol-query",
+      "detail": [
+        "query",
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
       ]
     },
     {
@@ -429,7 +452,11 @@
     {
       "code": "blast-radius/no-checkout",
       "detail": [
-        "path"
+        "path",
+        "property",
+        "expression",
+        "via",
+        "certain"
       ]
     },
     {
@@ -438,6 +465,16 @@
         "entry",
         "path",
         "side"
+      ]
+    },
+    {
+      "code": "blast-radius/symbol-index-unavailable",
+      "detail": [
+        "reason",
+        "property",
+        "expression",
+        "via",
+        "certain"
       ]
     },
     {
@@ -1328,6 +1365,7 @@
         "rows_property",
         "namespace",
         "member_name",
+        "owned_key",
         "root",
         "host",
         "recorded",
@@ -2203,6 +2241,7 @@
         "value",
         "suggestion",
         "rule",
+        "additive",
         "keys",
         "allowed",
         "missing_key",

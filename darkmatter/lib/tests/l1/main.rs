@@ -114,6 +114,7 @@ mod host_recorder;
 mod git_prefilter;
 
 mod absent_property_contract;
+mod additive_triggers;
 mod plain_corpus;
 mod fm_namespace_contract;
 mod hashing_guard;
@@ -154,6 +155,7 @@ mod base_schema_end_to_end;
 mod benchmark_fixtures;
 mod blast_radius_brackets;
 mod blast_radius_events;
+mod blast_radius_functions;
 mod blast_radius_report;
 #[cfg(feature = "effects-instrumentation")]
 mod blocking_policy;

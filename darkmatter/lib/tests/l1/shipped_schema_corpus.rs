@@ -294,6 +294,12 @@ const EXCEPTIONS: &[Exception] = &[
     ),
     exception(
         "claudine/registration",
+        "blast-radius.yaml",
+        Class::Trigger,
+        "types the `blast-radius` list additively, applied by trigger",
+    ),
+    exception(
+        "claudine/registration",
         "current.yaml",
         Class::GlobalCatalog,
         "Claudine's extension of `current`, read only by its registered catalog",
@@ -414,6 +420,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     // deprecated untyped verb values are `unknown`, and `shell` types the
     // shell command.
     ("darkmatter/registration/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
+    // The `blast-radius-report` type: a report's base has no commit on an unborn `HEAD`.
+    ("darkmatter/registration/partials/functions.yaml", &["null"]),
     // The md profile's open keys and loose bodies.
     ("darkmatter/registration/partials/md-lifecycle.yaml", &["unknown"]),
     // A list's rows are open here; the list checker judges each one.
@@ -693,6 +701,13 @@ fn is_function_definition(definition: &PropertyDef) -> bool {
         PropertyDef::Single(atom) => is_function(atom),
         PropertyDef::Union(atoms) => atoms.iter().all(is_function),
     }
+}
+
+/// Whether the artifact's own `types` mapping declares `name`.
+fn declares_local_type(document: &YamlValue, name: &str) -> bool {
+    yaml_key(document, "types")
+        .and_then(YamlValue::as_mapping)
+        .is_some_and(|types| types.contains_key(YamlValue::String(name.into())))
 }
 
 fn is_named_type_error(error: &SchemaError) -> bool {
@@ -1119,6 +1134,10 @@ fn loadable_shipped_schemas_resolve_and_lower() {
                     };
                     match resolve_yaml_schema(body, dir, &context) {
                         Ok(resolved) => assert_lowered(&resolved, &format!("{label} `{key}`")),
+                        // A trigger's `$schema` may name a type its own `types`
+                        // declares, which resolving the body alone cannot see.
+                        Err(SchemaError::UnknownNamedType { name, .. })
+                            if key == "$schema" && declares_local_type(&document, &name) => {}
                         Err(error) => assert!(
                             !is_named_type_error(&error),
                             "{label} `{key}` resolved inline must not fail on a named type: {error}",

@@ -49,6 +49,7 @@ trigger file may hold:
 ┃ - `match`
 ┃ - `$schema`
 ┃ - `types`
+┃ - `registration-mode`
 ┃
 ┃ Remove each unknown key, or correct its spelling.
 ┃
@@ -124,8 +125,14 @@ list, a vacuous match, `min-match` count bounds, and match-safe conditions
 (see [Kind Checks](./definition.md#kind-checks)); which keys the file may
 have is its definition's question alone. Discovery for a Markdown document
 loads a trigger with the trigger parser, which accepts only `kind`, `name`,
-`description`, `match`, `$schema`, and `types`, and refuses an explicit `null`
-for `name`, `description`, and `types`. Validate a trigger file
+`description`, `match`, `$schema`, `types`, and `registration-mode`, and
+refuses an explicit `null` for `name`, `description`, `types`, and
+`registration-mode`. `registration-mode: additive` matters only to a host
+registration (see
+[Additive triggers](darkmatter/docs/topics/host-registration.md#additive-triggers-type-a-key-under-any-host));
+a schema root layers an additive trigger like any other, though its payload
+must still keep the additive rules (an open inline root, no `required`,
+`default`, or composition-written property). Validate a trigger file
 with `md schema validate`, which exits `1` and reports the
 problem as `"kind": "kind_check"` in JSON. DMLS publishes the same check on
 the open trigger file as a `parameters/invalid-value` error on the quoted glob

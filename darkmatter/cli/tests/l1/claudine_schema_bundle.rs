@@ -9,6 +9,10 @@
 //! no `$schema:` pointer, is judged through the CLI by the registered
 //! Markdown triggers and YAML sequence kind. The full corpora are judged in-process by Claudine's
 //! `claudine_schemas` and `sequence_schema` suites.
+//!
+//! `md compose` with the same installed bundle and its additive
+//! `blast-radius` member shows that member never changes which host owns a
+//! document.
 
 use crate::common;
 use crate::host_fixtures::{Bundle, MANIFEST_NAME};
@@ -852,4 +856,92 @@ fn generated_verb_registration_rules_decide_through_the_cli() {
     assert_eq!((problem["line"].as_u64(), problem["column"].as_u64()), (Some(line), Some(column)), "{problem}");
     let seq_leaf = "/sequence/0/sequence/0/sequence/0/sequence/0";
     assert_record(&records, "seq-seq-excluded-source", false, &[(&format!("{seq_leaf}/start/0/length/0"), "boolean")]);
+}
+
+/// `md compose --output json` of `text` as `docs/{name}.md` with Claudine's
+/// registration `bundle` installed, its additive `blast-radius` member
+/// included:
+/// whether it succeeded, its envelope, and the message of each
+/// foreign-document notice (which names the host that owns the document).
+/// The baseline is left out to keep the run inside the L1 budget.
+fn compose_with_blast_radius_member(bundle: &[(&str, &str)], name: &str, text: &str) -> (bool, Value, Vec<String>) {
+    let process = CliProcessFixture::new();
+    let documents = repository(&process, bundle, &[(name, text)]);
+    let output = process
+        .command()
+        .args(["compose", "--disable", "baseline-schema", "--output", "json"])
+        .arg(&documents[0])
+        .output()
+        .expect("md runs");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    let notices = value["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["code"] == "dm.host.foreign_document")
+        .map(|record| record["message"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    (output.status.success(), value, notices)
+}
+
+/// A document whose only Claudine-related key is `blast-radius` composes as
+/// `md`'s own: the additive member types the key and claims nothing.
+#[test]
+fn md_compose_keeps_a_blast_radius_only_document_md_s_own() {
+    // Read here rather than in a helper, so an edit to one of these files
+    // schedules this test alone.
+    let bundle = [
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("blast-radius.yaml", include_str!("../../../../claudine/registration/blast-radius.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
+        ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
+        ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
+        ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+        ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
+        ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
+        ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ];
+    let (success, value, notices) =
+        compose_with_blast_radius_member(&bundle, "radius", "---\ntitle: Radius\nblast-radius:\n  - src/lib.rs\n---\n# {{ title }}\n");
+    assert!(success, "{value:#}");
+    assert!(value["document"].as_str().is_some_and(|text| text.contains("# Radius")), "{value:#}");
+    assert_eq!(notices, Vec::<String>::new(), "no host claims it: {value:#}");
+}
+
+/// A Claudine prompt holding the same entry is still Claudine's.
+#[test]
+fn md_compose_keeps_a_claudine_prompt_with_a_blast_radius_entry_claudine_s() {
+    // Read here rather than in a helper, so an edit to one of these files
+    // schedules this test alone.
+    let bundle = [
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("blast-radius.yaml", include_str!("../../../../claudine/registration/blast-radius.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
+        ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
+        ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
+        ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+        ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
+        ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
+        ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ];
+    let (_, value, notices) =
+        compose_with_blast_radius_member(&bundle, "prompt", "---\nprompt: Fix the bug.\nblast-radius:\n  - src/lib.rs\n---\nBody\n");
+    assert_eq!(notices.len(), 1, "one foreign-document notice: {value:#}");
+    assert!(notices[0].contains("`claudine compose`"), "{notices:?}");
 }

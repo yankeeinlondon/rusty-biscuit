@@ -1235,6 +1235,29 @@ Code: `dmls/src/slot_jobs.rs`, `overlay/mod.rs::schema_for`,
   `release_slot_job`, `wait_for_slot_prepared`, and the
   `StartupEvent::{SlotJobQueued, SlotPreparing, SlotPrepared}` events. Tests:
   `tests/l1/schema_slots_editor.rs`, `slot_jobs::tests`.
+- Symbol queries (`get_symbols`/`find_symbol`/`get_public_symbols`): a job
+  runs its session `with_symbol_reading(SymbolReading::stored_only(generation))`,
+  so a slot answers from Tree Hugger's stored rows and never analyzes; the
+  generation is `SlotSnapshots`' symbol generation captured at `demand_with`
+  and is part of `slots/cache.rs::resolution_key` and the `SymbolMemo` key.
+  A scope with unstored files leaves a `SymbolRefresh` on the job's
+  `DataRuntime` (`take_symbol_refreshes` → `SlotResult::symbol_refreshes`);
+  the router coalesces them per `SymbolRefreshKey` (checkout, selection,
+  database) in `symbol_jobs::SymbolRefreshes` and sends each to the
+  `dmls-symbols` worker (`spawn_symbol_worker`, cancel flag per job). A
+  refresh that analyzed something publishes (`Internal::SymbolsRefreshed` →
+  `SlotSnapshots::publish_symbols`: bump the generation, then
+  `invalidate_paths` over its listed directories, so only documents whose
+  slots listed that scope go stale and are re-demanded through
+  `request_affected`); one that analyzed nothing, failed, or was canceled
+  publishes nothing, so a cold scope cannot loop. An additive registered
+  layer that degraded to no suggestions (`SchemaLayers::withheld`) demands a
+  job by itself in `schema_for`; without that a document whose only template
+  is Claudine's `blast-radius` member would never be resolved. Seams:
+  `StartupHooks::symbol_gate`, `LspFixture::{start_with_symbol_gate,
+  release_symbol_refresh, wait_for_symbols_refreshed}`,
+  `StartupEvent::{SymbolRefreshQueued, SymbolRefreshing, SymbolsRefreshed}`.
+  Tests: `tests/l1/symbol_suggestions.rs`, `slot_jobs::tests::a_published_symbol_refresh_*`.
 
 ### Property observation (uncontracted `load_data`)
 

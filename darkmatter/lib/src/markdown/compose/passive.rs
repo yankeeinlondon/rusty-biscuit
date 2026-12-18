@@ -72,6 +72,13 @@ pub enum DeferralReason {
         /// The function's name.
         function: String,
     },
+    /// A function would compare the checkout's working tree with Git
+    /// (`blast_radius`); a dry run, validation, and the editor never start
+    /// a repository-wide comparison.
+    RepositoryComparison {
+        /// The function's name.
+        function: String,
+    },
     /// A URL the captured `permissions.network: ask` leaves needing an
     /// approval this run did not give; a dry run asks nothing, so the read
     /// is not made and what depends on it is not checked.
@@ -137,6 +144,9 @@ impl DeferralReason {
             }
             Self::ProviderQuery { function } => {
                 format!("`{function}()` queries a provider's API, which a dry run does not do")
+            }
+            Self::RepositoryComparison { function } => {
+                format!("`{function}()` compares the checkout with Git, which a dry run does not do")
             }
             Self::NetworkNeedsApproval { url } => {
                 format!("fetching `{url}` needs network approval (`permissions.network: ask`), which a dry run does not ask for")

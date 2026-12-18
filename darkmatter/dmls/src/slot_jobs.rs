@@ -122,6 +122,9 @@ pub(crate) struct SlotJob {
     /// The cache root remote reads are answered under (a test's temporary
     /// root); `None` is the document's base folder, as `md compose` uses.
     pub cache_root: Option<PathBuf>,
+    /// The symbol index generation published when the job was demanded,
+    /// which its stored-only symbol queries read at.
+    pub symbol_generation: u64,
 }
 
 /// One observation pass's installed result: what completion, hover, and
@@ -185,6 +188,9 @@ pub(crate) struct SlotResult {
     pub remote_expiry: Option<SystemTime>,
     pub input_generation: u64,
     pub dispatched: (SystemTime, Instant),
+    /// The background analyses the job's stored-only symbol queries found
+    /// missing ([`crate::symbol_jobs`]).
+    pub symbol_refreshes: Vec<darkmatter::blast_radius::SymbolRefresh>,
 }
 
 /// A path a resolution depended on, with what `stat` said after it ran.
@@ -312,6 +318,8 @@ struct Inner {
     /// The changes since the oldest job in flight: the generation each made
     /// and its paths (`None`: everything).
     changes: Vec<(u64, Option<Vec<PathBuf>>)>,
+    /// Advanced by every published symbol refresh ([`SlotSnapshots::publish_symbols`]).
+    symbol_generation: u64,
 }
 
 impl Inner {
@@ -482,6 +490,7 @@ impl SlotSnapshots {
         let slot_demand = inputs.templated && (pins_missed || stale || pinned.is_none());
         let dispatched = self.clock().pair();
         let cache_root = self.cache_root.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let symbol_generation = inner.symbol_generation;
         inner.demands.push(SlotJob {
             uri: inputs.uri,
             path: path.to_path_buf(),
@@ -505,6 +514,7 @@ impl SlotSnapshots {
             input_generation,
             dispatched,
             cache_root,
+            symbol_generation,
         });
         true
     }
@@ -624,6 +634,26 @@ impl SlotSnapshots {
             }
         }
         marked
+    }
+
+    /// Publishes a finished symbol refresh that listed `listed`: advances
+    /// the symbol generation the next jobs read at, and marks stale every
+    /// entry whose resolution or observation listed one of those
+    /// directories (a stored-only symbol query records each directory it
+    /// listed), outdating a job in flight that did.
+    ///
+    /// ## Returns
+    ///
+    /// The documents marked.
+    pub(crate) fn publish_symbols(&self, listed: &[PathBuf]) -> Vec<PathBuf> {
+        self.inner().symbol_generation += 1;
+        self.invalidate_paths(listed)
+    }
+
+    /// The symbol generation the next demanded job reads at.
+    #[cfg(test)]
+    pub(crate) fn symbol_generation(&self) -> u64 {
+        self.inner().symbol_generation
     }
 
     /// Marks every entry stale (a refresh command, a grant, a configuration
@@ -754,10 +784,14 @@ pub(crate) fn spawn_slot_worker(
 pub(crate) fn run_job(job: SlotJob) -> SlotResult {
     let started = std::time::Instant::now();
     let data = DataRuntime::new();
+    // A symbol query answers from the stored index alone, at the generation
+    // published when the job was demanded; what is missing is refreshed in
+    // the background ([`crate::symbol_jobs`]).
     let mut session = SlotSession::for_context(data.clone(), &job.context)
         .with_run_grants(job.once_grants.iter().cloned())
         .with_cancel(Arc::clone(&job.cancel))
-        .with_slot_limits(DMLS_SLOT_LIMITS);
+        .with_slot_limits(DMLS_SLOT_LIMITS)
+        .with_symbol_reading(darkmatter::blast_radius::SymbolReading::stored_only(job.symbol_generation));
     // A registered host's list kind is a list for every read this job makes,
     // as it is for a composition of the same document.
     if let Some(hosts) = &job.registered_hosts {
@@ -837,6 +871,7 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         remote_expiry,
         input_generation: job.input_generation,
         dispatched: job.dispatched,
+        symbol_refreshes: data.take_symbol_refreshes(),
     }
 }
 
@@ -1202,6 +1237,34 @@ mod tests {
         store.invalidate_all();
         assert!(store.view(&doc).refreshing, "a stale entry serves its snapshot marked stale");
         assert!(store.demand(&doc, 7, false, || inputs(dir.path())));
+    }
+
+    #[test]
+    fn a_published_symbol_refresh_stales_only_entries_that_listed_its_scope_and_advances_the_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (listed, other) = (dir.path().join("a"), dir.path().join("b"));
+        let store = SlotSnapshots::default();
+        let (doc, unrelated) = (dir.path().join("doc.md"), dir.path().join("other.md"));
+        for (document, read) in [(&doc, &listed), (&unrelated, &other)] {
+            store.demand(document, 1, true, || inputs(dir.path()));
+            let job = store.take_demands().pop().unwrap();
+            assert_eq!(job.symbol_generation, 0);
+            let mut result = run_job(job);
+            result.reads = vec![WatchedRead::now(SourceBuffers::key(read))];
+            assert!(store.install(result));
+        }
+        // A job in flight that read the scope is outdated by the publication.
+        store.invalidate_all();
+        assert!(store.demand(&doc, 1, false, || inputs(dir.path())));
+        let in_flight = store.take_demands().pop().unwrap();
+        let mut outdated = run_job(in_flight);
+        outdated.reads = vec![WatchedRead::now(SourceBuffers::key(&listed))];
+
+        assert_eq!(store.publish_symbols(std::slice::from_ref(&listed)), std::slice::from_ref(&doc));
+        assert_eq!(store.symbol_generation(), 1);
+        assert_eq!(store.install_checked(outdated), InstallOutcome::Outdated);
+        assert!(store.demand(&doc, 1, false, || inputs(dir.path())));
+        assert_eq!(store.take_demands().pop().unwrap().symbol_generation, 1, "the next job reads the published generation");
     }
 
     #[test]

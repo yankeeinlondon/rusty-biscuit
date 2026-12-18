@@ -25,6 +25,7 @@ mod error_records;
 mod envelope_null_carriers;
 mod exact_ranges;
 mod isolated_constraint;
+mod registration_mode;
 mod expression_regions;
 mod expression_scanner;
 mod expression_syntax;

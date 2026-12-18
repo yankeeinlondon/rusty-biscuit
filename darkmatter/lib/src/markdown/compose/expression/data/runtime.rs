@@ -584,6 +584,8 @@ struct DataRuntimeInner {
     /// them, so the enclosing slot's resolution depends on them as a cold
     /// preparation's does.
     contract_slot_inputs: Mutex<HashMap<String, Arc<ContractSlotInputs>>>,
+    /// The symbol calls' opened cache and memoized scope indexes.
+    symbols: crate::markdown::compose::expression::functions::blast_radius::SymbolMemo,
 }
 
 /// What a contract's own slots observed and consumed during its preparation.
@@ -686,6 +688,20 @@ impl DataRuntime {
 
     fn observations_guard(&self) -> MutexGuard<'_, Vec<Observation>> {
         self.inner.observations.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The symbol calls' request-local memo.
+    pub(crate) fn symbol_memo(&self) -> &crate::markdown::compose::expression::functions::blast_radius::SymbolMemo {
+        &self.inner.symbols
+    }
+
+    /// The background analyses this runtime's stored-only symbol queries
+    /// (an editor's) found missing since the last call, each checkout,
+    /// selection, and database once. Running one
+    /// ([`SymbolRefresh::run`](crate::blast_radius::SymbolRefresh::run))
+    /// stores what a later stored-only query then serves.
+    pub fn take_symbol_refreshes(&self) -> Vec<crate::blast_radius::SymbolRefresh> {
+        self.inner.symbols.take_refreshes()
     }
 
     /// The current end of the observation log.

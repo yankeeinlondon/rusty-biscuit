@@ -380,7 +380,17 @@ let records = cached.result.index.symbols;
 only when there is no usable path (the variable is empty, or there is no home
 directory). `SymbolCache::open(path)` uses a database at a path you choose,
 which is how tests isolate it. Either way the database is opened, and
-created when absent, on first use.
+created when absent, on first use. A host that captured its environment and
+home once (a composition request, say) uses
+`SymbolCache::configured_from(variable, current_dir, home)` instead: the same
+rule over the captured `TREE_HUGGER_DB` value, launch directory, and home, so
+nothing is read from the process (`database::configured_db_path_from` gives
+just the path).
+
+`cache.query_stored(source, &query)` answers only from stored rows: it returns
+`Ok(Some(result))` when a stored analysis of those bytes covers the query, and
+`Ok(None)` otherwise, and it never parses, analyzes, or writes. A caller that
+must not wait on analysis (an editor) uses it.
 
 `cached.result` is exactly what `SourceFile::query` returns for the same
 query, so the cache never changes an answer. Cache trouble is never an

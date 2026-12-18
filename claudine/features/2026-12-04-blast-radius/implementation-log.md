@@ -50,6 +50,24 @@ decisions-for-review:
       Slice allocation takes each candidate's cases whole, nearest rank first. The first candidate that does not fit sets `cutoff_rank`, and nothing after it is taken, so a 214-case family under a cap of 200 selects none of it and reports an overflow of 214. When a run is stale (its `--expect-count` mismatches), that filter and every later one, in every area, run nothing; their cases are reported as pending for bracket 2. `test-slice --expect-count` mismatch exits 3, distinct from refusal (2) and test failure. An empty `BISCUIT_SLICE_MAX_TESTS=` is now refused instead of meaning 200. Alternatives: fill the budget partially from a family; stop only the affected area. Redo cost: the allocation loop and its budget tests in `claudine/cli/src/commands/blast_radius/slices.rs`.
     - |-
       The nextest filter escaping in `claudine/cli/src/commands/blast_radius/slices.rs` is a copy of Tree Hugger's crate-private `exact_argument`, with a comment pointing at it. Making Tree Hugger's helper public would remove the copy but adds a public API to Tree Hugger for one caller. Redo cost: export the helper and delete the copy.
+    - |-
+      The symbol functions (`get_symbols`, `find_symbol`, `get_public_symbols`) run over a small Darkmatter adapter (`darkmatter/lib/src/blast_radius/symbols.rs`). It uses Tree Hugger's per-file extraction and its existing content-keyed `SymbolCache`, not the persistent symbol index the plan assumes. That index belongs to another feature (`2026-12-06-symbol-index`) and does not exist yet. The adapter takes an `AnalysisPolicy` (`AnalyzeMissing` for compose and validation, `StoredOnly` for the editor, which answers from stored rows only through the new `SymbolCache::query_stored`). The alternative was to wait for, or build, the index here. Once that index lands, `symbols.rs` swaps its backend; the functions, memo and scope plumbing stay.
+    - |-
+      The symbol functions are registered as ordinary `Listing` reads, not a new "indexed" read kind as plan rule 11 suggests. The read gate already admits each listed file individually (`admits_listed`), and invalidation already runs through the recorded file and listing observations, so no grant or approval code needed to tell them apart. A consequence: a refused file is silently left out of the answer rather than failing the call. That is why `read_gate_tests` exempts these three functions from its "a refusal is a typed error" check. Adding the variant later touches `ReadKind`, the gate's match arms, `cli/src/approval.rs`, and the three bindings.
+    - |-
+      `blast_radius()` option-shape errors (unknown key, depth 0, explicit null) use the ordinary `expression/arguments/*` codes; only failures of the report itself carry `blast-radius/*` codes. Binding failures of a symbol query are refined into `blast-radius/invalid-symbol-query`. The shared argument binder converts numbers to text, so `document_roots: ["docs", 1]` binds as `["docs", "1"]` instead of being rejected, and `{name: 1}` likewise. Rejecting them needs a stricter string type in SimplifiedSchema. A failed call keeps the legacy record code `dm.expression.evaluation_failure`, while its classified event (what `err.code` reads) is the `blast-radius/*` code.
+    - |-
+      An additive registered member may not type a key `md` owns: it is refused with the new reason `additive_owned_key`. This is the implementer's reading of plan rule 12's "host-only side effects". Alternative: drop the rule (about 30 lines and one test). Additive members ride on host selection (`Selected.additive`, `SchemaLayers.additive`), and `RegisteredTrigger::identifying` became an `Option`; a separate collection API was the alternative, a medium redo. `md schema triggers` lists additive members only inside the selected host's trace.
+    - |-
+      When the `blast-radius` member's slot cannot be resolved (no slot session, a dry run, or an unapproved read), the additive layer drops its suggestions and leaves an ordinary string, rather than failing with `UnresolvedSlots`. This applies only to additive layers whose slots feed nothing but `suggest(...)`. Root triggers and `$schema` templates keep failing as before. Without it, every Claudine prompt or skill with a `blast-radius:` key failed Claudine's pre-launch check. Widening it means calling the same helper from `resolve_template`.
+    - |-
+      Slot resolution keys keep the whole document context (which already includes the document's path) plus the new scope, so two documents in the same package do not share a resolved suggestion list. What they share is the per-command symbol index. Sharing resolved lists by scope would need re-keying slots that have a defining file: moderate work with real risk for inline slots. DMLS's `SlotUse` was not given a separate scope field, because the editor already passes the document's context to the session that derives the scope.
+    - |-
+      To let Claudine's compiled-in `blast-radius` member resolve, embedded template payloads now resolve from their bundle location. A slot reference to a listed member of an embedded bundle is read from the verified compiled-in bytes without asking the read gate (`simplified-schema/lib/src/slots/reads.rs`). An unlisted sibling is refused as "no listed member", and no virtual `<bundle>/…` path is ever probed on disk. Installed bundles still need grants. Alternative: keep asking the gate and teach Darkmatter's gate about virtual paths; that is still a question nobody can approve. Undo: two early returns in `reads.rs`.
+    - |-
+      Three Claudine preflight scaling tests count expression parses with a process-wide counter. Loading the memoized Claudine host profile now parses the `blast-radius` member's slot expression once per process, so those tests load the profile before taking their snapshot; their formulas are unchanged. The alternative was to store prepared template payloads in Claudine's shipped artifact so loading parses nothing, which needs a new wire format.
+    - |-
+      `blast_radius` and `get_public_symbols` became lifecycle bare verbs, and all four functions became lifecycle verbs, because the generator projects every value-accepting catalog function. A lifecycle step `- blast_radius` therefore computes a report. Excluding them would need a generator exclusion list, which does not exist today.
 source_files_during_phase_1:
     - Cargo.lock
     - tree-hugger/lib/Cargo.toml
@@ -102,6 +120,24 @@ docs_created_during_phase_1:
 skills_files_updated_during_phase_1:
     - .claude/skills/tree-hugger/SKILL.md
     - .claude/skills/darkmatter/SKILL.md
+    - |-
+      `claudine blast-radius` spells document roots as a repeatable `--root <DIR>` and the empty list (no document scan) as `--no-documents`, which conflicts with `--root`. `select-tests` takes the same report flags only after the subcommand (`claudine blast-radius select-tests --base head`); before it they are a usage error. The plan named no flags. Alternatives: `--document-root`, or `--root ''` for the empty list (ambiguous with an empty path). Renaming is a clap change plus the CLI tests and the completion test.
+    - |-
+      An unusable `BISCUIT_SLICE_MAX_TESTS` makes `select-tests` exit 2 (invalid usage), checked before the report is computed and before any `just` starts. The plan says only that it is refused before the build. Exit 1 (setup failure) is the alternative; changing it is one constant and the `select_tests_refuses_an_unusable_budget_as_a_usage_error` cases.
+    - |-
+      The command's local reads use Darkmatter's admit-all read observer. Claudine has no file-read gate outside schema slots, and an ordinary composition's `blast_radius()` has none either, so the CLI and the expression read the same files (the parity tests rely on that). The alternative is to project the user's `permissions.file-read` into an observer for the CLI too, which would then also have to apply to compositions to keep parity.
+    - |-
+      The CLI locates Tree Hugger's database through a new `InProcessProvider::configured_from(&RequestSnapshot)` in the Darkmatter library (`TREE_HUGGER_DB` from the captured environment relative to the launch directory, else the captured home), instead of giving `claudine-cli` a direct `tree-hugger` dependency. When neither locates a database the report runs uncached. Moving it is a small refactor of one constructor.
+    - |-
+      `select-tests` only lists and allocates (`just test-slice … --list-json`) and prints the slice plan; it never runs tests. The Phase 3 `execute` path (run each exact filter with `--expect-count`, pending cases on a stale plan) stays test-only with narrow dead-code allowances, because the test-scope prompt runs `just test-slice` itself. A `--run` flag on `select-tests` is the alternative; it would wire `execute` and `JustRunner::run`.
+    - |-
+      Human output redirected to a file or pipe is plain and unwrapped (no 80-column wrap), so a long nextest filter is never split across lines; `COLUMNS`/`TERM_WIDTH` still force a width. `claudine doctor` wraps at 80 when redirected. Wrapping would make copied filters wrong.
+    - |-
+      The editor's background symbol refresh stores into SQLite file by file, so a stored-only read running at the same time can see a partly filled index; only the generation bump and the slot invalidation wait for the refresh to finish. The plan says to publish only a complete index generation. Making it strict needs a staging generation or transaction in Tree Hugger's cache (the symbol-index dependency's territory). A refresh that analyzed nothing new publishes nothing, so a cold or denied scope cannot loop.
+    - |-
+      A document in a package refreshes its whole area's symbols, because a package-scoped suggestion must also be unique in the area (rule 11); one refresh then serves sibling packages. The alternative is a package-only refresh plus a second area pass, which costs more work per document open.
+    - |-
+      A schema slot defined in a file outside the checkout (an installed host's registration member under the home directory) used to evaluate in an invalid context, so every read it made was refused regardless of `permissions.file-read`, and `get_public_symbols()` could never suggest anything from an installed Claudine bundle. `slots/evaluator.rs::slot_context` now falls back to the trusted-external context that composition already uses for such files; reads are still judged by the user's `permissions.file-read`. This widens what a registered host's slot template can read. Reverting it restores the refusal and leaves installed-host suggestions empty.
 packages:
     - tree-hugger
     - tree-hugger-cli
@@ -109,12 +145,15 @@ packages:
     - sniff
     - claudine
     - claudine-cli
+    - simplified-schema
+    - darkmatter-cli
+    - darkmatter-lsp
 message-to-agent: |-
-    Phase 3 is done. `darkmatter::blast_radius::blast_radius(&BlastRadiusRequest)` now returns a full version 1 report through `InProcessProvider` (Sniff catalog, Tree Hugger `repository_facts` with the `transclusions` hook, `brackets::assemble`, then `documents::inspect_documents` for `documents`, document coverage and diagnostics). The read observer is still admit-all: `InProcessProvider::observer` is the seam for the caller's read policy (Phase 4). `SymbolCache::configured()` reads the process environment; there is no captured-environment entry point yet.
-    Events: eleven `blast-radius/*` codes are registered (`malformed-entry`, `missing-symbol`, `ambiguous-symbol`, `missing-path`, `outdated-entry`, `uncheckable-entry`, `no-checkout`, `invalid-base`, `git-observation-failed`, `invalid-document-root`, `listing-invalid`); `invalid-symbol-query` and `symbol-index-unavailable` are NOT registered yet and belong to Phase 4. `findings::error_diagnostic(&BlastRadiusError)` exists for the expression error projection; nothing calls it yet (the docs mark that path planned).
-    Generated artifacts were already regenerated in Phase 3 because registering the events broke 74 Darkmatter tests: after adding Phase 4's events and schema changes, rerun `just user-event-catalog --write` (darkmatter/), root `just shipped-schemas`, then `just user-event-catalog --check`. Two tripwires hard-code counts in `darkmatter/lib/src/user_events/classification.rs` (`prefix` count 241, family count 31, plus the list of codes outside the draft tree) and the `err` golden needs `DARKMATTER_BLESS_REGISTRATION_BASELINE=1`; new codes change all three.
-    Slices: `claudine/cli/src/commands/blast_radius/slices.rs` (allocator, `SliceRunner`, `JustRunner`) is test-only until Phase 5 wires `claudine blast-radius select-tests`; remove its `cfg_attr(not(test), allow(dead_code))` then. `just test-slice` has `--list-json` and `--expect-count=<N>` (mismatch exits 3).
-    Cross-OS: the WSL guest (build-wsl) and the macOS rig (bolt) are out of disk; Claudine packages could not be cross-checked there in Phase 3 and need the final phase's check after the rigs are cleaned. `just cross-check` cannot pass a filter with parentheses; use `scripts/cross-check.sh <pkg> --os <os> <name-filter>`.
+    Phase 5 is done. `claudine blast-radius` (flags `--base`, `--depth`, repeatable `--root`, `--no-documents`, `--json`) and `claudine blast-radius select-tests` (same report flags after the subcommand; lists via `just test-slice --list-json`, runs no test) are in `claudine/cli/src/commands/blast_radius/{mod,render}.rs`. Exits: 0 report/plan, 1 `BlastRadiusError` or write failure, 2 usage or bad `BISCUIT_SLICE_MAX_TESTS`. The CLI's provider is `InProcessProvider::configured_from(&RequestSnapshot)`.
+    Editor: symbol calls run stored-only in editor and DMLS slot evaluation (`SymbolReading` on `ResolutionContext`); DMLS refreshes per checkout/scope on the `dmls-symbols` worker (`darkmatter/dmls/src/symbol_jobs.rs`) and invalidates via `SlotSnapshots::publish_symbols`. Documented in `darkmatter/docs/topics/schemas/schema-slots.md` already; Phase 6 should link to it, not restate it.
+    For Phase 6 measurement: a real `claudine blast-radius --base head --no-documents` on this monorepo (debug build, large dirty tree) did not finish within 5 minutes; the hermetic fixture runs in about 0.2 s. Measure the report stages before the docs claim any timing, and look for where the time goes.
+    Docs not yet written (Phase 6): `claudine/docs/cli/index.md`, `claudine/docs/topics/blast-radius.md`, README, and caller skills; nothing in Phase 5 touched Claudine docs.
+    Cross-OS: Windows and macOS passed all five changed packages (darkmatter, darkmatter-lsp, darkmatter-cli, claudine, claudine-cli). WSL2 did not run: `build-win:/home/ken/coding/build-linux--feat-fix-sequence/.cross-check.lock` (used by the WSL leg) stayed held with an empty owner after the Windows leg finished; clear it (by its owner) and the WSL disk before the final cross-OS check. Run Windows and WSL legs one after the other, not at the same time.
 source_files_during_phase_2:
     - sniff/lib/src/filesystem/git/changed_paths.rs
     - sniff/lib/src/filesystem/git/changed_paths_tests.rs
@@ -252,6 +291,180 @@ skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/SKILL.md
     - .claude/skills/darkmatter/user-events.md
     - .claude/skills/tree-hugger/SKILL.md
+source_files_during_phase_4:
+    - claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scaling.rs
+    - claudine/lib/tests/l1/additive_registration.rs
+    - claudine/lib/tests/l1/claudine_identification.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/registration/action.yaml
+    - claudine/registration/blast-radius.yaml
+    - claudine/registration/lifecycle-events.yaml
+    - darkmatter/cli/schemas/output/schema-triggers.yaml
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/src/commands/schema/triggers.rs
+    - darkmatter/cli/tests/l1/compose_additive_suggestions.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/blast_radius/documents.rs
+    - darkmatter/lib/src/blast_radius/findings.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/symbols.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/passive.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+    - darkmatter/lib/src/markdown/output/command/data.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/preparation_memo.rs
+    - darkmatter/lib/src/markdown/schemas/slots/cache.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/src/markdown/schemas/slots/mod.rs
+    - darkmatter/lib/src/markdown/schemas/slots/scope_tests.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/additive_triggers.rs
+    - darkmatter/lib/tests/l1/blast_radius_events.rs
+    - darkmatter/lib/tests/l1/blast_radius_functions.rs
+    - darkmatter/lib/tests/l1/context_construction_guard.rs
+    - darkmatter/lib/tests/l1/function_binding_registry.rs
+    - darkmatter/lib/tests/l1/glob_implementation_guard.rs
+    - darkmatter/lib/tests/l1/host_template_bundle_scope.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/registration/partials/functions.yaml
+    - darkmatter/registration/partials/lifecycle.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/user-events/blast-radius/git-observation-failed/event.md
+    - darkmatter/user-events/blast-radius/invalid-base/event.md
+    - darkmatter/user-events/blast-radius/invalid-document-root/event.md
+    - darkmatter/user-events/blast-radius/invalid-symbol-query/event.md
+    - darkmatter/user-events/blast-radius/no-checkout/event.md
+    - darkmatter/user-events/blast-radius/symbol-index-unavailable/event.md
+    - darkmatter/user-events/integration/malformed/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve/bundle.rs
+    - simplified-schema/lib/src/slots.rs
+    - simplified-schema/lib/src/slots/pending.rs
+    - simplified-schema/lib/src/slots/reads.rs
+    - simplified-schema/lib/src/slots/substitute.rs
+    - simplified-schema/lib/src/triggers/assemble.rs
+    - simplified-schema/lib/src/triggers/envelope.rs
+    - simplified-schema/lib/src/triggers/mod.rs
+    - simplified-schema/lib/tests/l1/dynamic_slots.rs
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/registration_mode.rs
+    - simplified-schema/schemas/schema-trigger.yaml
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+docs_updated_during_phase_4:
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/blast-radius-report.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - simplified-schema/docs/topics/language-core.md
+    - simplified-schema/docs/topics/language/slots.md
+    - simplified-schema/docs/topics/selecting-schema-files.md
+    - tree-hugger/docs/library.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/simplified-schema/schema-documents.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+source_files_during_phase_5:
+    - claudine/cli/src/args.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/src/telemetry.rs
+    - claudine/cli/src/commands/help.rs
+    - claudine/cli/src/commands/blast_radius/mod.rs
+    - claudine/cli/src/commands/blast_radius/render.rs
+    - claudine/cli/src/commands/blast_radius/slices.rs
+    - claudine/cli/src/completion/root_menu.rs
+    - claudine/cli/src/completion/engine/tests.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/blast_radius_command.rs
+    - claudine/cli/tests/l1/completion_cli.rs
+    - claudine/cli/tests/l1/error_guards/transport-allow.toml
+    - claudine/cli/tests/l1/snapshots/l1__wrap_basics__help_lists_wrapper_subcommands.snap
+    - claudine/cli/tests/l1/snapshots/l1__blast_radius_command__the_redirected_human_report_with_a_finding_and_a_limited_search.snap
+    - claudine/cli/tests/level2/main.rs
+    - claudine/cli/tests/level2/level2_blast_radius_capture.rs
+    - claudine/lib/tests/l1/additive_registration.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/symbols.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/markdown/schemas/slots/cache.rs
+    - darkmatter/lib/src/markdown/schemas/slots/scope_tests.rs
+    - darkmatter/lib/tests/l1/additive_triggers.rs
+    - darkmatter/dmls/src/lib.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/src/symbol_jobs.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/symbol_suggestions.rs
+    - darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/blast-radius-report.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/dmls.md
 ---
 
 # Implementation Log for 2026-12-04-blast-radius (6 phases)
@@ -566,3 +779,256 @@ No test failed on any OS; the WSL and macOS gaps are disk space on the rigs, lef
 Slow tests on other OSes (recorded by the recipe, per package run):
 - Windows: tree-hugger 21 (the WSL build shared the host; Phase 2 saw the same load effect), darkmatter 4: `shipped_schema_corpus::loadable_shipped_schemas_resolve_and_lower` 6.1 s (pre-existing, 5.3–6.2 s in Phase 2), and `user_event_catalog::{embedded_templates_equal_their_sources_and_share_their_detail_entry 7.5 s, builtin_error_codes_equal_the_uncached_source_catalog_for_each_host 6.3 s, every_template_refuses_an_unread_detail_declaration 5.9 s}` (Linux 3.4–3.6 s). Attempt 1 (diagnosis): their time is one full uncached parse of the template catalog, linear in template count; this phase added 11 of 186 templates (~6%). No code change; the remedy is in catalog preparation, outside this phase. claudine 34, claudine-cli 2,338 (Windows process-spawn cost; not code this phase changed).
 - WSL: tree-hugger 1, darkmatter 28. macOS: none recorded.
+
+## Phase 4
+
+### Wave 4 — run as two parallel subagents
+
+**Bind report functions** (Darkmatter functions, Tree Hugger cache entry point).
+
+- `blast_radius(params?)`, `get_symbols(query)`, `find_symbol(query)` and `get_public_symbols()` are registered in `darkmatter/registration/partials/functions.yaml` (new "Blast Radius" category, named types `blast-radius-report` and `symbol-record`; the plan's `darkmatter/schemas/partials/` path does not exist) with runtime handlers in `functions/blast_radius.rs`.
+- `blast_radius()` is `SlotClass::Rejected`; dry-run, validation and editor evaluation defer it with the new `DeferralReason::RepositoryComparison`, so no passive request reaches Git (L1: a dry run in a directory with no checkout defers, while the real run fails `no-checkout`).
+- The symbol functions query a new Darkmatter adapter, `darkmatter/lib/src/blast_radius/symbols.rs` (`SymbolIndex`, `AnalysisPolicy::{AnalyzeMissing, StoredOnly}`), over Tree Hugger per-file extraction and `SymbolCache`. Tree Hugger gained `SymbolCache::configured_from(…)` (captured environment and home) and `query_stored(…)` (answers from stored rows only, never analyzes). Memoization is request-local (`SymbolMemo` on `DataRuntime`) and re-authorizes each use.
+- Read policy: `InProcessProvider` gained `with_observer`/`with_cache`; the expression path wires the request's read gate through it.
+- New events `blast-radius/invalid-symbol-query` and `blast-radius/symbol-index-unavailable` are registered (templates, classification table, producer contracts, docs). Failed calls carry `ExpressionError::BlastRadius { code, detail, … }`, so `err.code` reads `blast-radius/*`.
+- Generated: `just user-event-catalog --write`, the `err` registration baseline (blessed), `just regen-expr-doc`, and DMLS's `a3_completions.json` golden (adds only the four labels).
+
+**Layer additive triggers** (SimplifiedSchema, Darkmatter registration, Claudine member).
+
+- `registration-mode: additive` on the `schema-trigger` envelope. Omitted means identifying; null, wrong type, empty and unknown values are refused at a located field. Additive members need an open, non-empty payload with no closure, required keys, defaults or generated values.
+- `Selected` carries `additive: Vec<AdditiveMember>`; the layer sits below host typing, schema-root triggers and document/inline schemas. Shadowed slots are skipped.
+- `claudine/registration/blast-radius.yaml` ships the member (`unknown(required)` match plus a `none` child for null).
+- `dynamic_list`: an empty resolved suggestion list leaves an ordinary string. Deduplication keeps first-seen order using a set of keys (linear time).
+- Docs: `host-registration.md`, `schemas/{schema-triggers,definition,schema-slots}.md`, `claudine/docs/topics/schemas.md` (command and editor parts marked **planned**), SimplifiedSchema `language-core.md` and `language/slots.md`.
+- `simplified-schema/` has no `_test_local_all`-based `just test`, so `just test-slice` refuses there; the subagent narrowed with `BISCUIT_TEST_NARROW='<filter>' just _test simplified-schema --features work-counters,terminal` (same build).
+- Open issue handed to "Bind document scope": the member's payload is a slot template, so a matching document checked with no slot session fails with `UnresolvedSlots`.
+
+### Schema execution checkpoint
+
+**Regenerate shipped schemas.** Ran `just user-event-catalog --write` (darkmatter/), root `just shipped-schemas`, then `just user-event-catalog --check` (177 templates, 191 classifications) after both Wave 4 tasks. The full test run later needed three more generated or hand-kept artifacts, which were then rerun:
+
+- `just regen-lifecycle-schema` (darkmatter/): the four new catalog functions are now lifecycle verbs, and `blast_radius` and `get_public_symbols` are zero-argument bare verbs.
+- The hand-kept verb lists in `claudine/registration/{action,lifecycle-events}.yaml` and `darkmatter/registration/partials/md-lifecycle.yaml` (verb patterns, `bare-verb`, `md-bare-verb`).
+- Root `just shipped-schemas` again.
+
+Each area's `just shipped-schemas --check` passes (simplified-schema, darkmatter, claudine).
+
+**Bind document scope** (subagent).
+
+- `SlotSession` derives the validated document's scope (checkout, package, area), passes it through `SlotEvaluator`, and sets it on `ResolutionContext`. `DocumentScope::of` prefers it over the schema file's own context.
+- `slots/cache.rs::resolution_key` includes the scope.
+- The memo's read authority is now `ReadGate::authority()` (the run's grants id, an approval counter, and the reading context) instead of the gate's pointer, so all slots in one command share one index per scope.
+- `UnresolvedSlots` fix: `DarkmatterSchemas::additive_layer` degrades an additive payload whose slots only feed `suggest(...)` to a plain string when it cannot be resolved (no session, passive, pins-only, or unapproved read). The new SimplifiedSchema helpers are `slots::advises_only` and `PendingSchema::without_suggestions()`.
+- Tests: `slots/scope_tests.rs` (one fixture with sibling packages, an area doc, an unowned doc, an unavailable index, and a denied read; the schema lives in another package), `claudine/lib/tests/l1/additive_registration.rs::a_blast_radius_prompt_passes_the_embedded_launch_checks_without_a_slot_session`, `darkmatter/cli/tests/l1/compose_additive_suggestions.rs::a_blast_radius_only_document_composes`, and `additive_triggers::an_unresolved_additive_suggestion_is_an_ordinary_string`.
+- With the degrade switched off, the Claudine test and the sessionless Darkmatter test fail.
+- The subagent ran one `cargo check -p darkmatter --tests` against the slice-only rule; nothing depends on it.
+
+### Gates, first pass, and fixes
+
+- `just lint`: clean in simplified-schema, tree-hugger, darkmatter, and claudine.
+- `just test --no-fail-fast`:
+  - simplified-schema: 2408/2408.
+  - tree-hugger: 7462 passed, none slow.
+  - darkmatter: 13 failures in four groups.
+  - claudine: 62 failures. This run overlapped subagent slices and rebuilds; many failures took 0.002 s (a test binary rebuilt underneath the run), and 2,011 tests were slow from load.
+- Darkmatter groups and fixes:
+  1. Function-inventory guards did not list the new functions. Updated `functions/mod.rs` (input-reading count 28→31; the symbol functions are `Listing` reads), `read_gate_tests.rs` (call table; `SILENT_LISTING_REFUSAL` exempts the symbol functions from the "a refusal is typed" check, because a refused listing entry is left out rather than failing the call — the slot scope tests prove it), and `tests/l1/function_binding_registry.rs` (scan list plus four binding rows).
+  2. The lifecycle verb projection needed regeneration (count 132→136 in `lifecycle_schema_generation.rs`), plus the md and Claudine hand-kept verb lists above.
+  3. `shipped_schema_corpus`: `blast-radius.yaml` is classified `Trigger`; `functions.yaml` is listed as a `null` user (`blast-radius-report.base.commit`). The inline `$schema` check now accepts an unknown named type only when the trigger's own `types` declares it (`declares_local_type`); `blast-radius.yaml` is the first shipped trigger with `types:`.
+  4. An embedded template boundary regression, fixed by a subagent. Making embedded template payloads resolvable sent a listed sibling's virtual `<bundle>/…` path to the host read gate ("needs approval"). Now `simplified-schema/lib/src/slots/reads.rs` admits listed members of an embedded bundle without asking the host, `resolve/bundle.rs::is_virtual_member` names them, and `grants/gate.rs::is_schema_file` never probes a virtual path on disk. `an_embedded_template_keeps_its_embedded_boundary` was replaced by `an_embedded_template_resolves_a_listed_member_from_its_verified_bytes` and `an_embedded_template_refuses_an_unlisted_sibling`. A slot's own relative read in an embedded trigger still fails in `biscuit-file` (`RelativeContextDirectory`), so no read relative to the working directory is possible.
+- Claudine fixes:
+  - `claudine_schemas` verb parity: the hand-kept lists above.
+  - `context_expressions_function_order_snapshot`: accepted; it adds only the "Blast Radius" category with its four functions.
+  - Three `scaling_tests::counted` parse-count tests saw a constant +2. The work counters are global to the process and nextest runs each test in its own process, so the first preflight also paid the one-time load of the memoized Claudine host profile, which parses the `blast-radius.yaml` slot expression. `counted::work()` now loads `claudine_hosts()` before taking its snapshots; the formulas are unchanged. A probe showed two later 10-step preflights cost exactly 600 each.
+
+### Gates, final pass (Linux, build-linux)
+
+| Area | Result | Slow (≥ 5 s) |
+| --- | --- | --- |
+| simplified-schema | 2408/2408 | 0 |
+| tree-hugger | 7462/7462 (first pass; not touched after) | 0 |
+| darkmatter | 21845/21852, then 7 golden/baseline cells blessed (below); all pass | 37, unchanged from the first pass |
+| claudine | 18295/18295 | 1082 (claudine-cli 1059, claudine 23) |
+
+- After the darkmatter rerun, seven failures were all goldens that now carry the new verbs. They were blessed:
+  - `DARKMATTER_BLESS_RECURSIVE_GOLDEN=1`: six files under `recursive_schema_golden/golden/`.
+  - `DARKMATTER_BLESS_REGISTRATION_BASELINE=1`: `document_baseline.json` and `fm.json`.
+  - DMLS `shared_type_editor/claudine_lifecycle.json`, rewritten from the observed output; the diff only adds the new verbs.
+  - The 50 affected tests pass.
+- `just lint` is clean in all four areas, run again after the last edits. `just check-tier-coverage` strands nothing in any of them. Root `just shipped-schemas` reports every artifact current; each area's `just shipped-schemas --check` and `just user-event-catalog --check` pass.
+- Slow tests: none is a test added or changed in this phase. Darkmatter's 37 are DMLS editor tests (`claudine_editor_parity`, `claudine_schema_discovery`, `claudine_task_guards`, `registered_error_codes::container_events::reads::*`, …) and the count is the same in both runs. Claudine's are spawn-heavy claudine-cli tests; this host's recorded history shows 540–1,004 slow claudine-cli tests per run before this phase (`~/.rusty-biscuit/test-timings/…/slow-tests.jsonl`). No speed-up attempt was made, because they are pre-existing, share a host-wide cause outside this phase's code, and their count is in the historical range.
+
+### Test scope brackets
+
+- **Bracket 1:** each subagent ran slices scoped to the modules it changed (listed in its report above); `hug blast-radius` was not used. The phase moved straight to bracket 2, because the changes touch registration, slot and function-registry plumbing that many tests reach through shipped artifacts and generated goldens, which no symbol search sees.
+- **Bracket 2:** full `just test --no-fail-fast` in simplified-schema, tree-hugger, darkmatter (including darkmatter-cli and darkmatter-lsp) and claudine; see the two passes above.
+- **Bracket 3:** run, because the shared interface changed: `RegisteredTrigger::identifying` is now an `Option`, and there are new public variants, functions and catalog entries. The packages outside those areas that depend on simplified-schema, darkmatter or tree-hugger are biscuit-icon-cli, biscuit-speaks-cli, biscuit-terminal-cli, messenger, messenger-cli, playa-cli, research and sniff-detection-cli. A search of their sources finds no use of any changed symbol, so no test of theirs exercises the change; `cargo check --tests` over all eight compiles cleanly.
+
+### Cross-OS check
+
+Needed, because this phase changes file-system access and path handling: the symbol index lists and reads checkout files, the cache path now resolves from a captured environment, and virtual embedded-bundle paths are kept off the disk. Each run is `just cross-check <package> --os <os>`, with the OSes running at the same time. Run tables are in the next section.
+
+- **Rig disk:**
+  - build-wsl was full (7.8 MB free) and bolt nearly full (6.5 GB).
+  - `just sweep-status` found nothing to reclaim on WSL, and `scripts/cross-check-refresh.sh --dry-run` found nothing safe to remove: the other clones hold uncommitted or unpushed work.
+  - I removed only the incremental compilation caches in this worktree's own cross-check clones (about 24 GB on WSL, 61 GB on macOS).
+  - WSL still ran out of disk while building darkmatter-cli. I removed the incremental cache that build created, leaving 10 GB free.
+- **Windows round 1:** one failure, `host_template_bundle_scope::an_embedded_template_refuses_an_unlisted_sibling`. The refusal was correct, but the message shows the virtual member path with the host's separators (`<acme>\schemas\stray.yaml`), as an installed member's path is shown. The assertion now checks `stray.yaml`, ``in bundle `acme` `` and "no listed member", like the installed-bundle test. It passes on Linux.
+
+#### Cross-OS results
+
+Tests run / failed per package (L1, full package):
+
+| Package | Windows (build-win) | macOS (bolt) | WSL2 (build-wsl) |
+| --- | --- | --- | --- |
+| simplified-schema | 2896 / 0 | 2897 / 0 | 2897 / 0 |
+| tree-hugger | 4465 / 0 | 4470 / 0 | 4471 / 0 |
+| darkmatter | 15510 / 1, fixed; `host_template_bundle_scope` 7/7 on rerun | 15601 / 0 | 15600 / 0 |
+| darkmatter-cli | 3463 / 0 | 3490 / 0 | not run: disk full during build |
+| darkmatter-lsp | 2735 / 0 | 2742 / 0 | not run: disk full during build |
+| claudine | 8300 / 0 | 8399 / 0 | not run: disk full during build |
+| claudine-cli | 8132 / 0 | 9574 / 0 | not run: disk full during build |
+
+Windows and macOS are proven for every changed package. WSL2 is proven for simplified-schema, tree-hugger and darkmatter; darkmatter-cli, darkmatter-lsp, claudine and claudine-cli could not build there for lack of disk. Nothing failed on WSL, so `os-failing` is not set. Slow-test counts on the rigs were not collected.
+
+### Phase 4 status
+
+Implementation complete. All Phase 4 tasks are checked off in the plan.
+
+## Phase 5
+
+- 2026-12-17: started. Work split by package so no two subagents edit the same file:
+  the `claudine blast-radius` command and `select-tests` (claudine-cli), and the DMLS
+  editor refresh (darkmatter lib symbol-function policy + dmls). The surface parity
+  checkpoint follows once both land.
+
+### Expose report command
+
+- `claudine blast-radius [--base <BASE>] [--depth <N>] [--root <DIR>]... [--no-documents] [--json]`
+  and `claudine blast-radius select-tests` (same report flags) in
+  `claudine/cli/src/commands/blast_radius/{mod,render}.rs`. Dispatched in `main.rs` right after
+  `Doctor`, before the Darkmatter configuration load and first-run setup; `args.rs`, `telemetry.rs`,
+  `commands/help.rs` (new "Change Analysis" group) and `completion/root_menu.rs` list it.
+- The provider is `InProcessProvider::configured_from(&RequestSnapshot)` (new, Darkmatter library):
+  `TREE_HUGGER_DB` from the captured environment relative to the launch directory, else the
+  captured home's `.tree-hugger.db`; no `std::env` read, so the context-construction guards stay
+  green. Reads use the admit-all observer: Claudine has no read gate outside schema slots, which
+  matches an ordinary composition's `blast_radius()`.
+- Exits: 0 for a report or slice plan (findings and partial coverage included); 1 for a
+  `BlastRadiusError` (template message and code on stderr, nothing on stdout) or a stdout write
+  failure; 2 for clap usage errors and for an unusable `BISCUIT_SLICE_MAX_TESTS`, which is checked
+  before the report and before any `just` starts.
+- Human output: base and commit, changed packages, coverage (only skipped/limited rows, else
+  "Every stage searched its whole scope."), brackets 1–3, documents, findings. A runnable filter is
+  one code span beside its launch directory, never shell-quoted. Redirected stdout is plain and
+  unwrapped so a filter is never split. `--json` and `select-tests` write one pretty JSON document.
+- `select-tests` runs the Phase 3 `slices::select` with `JustRunner` over the in-memory report; it
+  lists (`just test-slice … --list-json`) and runs no test. The Phase 3 dead-code allowances on
+  `slices`, `JustRunner` and `RunnerError` are gone; `execute`, `SliceRunner::run`, `RunOutcome`,
+  `SliceRun`, `PendingCase`, `Execution` and `STALE_EXIT` keep narrow `not(test)` allowances because
+  no command runs slices (the prompt workflow runs `just test-slice` itself).
+- Parity work found the human report double-escaping template-prepared finding messages
+  (`\`path\``); `render::message_markup` now uses a prepared message as is. I then made a finding's
+  document path repository-relative in the human report (it printed the absolute file identity);
+  the root is canonicalized with `canonicalize_simplified` because the diagnostic names its file by
+  identity.
+- A real run of `claudine blast-radius --base head --no-documents` on this monorepo (debug build,
+  large uncommitted tree) did not finish within 5 minutes. That is report speed, measured by Phase 6
+  ("Measure report path"), not this wiring.
+
+### Refresh editor suggestions
+
+- Library: `SymbolReading { policy, generation }` on `ResolutionContext::symbol_reading` (default
+  analyze-missing). Editor observations are forced to stored-only; DMLS slot jobs set it through
+  `SlotSession::with_symbol_reading`. The reading is part of `resolution_key` and the symbol memo
+  key. `admit_call` admits `get_symbols`, `find_symbol`, `get_public_symbols`; `blast_radius()` stays
+  refused. A cold stored-only query is an ordinary `[]`/`null`, and the unstored files queue a
+  `SymbolRefresh` (`DataRuntime::take_symbol_refreshes`); `SymbolRefresh::run(&cancel)` analyzes and
+  stores through the same read gate.
+- DMLS: `darkmatter/dmls/src/symbol_jobs.rs` coalesces refreshes per checkout, scope and database on
+  a `dmls-symbols` worker, never on a request. `SlotSnapshots::publish_symbols` bumps the generation,
+  stales only documents whose slots listed that scope, and re-demands them. Only a refresh that
+  analyzed something publishes, so a cold or denied scope cannot loop. `SchemaLayers::withheld`
+  demands a slot job for the additive member that editor assembly degrades to a plain string
+  (proved load-bearing by disabling it).
+- Found and fixed: a slot defined in a file outside the checkout (an installed host's member under
+  `~`) evaluated in an invalid context, so every read was refused regardless of
+  `permissions.file-read`. `slots/evaluator.rs::slot_context` now falls back to the trusted-external
+  context composition already uses for such files (see decisions-for-review).
+- Docs: `darkmatter/docs/topics/schemas/schema-slots.md` (symbol suggestions in the editor, with a
+  sequence diagram and state table), one line in `darkmatter/docs/topics/blast-radius-report.md`;
+  skills `.claude/skills/darkmatter/SKILL.md` and `dmls.md`.
+
+### Verify surface parity
+
+- `blast_radius_command::parity::{empty_change, removed_export, known_fixture_read,
+  incomplete_coverage}`: `claudine blast-radius --json --base head` against an in-process effectful
+  composition of `blast_radius({base:'head', …})` over the same fixture and `TREE_HUGGER_DB`; parsed
+  JSON is identical in all four states, and each asserts its distinguishing fact. No mismatch.
+- Frozen human output: `blast_radius_command::the_redirected_human_report_with_a_finding_and_a_limited_search`
+  (insta; `blast-radius/missing-symbol` from `docs/kit.md`, a `depth_truncated` limited search).
+- Styled view: `level2_blast_radius_capture::level2_blast_radius_report_is_styled_in_tmux` (shared
+  tmux pane, no focus change; `#[cfg(unix)]` like its neighbors).
+- Registration and host ownership:
+  `additive_registration::a_blast_radius_only_document_passes_the_embedded_checks_and_keeps_its_host`
+  (Claudine embedded path), and `claudine_schema_bundle::md_compose_keeps_a_blast_radius_only_document_md_s_own`
+  / `md_compose_keeps_a_claudine_prompt_with_a_blast_radius_entry_claudine_s` (`md compose` with the
+  installed Claudine registration, `include_str!` of each member).
+
+### Gates and test scope (Linux, build-linux)
+
+- Bracket 1/2: the subagents' slices (all green, every new test ≤0.3 s), then the full area runs.
+  `darkmatter/` `just test --no-fail-fast`: 21,864 run, 0 failed (darkmatter 15,603; darkmatter-cli
+  3,486; darkmatter-lsp 2,748; zed-dmls-cli 27). `claudine/` `just test --no-fail-fast`: 18,321
+  run, 0 failed. After my last edit (repository-relative finding paths in `render.rs`):
+  `just test-slice 'test(/^blast_radius_command::/) | test(/^commands::blast_radius::/)'`: 58 passed.
+  L2: `just test-l2 level2_blast_radius_capture::` passed (0.27 s).
+- `just lint` passes in `darkmatter/` and `claudine/`. `just check-tier-coverage` for `claudine`
+  and `darkmatter`: nothing stranded.
+- Bracket 3: the seam changes are additions to Darkmatter's API (`InProcessProvider::configured_from`,
+  symbol-reading and refresh types); nothing exported was removed or retyped. The dependents
+  outside the two areas (research, messenger, messenger-cli, sniff-cli, playa-cli,
+  biscuit-icon-cli, biscuit-terminal-cli, biscuit-speaks-cli) were compile-checked with their test
+  targets (`cargo check --tests -p …`): clean. No dependent test reads changed output.
+- Scope calculator (`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3
+  scripts/ci/affected_scope.py`): `packages` = claudine, claudine-cli, darkmatter, darkmatter-cli,
+  darkmatter-lsp, simplified-schema, tree-hugger, test-toolkit (`change_class: package`; the last
+  three come from Phase 4's uncommitted edits), so the gates ran.
+- Slow tests (pre-existing, not caused by this phase; no fix attempted beyond measurement, because
+  each group's cause is outside this phase's code):
+  - darkmatter-lsp: 41 tests ≥5 s in the package run (`claudine_schema_discovery::*`,
+    `claudine_task_guards::*`, `edit_action_editor::claudine_*`, `lifecycle_host_profile::resume_pacing::*`,
+    `registered_error_codes::container_events::reads::*`), 5.0–7.9 s. Measured alone:
+    `claudine_task_guards::task_guards_root_literal` 5.2 s (6.6 s in run),
+    `registered_error_codes::container_events::reads::inline_sequence` 5.8 s (7.9 s in run): slow
+    alone, so intrinsic (one DMLS session start with the Claudine bundle per test). The same set
+    was slow (37–38 tests) on every recorded run at the Phase 3 commit and earlier.
+  - claudine-cli: 1,070 tests ≥5 s and claudine 22, in a run where the host's load average was
+    18–20 from outside work. Earlier runs record 987–1,059 slow claudine-cli tests, so this is the
+    standing baseline of spawn-heavy dry-run tests under load, not this phase.
+
+### Cross-OS check
+
+Required: this phase changes path handling (explicit relative `--root`, repository-relative finding
+paths, the slot context for slots defined outside the checkout) and wires process spawning
+(`select-tests` → `just`). `just cross-check <pkg> --os <os>`, every package in full:
+
+| Package | Windows (build-win) | macOS (bolt) |
+| --- | --- | --- |
+| darkmatter | 15,513 passed | 15,604 passed |
+| darkmatter-lsp | 2,742 passed | 2,749 passed |
+| darkmatter-cli | 3,465 passed | 3,492 passed |
+| claudine | 8,301 passed | 8,400 passed |
+| claudine-cli | 8,157 passed | 9,599 passed |
+
+No failures on either OS. Slow counts on the rigs were not collected.
+WSL2 (build-wsl): not run. Both attempts ended `BUSY` (exit 75) after the 30-minute wait: the WSL
+leg uses a lock on `build-win:/home/ken/coding/build-linux--feat-fix-sequence/.cross-check.lock`.
+The first attempt overlapped the Windows leg. The second ran after Windows had finished and still
+found the lock held, with an empty `owner`. Per the `os` skill, a lock is removed only by its
+owner, so I left it. Nothing failed on WSL, so `os-failing` is not set. The final phase must clear
+that lock (and the disk space noted in Phase 4) before its WSL check.
+
+### Phase 5 status
+
+Implementation complete. All Phase 5 tasks are checked off in the plan.

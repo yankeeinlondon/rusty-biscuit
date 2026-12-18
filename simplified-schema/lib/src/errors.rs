@@ -93,6 +93,44 @@ pub enum TriggerMatchRule {
     UnionNotAllowed,
     /// A `name` other trigger files of the same source declare too.
     DuplicateName { value: String, others: Vec<String> },
+    /// A string field written with a value it does not take; `allowed`
+    /// lists the values it does (`registration-mode: identifying`).
+    InvalidValue { value: String, allowed: &'static [&'static str] },
+    /// An additive trigger's `$schema` breaks a rule of additive layers:
+    /// `fault` says which, `property` names the root property it is about.
+    AdditivePayload { fault: AdditiveFault, property: Option<String> },
+}
+
+/// Why an additive trigger's `$schema` cannot be a type-only layer
+/// ([`TriggerMatchRule::AdditivePayload`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AdditiveFault {
+    /// The root is closed (`$constraints: { closed: true }`), so the layer
+    /// would refuse every key it does not declare.
+    Closed,
+    /// A root property is `required`, which would make the layer demand a
+    /// key of documents that never wrote it.
+    Required,
+    /// A root property declares a `default`, which would write a value into
+    /// documents that never wrote it.
+    Default,
+    /// A root property changes the document (`file(eager)` rewrites its
+    /// value, `generated` marks a host-written key).
+    Mutation,
+}
+
+impl AdditiveFault {
+    /// The snake_case token naming the fault.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Required => "required",
+            Self::Default => "default",
+            Self::Mutation => "mutation",
+        }
+    }
 }
 
 impl TriggerMatchRule {
@@ -112,6 +150,8 @@ impl TriggerMatchRule {
             Self::TypeExpression { .. } => "type_expression",
             Self::UnionNotAllowed => "union_not_allowed",
             Self::DuplicateName { .. } => "duplicate_name",
+            Self::InvalidValue { .. } => "invalid_value",
+            Self::AdditivePayload { .. } => "additive_payload",
         }
     }
 }

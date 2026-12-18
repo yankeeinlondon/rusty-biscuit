@@ -221,7 +221,9 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   magic, variable, absolute, and recursive references are refused
   (`BundleRefusal`, `SchemaError::BundleBoundary`); built-in `ShippedSources`
   names stay allowed. It is independent of `slots::TemplateReads` (a template's
-  returned import must pass both). Hosts: Darkmatter's registration loader
+  returned import must pass both), except that an embedded (virtual-root)
+  bundle's listed members never reach the gate (`bundle::is_virtual_member`
+  in `slots/reads.rs::ReadGate::{admit, observe}`). Hosts: Darkmatter's registration loader
   (`config/registration/{bundle,namespaces}.rs`) and Claudine's embedded
   inventory. User docs:
   [Path-based imports inside a bundle](../../../simplified-schema/docs/topics/language/schema-documents.md#path-based-imports-inside-a-bundle),

@@ -97,6 +97,13 @@ fn groups() -> Vec<CommandGroup> {
             ],
         },
         CommandGroup {
+            name: "Change Analysis",
+            commands: vec![cmd(
+                "blast-radius",
+                "Report what a working-tree change can affect and which tests to run",
+            )],
+        },
+        CommandGroup {
             name: "Administration",
             commands: vec![
                 cmd("config", "Manage Claudine configuration with a TUI"),

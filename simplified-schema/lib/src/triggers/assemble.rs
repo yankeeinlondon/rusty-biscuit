@@ -73,6 +73,10 @@ pub struct TriggerTraceEntry {
     /// Whether the payload is a template (it holds `{{ … }}` slots): it is
     /// valid, and resolves only for a document it matches.
     pub pending: bool,
+    /// The envelope's `registration-mode`. A schema root layers an additive
+    /// trigger like any other; a host registration never selects its host
+    /// with one.
+    pub registration_mode: super::RegistrationMode,
     /// Results in authored order: one per `match:` list entry, or one for a
     /// mapping `match:`.
     pub conditions: Vec<TriggerConditionTrace>,
@@ -143,6 +147,7 @@ pub fn trace_registry(
                 name: trigger.envelope.name.clone(),
                 matched: conditions.iter().all(|condition| condition.matched),
                 pending: pre_resolved && registry.payloads[idx].pending.is_some(),
+                registration_mode: trigger.envelope.registration_mode,
                 conditions,
             }
         })

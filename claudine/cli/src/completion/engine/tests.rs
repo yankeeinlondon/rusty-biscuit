@@ -491,6 +491,21 @@ fn doctor_is_offered_at_the_root_and_its_options_after_it() {
     }
 }
 
+#[test]
+fn blast_radius_is_offered_at_the_root_and_its_options_after_it_and_select_tests() {
+    let root = run_with_context(&argv(&["claudine", "blast-r"]), 1, &test_ctx(true, true, true));
+    assert_eq!(root, vec!["blast-radius"]);
+    let got = run_with_context(&argv(&["claudine", "blast-radius", "--"]), 2, &test_ctx(true, true, true));
+    for flag in ["--base", "--depth", "--root", "--no-documents", "--json"] {
+        assert!(got.iter().any(|c| c == flag), "expected {flag} in candidates, got {got:?}");
+    }
+    let got = run_with_context(&argv(&["claudine", "blast-radius", "select-tests", "--"]), 3, &test_ctx(true, true, true));
+    for flag in ["--base", "--depth", "--root", "--no-documents"] {
+        assert!(got.iter().any(|c| c == flag), "expected {flag} after select-tests, got {got:?}");
+    }
+    assert!(!got.iter().any(|c| c == "--json"), "select-tests always prints JSON: {got:?}");
+}
+
 // -- SetterName classification (schemas Phase 4) -----------------------
 
 #[test]

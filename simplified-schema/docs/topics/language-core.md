@@ -181,6 +181,27 @@ defeats the trigger, a condition a `none:` negates keeps its type test, and
 `$path` is judged against the document path in `subject` (a detached subject
 admits no `$path`). Neither function reads a file.
 
+### Additive triggers
+
+A trigger that writes `registration-mode: additive` never identifies a host,
+so it is not admitted with `admit_identifying_trigger`: a host layers its
+payload under whichever host the document belongs to. The envelope parser
+holds such a trigger to rules of its own, so the payload can only type what a
+document writes: it must be an inline `$schema` mapping with an open root,
+and no property may be `required`, carry a `default`, or be written by
+composition (`file(eager)`, `generated`). A refusal is
+`SchemaError::TriggerMatch` with `TriggerMatchRule::AdditivePayload` (its
+`AdditiveFault` says which rule, with the property), or
+`TriggerMatchRule::InvalidValue` for a mode other than `additive`.
+
+```rust
+use simplified_schema::triggers::{RegistrationMode, parse_trigger_envelope_from_str};
+
+let source = "kind: schema-trigger\nregistration-mode: additive\nmatch:\n  tags: unknown(required)\n$schema:\n  tags: string[]\n";
+let envelope = parse_trigger_envelope_from_str(source).unwrap().unwrap();
+assert_eq!(envelope.registration_mode, RegistrationMode::Additive);
+```
+
 ## Supplied Sources
 
 The resolver reads only what the caller hands it: the schema value, the

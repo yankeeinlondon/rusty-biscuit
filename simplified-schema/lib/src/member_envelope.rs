@@ -17,7 +17,7 @@
 //!
 //! | Kind | Keys | Required |
 //! |---|---|---|
-//! | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` (a missing or `null` `$schema` is a matcher-only trigger) |
+//! | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types`, `registration-mode` | `match` (a missing or `null` `$schema` is a matcher-only trigger); with `registration-mode: additive`, a `$schema` mapping |
 //! | `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types`, and from format 4 `list-rendering` | `$schema` |
 //! | `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `categories`, `$schema`, `types` | a string `namespace`, a `$schema` mapping; `extend`, when written, a boolean; `categories`, when written and not `null`, a nonempty list of strings |
 //! | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | a non-empty `types` mapping; `$schema` absent or `null` |
@@ -34,6 +34,13 @@
 //! other member kind. Whether the rows property is declared by the
 //! member's `$schema`, and whether the member claims exactly one kind, need
 //! the prepared schema and are judged by the registration loader.
+//!
+//! A trigger's `registration-mode` may be omitted (the trigger identifies
+//! its host) or written as the string `additive` (it only adds types);
+//! `null`, an empty string, another string, or another YAML type is refused.
+//! Whether an additive payload only types keys (no closure, `required`,
+//! `default`, or eager value) needs the parsed payload, which the semantic
+//! loader judges.
 //!
 //! An optional scalar may be omitted; written as `null`, a `name` and a
 //! trigger's or namespace's `description` are refused, while a
@@ -76,7 +83,7 @@ impl MemberKind {
     #[must_use]
     pub const fn keys(self) -> &'static [&'static str] {
         match self {
-            Self::Trigger => &["kind", "name", "description", "match", "$schema", "types"],
+            Self::Trigger => &["kind", "name", "description", "match", "$schema", "types", REGISTRATION_MODE_KEY],
             Self::YamlSchema => &["kind", "description", "categories", "$schema", "types"],
             Self::Namespace => &["kind", "namespace", "extend", "description", "categories", "$schema", "types"],
             Self::Library => &["kind", "name", "description", "categories", "$schema", "types"],
@@ -95,7 +102,13 @@ pub struct AdmittedMember {
     /// A format 4 `yaml-schema` member's list metadata, when it declares
     /// one.
     pub list_rendering: Option<ListRendering>,
+    /// Whether a trigger declares `registration-mode: additive`: it adds
+    /// types beneath any host and never identifies its own.
+    pub additive: bool,
 }
+
+/// The key a trigger member declares its registration mode under.
+pub const REGISTRATION_MODE_KEY: &str = "registration-mode";
 
 /// The registration format from which a `yaml-schema` member may declare
 /// `list-rendering`.
@@ -282,10 +295,23 @@ fn admit_kind(mapping: &serde_yaml_ng::Mapping, kind: MemberKind, format_version
                     return Err(at("match", format!("`match` must be a condition mapping or a list of them, got {}", yaml_kind(other))));
                 }
             }
+            let additive = registration_mode(field(REGISTRATION_MODE_KEY))?;
             match field("$schema") {
+                None if additive => {
+                    return Err(missing("$schema", format!("an additive {} declares the types it adds as a `$schema` mapping", &label[2..])));
+                }
+                Some(Value::Null) if additive => {
+                    return Err(at("$schema", format!("an additive {} declares the types it adds as a `$schema` mapping", &label[2..])));
+                }
                 // A missing or null `$schema` is a matcher-only trigger.
                 None | Some(Value::Null) => {}
                 Some(payload) => schema_carrier(payload)?,
+            }
+            if additive && let Some(payload) = field("$schema").filter(|payload| !payload.is_mapping()) {
+                return Err(at(
+                    "$schema",
+                    format!("an additive trigger's `$schema` must be an inline mapping, got {}", yaml_kind(payload)),
+                ));
             }
             types(field("types"), label, Types::Optional)?;
         }
@@ -337,7 +363,30 @@ fn admit_kind(mapping: &serde_yaml_ng::Mapping, kind: MemberKind, format_version
         MemberKind::YamlSchema => field(LIST_RENDERING_KEY).map(list_rendering).transpose()?,
         _ => None,
     };
-    Ok(AdmittedMember { kind, name, list_rendering })
+    let additive = kind == MemberKind::Trigger && field(REGISTRATION_MODE_KEY).is_some();
+    Ok(AdmittedMember { kind, name, list_rendering, additive })
+}
+
+/// A trigger's written `registration-mode`: `false` when omitted, `true`
+/// for `additive`.
+fn registration_mode(value: Option<&Value>) -> Result<bool, MemberRefusal> {
+    match value {
+        None => Ok(false),
+        Some(Value::String(mode)) if mode == "additive" => Ok(true),
+        Some(Value::Null) => Err(not_null(REGISTRATION_MODE_KEY)),
+        Some(Value::String(mode)) if mode.trim().is_empty() => Err(at(
+            REGISTRATION_MODE_KEY,
+            format!("its `{REGISTRATION_MODE_KEY}` must not be empty; omit it for an identifying trigger, or write `additive`"),
+        )),
+        Some(Value::String(mode)) => Err(at(
+            REGISTRATION_MODE_KEY,
+            format!("its `{REGISTRATION_MODE_KEY}` `{mode}` is not a registration mode; omit it, or write `additive`"),
+        )),
+        Some(other) => Err(at(
+            REGISTRATION_MODE_KEY,
+            format!("its `{REGISTRATION_MODE_KEY}` must be the string `additive`, got {}", yaml_kind(other)),
+        )),
+    }
 }
 
 /// A written `list-rendering` value, admitted.

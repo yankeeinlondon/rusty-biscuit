@@ -69,6 +69,14 @@ A clap `value_parser` (`logs/mod.rs` `#[arg(long, value_parser = parse_naive_dat
 
 [[allow]]
 shape = "format_context"
+file = "cli/src/commands/blast_radius/mod.rs"
+symbol = "select_tests"
+tag = "retained"
+reason = """
+The final render of an unusable `BISCUIT_SLICE_MAX_TESTS`: `log::error` prints it and `select-tests` exits 2 (usage) before any report or `just` starts. `LimitError` is a closed, field-less enum whose `Display` is the whole message, and the value is never returned."""
+
+[[allow]]
+shape = "format_context"
 file = "cli/src/commands/actions.rs"
 symbol = "run"
 tag = "retained"

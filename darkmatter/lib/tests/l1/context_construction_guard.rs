@@ -62,7 +62,7 @@ const ALLOWLIST: &[Allowance] = &[
         "blast_radius/documents.rs",
         "FileResolutionContext::from_snapshot",
         1,
-        "`checkout_context`, the blast-radius documents stage: a context over the admitted checkout root with no home and no environment, so authored roots, entries, links, and `::file` targets resolve only inside the checkout and never through the process",
+        "`checkout_context_in` (behind `checkout_context`), the blast-radius documents stage and symbol queries: a context over the admitted checkout root with no home and no environment, so authored roots, entries, links, and `::file` targets resolve only inside the checkout and never through the process",
     ),
     // `RequestSnapshot::from_process`, the only process reader (R2).
     allow(Gate::AmbientState, "markdown/compose/context/request.rs", "std::env::current_dir", 1, "RequestSnapshot::from_process"),

@@ -124,6 +124,7 @@ claudine/registration/                 (authored, in the repository)
 ├── sequence-document.yaml             trigger
 ├── task-document.yaml, group-document.yaml, group-catalog-document.yaml
 │                                      triggers
+├── blast-radius.yaml                  additive trigger
 ├── formal-sequence-file.yaml          yaml-schema
 ├── task-file.yaml, group-file.yaml, group-catalog-file.yaml
 │                                      yaml-schema
@@ -139,7 +140,7 @@ these four:
 
 | `kind` | What it does | Files |
 |---|---|---|
-| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml` |
+| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`); with `registration-mode: additive`, only types its keys, under whatever host the document belongs to | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml`; additive: `blast-radius.yaml` |
 | `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml`, `task-file.yaml` |
 | `namespace-schema` | declares one expression global that Claudine provides, or, with `extend: true`, adds members to a Darkmatter global | `group.yaml`, `loop.yaml`, `seq.yaml`; `current.yaml` extends `current` |
 | `schema` with a non-empty `types` and no `$schema` | supplies reusable named types, reached only through imports | the other eight |
@@ -161,6 +162,7 @@ imports always use the path.
 | [`formal-sequence-file.yaml`](../../registration/formal-sequence-file.yaml) | a `kind: sequence` YAML file run directly (see [Sequence declarations](#sequence-declarations)) |
 | [`task-file.yaml`](claudine/registration/task-file.yaml), [`group-file.yaml`](claudine/registration/group-file.yaml), [`group-catalog-file.yaml`](claudine/registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
 | [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
+| [`blast-radius.yaml`](claudine/registration/blast-radius.yaml) | the `blast-radius` list (see [The `blast-radius` list](#the-blast-radius-list)); additive, so it never makes a document Claudine's |
 | [`shared.yaml`](../../registration/shared.yaml) | `common-attributes`: every control a Claudine Markdown document shares (provider and model, run controls, the lifecycle events, linking keys, managed metadata); declares Darkmatter's `composed` and `failed` as errors naming `start` and `blocked` |
 | [`document.yaml`](../../registration/document.yaml) | the document metadata types `prompt`, `sections`, `hash`, and `last_updated` |
 | [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack root types (`stack`, `initialize-stack`, `cancelled-stack`), their branch types, the `call-action` they admit, and the `loop:` block type |
@@ -202,6 +204,35 @@ The namespace files `group.yaml`, `loop.yaml`, `seq.yaml`, and `current.yaml`
 describe the host rather than adding document properties. The bundle does not need
 Darkmatter's schema files beside it (see
 [Verb shapes are Darkmatter's](#verb-shapes-are-darkmatters)).
+
+### The `blast-radius` list
+
+Any Markdown document can name the code it describes in a `blast-radius`
+list, so a review tool can flag it when that code changes (the
+`claudine blast-radius` command is **planned**). The list is typed by `blast-radius.yaml`, an additive trigger: it
+applies to an `md` skill, a Claudine prompt, or any other document, and
+writing it never makes a document Claudine's.
+
+```yaml
+---
+name: review-records
+blast-radius:
+    - claudine/lib/src/composition/**          # a path or glob
+    - darkmatter/lib/src/user_events/record.rs#UserEvent  # a declaration in one file
+    - UserEvent                                # a name in this document's package
+---
+```
+
+- Each entry is a string. Its suggestions come from
+  `get_public_symbols()`, the public declarations of the document's package;
+  when there are none the entry is an ordinary string, and any string is
+  accepted either way. Editor suggestions bound to the document's own scope
+  are **planned**.
+- `blast-radius: null` is the same as leaving it out; any other value that
+  is not a list of strings is refused at `/blast-radius`.
+- The key is `isolated`: a child document never inherits its parent's list.
+- A document's own `$schema`, a repository trigger, or a host's identifying
+  trigger that declares `blast-radius` replaces this type.
 
 ### When the schemas apply
 

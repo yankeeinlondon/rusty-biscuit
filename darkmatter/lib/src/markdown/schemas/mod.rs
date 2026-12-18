@@ -589,6 +589,12 @@ struct TriggerLayer {
     /// The top-level keys the payload marks isolated, read before a higher
     /// layer pruned any declaration from `json_schema`.
     isolated_keys: BTreeSet<String>,
+    /// Whether an additive registered trigger supplied it
+    /// ([`SchemaLayers::additive`]).
+    additive: bool,
+    /// An additive template this pass could not resolve, layered with no
+    /// suggestions ([`SchemaLayers::withheld`]).
+    withheld: bool,
 }
 
 /// The sticky union of the isolated keys of `baseline`, `triggers`, and
@@ -608,6 +614,36 @@ fn layered_isolated_keys(
     }
     keys.extend(document_keys);
     Arc::new(keys)
+}
+
+/// The registered host that identifies a document with its matched trigger
+/// indices, and the matching additive registered triggers
+/// ([`DarkmatterSchemas::registered_parts`]).
+type RegisteredParts = (
+    Option<(Arc<crate::config::registration::RegisteredHostProfile>, Vec<usize>)>,
+    Vec<crate::config::registration::AdditiveMember>,
+);
+
+/// Whether a template failed to resolve only because this pass could not
+/// evaluate it: no session or one that never evaluates
+/// ([`SchemaError::UnresolvedSlots`]), or a read nobody granted.
+fn suggestions_unavailable(error: &SchemaError) -> bool {
+    match error {
+        SchemaError::UnresolvedSlots(_) => true,
+        SchemaError::SlotResolution(failure) => slots::session::needs_grant(&failure.error),
+        _ => false,
+    }
+}
+
+/// What each additive layer, lowest first, leaves to the layers above it:
+/// the top-level properties the document, the selected host's matched
+/// payloads, a matched root trigger, or a later additive layer declares.
+fn additive_discards(
+    additive: &[crate::config::registration::AdditiveMember],
+    higher: &[String],
+) -> Vec<Vec<String>> {
+    let declared: Vec<Vec<String>> = additive.iter().map(|member| declared_by_payload(&member.trigger().payload)).collect();
+    discarded_by_higher_layers(higher, &declared)
 }
 
 /// A matched root or bundle trigger awaiting layering, with its payload.
@@ -696,15 +732,21 @@ fn same_registered_trigger(
 }
 
 /// The cache identity of a registered trigger layer: its payload's digest
-/// with the registering manifest's identity and content revision folded in,
-/// so a changed host revision never reuses a validator built for another,
-/// even when the payload itself is equal.
-fn registered_digest(payload: SchemaDigest, host: &crate::config::registration::RegisteredHostProfile) -> SchemaDigest {
+/// with the registering manifest's identity and content revision, and the
+/// trigger's registration mode, folded in, so a changed host revision (or an
+/// additive layer of an equal payload) never reuses a validator built for
+/// another, even when the payload itself is equal.
+fn registered_digest(
+    payload: SchemaDigest,
+    host: &crate::config::registration::RegisteredHostProfile,
+    mode: library_triggers::RegistrationMode,
+) -> SchemaDigest {
     let provenance = format!(
-        "registered-host\0{}\0{}\0{}",
+        "registered-host\0{}\0{}\0{}\0{}",
         biscuit_file::to_forward_slash_string(&host.manifest().path),
         host.manifest().content_hash,
-        host.revision()
+        host.revision(),
+        mode.token()
     );
     let provenance = SchemaDigest {
         identity: simplified_schema::validate::SchemaIdentity::canonical(biscuit_hash::xx_hash_bytes(provenance.as_bytes())),
@@ -827,6 +869,7 @@ impl DarkmatterSchemas {
                     name: registered.trigger.envelope.name.clone(),
                     matched: conditions.iter().all(|condition| condition.matched),
                     pending: registered.payload.pending.is_some(),
+                    registration_mode: registered.trigger.envelope.registration_mode,
                     conditions,
                 }
             })
@@ -854,11 +897,23 @@ impl DarkmatterSchemas {
         &self,
         source: &Markdown,
     ) -> Option<(Arc<crate::config::registration::RegisteredHostProfile>, Vec<usize>)> {
-        self.registered_hosts.as_ref()?;
+        self.registered_parts(source).0
+    }
+
+    /// [`Self::registered_identification`] with the matching additive
+    /// registered triggers that carry a payload
+    /// ([`Selected::additive`](crate::config::registration::Selected::additive)),
+    /// which apply whichever host identifies the document, none included.
+    pub(super) fn registered_parts(&self, source: &Markdown) -> RegisteredParts {
+        if self.registered_hosts.is_none() {
+            return (None, Vec::new());
+        }
         let selected = self.registered_selection_for(source);
+        let additive: Vec<_> =
+            selected.additive.into_iter().filter(|member| member.trigger().trigger.envelope.payload.is_some()).collect();
         match selected.selection {
-            crate::config::registration::HostSelection::Registered(profile) => Some((profile, selected.matched)),
-            _ => None,
+            crate::config::registration::HostSelection::Registered(profile) => (Some((profile, selected.matched)), additive),
+            _ => (None, additive),
         }
     }
 
@@ -1476,6 +1531,8 @@ impl DarkmatterSchemas {
             triggers: trigger_layers.iter().map(|layer| layer.source.clone()).collect(),
             baseline: self.baseline.is_some(),
             registered: registered_layers(&trigger_layers),
+            additive: trigger_layers.iter().filter(|layer| layer.additive).count(),
+            withheld: trigger_layers.iter().filter(|layer| layer.withheld).count(),
         };
 
         // The validator cache key is the layered identity of the layers
@@ -1625,18 +1682,11 @@ impl DarkmatterSchemas {
         }
         let document = document_path(source);
         let fm_json = frontmatter_as_json(source);
-        let registered = self.registered_identification(source);
+        let (registered, additive) = self.registered_parts(source);
         let registered_matches = registered
             .as_ref()
             .map(|(profile, matched)| registered_matches(profile, matched))
             .unwrap_or_default();
-        // A registered payload is checked whole, so every slot it holds
-        // resolves.
-        for registered in &registered_matches {
-            if let Some(pending) = registered.payload.pending.as_ref().filter(|pending| !pending.slots().is_empty()) {
-                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending: pending.clone() });
-            }
-        }
         let mut matched: Vec<&library_triggers::assemble::ResolvedPayload> = Vec::new();
         if let Some(registry) = self.triggers.as_ref().filter(|registry| registry.payloads().len() == registry.triggers.len()) {
             matched.extend(
@@ -1645,12 +1695,32 @@ impl DarkmatterSchemas {
                     .enumerate()
                     .filter(|(_, eval)| eval.matched && eval.trigger.envelope.payload.is_some())
                     .filter(|(idx, eval)| {
-                        !registered_matches.iter().any(|registered| {
-                            same_registered_trigger(registered, eval.trigger, Some(&registry.payloads()[*idx]))
-                        })
+                        let root_payload = Some(&registry.payloads()[*idx]);
+                        !registered_matches.iter().copied().chain(additive.iter().map(|member| member.trigger())).any(
+                            |registered| same_registered_trigger(registered, eval.trigger, root_payload),
+                        )
                     })
                     .map(|(idx, _)| &registry.payloads()[idx]),
             );
+        }
+        // Additive layers sit lowest: every layer above may shadow them.
+        let mut higher = document_declared.clone();
+        higher.extend(registered_matches.iter().flat_map(|registered| declared_by_payload(&registered.payload)));
+        higher.extend(matched.iter().flat_map(|payload| declared_by_payload(payload)));
+        for (member, discarded) in additive.iter().zip(additive_discards(&additive, &higher)) {
+            let Some(pending) = member.trigger().payload.pending.as_ref().map(|pending| pending.without_properties(&discarded)) else {
+                continue;
+            };
+            if !pending.slots().is_empty() {
+                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending });
+            }
+        }
+        // A registered payload is checked whole, so every slot it holds
+        // resolves.
+        for registered in &registered_matches {
+            if let Some(pending) = registered.payload.pending.as_ref().filter(|pending| !pending.slots().is_empty()) {
+                templates.push(PendingTemplate { slots: pending.slots().to_vec(), pending: pending.clone() });
+            }
         }
         if matched.is_empty() {
             return templates;
@@ -1705,11 +1775,14 @@ impl DarkmatterSchemas {
                 found.extend(isolated_keys_in_root(root));
             }
         };
-        let registered = self.registered_identification(source);
-        let registered_matches = registered
+        let (registered, additive) = self.registered_parts(source);
+        let registered_matches: Vec<&crate::config::registration::RegisteredTrigger> = registered
             .as_ref()
             .map(|(profile, matched)| registered_matches(profile, matched))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .chain(additive.iter().map(|member| member.trigger()))
+            .collect();
         for registered in &registered_matches {
             payload_keys(&registered.payload);
         }
@@ -1751,14 +1824,18 @@ impl DarkmatterSchemas {
         }
     }
 
-    /// Takes the selected registered host's checked layer
-    /// ([`Self::registered_trigger_layers`]) and then the configured trigger
-    /// registry (first schema root first) against the document and resolves
-    /// each matching payload. Returns the ordered trigger layers. Empty when
-    /// neither applies or nothing matches.
+    /// Takes the matching additive registered triggers (every usable
+    /// host's, whichever host is selected), the selected registered host's
+    /// checked layer ([`Self::registered_trigger_layers`]), and then the
+    /// configured trigger registry (first schema root first) against the
+    /// document and resolves each matching payload. Returns the ordered
+    /// trigger layers, additive ones lowest. Empty when none applies or
+    /// nothing matches.
     ///
     /// A root trigger that is the same file with the same content as a
-    /// matched registered trigger is layered once, as the registered one.
+    /// matched registered trigger (additive or not) is layered once, as the
+    /// registered one. An additive template payload resolves without the
+    /// top-level properties any higher layer declares.
     ///
     /// A root trigger's template payload resolves without the top-level
     /// properties `document_declared` or a later matched root payload
@@ -1775,9 +1852,9 @@ impl DarkmatterSchemas {
         source: &Markdown,
         document_declared: &[String],
     ) -> Result<Vec<TriggerLayer>, SchemaError> {
-        let registered = self.registered_identification(source);
+        let (registered, additive) = self.registered_parts(source);
         let registry = self.triggers.as_ref().filter(|registry| !registry.is_empty());
-        if registered.is_none() && registry.is_none() {
+        if registered.is_none() && registry.is_none() && additive.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -1820,7 +1897,14 @@ impl DarkmatterSchemas {
                     continue;
                 }
                 let root_payload = pre_resolved.then(|| &registry.payloads()[idx]);
-                if registered_matches.iter().any(|registered| same_registered_trigger(registered, eval.trigger, root_payload)) {
+                // A registered trigger also visible as a root trigger layers
+                // once, as the registered one.
+                if registered_matches
+                    .iter()
+                    .copied()
+                    .chain(additive.iter().map(|member| member.trigger()))
+                    .any(|registered| same_registered_trigger(registered, eval.trigger, root_payload))
+                {
                     continue;
                 }
                 let payload = match root_payload {
@@ -1837,6 +1921,19 @@ impl DarkmatterSchemas {
         }
         let declared: Vec<Vec<String>> = matched.iter().map(|(_, payload)| declared_by_payload(payload)).collect();
         let discarded = discarded_by_higher_layers(document_declared, &declared);
+
+        // Additive layers sit below every other trigger layer, so each one
+        // first gives up what the document, the selected host's layers, a
+        // matched root trigger, or a later additive layer declares.
+        let mut higher = document_declared.to_vec();
+        higher.extend(layers.iter().flat_map(|layer| declared_by_json(&layer.json_schema)));
+        higher.extend(declared.iter().flatten().cloned());
+        let additive_layers = additive
+            .iter()
+            .zip(additive_discards(&additive, &higher))
+            .map(|(member, discarded)| self.additive_layer(member, &discarded))
+            .collect::<Result<Vec<_>, _>>()?;
+        layers.splice(0..0, additive_layers);
 
         for ((trigger, payload), discarded) in matched.iter().zip(discarded) {
             let mut payload: &library_triggers::assemble::ResolvedPayload = payload;
@@ -1873,9 +1970,89 @@ impl DarkmatterSchemas {
                 contested_defaults: payload.contested_defaults.clone(),
                 registered: None,
                 isolated_keys,
+                additive: false,
+                withheld: false,
             });
         }
         Ok(layers)
+    }
+
+    /// The layer of the matching additive registered trigger `member`. A
+    /// template payload resolves without the `discarded` properties a higher
+    /// layer declares, so their slots are never evaluated. A template whose
+    /// every slot fills a `suggest(...)` list and that this pass cannot
+    /// resolve (no session, a passive or pins-only one, a read nobody
+    /// granted) is layered with no suggestions, an ordinary type.
+    ///
+    /// ## Errors
+    ///
+    /// A template's resolution error.
+    fn additive_layer(
+        &self,
+        member: &crate::config::registration::AdditiveMember,
+        discarded: &[String],
+    ) -> Result<TriggerLayer, SchemaError> {
+        let registered = member.trigger();
+        let mut payload = std::borrow::Cow::Borrowed(&registered.payload);
+        let mut withheld = false;
+        if let Some(pending) = &registered.payload.pending {
+            let pending = pending.without_properties(discarded);
+            let form = library_triggers::assemble::PayloadForm::Object;
+            let resolved = match self.resolve_registered_pending(registered, &pending, form) {
+                // A layer that only advises never stops a document: a
+                // template this pass cannot resolve (no session, a passive
+                // or pins-only one, a read nobody granted) suggests nothing.
+                Err(error) if suggestions_unavailable(&error) => match pending.without_suggestions() {
+                    Some(Ok(bare)) => {
+                        withheld = true;
+                        library_triggers::assemble::finish_file_payload_as(
+                            &registered.location,
+                            registered.trigger.envelope.payload.as_ref().ok_or(error)?,
+                            bare,
+                            form,
+                        )?
+                    }
+                    _ => return Err(error),
+                },
+                other => other?,
+            };
+            payload = std::borrow::Cow::Owned(resolved);
+        }
+        let digest = payload.digest.unwrap_or_else(|| self.cache.canonical_digest_shared(&payload.json_schema));
+        let mut isolated_keys = isolated_keys_in_json(&registered.payload.json_schema);
+        if let Some((root, _)) = registered.payload.pending.as_ref().and_then(|pending| pending.template()) {
+            isolated_keys.extend(isolated_keys_in_root(root));
+        }
+        Ok(TriggerLayer {
+            source: registered.trigger.source.clone(),
+            json_schema: Arc::clone(&payload.json_schema),
+            digest: registered_digest(digest, &member.profile, library_triggers::RegistrationMode::Additive),
+            shape: payload.shape.clone(),
+            union_arms: None,
+            definitions: Arc::clone(&payload.definitions),
+            dependencies: payload.dependencies.clone(),
+            advisories: payload.advisories.clone(),
+            default_files: payload.default_files.clone(),
+            contested_defaults: payload.contested_defaults.clone(),
+            registered: None,
+            isolated_keys,
+            additive: true,
+            withheld,
+        })
+    }
+
+    /// [`Self::resolve_pending_payload`] for a registered trigger, which
+    /// resolves from its bundle location: the installed file, or an embedded
+    /// bundle's virtual path.
+    fn resolve_registered_pending(
+        &self,
+        registered: &crate::config::registration::RegisteredTrigger,
+        pending: &simplified_schema::slots::PendingSchema,
+        form: library_triggers::assemble::PayloadForm,
+    ) -> Result<library_triggers::assemble::ResolvedPayload, SchemaError> {
+        let mut trigger = registered.trigger.clone();
+        trigger.source = TriggerSource::File(registered.location.clone());
+        self.resolve_pending_payload(&trigger, pending, form)
     }
 
     /// The registered host `profile`'s layers for the triggers at `matched`:
@@ -1905,8 +2082,8 @@ impl DarkmatterSchemas {
             .iter()
             .map(|(_, registered)| match &registered.payload.pending {
                 Some(pending) => self
-                    .resolve_pending_payload(
-                        &registered.trigger,
+                    .resolve_registered_pending(
+                        registered,
                         &pending.without_properties(&[]),
                         library_triggers::assemble::PayloadForm::ObjectOrUnion,
                     )
@@ -1940,7 +2117,7 @@ impl DarkmatterSchemas {
             layers.push(TriggerLayer {
                 source: registered.trigger.source.clone(),
                 json_schema: Arc::clone(&part.json_schema),
-                digest: registered_digest(digest, profile),
+                digest: registered_digest(digest, profile, library_triggers::RegistrationMode::Identifying),
                 shape: part.shape.clone().or_else(|| {
                     part.union_arms
                         .as_deref()
@@ -1956,6 +2133,8 @@ impl DarkmatterSchemas {
                 // The unpruned payload: the checked layer removes the
                 // declarations another payload won.
                 isolated_keys: isolated_keys_in_json(&payload.json_schema),
+                additive: false,
+                withheld: false,
             });
         }
         Ok(layers)
@@ -3820,14 +3999,24 @@ pub struct SchemaLayers {
     /// a file reference or bare name, or a root union), or a YAML document's
     /// claimed definition.
     pub document: bool,
-    /// The matching triggers that layered a payload, in layering order: a
-    /// registered host's first (see [`Self::registered`]), then the schema
-    /// roots'. A matcher-only trigger layers nothing and is absent.
+    /// The matching triggers that layered a payload, in layering order:
+    /// additive registered triggers first (see [`Self::additive`]), then
+    /// the selected registered host's (see [`Self::registered`]), then the
+    /// schema roots'. A matcher-only trigger layers nothing and is absent.
     pub triggers: Vec<TriggerSource>,
     /// The configured baseline applied.
     pub baseline: bool,
     /// The registered host whose triggers layered, when one did.
     pub registered: Option<RegisteredLayers>,
+    /// How many of the first [`Self::triggers`] are additive registered
+    /// triggers (`registration-mode: additive`), which layer below the
+    /// selected host's, whichever host that is.
+    pub additive: usize,
+    /// How many of the [`additive`](Self::additive) layers are templates
+    /// this pass could not resolve (no session, a pins-only pass without a
+    /// pin, a read nobody granted), layered with no suggestions. An editor
+    /// resolves them in the background and serves the result next.
+    pub withheld: usize,
 }
 
 /// [`DarkmatterSchemas::registered_trace`]'s result.
@@ -3856,8 +4045,9 @@ pub struct RegisteredLayers {
     /// The profile's content revision
     /// ([`RegisteredHostProfile::revision`](crate::config::registration::RegisteredHostProfile::revision)).
     pub revision: String,
-    /// The host's trigger files that layered, in manifest order: the first
-    /// entries of [`SchemaLayers::triggers`].
+    /// The host's trigger files that layered, in manifest order: the
+    /// entries of [`SchemaLayers::triggers`] after the
+    /// [`additive`](SchemaLayers::additive) ones.
     pub triggers: Vec<PathBuf>,
 }
 

@@ -651,7 +651,9 @@ A repository blast-radius report (`darkmatter::blast_radius`) carries two
 kinds of `blast-radius/*` event. A finding about one entry of a document's
 `blast-radius` frontmatter list is located at that YAML list item, or at the
 `blast-radius` key when the whole field is wrong, and the report is still
-produced. A fatal error means no report was produced at all.
+produced. A fatal error means no report was produced at all; the symbol
+functions (`get_symbols()`, `find_symbol()`, `get_public_symbols()`) fail
+with the last two codes below.
 
 | Code | Severity | When | Detail |
 | --- | --- | --- | --- |
@@ -666,6 +668,8 @@ produced. A fatal error means no report was produced at all.
 | `blast-radius/git-observation-failed` | error | the working tree or base could not be read | `reason` |
 | `blast-radius/invalid-document-root` | error | an explicit document root cannot be scanned | `root`, `reason` |
 | `blast-radius/listing-invalid` | error | a structured test listing could not be decoded | `launch_directory`, `reason`, `location` |
+| `blast-radius/invalid-symbol-query` | error | a symbol function's query is not a valid glob, `path-glob#name-glob`, or `{name}` object | `query`, `reason` |
+| `blast-radius/symbol-index-unavailable` | error | the symbol index cannot be opened | `reason` |
 
 `entry` is the item as written (a value that is not a string is rendered as
 text), and `path` is the repository-relative file the entry names, absent when
@@ -686,6 +690,13 @@ it names none. Each `reason` is a token to compare:
   `base_object_unreadable`, `ownership_unverifiable`, `backend`.
 - `invalid-document-root`: `not_found`, `not_a_directory`,
   `outside_checkout`, `read_denied`.
+- `invalid-symbol-query`: `empty`, `not_a_query`, `missing_name`,
+  `unknown_key`, `empty_path` (`#Name`), `empty_name` (`src/**#`),
+  `invalid_name_glob`, `invalid_path_glob` (also a path glob that leaves the
+  checkout). `query` is the query as written; an object is spelled as JSON.
+- `symbol-index-unavailable`: `no_database_path` (`TREE_HUGGER_DB` is empty,
+  or unset with no home directory), `open_failed`. The failure is a
+  recoverable read failure, so `try(get_public_symbols(), [])` gives `[]`.
 - `listing-invalid`: an open token from the listing decoder, such as
   `duplicate_key`, `trailing_content`, `wrong_type`, `missing_field`, or
   `conflicting_binary`; `location` is a JSON pointer into the listing.
@@ -712,15 +723,18 @@ order:
 
 A host builds these records with `entry_diagnostic` (an `EntrySite` names the
 document, its text, and the byte range of the list item), `error_diagnostic`
-(a `BlastRadiusError`), and `listing_invalid_diagnostic`. The message is the
-code's template; the record carries only the facts above.
+(a `BlastRadiusError`), `symbol_error_diagnostic` (a `SymbolQueryError`), and
+`listing_invalid_diagnostic`. The message is the code's template; the record
+carries only the facts above.
 
-**Planned:** a failed `blast_radius()` call reaches a document's failure
-handler with the fatal code, so an author can tell a missing name apart from
-a bad base:
+A failed `blast_radius()` or symbol-function call in a composed document
+carries the same code and detail, plus the expression-site facts every
+failed call carries (`expression`, `via`, `property`, `certain`). It reaches
+the document's failure handler, so an author can tell a bad base apart from a
+missing checkout:
 
 ```yaml
-failed:
+failure:
     - when: "err.code == 'blast-radius/invalid-base'"
       then:
           - warn: "Base {{ err.detail.requested }} is not a local commit ({{ err.detail.reason }})."

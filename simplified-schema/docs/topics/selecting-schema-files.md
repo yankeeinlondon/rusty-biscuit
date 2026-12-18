@@ -327,7 +327,10 @@ same rules.
 
 The scope is independent of a host's template read gate
 (`slots::TemplateReads`): a template type's returned import must be a listed
-member *and* be admitted by the gate. A template met inside the scope keeps
+member *and* be admitted by the gate. An embedded bundle's listed members are
+the exception: they are bytes compiled into the host, not files, so the gate
+is neither asked about nor told of them and they are served from the
+verified bytes. A template met inside the scope keeps
 the bundle: `PendingSchema::verified_bundle()` returns it, and
 `PendingSchema::resolve` re-enters it for the schema built from the slot
 values, even when it is called after `with` returned. A reference a slot

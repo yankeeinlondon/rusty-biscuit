@@ -152,7 +152,8 @@ pub struct KindRecord {
 pub struct RegisteredTriggerRecord<D = DefinitionTable> {
     /// The member's bundle path (`schemas/composition.yaml`), its provenance.
     pub path: String,
-    /// Its prepared payload; `null` for a matcher-only trigger.
+    /// Its prepared payload; `null` for a matcher-only trigger and for a
+    /// template payload, which registration prepares from text.
     #[serde(deserialize_with = "simplified_schema::shipped::present")]
     pub payload: Option<RegisteredPayloadRecord<D>>,
 }
@@ -325,7 +326,7 @@ impl Registry {
     }
 
     /// The accepted registered payloads, by trigger bundle path (`None`
-    /// for a matcher-only trigger); `None` when the artifact or the section
+    /// for a matcher-only or template trigger); `None` when the artifact or the section
     /// was refused, so registration prepares each payload.
     pub fn registered(&self) -> Option<&HashMap<String, Option<ResolvedPayload>>> {
         self.accepted()?.registered().ok()
@@ -333,7 +334,8 @@ impl Registry {
 
     /// This registry's prepared payload of the trigger at bundle path
     /// `path`; `None` when the artifact or its section was refused, or for a
-    /// matcher-only trigger, so registration prepares it from text.
+    /// matcher-only or template trigger, so registration prepares it from
+    /// text.
     pub fn registered_payload(&self, path: &str) -> Option<ResolvedPayload> {
         self.registered()?.get(path)?.clone()
     }
@@ -627,6 +629,12 @@ pub fn prepare_registered() -> Result<Vec<RegisteredTriggerRecord>, String> {
             let payload = darkmatter::config::registration::prepare_embedded_payload(&snapshot, &path, owned)
                 .map_err(|error| format!("`{path}` does not prepare: {error}"))?
                 .ok_or_else(|| format!("`{path}` is not a schema trigger"))?;
+            // A template payload (`{{ … }}` slots) has no prepared shape to
+            // record: registration prepares it from text, as for a
+            // matcher-only trigger, and resolves its slots per document.
+            if payload.pending.is_some() {
+                return Ok(RegisteredTriggerRecord { path, payload: None });
+            }
             if !payload.advisories.is_empty() {
                 return Err(format!("`{path}` prepares with advisories, which the artifact does not record: {:?}", payload.advisories));
             }

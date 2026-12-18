@@ -192,6 +192,12 @@ pub struct StartupHooks {
     /// this receives a message or disconnects, so a test can hold a
     /// schema-slot resolution while requests and edits proceed.
     pub slot_gate: Option<Receiver<()>>,
+    /// When set, the symbol worker waits, after reporting
+    /// [`StartupEvent::SymbolRefreshing`] and before running each symbol
+    /// index refresh, until this receives a message or disconnects, so a test
+    /// controls when a refresh completes while requests are served from what
+    /// is stored.
+    pub symbol_gate: Option<Receiver<()>>,
     /// When set, the slot worker answers property observations' remote
     /// reads from the transport cache under this cache root (as
     /// `md compose --cache-root` would) instead of each document's base
@@ -279,6 +285,16 @@ pub enum StartupEvent {
     /// flush republishes), `false` when a newer job or a cancellation superseded
     /// it.
     SlotPrepared { installed: bool },
+    /// The dispatch thread queued a symbol index refresh on the symbol
+    /// worker (one per checkout, selection, and database at a time).
+    SymbolRefreshQueued,
+    /// The symbol worker took a refresh (sent from the worker, before the
+    /// [`StartupHooks::symbol_gate`] wait).
+    SymbolRefreshing,
+    /// The dispatch thread handled a finished symbol refresh: `published`
+    /// when it stored new analyses, so the documents whose resolutions
+    /// listed its scope were marked stale and refreshed.
+    SymbolsRefreshed { published: bool },
     /// The dispatch thread reached the `dmls/test/barrier` notification
     /// carrying this token: every message before it has been handled, the
     /// diagnostics pending then have been published (those waiting on a
@@ -321,6 +337,8 @@ enum Internal {
     },
     /// The slot worker finished a job.
     SlotPrepared(Box<crate::slot_jobs::SlotResult>),
+    /// The symbol worker finished a refresh.
+    SymbolsRefreshed(Box<crate::symbol_jobs::SymbolJobResult>),
     /// The startup file-list walk finished. The dispatch thread ends the
     /// progress once the list is installed, so a client that sees the end
     /// sees diagnostics computed against the list.
@@ -430,6 +448,22 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
             dispatch.clone(),
         )
     };
+    let symbol_jobs = {
+        let internal = internal_tx.clone();
+        let observer = options.startup.observer.clone();
+        crate::symbol_jobs::spawn_symbol_worker(
+            move |result| {
+                let _ = internal.send(Internal::SymbolsRefreshed(Box::new(result)));
+            },
+            move || {
+                if let Some(observer) = &observer {
+                    let _ = observer.send(StartupEvent::SymbolRefreshing);
+                }
+            },
+            options.startup.symbol_gate,
+            dispatch.clone(),
+        )
+    };
     let mut registries = PendingRegistries::new(registry_jobs, options.startup.observer.clone());
     registries.begin_startup();
     spawn_startup(StartupWork {
@@ -469,6 +503,8 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         facts_events: std::cell::RefCell::new(facts::FactsEvents::default()),
         store_inputs,
         slot_jobs,
+        symbol_jobs,
+        symbol_refreshes: Default::default(),
         registration_files: std::cell::RefCell::default(),
         hosts_generation: std::cell::Cell::new(0),
         sequence_sources: Default::default(),
@@ -891,6 +927,10 @@ pub struct ServerState {
     store_inputs: facts::StoreInputs,
     /// The slot worker's job queue.
     slot_jobs: Sender<crate::slot_jobs::SlotJob>,
+    /// The symbol worker's refresh queue.
+    symbol_jobs: Sender<crate::symbol_jobs::SymbolJob>,
+    /// The symbol index refreshes queued or running.
+    symbol_refreshes: crate::symbol_jobs::SymbolRefreshes,
     /// The configuration-level host registration warnings last published,
     /// by the normalized path of the file each names.
     registration_files: std::cell::RefCell<HashMap<PathBuf, Vec<lsp_types::Diagnostic>>>,
@@ -2560,6 +2600,7 @@ impl Router {
         self.queue_presentations();
         self.sync_schema_watches();
         self.dispatch_slot_jobs();
+        self.dispatch_symbol_jobs();
         self.sync_slot_watches();
         self.sync_discovery_watches();
         self.show_config_notices();
@@ -2629,6 +2670,16 @@ impl Router {
         for job in self.state.overlay.slots().take_demands() {
             if self.state.slot_jobs.send(job).is_ok() {
                 self.notify_observer(StartupEvent::SlotJobQueued);
+            }
+        }
+    }
+
+    /// Sends every symbol index refresh queued since the last message to the
+    /// symbol worker. Never waits for one.
+    fn dispatch_symbol_jobs(&mut self) {
+        for job in self.state.symbol_refreshes.take_demands() {
+            if self.state.symbol_jobs.send(job).is_ok() {
+                self.notify_observer(StartupEvent::SymbolRefreshQueued);
             }
         }
     }
@@ -2793,8 +2844,13 @@ impl Router {
                 self.notify_observer(StartupEvent::PresentationPrepared { installed });
             }
             Internal::IndexRound { build, facts } => self.finish_index_round(build, facts),
-            Internal::SlotPrepared(result) => {
+            Internal::SlotPrepared(mut result) => {
                 let uri = result.uri.clone();
+                // Whatever became of the job, the scopes it found missing are
+                // analyzed in the background, one refresh per key at a time.
+                for refresh in std::mem::take(&mut result.symbol_refreshes) {
+                    self.state.symbol_refreshes.request(refresh);
+                }
                 let outcome = self.state.overlay.slots().install_checked(*result);
                 let installed = outcome == crate::slot_jobs::InstallOutcome::Installed;
                 // An outdated result left its entry stale: refreshing the
@@ -2804,6 +2860,18 @@ impl Router {
                     self.state.request_refresh(&uri);
                 }
                 self.notify_observer(StartupEvent::SlotPrepared { installed });
+            }
+            Internal::SymbolsRefreshed(result) => {
+                let published = match self.state.symbol_refreshes.finish(*result) {
+                    Some(listed) => {
+                        let mut owners = InputOwners::default();
+                        owners.paths.extend(self.state.overlay.slots().publish_symbols(&listed));
+                        self.state.request_affected(&owners);
+                        true
+                    }
+                    None => false,
+                };
+                self.notify_observer(StartupEvent::SymbolsRefreshed { published });
             }
         }
     }

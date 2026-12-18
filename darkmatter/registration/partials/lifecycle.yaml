@@ -204,6 +204,14 @@ types:
         - "file(deferred;operands(basename_without_index-short))"
         - "tuple([file(deferred) | null]; operands(basename_without_index-short))"
     basename_without_index-long: "{file: file(deferred;required) | null,no_error: boolean(default(false))}(operands(basename_without_index-long))"
+    blast_radius-short:
+        - null
+        - "unknown[](max(0);operands(blast_radius-short))"
+        - "template-operand"
+        - "tuple([{base: string(min(1);deferred),depth: number(integer;min(1);deferred),document_roots: string(min(1);deferred)[](deferred)}(deferred)?]; operands(blast_radius-short))"
+    blast_radius-long:
+        - "{no_error: boolean(default(false))}(operands(blast_radius-long))"
+        - "{options: {base: string(min(1);deferred),depth: number(integer;min(1);deferred),document_roots: string(min(1);deferred)[](deferred)}(deferred;required),no_error: boolean(default(false))}(operands(blast_radius-long))"
     branch_exists_on_remote-short:
         - null
         - "unknown[](max(0);operands(branch_exists_on_remote-short))"
@@ -304,6 +312,11 @@ types:
         - "file(deferred;operands(find_last_index-short))"
         - "tuple([file(deferred) | null]; operands(find_last_index-short))"
     find_last_index-long: "{file: file(deferred;required) | null,no_error: boolean(default(false))}(operands(find_last_index-long))"
+    find_symbol-short:
+        - "string(min(1);deferred;operands(find_symbol-short))"
+        - "template-operand"
+        - "tuple([string(min(1);deferred) | {name: string(min(1);deferred)}(deferred)]; operands(find_symbol-short))"
+    find_symbol-long: "{query: string(min(1);deferred;required) | {name: string(min(1);deferred)}(deferred),no_error: boolean(default(false))}(operands(find_symbol-long))"
     first-short:
         - "template-operand"
         - "tuple([unknown[](deferred) | null]; operands(first-short))"
@@ -315,6 +328,15 @@ types:
     frontmatter-long:
         - "{file: file(deferred;required) | null,no_error: boolean(default(false))}(operands(frontmatter-long))"
         - "{file: file(deferred;required) | null,prop: string(deferred;required),no_error: boolean(default(false))}(operands(frontmatter-long))"
+    get_public_symbols-short:
+        - null
+        - "unknown[](max(0);operands(get_public_symbols-short))"
+    get_public_symbols-long: "{no_error: boolean(default(false))}(operands(get_public_symbols-long))"
+    get_symbols-short:
+        - "string(min(1);deferred;operands(get_symbols-short))"
+        - "template-operand"
+        - "tuple([string(min(1);deferred) | {name: string(min(1);deferred)}(deferred)]; operands(get_symbols-short))"
+    get_symbols-long: "{query: string(min(1);deferred;required) | {name: string(min(1);deferred)}(deferred),no_error: boolean(default(false))}(operands(get_symbols-long))"
     has_agentic_cli-short:
         - "agentic-cli(deferred)"
         - "tuple([agentic-cli(deferred) | null]; operands(has_agentic_cli-short))"
@@ -858,6 +880,9 @@ types:
         basename_without_index:
             - basename_without_index-short
             - basename_without_index-long
+        blast_radius:
+            - blast_radius-short
+            - blast_radius-long
         branch_exists_on_remote:
             - branch_exists_on_remote-short
             - branch_exists_on_remote-long
@@ -930,12 +955,21 @@ types:
         find_last_index:
             - find_last_index-short
             - find_last_index-long
+        find_symbol:
+            - find_symbol-short
+            - find_symbol-long
         first:
             - first-short
             - first-long
         frontmatter:
             - frontmatter-short
             - frontmatter-long
+        get_public_symbols:
+            - get_public_symbols-short
+            - get_public_symbols-long
+        get_symbols:
+            - get_symbols-short
+            - get_symbols-long
         has_agentic_cli:
             - has_agentic_cli-short
             - has_agentic_cli-long
@@ -1231,6 +1265,7 @@ types:
         as_unordered_list: as_unordered_list-short
         basename: basename-short
         basename_without_index: basename_without_index-short
+        blast_radius: blast_radius-short
         branch_exists_on_remote: branch_exists_on_remote-short
         camel_case: camel_case-short
         can_execute: can_execute-short
@@ -1255,8 +1290,11 @@ types:
         find_files: find_files-short
         find_first_index: find_first_index-short
         find_last_index: find_last_index-short
+        find_symbol: find_symbol-short
         first: first-short
         frontmatter: frontmatter-short
+        get_public_symbols: get_public_symbols-short
+        get_symbols: get_symbols-short
         has_agentic_cli: has_agentic_cli-short
         has_alias: has_alias-short
         has_binary: has_binary-short
@@ -1389,6 +1427,7 @@ types:
         as_unordered_list: as_unordered_list-short
         basename: basename-short
         basename_without_index: basename_without_index-short
+        blast_radius: blast_radius-short
         branch_exists_on_remote: branch_exists_on_remote-short
         camel_case: camel_case-short
         can_execute: can_execute-short
@@ -1413,8 +1452,11 @@ types:
         find_files: find_files-short
         find_first_index: find_first_index-short
         find_last_index: find_last_index-short
+        find_symbol: find_symbol-short
         first: first-short
         frontmatter: frontmatter-short
+        get_public_symbols: get_public_symbols-short
+        get_symbols: get_symbols-short
         has_agentic_cli: has_agentic_cli-short
         has_alias: has_alias-short
         has_binary: has_binary-short

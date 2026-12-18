@@ -320,6 +320,23 @@ impl SymbolCache {
         Ok(Self::open(super::database::configured_db_path()?))
     }
 
+    /// A cache backed by the database [`configured_db_path_from`] selects
+    /// for captured inputs, the same rule [`configured`](Self::configured)
+    /// applies to the process.
+    ///
+    /// [`configured_db_path_from`]: super::database::configured_db_path_from
+    ///
+    /// ## Errors
+    ///
+    /// As [`configured_db_path_from`].
+    pub fn configured_from(
+        variable: Option<std::ffi::OsString>,
+        current_dir: Option<&Path>,
+        home: Option<&Path>,
+    ) -> Result<Self, CacheError> {
+        Ok(Self::open(super::database::configured_db_path_from(variable, current_dir, home)?))
+    }
+
     /// The database path this cache uses.
     pub fn path(&self) -> &Path {
         &self.path
@@ -493,6 +510,55 @@ impl SymbolCache {
             write_error,
         };
         Ok((result, source))
+    }
+
+    /// `query` over `source` answered from a stored analysis alone, or
+    /// `None` when the store holds none that covers it (or cannot be read).
+    /// Nothing is parsed, analyzed, or written, so an answer never waits on
+    /// analysis; an editor serves what is stored and leaves the rest to a
+    /// background refresh.
+    ///
+    /// ## Errors
+    ///
+    /// As [`FingerprintInputs::shipped`].
+    pub fn query_stored(
+        &self,
+        source: &SourceFile,
+        query: &SymbolQuery,
+    ) -> Result<Option<SymbolQueryResult>, TreeHuggerError> {
+        let fingerprints = self.fingerprints(source)?;
+        let key = analysis_key(source, &fingerprints.records);
+        let is_test_file = source.is_test_file();
+        let diagnostics_fingerprint =
+            fingerprints.diagnostics[usize::from(source.uses_experimental_semantics())].as_str();
+        let store = match self.store() {
+            Ok(store) => store,
+            Err(error) => {
+                self.note_unavailable(&error.to_string());
+                return Ok(None);
+            }
+        };
+        let mut stored = match read_stored(store, key, source, &sections_for(query)) {
+            Ok(stored) => stored,
+            Err((miss, _)) => {
+                if let CacheMiss::Unavailable(reason) = &miss {
+                    self.note_unavailable(reason);
+                }
+                return Ok(None);
+            }
+        };
+        let mut coverage = stored.coverage_query();
+        if coverage.requires(Capability::Diagnostics)
+            && stored.coverage.diagnostics_fingerprint.as_deref() != Some(diagnostics_fingerprint)
+        {
+            coverage = coverage.without(Capability::Diagnostics);
+            stored.index.diagnostics.clear();
+        }
+        if !coverage.selects_all_of(query) || !coverage.capabilities_missing_for(query).is_empty() {
+            return Ok(None);
+        }
+        self.touch(key);
+        Ok(Some(project(stored.index, query).finish(query, is_test_file)))
     }
 
     /// Stores `index`, a result of `publication.coverage`. When a concurrent

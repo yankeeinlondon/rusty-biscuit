@@ -4703,3 +4703,42 @@ fn revision_sixty_three_stores_and_serves_the_terminal_base_span() {
     revision_sixty_two.tree_hugger_version = format!("{}+rev.62", env!("CARGO_PKG_VERSION"));
     assert_ne!(revision_sixty_two.digest(), inputs.records_fingerprint().digest(), "revision 62 is keyed apart");
 }
+
+/// `query_stored` answers only from a stored analysis: nothing before the
+/// first analysis, the analyzed result after it, and never anything for
+/// bytes that changed since.
+#[test]
+fn a_stored_only_query_never_analyzes_and_serves_what_was_stored() {
+    let dir = TempDir::new().unwrap();
+    let cache = cache_in(&dir);
+    let path = dir.path().join("lib.rs");
+    std::fs::write(&path, "pub fn first() {}\n").unwrap();
+    let query = SymbolQuery::new();
+
+    let (cold, work) = counted(|| cache.query_stored(&read(&path), &query).expect("stored lookup"));
+    assert!(cold.is_none(), "nothing is stored yet");
+    assert_eq!(work.parser_constructions, 0, "a stored-only lookup parses nothing");
+    assert_eq!(work.definition_captures, 0, "a stored-only lookup analyzes nothing");
+
+    let analyzed = cache.query(read(&path), &query).expect("analysis");
+    let stored = cache.query_stored(&read(&path), &query).expect("stored lookup").expect("stored analysis");
+    assert_eq!(as_value(&stored), as_value(&analyzed.result));
+
+    std::fs::write(&path, "pub fn second() {}\n").unwrap();
+    assert!(cache.query_stored(&read(&path), &query).expect("stored lookup").is_none(), "changed bytes have no analysis");
+}
+
+/// `configured_from` applies the configured-path rule to captured inputs:
+/// a relative `TREE_HUGGER_DB` resolves from the given directory, and with
+/// no variable the database is `.tree-hugger.db` in the given home.
+#[test]
+fn a_cache_configured_from_captured_inputs_follows_the_configured_rule() {
+    let dir = TempDir::new().unwrap();
+    let launch = dir.path().join("launch");
+    let home = dir.path().join("home");
+    let relative = SymbolCache::configured_from(Some("rel/th.db".into()), Some(&launch), Some(&home)).expect("relative");
+    assert_eq!(relative.path(), launch.join("rel/th.db"));
+    let default = SymbolCache::configured_from(None, Some(&launch), Some(&home)).expect("default");
+    assert_eq!(default.path(), home.join(".tree-hugger.db"));
+    assert!(SymbolCache::configured_from(None, Some(&launch), None).is_err(), "no home and no variable");
+}

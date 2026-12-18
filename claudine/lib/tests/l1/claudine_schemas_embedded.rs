@@ -168,8 +168,9 @@ fn judge_memory(schemas: &DarkmatterSchemas, frontmatter: &str) -> (EffectiveSch
 
 #[test]
 fn embedded_files_are_the_repository_files_byte_for_byte() {
-    let repository: [(&str, &str); 15] = [
+    let repository: [(&str, &str); 16] = [
         ("action.yaml", include_str!("../../../registration/action.yaml")),
+        ("blast-radius.yaml", include_str!("../../../registration/blast-radius.yaml")),
         ("claudine-config.yaml", include_str!("../../../registration/claudine-config.yaml")),
         ("composition.yaml", include_str!("../../../registration/composition.yaml")),
         ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml")),

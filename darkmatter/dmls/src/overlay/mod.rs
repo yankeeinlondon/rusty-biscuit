@@ -2246,8 +2246,12 @@ impl OverlayCache {
         let observes_sequence = registered_sequence
             && matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if sequence_states::has_literal_source(&bundle.frontmatter_json));
         let observes = !property_sites.is_empty() || observes_sequence;
-        let demanded = (templated || observes)
-            && slots.demand_with(path, base_key, pins_missed, observes, || crate::slot_jobs::JobInputs {
+        // An additive layer whose template no pin serves was layered with no
+        // suggestions: the document is valid as it is, and the slot worker
+        // resolves the suggestions for the next request.
+        let withheld = matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if bundle.effective.layers().withheld > 0);
+        let demanded = (templated || observes || withheld)
+            && slots.demand_with(path, base_key, pins_missed || withheld, observes, || crate::slot_jobs::JobInputs {
                 uri: uri.clone(),
                 text: text.to_string(),
                 config: config.clone(),
@@ -2255,7 +2259,7 @@ impl OverlayCache {
                 registry: job_registry,
                 context: context.clone(),
                 buffers: self.triggers.source_buffers().clone(),
-                templated,
+                templated: templated || withheld,
                 property_sites,
                 registered_hosts: registered.cloned(),
             });

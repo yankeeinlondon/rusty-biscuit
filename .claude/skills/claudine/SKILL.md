@@ -441,7 +441,7 @@ container (sequence/group) events and lookups have no attempt, so
 [Context Variables → Process IDs in `current`](claudine/docs/topics/state-management/context-variables.md#process-ids-in-current)
 and [Lifecycle → Process IDs in events](claudine/docs/topics/flow-control/lifecycle.md#process-ids-in-events).
 Trigger files are `kind: schema-trigger`; a top-level `match:` list
-is AND and `group:` is OR. A discovered trigger that fails to load (envelope,
+is AND and `group:` is OR. `registration/blast-radius.yaml` is the one additive member (`registration-mode: additive`): it never identifies Claudine, layers under any host, and, as a template payload, is recorded `null` in the shipped artifact (`shipped.rs::prepare_registered`) so registration prepares it from text. A discovered trigger that fails to load (envelope,
 payload, or import) is skipped with Darkmatter's `InvalidTriggerFinding` and
 the valid ones still apply; `discover_schema_owner` records it in
 `InvocationContext::trigger_findings()` (`composition/schema/findings.rs`)

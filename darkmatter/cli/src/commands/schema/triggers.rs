@@ -19,7 +19,7 @@ use darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics;
 use darkmatter::markdown::schemas::{DarkmatterSchemas, RegisteredTrace};
 use simplified_schema::HostTriggerConflict;
 use simplified_schema::roots::{InvalidSchemasDir, SchemaSearchRoot, SchemaRootKind, SchemaRootState};
-use simplified_schema::triggers::{InvalidTriggerFinding, TriggerTrace, TriggerTraceEntry, trace_registry};
+use simplified_schema::triggers::{InvalidTriggerFinding, RegistrationMode, TriggerTrace, TriggerTraceEntry, trace_registry};
 use std::path::Path;
 
 /// Reports the five schema roots, shadowing, the triggers discovery skipped as
@@ -198,7 +198,8 @@ fn trace_report(
 fn terminal_trigger(out: &mut String, terminal: &Terminal, trigger: &TriggerTraceEntry) {
     let status = if trigger.matched { "<green>matched</green>" } else { "<red>not matched</red>" };
     let pending = if trigger.pending { " <dim>(payload pending: holds schema slots)</dim>" } else { "" };
-    row(out, terminal, format!("- {} — {status}{pending}", Prose::escape_text(&trigger_label(trigger))));
+    let additive = if trigger.registration_mode == RegistrationMode::Additive { " <dim>(additive)</dim>" } else { "" };
+    row(out, terminal, format!("- {} — {status}{pending}{additive}", Prose::escape_text(&trigger_label(trigger))));
     for condition in &trigger.conditions {
         let result = if condition.matched {
             "<green>matched</green>".to_string()
@@ -286,6 +287,7 @@ fn trace_markdown(
 fn markdown_trigger(out: &mut String, trigger: &TriggerTraceEntry) {
     let status = if trigger.matched { "matched" } else { "not matched" };
     let pending = if trigger.pending { " (payload pending: holds schema slots)" } else { "" };
+    let pending = if trigger.registration_mode == RegistrationMode::Additive { format!("{pending} (additive)") } else { pending.to_string() };
     let label = match &trigger.name {
         Some(name) => format!("{name} ({})", code_span(&trigger.source.to_string())),
         None => code_span(&trigger.source.to_string()),

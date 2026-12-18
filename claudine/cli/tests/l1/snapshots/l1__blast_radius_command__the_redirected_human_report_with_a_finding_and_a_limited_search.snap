@@ -1,0 +1,31 @@
+---
+source: claudine/cli/tests/l1/blast_radius_command.rs
+expression: text
+---
+Blast radius against `head` at commit `<commit>`
+
+Changed packages
+• `kit` (`kit/lib/Cargo.toml`, area `kit`)
+
+Coverage
+• limited references search of `kit/lib/Cargo.toml`: depth truncated
+• skipped dependents search of the repository: outside repository
+
+Bracket 1: tests of the changed symbols
+• `kit` (`kit/lib/Cargo.toml`, area `kit`): proposed, narrowed
+    - launch directory `kit/`
+    - distance 1, established (`kit/lib/src/lib.rs`): `just test-slice` from `kit/`: `package(=kit) & kind(lib) & binary(=kit) & test(=tests::api_works)`
+
+Bracket 2: changed packages
+• `kit` (`kit/lib/Cargo.toml`, area `kit`): proposed, full package
+    - launch directory `kit/`
+    - shared interface unchanged
+
+Bracket 3: dependents
+No entries.
+
+Documents
+No affected documents.
+
+Findings
+• `blast-radius/missing-symbol`: The `blast-radius` entry `kit/lib/src/lib.rs#gone` names no declaration in `kit/lib/src/lib.rs`, at the base or in the working tree. Correct the name, or remove the entry. (`docs/kit.md` line 3)

@@ -20,4 +20,5 @@ $schema:
     match: match-payload(required) -> the conditions that select a document (one expression, or a list that must all hold)
     $schema: schema(not-empty) -> the schema applied to matching documents; omit it for a matcher-only trigger
     types: schema(mapping) -> named types local to this trigger; its `$schema` can name them, other files cannot import them
+    registration-mode: enum(additive) -> omit it and a host registration lets a match select the host; `additive` only adds the trigger's types beneath whatever host the document belongs to (its `$schema` must then be an open inline mapping with no required keys, defaults, or eager values)
     $constraints: { closed: true }

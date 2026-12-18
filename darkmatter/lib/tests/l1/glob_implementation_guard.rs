@@ -104,6 +104,11 @@ const SOURCE_ALLOWLIST: &[(&str, usize, &str)] = &[
         "`::toc-linking` keep/filter globs match heading text, not files",
     ),
     (
+        "darkmatter/lib/src/blast_radius/symbols.rs",
+        4,
+        "symbol-query name globs match declaration names, not files",
+    ),
+    (
         "darkmatter/dmls/src/workspace/discover.rs",
         9,
         "workspace include/exclude globs are editor configuration, not references",

@@ -299,8 +299,9 @@ mod tests {
             "lifecycle/not-allowed/resume", "lifecycle/not-allowed/resume-setting", "lifecycle/not-allowed/shell", "lifecycle/not-allowed/shell-call"];
         leaves.extend(lifecycle_refusals.map(str::to_owned));
         draft_prefixes.extend(lifecycle_refusals.map(str::to_owned));
-        let blast_radius_codes = ["ambiguous-symbol", "git-observation-failed", "invalid-base", "invalid-document-root", "listing-invalid",
-            "malformed-entry", "missing-path", "missing-symbol", "no-checkout", "outdated-entry", "uncheckable-entry"];
+        let blast_radius_codes = ["ambiguous-symbol", "git-observation-failed", "invalid-base", "invalid-document-root",
+            "invalid-symbol-query", "listing-invalid", "malformed-entry", "missing-path", "missing-symbol", "no-checkout", "outdated-entry",
+            "symbol-index-unavailable", "uncheckable-entry"];
         leaves.extend(blast_radius_codes.map(|subtype| format!("blast-radius/{subtype}")));
         draft_prefixes.insert("blast-radius".to_owned());
         draft_prefixes.extend(blast_radius_codes.map(|subtype| format!("blast-radius/{subtype}")));
@@ -345,7 +346,7 @@ mod tests {
         assert_eq!(schema_values(shipped, "type"), values(|code| Some(code.type_segment())));
         assert_eq!(schema_values(shipped, "subtype"), values(|code| Some(code.subtype())));
         assert_eq!(schema_values(shipped, "kind"), values(Classification::kind));
-        assert_eq!(schema_values(shipped, "prefix").len(), 241);
+        assert_eq!(schema_values(shipped, "prefix").len(), 243);
         let parsed = simplified_schema::parse_standalone_schema_document(shipped, "classification.yaml").unwrap().unwrap();
         assert!(!parsed.exports_schema);
     }

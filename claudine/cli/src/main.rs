@@ -610,6 +610,13 @@ async fn dispatch(
         return commands::doctor::run(args);
     }
 
+    // Also ahead of them: the report reads only the checkout, Git, and the
+    // Tree Hugger cache, so a configuration problem must not stop it and
+    // setup must not precede it.
+    if let Some(Commands::BlastRadius(args)) = &cli.command {
+        return commands::blast_radius::run(args);
+    }
+
     // Darkmatter's configuration is read once, before any hook, agent,
     // provider, or composition is dispatched; one that does not load stops
     // the run. Completion stays passive and reads none.
@@ -750,6 +757,7 @@ async fn dispatch(
         Commands::Errors(args) => commands::errors::run(args),
         Commands::Registrations(_) => unreachable!("`registrations` is handled before configuration loads"),
         Commands::Doctor(_) => unreachable!("`doctor` is handled before configuration loads"),
+        Commands::BlastRadius(_) => unreachable!("`blast-radius` is handled before configuration loads"),
     };
     result.map(|()| 0)
 }

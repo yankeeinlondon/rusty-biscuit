@@ -717,6 +717,22 @@ pub enum ExpressionError {
         file: Box<FileReferenceDiagnostic>,
     },
 
+    /// A blast-radius call failed with its own registered code
+    /// (`blast-radius/invalid-base`, `blast-radius/invalid-symbol-query`, …)
+    /// and typed detail, which the event sends unchanged so a lifecycle
+    /// handler reads `err.code` and `err.detail` as the command reports them.
+    #[error("{function}(): {message}")]
+    BlastRadius {
+        /// The function's name.
+        function: &'static str,
+        /// The registered `blast-radius/*` code.
+        code: &'static str,
+        /// The code's typed detail.
+        detail: Box<serde_json::Value>,
+        /// The library error's `Display`, for this error's `Display`.
+        message: String,
+    },
+
     /// Migration catch-all for the long tail of pure builtins not yet
     /// individually classified. Always carries the function name, so it is never
     /// *less* informative than today's string.
@@ -1051,6 +1067,9 @@ impl ExpressionError {
             },
             Self::RemoteRead { kind, .. } => *kind == RemoteReadKind::Transport,
             Self::List(list) => list.error.is_recoverable(),
+            // An index that cannot be opened is an absent answer, as a
+            // missing file is; a wrong query or a failed comparison is not.
+            Self::BlastRadius { code, .. } => *code == "blast-radius/symbol-index-unavailable",
             Self::NestedData(_)
             | Self::GlobReference { .. }
             | Self::UnknownFunction { .. }

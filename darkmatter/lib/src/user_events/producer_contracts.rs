@@ -74,7 +74,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "schema/malformed-path", "schema/missing-file", "schema/not-allowed", "schema/not-approved",
             "schema/not-approved/non-interactive", "schema/not-approved/rejected", "schema/not-readable", "schema/unknown"],
         supplies: &["reason", "property", "name", "reference", "file", "expression", "expected_type", "actual_type",
-            "schema_path", "field", "rule", "keys", "allowed", "missing_key", "count", "children", "failure", "glob_error", "others",
+            "schema_path", "field", "rule", "keys", "allowed", "missing_key", "count", "children", "failure", "glob_error", "others", "additive",
             "constraint", "chain", "limit", "suggestion", "value", "cause", "parser_message",
             "grammar", "construct", "inner", "type_name", "option", "other", "expected", "found", "position",
             "catalog", "callable", "callable_other", "category", "namespace_file",
@@ -287,7 +287,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "integration/missing-file"],
         supplies: &["reason", "reference", "name", "property", "importer", "value", "other", "companion", "os_error",
             "parser_message", "validator_message", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "bundle", "field", "version", "expected_digest", "actual_digest",
-            "link", "kinds", "rows_property", "namespace", "member_name", "root", "host", "recorded", "functions[].name",
+            "link", "kinds", "rows_property", "namespace", "member_name", "owned_key", "root", "host", "recorded", "functions[].name",
             "functions[].cause", "functions[].pointer", "cause", "failure",
             "grammar", "construct", "inner", "type_name", "option", "grammar_other", "grammar_name", "expected", "found",
             "limit", "position", "count", "actual_type", "catalog", "callable", "callable_other",
@@ -982,6 +982,21 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["blast-radius/no-checkout", "blast-radius/invalid-base", "blast-radius/git-observation-failed",
             "blast-radius/invalid-document-root"],
         supplies: &["path", "requested", "reason", "root"],
+    },
+    ProducerContract {
+        id: "darkmatter.blast_radius_symbol_errors",
+        owner: "darkmatter/lib/src/blast_radius/findings.rs::symbol_error_diagnostic",
+        codes: &["blast-radius/invalid-symbol-query", "blast-radius/symbol-index-unavailable"],
+        supplies: &["query", "reason"],
+    },
+    // A failed call of `blast_radius()` or a symbol function, projected at
+    // the expression that made it.
+    ProducerContract {
+        id: "darkmatter.blast_radius_calls",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::expression_placement",
+        codes: &["blast-radius/no-checkout", "blast-radius/invalid-base", "blast-radius/git-observation-failed",
+            "blast-radius/invalid-document-root", "blast-radius/invalid-symbol-query", "blast-radius/symbol-index-unavailable"],
+        supplies: &["path", "requested", "reason", "root", "query", "property", "expression", "via", "certain"],
     },
     ProducerContract {
         id: "darkmatter.blast_radius_listing",

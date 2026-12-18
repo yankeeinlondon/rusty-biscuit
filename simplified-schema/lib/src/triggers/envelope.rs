@@ -17,8 +17,16 @@
 //!   `$schema` can name them, and no other file can import them. `{}` is
 //!   allowed.
 //!
-//! `name`, `description`, and `types` are read exactly: each must be written
-//! with its own YAML type, and an explicit `null` is refused (omit the key).
+//! - `registration-mode:` (optional) — how a host registration uses the
+//!   trigger. Omitted, the trigger identifies its host; the only value that
+//!   may be written is `additive`, which makes it a type-only layer that never
+//!   selects a host ([`RegistrationMode`]). An additive trigger must carry an
+//!   open inline `$schema` mapping that only types keys: no root closure, no
+//!   `required` or `default`, no `file(eager)` or `generated` property.
+//!
+//! `name`, `description`, `types`, and `registration-mode` are read exactly:
+//! each must be written with its own YAML type, and an explicit `null` is
+//! refused (omit the key).
 //!
 //! `kind` decides whether a file claims the envelope. A missing `kind` or any
 //! other string is ordinary data; `trigger-schema`, the spelling before the
@@ -33,7 +41,7 @@
 
 use serde_yaml_ng::Value as YamlValue;
 
-use crate::errors::{SchemaError, TriggerMatchRule};
+use crate::errors::{AdditiveFault, SchemaError, TriggerMatchRule};
 
 use super::grammar::{MatchConditions, parse_match_conditions};
 use super::lint;
@@ -45,7 +53,40 @@ pub const ENVELOPE_KIND: &str = "schema-trigger";
 const RENAMED_KIND: &str = "trigger-schema";
 
 /// The recognized top-level keys of a schema-trigger envelope.
-const KNOWN_KEYS: &[&str] = &["kind", "name", "description", "match", "$schema", "types"];
+const KNOWN_KEYS: &[&str] = &["kind", "name", "description", "match", "$schema", "types", REGISTRATION_MODE_KEY];
+
+/// The envelope key that opts a trigger into a host registration mode.
+pub const REGISTRATION_MODE_KEY: &str = "registration-mode";
+
+/// The values `registration-mode` may be written with.
+const REGISTRATION_MODES: &[&str] = &["additive"];
+
+/// How a host registration uses a trigger member.
+///
+/// Outside a host registration (schema-root discovery, an embedded bundle)
+/// the mode changes nothing: every matching trigger is an ordinary type
+/// layer there, and no trigger is a host claim.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegistrationMode {
+    /// `registration-mode` omitted: a match selects the registering host.
+    #[default]
+    Identifying,
+    /// `registration-mode: additive`: a match adds the trigger's types below
+    /// whatever host the document belongs to, and selects no host.
+    Additive,
+}
+
+impl RegistrationMode {
+    /// The snake_case token naming the mode.
+    #[must_use]
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Identifying => "identifying",
+            Self::Additive => "additive",
+        }
+    }
+}
 
 /// The pattern a trigger's or a `types`-only library's `name` must match:
 /// lowercase letters, digits, and inner single dashes, starting with a
@@ -80,6 +121,8 @@ pub struct TriggerEnvelope {
     /// The raw `types:` table, local to this trigger's payload; checked to
     /// parse as a table of named types.
     pub types: Option<YamlValue>,
+    /// How a host registration uses the trigger.
+    pub registration_mode: RegistrationMode,
 }
 
 /// Classifies and parses a `kind: schema-trigger` envelope from YAML source.
@@ -135,7 +178,7 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
             rule: TriggerMatchRule::UnknownKeys { keys: unknown.clone(), allowed: KNOWN_KEYS },
             message: format!(
                 "schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, \
-                 and `types`; found unknown keys: {}",
+                 `types`, and `registration-mode`; found unknown keys: {}",
                 unknown.join(", ")
             ),
             field: None,
@@ -175,20 +218,118 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         }
     };
 
+    if labels.registration_mode == RegistrationMode::Additive {
+        additive_payload(map, payload.as_ref())?;
+    }
+
     Ok(Some(TriggerEnvelope {
         conditions,
         payload,
         name: labels.name,
         description: labels.description,
         types: labels.types,
+        registration_mode: labels.registration_mode,
     }))
 }
 
-/// A trigger's `name`, `description`, and `types`, as read exactly.
+/// Checks an additive trigger's `$schema`: present, an inline mapping, and
+/// a layer that only types keys. Passive: the payload is parsed, never
+/// resolved, so a property that names a type is judged as written.
+///
+/// ## Errors
+///
+/// [`SchemaError::TriggerMatch`] at `$schema`: missing or `null`
+/// ([`TriggerMatchRule::MissingKey`], [`TriggerMatchRule::NullValue`]), a
+/// reference or root union ([`TriggerMatchRule::WrongShape`]), or a
+/// [`TriggerMatchRule::AdditivePayload`] fault.
+fn additive_payload(map: &serde_yaml_ng::Mapping, payload: Option<&YamlValue>) -> Result<(), SchemaError> {
+    let written = map.get(YamlValue::String("$schema".into()));
+    let payload = match (written, payload) {
+        (None, _) => {
+            return Err(field_error(
+                TriggerMatchRule::MissingKey { key: "$schema" },
+                "$schema",
+                "an additive trigger declares the types it adds as an inline `$schema` mapping".into(),
+            ));
+        }
+        (Some(YamlValue::Null), _) | (_, None) => {
+            return Err(field_error(
+                TriggerMatchRule::NullValue,
+                "$schema",
+                "an additive trigger declares the types it adds; write them as an inline mapping".into(),
+            ));
+        }
+        (_, Some(payload)) => payload,
+    };
+    if !payload.is_mapping() {
+        let actual = yaml_kind(payload);
+        return Err(field_error(
+            TriggerMatchRule::WrongShape { expected: "mapping", actual },
+            "$schema",
+            format!("an additive trigger's `$schema` must be an inline mapping of the properties it types, got {actual}"),
+        ));
+    }
+    // A payload that does not parse is reported, with its location, when the
+    // host resolves it.
+    let Ok(crate::simplified::SchemaRoot::Single(shape)) = crate::simplified::parse_yaml_schema(payload) else {
+        return Ok(());
+    };
+    if let Some(fault) = additive_fault(&shape) {
+        let (fault, property) = fault;
+        let message = match (&property, fault) {
+            (None, _) => "an additive trigger's root must stay open; remove `$constraints: { closed: true }`".to_string(),
+            (Some(property), AdditiveFault::Required) => {
+                format!("`{property}` is `required`, but an additive trigger only types keys a document writes")
+            }
+            (Some(property), AdditiveFault::Default) => {
+                format!("`{property}` declares a `default`, but an additive trigger never writes a value")
+            }
+            (Some(property), _) => {
+                format!("`{property}` changes the document (`eager` or `generated`), but an additive trigger only types it")
+            }
+        };
+        return Err(field_error(TriggerMatchRule::AdditivePayload { fault, property }, "$schema", message));
+    }
+    Ok(())
+}
+
+/// The first rule of additive layers `shape` breaks, with the root property
+/// it is about (`None` for the root itself).
+fn additive_fault(shape: &crate::simplified::SchemaShape) -> Option<(AdditiveFault, Option<String>)> {
+    use crate::simplified::Constraint;
+    if shape.constraints.iter().any(|constraint| matches!(constraint, Constraint::Closed)) {
+        return Some((AdditiveFault::Closed, None));
+    }
+    for (name, property) in &shape.properties {
+        let atoms = match property {
+            crate::simplified::PropertyDef::Single(atom) => std::slice::from_ref(atom),
+            crate::simplified::PropertyDef::Union(atoms) => atoms.as_slice(),
+        };
+        let fault = if property.is_required() {
+            Some(AdditiveFault::Required)
+        } else if property.has_default() {
+            Some(AdditiveFault::Default)
+        } else if property.is_generated()
+            || atoms.iter().any(|atom| atom.constraints.iter().any(|constraint| matches!(constraint, Constraint::Eager)))
+        {
+            Some(AdditiveFault::Mutation)
+        } else {
+            None
+        };
+        if let Some(fault) = fault {
+            return Some((fault, Some(name.clone())));
+        }
+    }
+    None
+}
+
+/// A trigger's `name`, `description`, `types`, and `registration-mode`, as
+/// read exactly.
 struct Labels {
     name: Option<String>,
     description: Option<String>,
     types: Option<YamlValue>,
+    registration_mode: RegistrationMode,
 }
 
 /// Reads `map`'s labels and local types: each absent or written with its
@@ -233,7 +374,32 @@ fn labels(map: &serde_yaml_ng::Mapping) -> Result<Labels, SchemaError> {
             return Err(field_error(TriggerMatchRule::WrongShape { expected: "mapping", actual: yaml_kind(other) }, "types", format!("must be a mapping of named types, got {}", yaml_kind(other))));
         }
     };
-    Ok(Labels { name, description, types })
+    let registration_mode = match present(REGISTRATION_MODE_KEY)? {
+        None => RegistrationMode::Identifying,
+        Some(YamlValue::String(mode)) if mode == "additive" => RegistrationMode::Additive,
+        Some(YamlValue::String(mode)) if mode.trim().is_empty() => {
+            return Err(field_error(
+                TriggerMatchRule::Empty,
+                REGISTRATION_MODE_KEY,
+                "must not be empty; omit it for an identifying trigger, or write `additive`".into(),
+            ));
+        }
+        Some(YamlValue::String(mode)) => {
+            return Err(field_error(
+                TriggerMatchRule::InvalidValue { value: mode.clone(), allowed: REGISTRATION_MODES },
+                REGISTRATION_MODE_KEY,
+                format!("`{mode}` is not a registration mode; omit the key for an identifying trigger, or write `additive`"),
+            ));
+        }
+        Some(other) => {
+            return Err(field_error(
+                TriggerMatchRule::WrongShape { expected: "string", actual: yaml_kind(other) },
+                REGISTRATION_MODE_KEY,
+                format!("must be the string `additive`, got {}", yaml_kind(other)),
+            ));
+        }
+    };
+    Ok(Labels { name, description, types, registration_mode })
 }
 
 /// Whether `payload` is a `$schema` carrier with no content: blank text, `{}`,
@@ -260,8 +426,11 @@ fn is_empty_carrier(payload: &YamlValue) -> bool {
 ///
 /// As [`parse_trigger_envelope`] for the `match` payload.
 pub(crate) fn check_trigger_semantics(value: &YamlValue) -> Result<(), SchemaError> {
-    if let Some(map) = value.as_mapping() {
-        labels(map)?;
+    if let Some(map) = value.as_mapping()
+        && labels(map)?.registration_mode == RegistrationMode::Additive
+    {
+        let payload = map.get(YamlValue::String("$schema".into())).filter(|payload| !payload.is_null());
+        additive_payload(map, payload)?;
     }
     match value.get("match") {
         Some(match_value) => match_semantics(match_value).map(|_| ()),

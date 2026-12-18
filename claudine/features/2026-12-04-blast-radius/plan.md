@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -65,6 +65,9 @@ packages:
     - sniff
     - claudine
     - claudine-cli
+    - simplified-schema
+    - darkmatter-cli
+    - darkmatter-lsp
 source_files_during_phase_2:
     - sniff/lib/src/filesystem/git/changed_paths.rs
     - sniff/lib/src/filesystem/git/changed_paths_tests.rs
@@ -202,6 +205,180 @@ skills_files_updated_during_phase_3:
     - .claude/skills/darkmatter/SKILL.md
     - .claude/skills/darkmatter/user-events.md
     - .claude/skills/tree-hugger/SKILL.md
+source_files_during_phase_4:
+    - claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scaling.rs
+    - claudine/lib/tests/l1/additive_registration.rs
+    - claudine/lib/tests/l1/claudine_identification.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/registration/action.yaml
+    - claudine/registration/blast-radius.yaml
+    - claudine/registration/lifecycle-events.yaml
+    - darkmatter/cli/schemas/output/schema-triggers.yaml
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/src/commands/schema/triggers.rs
+    - darkmatter/cli/tests/l1/compose_additive_suggestions.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/blast_radius/documents.rs
+    - darkmatter/lib/src/blast_radius/findings.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/symbols.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/passive.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+    - darkmatter/lib/src/markdown/output/command/data.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/preparation_memo.rs
+    - darkmatter/lib/src/markdown/schemas/slots/cache.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/src/markdown/schemas/slots/mod.rs
+    - darkmatter/lib/src/markdown/schemas/slots/scope_tests.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/additive_triggers.rs
+    - darkmatter/lib/tests/l1/blast_radius_events.rs
+    - darkmatter/lib/tests/l1/blast_radius_functions.rs
+    - darkmatter/lib/tests/l1/context_construction_guard.rs
+    - darkmatter/lib/tests/l1/function_binding_registry.rs
+    - darkmatter/lib/tests/l1/glob_implementation_guard.rs
+    - darkmatter/lib/tests/l1/host_template_bundle_scope.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/registration/partials/functions.yaml
+    - darkmatter/registration/partials/lifecycle.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/user-events/blast-radius/git-observation-failed/event.md
+    - darkmatter/user-events/blast-radius/invalid-base/event.md
+    - darkmatter/user-events/blast-radius/invalid-document-root/event.md
+    - darkmatter/user-events/blast-radius/invalid-symbol-query/event.md
+    - darkmatter/user-events/blast-radius/no-checkout/event.md
+    - darkmatter/user-events/blast-radius/symbol-index-unavailable/event.md
+    - darkmatter/user-events/integration/malformed/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve/bundle.rs
+    - simplified-schema/lib/src/slots.rs
+    - simplified-schema/lib/src/slots/pending.rs
+    - simplified-schema/lib/src/slots/reads.rs
+    - simplified-schema/lib/src/slots/substitute.rs
+    - simplified-schema/lib/src/triggers/assemble.rs
+    - simplified-schema/lib/src/triggers/envelope.rs
+    - simplified-schema/lib/src/triggers/mod.rs
+    - simplified-schema/lib/tests/l1/dynamic_slots.rs
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/registration_mode.rs
+    - simplified-schema/schemas/schema-trigger.yaml
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+docs_updated_during_phase_4:
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/topics/blast-radius-report.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - simplified-schema/docs/topics/language-core.md
+    - simplified-schema/docs/topics/language/slots.md
+    - simplified-schema/docs/topics/selecting-schema-files.md
+    - tree-hugger/docs/library.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/simplified-schema/schema-documents.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+source_files_during_phase_5:
+    - claudine/cli/src/args.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/src/telemetry.rs
+    - claudine/cli/src/commands/help.rs
+    - claudine/cli/src/commands/blast_radius/mod.rs
+    - claudine/cli/src/commands/blast_radius/render.rs
+    - claudine/cli/src/commands/blast_radius/slices.rs
+    - claudine/cli/src/completion/root_menu.rs
+    - claudine/cli/src/completion/engine/tests.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/blast_radius_command.rs
+    - claudine/cli/tests/l1/completion_cli.rs
+    - claudine/cli/tests/l1/error_guards/transport-allow.toml
+    - claudine/cli/tests/l1/snapshots/l1__wrap_basics__help_lists_wrapper_subcommands.snap
+    - claudine/cli/tests/l1/snapshots/l1__blast_radius_command__the_redirected_human_report_with_a_finding_and_a_limited_search.snap
+    - claudine/cli/tests/level2/main.rs
+    - claudine/cli/tests/level2/level2_blast_radius_capture.rs
+    - claudine/lib/tests/l1/additive_registration.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/symbols.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/markdown/schemas/slots/cache.rs
+    - darkmatter/lib/src/markdown/schemas/slots/scope_tests.rs
+    - darkmatter/lib/tests/l1/additive_triggers.rs
+    - darkmatter/dmls/src/lib.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/src/symbol_jobs.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/symbol_suggestions.rs
+    - darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+docs_updated_during_phase_5:
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/blast-radius-report.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/dmls.md
 ---
 
 # Implement repository blast radius
@@ -784,7 +961,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Wave 4 — Callable and registration infrastructure
 
-- [ ] **Bind report functions**
+- [x] **Bind report functions**
   - Own the callable catalog, runtime handlers, argument validation, diagnostic
     projection and indexed query adapter. Prove types in the catalog and validate
     calls from admitted nested documents and another checkout. Prove `md` compose
@@ -792,7 +969,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     zero Git comparisons, and read refusals do not leak metadata through a warm
     cache. Expose the capture observations needed for slot invalidation.
 
-- [ ] **Layer additive triggers**
+- [x] **Layer additive triggers**
   - Own SimplifiedSchema envelope/substitution work and Darkmatter registration
     collection and layering. Reuse the same member bytes for Claudine inventory,
     publication and the embedded load in `composition/schema/bundle.rs`
@@ -805,14 +982,14 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Schema execution checkpoint
 
-- [ ] **Regenerate shipped schemas**
+- [x] **Regenerate shipped schemas**
   - Resolve generated artifacts once after both Wave 4 tasks land. Run
     `just user-event-catalog --write` from `darkmatter/` for the new event
     templates, then the root `just shipped-schemas`, then
     `just user-event-catalog --check`. Run each area's
     `just shipped-schemas --check` with the final verification.
 
-- [ ] **Bind document scope**
+- [x] **Bind document scope**
   - Integrate scope, read reauthorization, memoization, and observations through
     schema slot execution after Wave 4. Use one scoped fixture with sibling
     packages, area-level docs, an unowned document, an unavailable index, and a
@@ -824,7 +1001,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Wave 5 — Command and editor surfaces
 
-- [ ] **Expose report command**
+- [x] **Expose report command**
   - Add `Commands::BlastRadius` in `claudine/cli/src/args.rs` and dispatch in
     `main.rs` before config creation and first-run setup, beside `Doctor`. Use the
     captured launch snapshot from `request.rs`. Add the command to the custom
@@ -837,7 +1014,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     allocator using the in-memory report and native `just` arguments. The source
     report and expression start no builds or tests.
 
-- [ ] **Refresh editor suggestions**
+- [x] **Refresh editor suggestions**
   - Own DMLS scope scheduling and overlay invalidation. Prove with controlled work
     completion that a cold editor answers empty while indexing, refreshes after
     publication, isolates scoped results between documents, and keeps an ordinary
@@ -847,7 +1024,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Surface parity checkpoint
 
-- [ ] **Verify surface parity**
+- [x] **Verify surface parity**
   - Run the same workspace fixture through Claudine JSON and effectful composition
     and compare parsed version 1 data for empty change, removed export, known fixture
     read, and incomplete coverage. Freeze human output for plain redirected stdout

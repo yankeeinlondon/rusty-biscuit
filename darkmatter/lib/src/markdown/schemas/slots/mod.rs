@@ -44,3 +44,5 @@ pub use session::{SessionMode, SlotSession};
 mod approval_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod scope_tests;

@@ -699,6 +699,15 @@ $schema:
     # "{{ 'widget@../../outside.yaml' }}"     # leaves the bundle: refused at this slot
 ```
 
+An [embedded registration](#a-registration-compiled-into-its-host) follows
+the same boundary under its virtual root (`<acme>`). Its members are bytes
+compiled into the host, not files, so a type a slot returns from a listed
+member (`widget@./library.yaml`, read as `<acme>/schemas/library.yaml`) is
+served from those bytes without asking for a grant; an unlisted or escaping
+reference is refused at the slot as above. Nothing under `<acme>` is ever
+probed or read on the disk, and a slot's own relative file read
+(`load_data('./x.yaml')`) has no folder to resolve from and fails.
+
 A resolution is reused only for the registration revision it read, so a
 republished member is never judged by an earlier copy. A YAML kind or
 namespace schema must be complete when the registration loads; a slot in
@@ -979,9 +988,10 @@ written (before defaults or coercion; a `$schema` key is ignored) and its
 path. A `literal` value must be equal, so `kind: literal(sequence; required)`
 matches `kind: sequence` and not `kind: other`.
 
-Every registered trigger must also be unable to match a document `md` owns:
-each alternative must require at least one non-null top-level key that the
-`md` host does not own. The `md` host owns its baseline frontmatter
+Every identifying registered trigger (see [additive
+triggers](#additive-triggers-type-a-key-under-any-host) for the other kind)
+must also be unable to match a document `md` owns: each alternative must
+require at least one non-null top-level key that the `md` host does not own. The `md` host owns its baseline frontmatter
 properties, its lifecycle event keys (`initialize`, `composed`, `failed`,
 `cancelled`, `finalize`), and its globals (`fm`, `ctx`, `current`, `env`,
 `err`, `timing`). A document with only `initialize:` belongs to `md` and to
@@ -1000,6 +1010,78 @@ An optional key, a `$path` pattern, and a `none:` exclusion never select a
 host either. The proof is structural: when it cannot be made, the whole
 registration is refused with a warning at the trigger's `match:`, rather than
 guessed at.
+
+### Additive triggers type a key under any host
+
+Some keys belong to no host. A `blast-radius:` list, for example, is
+meaningful in an `md` skill and in a Claudine prompt alike, and writing it
+must not turn the skill into a Claudine document. A host types such a key
+with an **additive** trigger: it sets `registration-mode: additive`.
+
+```yaml
+# ./schemas/blast-radius.yaml
+kind: schema-trigger
+registration-mode: additive
+match:
+    - blast-radius: unknown(required)
+    - none:
+          - blast-radius: null(required)
+$schema:
+    blast-radius: string[](isolated) -> the code this document describes
+```
+
+An additive trigger never selects its host. Host selection reads only the
+other triggers (the **identifying** ones; omitting `registration-mode`
+means identifying, and `additive` is the only value you can write). When an
+additive trigger matches, its payload layers into the document's schema
+whichever host the document belongs to: `md`, its own host, another host, or
+none because two hosts claim it.
+
+| Document | Host | Additive layer |
+| --- | --- | --- |
+| `name: review` and `blast-radius: [src/lib.rs]` | `md` | applies |
+| `prompt: Fix it.` and `blast-radius: [src/lib.rs]` | Claudine | applies |
+| `blast-radius: null` | `md` | does not match |
+
+Because it applies everywhere, an additive trigger is held to stricter rules
+than an identifying one. The trigger file itself is refused
+(`schema/malformed`, rule `invalid_value` or `additive_payload`) when:
+
+- `registration-mode` is written `null`, empty, with a value other than
+  `additive`, or as something other than a string;
+- it has no `$schema`, or its `$schema` is `null` or not an inline mapping of
+  properties (a reference or a root union is refused);
+- its root is closed (`$constraints: { closed: true }`), since the host and the
+  document own every other key;
+- a property is `required`, has a `default`, or is written by composition
+  (`file(eager)`, `generated`): an additive layer only types what the
+  document writes.
+
+Registration also refuses an additive trigger whose `$schema` declares a key
+`md` owns (a baseline property, a lifecycle event, or a global), with
+`integration/malformed`, reason `additive_owned_key`, and the key in
+`detail.owned_key`. For a sixth `files` member declaring `title`, the
+warning's detail is:
+
+```json
+{ "reason": "additive_owned_key", "owned_key": "title", "property": "files[5]" }
+```
+
+An additive payload may suggest values with a `{{ … }}` slot, as Claudine's
+`blast-radius` member does with
+`string(no-coerce; suggest({{ try(get_public_symbols(), []) }}))`. When a
+check cannot evaluate that slot (a validation with no slot session, a pass
+that reads nothing, or a read nobody approved), and every slot of the
+payload only fills a `suggest(...)` list, the layer applies with no
+suggestions: each entry is an ordinary string, and a document is never
+stopped because the suggestions are not ready. The type still judges the
+value, so `blast-radius: 3` is still refused. A payload slot anywhere else
+(an `enum(...)` list, a `min(...)`, a template type) still leaves the
+template unresolved there.
+
+A trigger in a schema root is never a registration, so there
+`registration-mode` changes nothing: an additive trigger file layers like any
+other root trigger.
 
 ## How a registration loads
 
@@ -1288,14 +1370,15 @@ also report the selection warnings of the documents they judge.
 
 A script tells `integration/*` refusals apart by
 `detail.reason`, a token such as `manifest_missing`, `member_missing`,
-`digest_mismatch`, `identify_too_broad`, `ambiguous_hosts`, or
-`function_name_conflict`, never by the message text. The entry is identified
+`digest_mismatch`, `identify_too_broad`, `additive_owned_key`,
+`ambiguous_hosts`, or `function_name_conflict`, never by the message text. The entry is identified
 by `detail.reference` (the `register` entry as written), `detail.name` (the
 member's display label), and `detail.property` (the manifest field, such as
 `files[1]`), and each token adds its own facts: `expected_digest` and
 `actual_digest` for a changed member, `importer` for a broken library another
 member imports, `hosts` for an ambiguous document, `manifests` for two
-manifests claiming one host. Text from outside, such as a YAML parser's
+manifests claiming one host, `owned_key` for an additive trigger that
+retypes a key `md` owns. Text from outside, such as a YAML parser's
 error, is quoted under `parser_message`, `validator_message`, or `os_error`.
 
 ```sh
@@ -1532,10 +1615,13 @@ lowest to highest:
 
 ```mermaid
 flowchart BT
-    B[Darkmatter baseline] --> H[the host's matched triggers,<br/>checked as one host layer]
+    B[Darkmatter baseline] --> A[matching additive triggers,<br/>every usable host's]
+    A --> H[the host's matched triggers,<br/>checked as one host layer]
     H --> R[triggers from the five schema roots]
     R --> D[the document's own $schema]
 ```
+
+A document no host identifies keeps the same order without the host layer.
 
 A higher layer replaces a property a lower one declares, so a repository's
 root trigger can refine or override a registered host, and the document's
@@ -1568,7 +1654,15 @@ gadget: name      # rejected by the root trigger's `gadget: number`
   the trigger's own file.
 - **Cache identity.** A host layer's validator identity includes the
   manifest's identity and content revision, so a changed host install never
-  reuses a validator compiled for another.
+  reuses a validator compiled for another. An additive layer's identity also
+  includes its registration mode.
+- **Additive layers are lowest.** Every usable host's matching additive
+  triggers layer first, in host registration order and then bundle-path
+  order. The selected host's triggers, root triggers, and the document's
+  `$schema` all replace a property an additive trigger declares, and a
+  replaced property's `{{ … }}` slots are never evaluated. An additive
+  trigger also visible in a schema root applies once, as the registered one.
+  A host whose installs conflict contributes no additive trigger.
 
 ### Higher layers over a host's root union
 

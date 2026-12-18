@@ -103,6 +103,15 @@ pub struct ResolutionContext {
     /// The read gate of a schema slot's evaluation; `None` everywhere else,
     /// which leaves every read as it is (see [`super::read_gate`]).
     pub(crate) slot_gate: Option<Arc<dyn super::read_gate::ReadGate>>,
+    /// The validated document's scope, which a schema slot's symbol queries
+    /// search instead of the defining schema file's; `None` everywhere else,
+    /// where the evaluating document's own scope applies.
+    pub(crate) document_scope: Option<Arc<super::functions::blast_radius::DocumentScope>>,
+    /// How the symbol queries read the symbol index: analyzing what is
+    /// missing by default; from stored rows alone at a published generation
+    /// in an editor's slot resolution (an editor observation always reads
+    /// stored rows alone).
+    pub(crate) symbol_reading: crate::blast_radius::SymbolReading,
     /// An editor observation's guarded reads; `None` everywhere else, which
     /// leaves every read as it is (see [`super::editor_reads`]).
     pub(crate) editor: Option<Arc<super::editor_reads::EditorReads>>,
@@ -156,6 +165,8 @@ impl ResolutionContext {
             file_values: Default::default(),
             active_file_value: None,
             slot_gate: None,
+            document_scope: None,
+            symbol_reading: crate::blast_radius::SymbolReading::default(),
             editor: None,
             passive: None,
             lists: Default::default(),

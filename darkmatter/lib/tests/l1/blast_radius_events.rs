@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use darkmatter::blast_radius::{
-    BlastRadiusError, DocumentRootReason, EntryFinding, EntrySide, EntrySite, GitObservationReason, InvalidBaseReason,
-    MalformedReason, SourceRange, SymbolCandidate, UncheckableReason, entry_diagnostic, error_diagnostic,
-    listing_invalid_diagnostic,
+    BlastRadiusError, DocumentRootReason, EntryFinding, EntrySide, EntrySite, GitObservationReason, IndexUnavailableReason,
+    InvalidBaseReason, InvalidQueryReason, MalformedReason, SourceRange, SymbolCandidate, SymbolQueryError,
+    UncheckableReason, entry_diagnostic, error_diagnostic, listing_invalid_diagnostic, symbol_error_diagnostic,
 };
 use darkmatter::findings::{Diagnostic, Severity};
 use darkmatter::user_events::catalog::EventOccurrence;
@@ -319,4 +319,36 @@ fn the_record_serializes_as_its_event() {
     assert_eq!(record["detail"]["entry"], "UserEvnt");
     assert_eq!(record["location"]["line"], 4);
     assert_eq!(record["location"]["column"], 3);
+}
+
+#[test]
+fn a_symbol_call_failure_names_its_query_and_reason() {
+    let mut cases: Vec<(SymbolQueryError, Value, &str)> = InvalidQueryReason::ALL
+        .iter()
+        .map(|&reason| {
+            let error = SymbolQueryError::InvalidQuery { query: "src/**#".into(), reason };
+            (error, json!({ "query": "src/**#", "reason": reason.as_str() }), "Write a name glob")
+        })
+        .collect();
+    cases.push((
+        SymbolQueryError::IndexUnavailable { reason: IndexUnavailableReason::NoDatabasePath },
+        json!({ "reason": "no_database_path" }),
+        "no database location is configured",
+    ));
+    cases.push((
+        SymbolQueryError::IndexUnavailable { reason: IndexUnavailableReason::OpenFailed },
+        json!({ "reason": "open_failed" }),
+        "could not be opened",
+    ));
+    let mut messages = std::collections::BTreeSet::new();
+    for (error, detail, words) in cases {
+        let diagnostic = symbol_error_diagnostic(&error);
+        let message = checked("darkmatter.blast_radius_symbol_errors", &diagnostic, error.code(), detail);
+        assert!(message.contains(words), "{}: {message}", error.code());
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert!(diagnostic.source.is_none(), "a call error has no authored site");
+        assert_no_inner_sentence(&error, occurrence(&diagnostic), &[]);
+        messages.insert(message);
+    }
+    assert_eq!(messages.len(), InvalidQueryReason::ALL.len() + 2, "each reason has its own sentence");
 }

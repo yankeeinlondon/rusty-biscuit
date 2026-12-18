@@ -217,9 +217,9 @@ Every expression function declares what it may do in a slot:
 | --- | --- | --- |
 | pure | `length`, `lower`, `as_csv`, `map`, `is_date`, … | allowed |
 | captured | the date functions (`is_today`, `date`, `older_than`, …), `has_command`, `has_binary`, `package`, `package_area`, `ipv4`, `ipv6`, `has_agentic_cli` | allowed; they read values the request captured once, and a later command reuses the result only if each call answers the same for it |
-| input-reading | `load_data`, `frontmatter` and its family, `file_exists`, `validate_schema`, `find_files`, the path functions (`absolute`, `basename`, `join`, `link`, …), `has_skill` | allowed; every read is checked against the slot's approvals |
+| input-reading | `load_data`, `frontmatter` and its family, `file_exists`, `validate_schema`, `find_files`, the path functions (`absolute`, `basename`, `join`, `link`, …), `has_skill`, `get_symbols`, `find_symbol`, `get_public_symbols` | allowed; every read is checked against the slot's approvals |
 | volatile | `recent_commits`, `predict_conflicts`, `branch_exists_on_remote`, `remote_vendor` | allowed; never reused across commands |
-| rejected | `as_markdown`, `pr`, `pr_list`, `cicd`, `cicd_list`, `ping`, `ping_under`, `has_alias`, `has_builtin_function`, `has_user_function`, `can_execute` | refused (`expression/not-allowed`) |
+| rejected | `as_markdown`, `pr`, `pr_list`, `cicd`, `cicd_list`, `ping`, `ping_under`, `has_alias`, `has_builtin_function`, `has_user_function`, `can_execute`, `blast_radius` | refused (`expression/not-allowed`) |
 
 A host function registered by an embedding program is pure: its handler
 sees only its arguments. A `try(expr, fallback)` call takes the class of its
@@ -274,6 +274,38 @@ failure, positioned at the slot.
 A slot's `load_data` reads share the command's memo and are listed in its
 read set like any other read (see
 [Compose Requests](../compose-requests.md#reading-the-read-set)).
+
+### Symbol queries search the validated document
+
+The symbol functions are the one exception to "the file it is written in".
+A name-only `get_symbols(...)` or `find_symbol(...)` and every
+`get_public_symbols()` in a slot search the package (else the package area)
+of the **document being validated**, in that document's checkout, not the
+schema file's. A shared schema can then live anywhere and still offer each
+document its own names:
+
+```yaml
+# b/tool/schemas/symbol.schema.yaml, named by documents across the checkout
+kind: schema
+$schema:
+    symbol: string(no-coerce; suggest({{ try(get_public_symbols(), []) }}))
+```
+
+| Validated document | Suggested names |
+| --- | --- |
+| `a/one/docs/page.md` (package `a/one`) | `a/one`'s, never `b/tool`'s |
+| `a/docs/guide.md` (area `a`, no package) | every package of area `a` |
+| `readme.md` at the checkout root (no package or area) | none: the list is dropped and `symbol` is an ordinary string |
+
+Everything else in the slot keeps the schema file's context: a relative
+`load_data("./x.yaml")`, a `path-glob#name` query such as
+`get_symbols("./src/**#*Event")`, and every other function. A file the slot
+may not read (a `!` exclusion in `permissions.file-read`) is never opened
+and none of its names is offered. One command searches each scope once and
+shares the answer between every slot and document that searches it under
+the same permissions; an approval given later in the run searches again.
+When the symbol cache cannot be opened, `try(…, [])` gives `[]`, so the
+property is an ordinary string and the document stays valid.
 
 ## What a slot may read
 
@@ -526,10 +558,13 @@ $schema:
   the fallback's reads are not in the read set; pre-flight still asks about
   the known reads of both.
 - **An empty fallback adds no candidates.** In an `enum(...)` or
-  `suggest(...)` list, a fallback `[]` contributes nothing, and the final list
+  `suggest(...)` list, a fallback `[]` contributes nothing. An `enum` list
   must still not be empty: above, a missing `extra.yaml` leaves `macOS`, but
   `enum({{ try(load_data("./extra.yaml", "string[]"), []) }})` alone fails
-  with `schema/empty`.
+  with `schema/empty`. A `suggest` list that ends up empty is simply dropped,
+  so `string(suggest({{ try(load_data("./names.json"), []) }}))` with no
+  `names.json` is an ordinary `string`: completion offers nothing, and every
+  string is still valid.
 
 Once the file is created, the next command reads it rather than reusing
 the recovered result.
@@ -609,7 +644,9 @@ Across commands in one process, resolutions are kept in memory (never on
 disk) and shared when they still hold. A result is reused only if:
 
 - the template's schema files, its slots, the request context, the
-  repository, and the Darkmatter build are the same;
+  repository, the validated document's scope (its checkout, package, and
+  area), and the Darkmatter build are the same, so documents in different
+  packages never share a resolved suggestion list;
 - every file it read is unchanged. A file whose size and modification time
   are unchanged counts as unchanged without being reread; a file edited
   within the clock's resolution without changing size is not noticed;
@@ -779,6 +816,51 @@ fallback: each save re-checks every recorded path by `stat` (size,
 modification time, and whether it exists), not by content, so a rewrite
 that keeps a file's size and timestamp is not noticed until something else
 refreshes it.
+
+**Symbol suggestions.** In the editor a symbol query (`get_symbols`,
+`find_symbol`, `get_public_symbols`) answers only from what Tree Hugger's
+symbol cache already stores; it never parses a source file while you work.
+A scope with files nothing has analyzed yet answers what is stored, `[]`
+when nothing is, and the server analyzes those files on a background worker
+of its own, one refresh per checkout and scope at a time. When a refresh has
+stored every admitted file, the documents whose resolutions read that scope
+resolve again and their suggestions appear:
+
+```mermaid
+sequenceDiagram
+    participant E as Editor request
+    participant S as Slot worker
+    participant Y as Symbol worker
+    E->>S: open page.md (no resolution yet)
+    S->>S: get_public_symbols() from stored rows: []
+    S-->>E: install: symbol is an ordinary string
+    S->>Y: refresh package a/one (area a)
+    Y->>Y: analyze and store the area's files
+    Y-->>S: published: page.md is stale
+    S->>S: resolve again: ["one_alpha", "OneWidget"]
+    S-->>E: install: completion offers the names
+```
+
+| State | Diagnostics | Completion |
+| --- | --- | --- |
+| cold (nothing stored yet) | ordinary: the value is any string | no names |
+| refresh running | ordinary, from what is stored | what is stored |
+| refresh published | ordinary | the scope's names |
+| a read refused, or no symbol cache (`try(…, [])`) | ordinary; nothing is refreshed | no names |
+
+A refresh reads exactly what the query could, under the same
+`permissions.file-read`, and stores into the same cache (`TREE_HUGGER_DB`,
+else `~/.tree-hugger.db`). A command that evaluates the same queries
+(`md compose`, `md schema validate`) fills the same cache, so a scope it
+already analyzed is suggested at once. A refresh that stores nothing new
+(every admitted file was already analyzed, or none can be) changes nothing.
+
+The same happens for a suggestion an installed host adds to keys you wrote,
+such as Claudine's `blast-radius` list: a page whose only template is that
+host's member is still resolved in the background, and its entries are
+ordinary strings until the names arrive. The member's reads are judged by
+your `permissions.file-read` even though the host is installed outside the
+checkout, so a `"~/repo/**"` entry admits the checkout for it too.
 
 **Limits.** Each slot in the editor gets a quarter of a command's work
 allowance (25,000 visits, 4 MiB of expansion), so a runaway slot stops with
@@ -1036,7 +1118,7 @@ The cause the expression failed with is kept:
 | a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `detail.data_location`, the position inside the data file |
 | a missing or unreadable file | the typed cause classification | `detail.reference`, the reference as written, and the cause's own facts |
 | an exhausted work budget | `expression/runaway` | |
-| a value of the wrong shape, an empty list | `schema/invalid-type`, `schema/malformed`, `schema/empty` | |
+| a value of the wrong shape, an empty `enum` list (an empty `suggest` list is no failure: the suggestion is dropped) | `schema/invalid-type`, `schema/malformed`, `schema/empty` | |
 | a slot pattern the linear regex engine must not take | `schema/malformed` | |
 | a template type's value that is not a type definition (not a string or a list, or text the definition parser rejects) | `schema/malformed` | the parser's own error in the message |
 | a template type's definition that holds a `{{ … }}` slot of its own | `schema/malformed` | |

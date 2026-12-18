@@ -1238,6 +1238,7 @@ mod tests {
                 "Shell",
                 "Agentic CLIs",
                 "Repository",
+                "Blast Radius",
                 "Network",
                 "Composition",
             ]

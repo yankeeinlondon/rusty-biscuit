@@ -31,6 +31,7 @@ use simplified_schema::numeric::{self, NumberTextError};
 use crate::markdown::schemas::DarkmatterSchemas;
 
 mod agentic_cli;
+pub(crate) mod blast_radius;
 pub(in crate::markdown::compose) mod agentic_cli_generated;
 mod cicd;
 mod collections;
@@ -298,6 +299,7 @@ const BINDING_GROUPS: &[&[FunctionBinding]] = &[
     dates::BINDINGS,
     git::BINDINGS,
     repository::BINDINGS,
+    blast_radius::BINDINGS,
     network::BINDINGS,
     pull_requests::BINDINGS,
     cicd::BINDINGS,
@@ -887,11 +889,16 @@ pub(crate) fn takes_file_operand(name: &str) -> bool {
 }
 
 /// Whether a call to `name` reads only through the editor observation's
-/// guarded paths (`editor_reads`), so the editor may run it: `load_data` and
-/// `file_exists`, whose local and remote reads ask the gate before probing
-/// and answer a URL from the transport cache alone.
+/// guarded paths, so the editor may run it: `load_data` and `file_exists`,
+/// whose local and remote reads ask the gate before probing and answer a URL
+/// from the transport cache alone (`editor_reads`), and the symbol queries,
+/// which admit every listing and file through the gate and answer from the
+/// stored symbol index alone, never analyzing.
 pub(crate) fn is_editor_guarded_reader(name: &str) -> bool {
-    matches!(canonical_function_name(name), Some("load_data" | "file_exists"))
+    matches!(
+        canonical_function_name(name),
+        Some("load_data" | "file_exists" | "get_symbols" | "find_symbol" | "get_public_symbols")
+    )
 }
 
 /// Whether `canonical` is a registered function with an overload that takes
@@ -1133,8 +1140,9 @@ pub(crate) fn call_function_with_operand(
 
 /// Why a dry run does not call `canonical`, whose slot class is `class`: a
 /// function never allowed in a slot has an effect (a login shell, an ICMP
-/// probe, a provider API), except nested composition, which composes under
-/// the same passive session. `None` outside a dry run.
+/// probe, a provider API, a repository-wide Git comparison), except nested
+/// composition, which composes under the same passive session. `None`
+/// outside a dry run.
 fn passive_refusal(
     class: Option<SlotClass>,
     canonical: &str,
@@ -1151,6 +1159,7 @@ fn passive_refusal(
             DeferralReason::ShellProbe { function }
         }
         "ping" | "ping_under" => DeferralReason::NetworkProbe { function },
+        blast_radius::BLAST_RADIUS => DeferralReason::RepositoryComparison { function },
         _ => DeferralReason::ProviderQuery { function },
     })
 }
@@ -2532,14 +2541,14 @@ mod registration_tests {
             assert_eq!(reads(name), Some(content), "{name}");
         }
         assert_eq!(reads("file_exists"), Some(ReadFact { kind: ReadKind::Probe, remote: true }));
-        for name in ["find_files", "find_first_index", "find_last_index"] {
+        for name in ["find_files", "find_first_index", "find_last_index", "get_symbols", "find_symbol", "get_public_symbols"] {
             assert_eq!(reads(name), Some(ReadFact { kind: ReadKind::Listing, remote: false }), "{name}");
         }
         for name in ["absolute", "relative", "basename", "join", "link", "has_skill", "has_local_skill"] {
             assert_eq!(reads(name), Some(ReadFact { kind: ReadKind::Probe, remote: false }), "{name}");
         }
         let input_reading = bindings().filter(|binding| binding.slot_class == Some(SlotClass::InputReading)).count();
-        assert_eq!(input_reading, 28, "the S4 input-reading set");
+        assert_eq!(input_reading, 31, "the S4 input-reading set");
     }
 
     /// A pure or clock handler reads nothing outside its arguments: no live

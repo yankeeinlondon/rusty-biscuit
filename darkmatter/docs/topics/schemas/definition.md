@@ -75,7 +75,7 @@ envelopes:
 |---|---|---|
 | `schema` | `kind: schema` | `$schema`, `types`, `description` (a string), `categories`; each is optional, but at least one of `$schema` or `types` is required |
 | informal `schema` | no `kind` | `$schema` (required), `types`, `description` (a string), `categories` |
-| `schema-trigger` | `kind: schema-trigger` | match rules and a `$schema` payload; see [Repository Trigger Schemas](#repository-trigger-schemas) |
+| `schema-trigger` | `kind: schema-trigger` | match rules and a `$schema` payload, plus optional `name`, `description`, `types`, and `registration-mode: additive` (an open payload a host registration layers under any host; see [Additive triggers](darkmatter/docs/topics/host-registration.md#additive-triggers-type-a-key-under-any-host)); see [Repository Trigger Schemas](#repository-trigger-schemas) |
 | `yaml-schema` | `kind: yaml-schema` | `$schema` (required), `types`, `description`, `categories`; it defines a YAML document kind and is never a `$schema` target; see [YAML Documents](#yaml-documents) |
 | `expression-schema`, `mutation-schema` | `kind: expression-schema`, `kind: mutation-schema` | `categories` and `types` (both required), `description`; a callable catalog, never a `$schema` target or an import source; see [Host Functions](../host-functions.md) |
 

@@ -735,6 +735,7 @@ pub(crate) trait SliceRunner {
     fn list(&mut self, launch_directory: &str, filter: &str) -> Result<String, RunnerError>;
 
     /// `just test-slice '<filter>' --expect-count=<expect_count>`.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn run(
         &mut self,
         launch_directory: &str,
@@ -743,6 +744,9 @@ pub(crate) trait SliceRunner {
     ) -> Result<RunOutcome, RunnerError>;
 }
 
+// Running bracket 1 (`execute`) has no command yet: the prompt workflow runs
+// each exact filter through `just test-slice` itself, so only tests reach it.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RunOutcome {
@@ -753,8 +757,6 @@ pub(crate) enum RunOutcome {
     Stale,
 }
 
-// The fake runner in L1 tests constructs only `Spawn`.
-#[cfg_attr(test, allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunnerError {
     #[error("could not prepare the environment for just")]
@@ -797,6 +799,7 @@ pub(crate) fn select(runner: &mut dyn SliceRunner, request: SliceRequest<'_>) ->
     allocate(request, &listings)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SliceRun {
     pub launch_directory: String,
@@ -807,6 +810,7 @@ pub(crate) struct SliceRun {
 
 /// A selected case that did not run because the plan was invalidated; it is
 /// left to bracket 2 for this pass.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct PendingCase {
     pub launch_directory: String,
@@ -814,6 +818,7 @@ pub(crate) struct PendingCase {
     pub test: String,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Execution {
     /// The selection taken immediately before running.
@@ -828,6 +833,7 @@ pub(crate) struct Execution {
 /// Takes a fresh selection, then runs each exact filter with its expected
 /// count. The first stale or unstartable filter ends the pass: it and every
 /// filter after it run nothing, and their cases are pending.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn execute(runner: &mut dyn SliceRunner, request: SliceRequest<'_>) -> Execution {
     let plan = select(runner, request);
     let mut runs = Vec::new();
@@ -868,13 +874,11 @@ pub(crate) fn execute(runner: &mut dyn SliceRunner, request: SliceRequest<'_>) -
 }
 
 /// Exit status `just test-slice` uses for a stale `--expect-count`.
-#[cfg_attr(test, allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 const STALE_EXIT: i32 = 3;
 
 /// Runs `just test-slice` in `repo_root.join(launch_directory)`, passing the
 /// filter as one argument (never through a shell).
-// L1 tests never spawn `just`; they drive the protocol with a fake runner.
-#[cfg_attr(test, allow(dead_code))]
 pub(crate) struct JustRunner {
     pub repo_root: PathBuf,
 }

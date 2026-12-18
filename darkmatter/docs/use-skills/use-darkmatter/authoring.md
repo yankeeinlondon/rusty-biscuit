@@ -201,7 +201,9 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   `date_delta`, …), list formatting (`as_csv`, `as_unordered_list`,
   `as_json`, …), files (`file_exists`, `find_files(glob)`, `frontmatter(file)`,
   `load_data(file, type?)`, `relative`, `absolute`, `link`, …), git
-  (`recent_commits`, …), repository (`package`, `package_area`), shell probes
+  (`recent_commits`, …), repository (`package`, `package_area`), blast radius
+  (`blast_radius(options?)` for the change report of the document's checkout,
+  `get_symbols(query)`, `find_symbol(query)`, `get_public_symbols()`), shell probes
   (`has_command`, `can_execute`), network (`ping`, which needs an
   `--allow host=IP`), and `as_markdown(text)`. `as_markdown` composes the
   Markdown text it is given, so write `as_markdown("::file ./x.md")` to get

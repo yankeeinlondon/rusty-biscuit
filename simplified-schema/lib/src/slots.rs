@@ -68,10 +68,31 @@ pub fn slots_not_allowed_message(place: &str, unresolved: &crate::UnresolvedSlot
 /// root first, then each stored definition in allocation order), with the
 /// slot of a definition reached from several places listed once.
 pub fn collect_slots(root: &SchemaRoot, definitions: &DefinitionTable) -> Vec<Slot> {
+    walk_slots(root, definitions, Walk::All)
+}
+
+/// Whether `root` and `definitions` hold slots and every one fills a
+/// `suggest(...)` list. Such a template only advises: a host that cannot
+/// evaluate it may serve it with no suggestions
+/// ([`PendingSchema::without_suggestions`]), which leaves each value an
+/// ordinary one.
+pub fn advises_only(root: &SchemaRoot, definitions: &DefinitionTable) -> bool {
+    !collect_slots(root, definitions).is_empty() && walk_slots(root, definitions, Walk::OutsideSuggestions).is_empty()
+}
+
+/// Which slots a walk collects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    All,
+    /// Every slot except those of a `suggest(...)` list.
+    OutsideSuggestions,
+}
+
+fn walk_slots(root: &SchemaRoot, definitions: &DefinitionTable, walk: Walk) -> Vec<Slot> {
     let mut slots = Vec::new();
-    root_slots(root, &mut slots);
+    root_slots(root, &mut slots, walk);
     for (_, definition) in definitions.iter() {
-        def_slots(&definition.body, &mut slots);
+        def_slots(&definition.body, &mut slots, walk);
     }
     slots
 }
@@ -84,7 +105,7 @@ pub fn has_dynamic(root: &SchemaRoot, definitions: &DefinitionTable) -> bool {
 /// The slots of one property definition, in authored order.
 pub fn definition_slots(def: &PropertyDef) -> Vec<Slot> {
     let mut slots = Vec::new();
-    def_slots(def, &mut slots);
+    def_slots(def, &mut slots, Walk::All);
     slots
 }
 
@@ -201,70 +222,76 @@ fn push_unique(slots: &mut Vec<Slot>, slot: &Slot) {
     }
 }
 
-fn root_slots(root: &SchemaRoot, slots: &mut Vec<Slot>) {
+fn root_slots(root: &SchemaRoot, slots: &mut Vec<Slot>, walk: Walk) {
     match root {
-        SchemaRoot::Single(shape) => shape_slots(shape, slots),
+        SchemaRoot::Single(shape) => shape_slots(shape, slots, walk),
         SchemaRoot::Union(arms) => {
             for arm in arms {
                 if let SchemaArm::Inline(shape) = arm {
-                    shape_slots(shape, slots);
+                    shape_slots(shape, slots, walk);
                 }
             }
         }
     }
 }
 
-fn shape_slots(shape: &SchemaShape, slots: &mut Vec<Slot>) {
+fn shape_slots(shape: &SchemaShape, slots: &mut Vec<Slot>, walk: Walk) {
     for def in shape.properties.values() {
-        def_slots(def, slots);
+        def_slots(def, slots, walk);
     }
     for pattern in &shape.pattern_keys {
-        def_slots(&pattern.def, slots);
+        def_slots(&pattern.def, slots, walk);
     }
-    constraint_slots(&shape.constraints, slots);
+    constraint_slots(&shape.constraints, slots, walk);
 }
 
-fn def_slots(def: &PropertyDef, slots: &mut Vec<Slot>) {
+fn def_slots(def: &PropertyDef, slots: &mut Vec<Slot>, walk: Walk) {
     match def {
-        PropertyDef::Single(atom) => atom_slots(atom, slots),
-        PropertyDef::Union(atoms) => atoms.iter().for_each(|atom| atom_slots(atom, slots)),
+        PropertyDef::Single(atom) => atom_slots(atom, slots, walk),
+        PropertyDef::Union(atoms) => atoms.iter().for_each(|atom| atom_slots(atom, slots, walk)),
     }
 }
 
-fn atom_slots(atom: &PropertyAtom, slots: &mut Vec<Slot>) {
+fn atom_slots(atom: &PropertyAtom, slots: &mut Vec<Slot>, walk: Walk) {
     // A template type's slot is written before its suffix's constraints.
     if let TypeExpr::Slot(slot) = &atom.ty {
         push_unique(slots, slot);
     }
-    constraint_slots(&atom.constraints, slots);
+    constraint_slots(&atom.constraints, slots, walk);
     match &atom.ty {
         TypeExpr::Primitive(_) | TypeExpr::Imported { .. } | TypeExpr::Ref(_) | TypeExpr::Slot(_) => {}
-        TypeExpr::InlineObject(shape) => shape_slots(shape, slots),
-        TypeExpr::Union(atoms) => atoms.iter().for_each(|atom| atom_slots(atom, slots)),
+        TypeExpr::InlineObject(shape) => shape_slots(shape, slots, walk),
+        TypeExpr::Union(atoms) => atoms.iter().for_each(|atom| atom_slots(atom, slots, walk)),
         TypeExpr::Tuple(tuple) => {
             for element in &tuple.elements {
-                def_slots(&element.def, slots);
+                def_slots(&element.def, slots, walk);
             }
             if let Some(spread) = &tuple.spread {
-                atom_slots(spread, slots);
+                atom_slots(spread, slots, walk);
             }
         }
         TypeExpr::Function(function) => {
             if let FunctionParameters::List(parameters) = &function.parameters {
                 for parameter in parameters {
-                    def_slots(&parameter.def, slots);
+                    def_slots(&parameter.def, slots, walk);
                 }
             }
-            def_slots(&function.returns, slots);
+            def_slots(&function.returns, slots, walk);
         }
     }
-    constraint_slots(&atom.array_constraints, slots);
+    constraint_slots(&atom.array_constraints, slots, walk);
 }
 
-fn constraint_slots(constraints: &[Constraint], slots: &mut Vec<Slot>) {
+fn constraint_slots(constraints: &[Constraint], slots: &mut Vec<Slot>, walk: Walk) {
     for constraint in constraints {
         if let Constraint::Property { declaration, .. } = constraint {
-            def_slots(declaration, slots);
+            def_slots(declaration, slots, walk);
+        }
+        if walk == Walk::OutsideSuggestions
+            && let Constraint::Dynamic(list) = constraint
+            && list.kind == crate::simplified::DynamicKind::Suggest
+        {
+            continue;
         }
         for slot in constraint.slots() {
             push_unique(slots, slot);

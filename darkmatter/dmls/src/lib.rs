@@ -31,6 +31,7 @@ pub mod router;
 pub mod semantic_legend;
 pub mod slot_jobs;
 pub mod source_map;
+mod symbol_jobs;
 pub mod wiki;
 pub mod work_counters;
 pub mod validation_timing;

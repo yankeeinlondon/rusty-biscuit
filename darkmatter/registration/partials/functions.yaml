@@ -48,6 +48,10 @@ categories:
         Repository ->
         Locate a path among the packages and package areas of the captured
         monorepo.
+    - |-
+        Blast Radius ->
+        Report what a working-tree change can affect, and look up the
+        declarations of the document's package or package area.
     - Network -> List the host's IP addresses and probe reachability with ICMP.
     - Composition -> Compose text as Markdown within the current request.
 types:
@@ -69,6 +73,18 @@ types:
         `sniff repo recent-commits --plain` renders it (a multi-line block).
         The result of `recent_commits(count)` and the type of
         `ctx.recent_commits`.
+    blast-radius-report: |-
+        {version: number(integer), base: {requested: string, commit: string | null}, changes: object[], brackets: object[], documents: object[], coverage: object[], diagnostics: object[]}
+        -> The version 1 repository blast-radius report `blast_radius()`
+        returns: the comparison base, one row per changed file, the tests to
+        run in three brackets, the documents to review, what each stage
+        searched, and the findings about authored `blast-radius` entries.
+        `claudine blast-radius --json` prints the same data.
+    symbol-record: |-
+        {name: string, qualified_name: string, kind: string, path: string, span: {line: number(integer), column: number(integer), end_line: number(integer), end_column: number(integer)}}
+        -> One current declaration: its name, its qualified name within its
+        file, its kind (`function`, `struct`, `enum_variant`, …), its
+        repository-relative path, and its one-based source span.
 
     # Type Predicates
     is_array: |-
@@ -1119,6 +1135,40 @@ types:
             fallible;
             example(package_area("darkmatter/lib/src/lib.rs") => "darkmatter"; display-only: result depends on the captured repository);
         ) -> Returns the name of the package area containing the path, from the captured repository observation. Returns empty text outside the repository, outside a monorepo, or when no area contains the path.
+
+    # Blast Radius
+    blast_radius: |-
+        function(
+            parameters(options?: {base: string(min(1)), depth: number(integer; min(1)), document_roots: string(min(1))[]});
+            returns(blast-radius-report);
+            category(Blast Radius);
+            fallible;
+            example(blast_radius({base: "head", document_roots: []}) => {version: 1, base: {requested: "head", commit: "0123456789abcdef0123456789abcdef01234567"}, changes: [], brackets: [], documents: [], coverage: [], diagnostics: []}; display-only: result depends on the working tree and history of the checkout);
+        ) -> Compares the working tree of the document's Git checkout with a base and returns the version 1 blast-radius report. `base` is `default` (the point the branch left the default branch; the default), `head`, `upstream`, or a local ref or commit; `depth` (default 2) is how many reference steps are followed from each changed declaration; `document_roots` replaces the directories scanned for documents (`[]` scans none), an explicit relative root resolving beside the document. Runs only during composition: a dry run, validation, or the editor defers it, and a schema slot may not call it.
+    get_symbols: |-
+        function(
+            parameters(query: string(min(1)) | {name: string(min(1))});
+            returns(symbol-record[]);
+            category(Blast Radius);
+            fallible;
+            example(get_symbols("*Event") => [{name: "UserEvent", qualified_name: "UserEvent", kind: "struct", path: "darkmatter/lib/src/user_events/event.rs", span: {line: 12, column: 1, end_line: 40, end_column: 2}}]; display-only: result depends on the sources of the checkout);
+        ) -> Returns the current declarations whose qualified names match a case-sensitive glob, ordered by qualified name, path, kind, and span. A name alone searches the document's package, else its package area, and outside both matches nothing; `path-glob#name-glob` searches the files the path glob selects in the checkout instead. The query may also be written `{name: "<glob>"}`. No match is `[]`.
+    find_symbol: |-
+        function(
+            parameters(query: string(min(1)) | {name: string(min(1))});
+            returns(symbol-record | null);
+            category(Blast Radius);
+            fallible;
+            example(find_symbol("UserEvent") => {name: "UserEvent", qualified_name: "UserEvent", kind: "struct", path: "darkmatter/lib/src/user_events/event.rs", span: {line: 12, column: 1, end_line: 40, end_column: 2}}; display-only: result depends on the sources of the checkout);
+        ) -> Returns the first declaration `get_symbols(query)` would return, or null when nothing matches.
+    get_public_symbols: |-
+        function(
+            parameters(void);
+            returns(string[]);
+            category(Blast Radius);
+            fallible;
+            example(get_public_symbols() => ["attach", "UserEvent"]; display-only: result depends on the sources of the checkout);
+        ) -> Returns the exported, non-test declarations of the document's package, else its package area, each spelled as the shortest name suffix a `blast-radius` entry resolves to it alone: functions first, then structs and classes, then enums, then the rest, each group in spelling order, at most 5,000 names. Outside a package or area the list is empty, as it is for a scope nothing has analyzed yet.
 
     # Network
     ipv4: |-

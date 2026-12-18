@@ -1,11 +1,20 @@
 ---
 title: 'Invalid Blast-Radius Base: {{ err.detail.requested }}'
 severity: error
+detail-usage:
+    property: lifecycle
+    expression: lifecycle
+    via: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
         requested: string(required) -> the base as requested
         reason: enum(unresolved_reference, non_commit_reference, no_upstream, detached_head, unborn_head, missing_base_ref, base_ref_not_symbolic, no_merge_base, incomplete_history, multiple_merge_bases; required) -> why the base selects no local commit, as a token a lifecycle handler can match
+        property: string -> the authored path that holds the call
+        expression: string -> the expression as authored
+        via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition
+        certain: boolean -> whether the problem is proven rather than predicted by the editor
 example:
     code: blast-radius/invalid-base
     origin: author

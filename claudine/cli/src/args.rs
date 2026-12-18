@@ -95,6 +95,9 @@ pub(crate) enum Commands {
     /// Check Claudine's configuration, registration, permissions, speech,
     /// and executable path; `--fix` repairs what it safely can.
     Doctor(commands::doctor::DoctorArgs),
+    /// Report what the working-tree change can affect: changed packages,
+    /// the tests to run in three brackets, and documents to review.
+    BlastRadius(commands::blast_radius::BlastRadiusArgs),
     /// Remove Claudine hooks from all agents.
     Uninstall(commands::uninstall::UninstallArgs),
     /// Manage MCP (Model Context Protocol) servers.

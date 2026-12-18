@@ -93,6 +93,9 @@ fn calls() -> Vec<(&'static str, Vec<Value>)> {
         ("decrement_file_index", vec![json!("./review-1.md")]),
         ("has_skill", vec![json!("some-skill")]),
         ("has_local_skill", vec![json!("some-skill")]),
+        ("get_symbols", vec![json!("*")]),
+        ("find_symbol", vec![json!("*")]),
+        ("get_public_symbols", vec![]),
     ]
 }
 
@@ -105,11 +108,22 @@ fn the_call_table_covers_every_input_reading_function() {
     assert_eq!(covered, registered);
 }
 
+/// Input-reading functions whose refused listing entries are omitted
+/// rather than failing the call.
+const SILENT_LISTING_REFUSAL: &[&str] = &["get_symbols", "find_symbol", "get_public_symbols"];
+
 #[test]
 fn every_input_reading_function_asks_the_gate_and_a_refusal_is_typed() {
     let dir = fixture();
     let base = context(dir.path());
     for (name, args) in calls() {
+        // A symbol query admits each file of its scope's listing and leaves
+        // a refused file out of the answer, so a refusal is never an error
+        // (`schemas::slots::scope_tests` proves the file is neither read nor
+        // offered). This fixture has no package scope to list.
+        if SILENT_LISTING_REFUSAL.contains(&name) {
+            continue;
+        }
         let gate = RecordingGate::new(false);
         let result = call_function(name, &args, Some(&gated(&base, &gate))).expect("registered");
         assert!(

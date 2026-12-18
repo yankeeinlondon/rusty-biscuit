@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{BlastRadiusError, SourceRange};
+use super::{BlastRadiusError, SourceRange, SymbolQueryError};
 use crate::findings::{Diagnostic, DiagnosticSource, Severity};
 use crate::markdown::compose::expression::diagnostics::one_based_position;
 use crate::user_events::document::attach_facts;
@@ -219,14 +219,35 @@ pub fn entry_diagnostic(site: &EntrySite<'_>, entry: &str, path: Option<&str>, f
 /// The fatal call error as a classified, unlocated diagnostic whose detail is
 /// the error's typed fields.
 pub fn error_diagnostic(error: &BlastRadiusError) -> Diagnostic {
-    let detail = match error {
+    let code = error.code();
+    finish(Diagnostic::projected(code, Severity::Error, String::new(), None), code, error_detail(error))
+}
+
+/// The typed facts the fatal call error's event sends as its detail: the
+/// same detail an expression failure of `blast_radius()` carries.
+pub(crate) fn error_detail(error: &BlastRadiusError) -> Value {
+    match error {
         BlastRadiusError::NoCheckout { path } => json!({ "path": biscuit_file::to_forward_slash_string(path) }),
         BlastRadiusError::InvalidBase { requested, reason } => json!({ "requested": requested, "reason": reason.as_str() }),
         BlastRadiusError::GitObservationFailed { reason } => json!({ "reason": reason.as_str() }),
         BlastRadiusError::InvalidDocumentRoot { root, reason } => json!({ "root": root, "reason": reason.as_str() }),
-    };
+    }
+}
+
+/// A failed symbol call (`blast-radius/invalid-symbol-query`,
+/// `blast-radius/symbol-index-unavailable`) as a classified, unlocated
+/// diagnostic whose detail is the error's typed fields.
+pub fn symbol_error_diagnostic(error: &SymbolQueryError) -> Diagnostic {
     let code = error.code();
-    finish(Diagnostic::projected(code, Severity::Error, String::new(), None), code, detail)
+    finish(Diagnostic::projected(code, Severity::Error, String::new(), None), code, symbol_error_detail(error))
+}
+
+/// The typed facts a failed symbol call's event sends as its detail.
+pub(crate) fn symbol_error_detail(error: &SymbolQueryError) -> Value {
+    match error {
+        SymbolQueryError::InvalidQuery { query, reason } => json!({ "query": query, "reason": reason.as_str() }),
+        SymbolQueryError::IndexUnavailable { reason } => json!({ "reason": reason.as_str() }),
+    }
 }
 
 /// `blast-radius/listing-invalid`: the structured test listing a host decoded

@@ -102,7 +102,7 @@ fn trigger_refusals_send_the_rule_that_was_broken_and_its_operands() {
     use serde_json::json;
     let cases = [
         ("kind: schema-trigger\nnam: prompt\nmatch:\n  prompt: string(required)\n", "unknown_keys",
-            json!({"keys": ["nam"], "allowed": ["kind", "name", "description", "match", "$schema", "types"]}), "Remove each unknown key"),
+            json!({"keys": ["nam"], "allowed": ["kind", "name", "description", "match", "$schema", "types", "registration-mode"]}), "Remove each unknown key"),
         ("kind: schema-trigger\nname: 42\nmatch:\n  prompt: string(required)\n", "wrong_shape",
             json!({"field": "name", "expected_type": "string", "actual_type": "number"}), "Rewrite the value as a string"),
         ("kind: schema-trigger\nname: Bad_Name\nmatch:\n  prompt: string(required)\n", "invalid_name",
@@ -114,6 +114,10 @@ fn trigger_refusals_send_the_rule_that_was_broken_and_its_operands() {
             json!({"value": "@docs/*.md", "failure": "magic_root"}), "Start it from a relative path"),
         ("kind: schema-trigger\nmatch:\n  prompt: string(mni(1))\n", "type_expression",
             json!({"field": "match.prompt", "grammar": "unknown_option", "option": "mni"}), "`mni` is not a constraint"),
+        ("kind: schema-trigger\nregistration-mode: identifying\nmatch:\n  prompt: string(required)\n", "invalid_value",
+            json!({"field": "registration-mode", "value": "identifying", "allowed": ["additive"]}), "Only these values may be written there"),
+        ("kind: schema-trigger\nregistration-mode: additive\nmatch:\n  prompt: unknown(required)\n$schema:\n  prompt: string(required)\n",
+            "additive_payload", json!({"additive": "required", "property": "prompt"}), "an additive layer only types what the document writes"),
     ];
     let mut messages = Vec::new();
     for (source, rule, operands, remedy) in &cases {

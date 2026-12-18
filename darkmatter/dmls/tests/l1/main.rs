@@ -109,6 +109,7 @@ mod stdio_subprocess;
 mod strict_mode_recovery_spike;
 mod style_markdown_parity;
 mod suggest_constraint_phase1;
+mod symbol_suggestions;
 mod test_layout;
 mod type_definition_arguments;
 mod typed_list_editor;

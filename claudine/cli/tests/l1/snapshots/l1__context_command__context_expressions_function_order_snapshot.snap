@@ -147,6 +147,11 @@ Agentic CLIs
 Repository
   package(where)
   package_area(where)
+Blast Radius
+  blast_radius([options])
+  find_symbol(query)
+  get_public_symbols()
+  get_symbols(query)
 Network
   ipv4([filter])
   ipv6([filter])

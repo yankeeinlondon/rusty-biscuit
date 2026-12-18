@@ -195,11 +195,17 @@ pub(crate) fn transcluding_documents(
     reads
 }
 
-/// The one resolution context of a scan: the checkout root as working
+/// The resolution context of a scan: the checkout root as working
 /// directory and repository root, with no home and no environment, so no
 /// reference can leave the checkout through them.
-fn checkout_context(root: &Path) -> FileResolutionContext {
-    FileResolutionContext::from_snapshot(root, None, HashMap::new()).with_repository_root(root)
+pub(super) fn checkout_context(root: &Path) -> FileResolutionContext {
+    checkout_context_in(root, root)
+}
+
+/// [`checkout_context`] anchored at `directory` inside the checkout, where an
+/// explicit relative path written by a document there resolves.
+pub(super) fn checkout_context_in(root: &Path, directory: &Path) -> FileResolutionContext {
+    FileResolutionContext::from_snapshot(directory, None, HashMap::new()).with_repository_root(root)
 }
 
 fn record(scope: CoverageScope, reason: Option<CoverageReason>, status: CoverageStatus) -> CoverageRecord {
@@ -351,10 +357,12 @@ impl Capture<'_> {
 
 /// What a gated walk found.
 #[derive(Debug, Default)]
-struct Walked {
-    files: Vec<PathBuf>,
-    denied: bool,
-    failed: bool,
+pub(super) struct Walked {
+    pub(super) files: Vec<PathBuf>,
+    /// Each directory listed, with the names of the entries it holds.
+    pub(super) listings: Vec<(PathBuf, Vec<String>)>,
+    pub(super) denied: bool,
+    pub(super) failed: bool,
 }
 
 /// Lists `directory` (already admitted) and, after admitting each, its
@@ -364,8 +372,9 @@ struct Walked {
 /// Each directory is listed by its own one-level walk so that admission
 /// comes before every listing; the walk still applies the `.gitignore`
 /// files of the directory and its ancestors.
-fn walk(directory: &Path, observer: &dyn LocalReadObserver, keep: &dyn Fn(&Path) -> bool, walked: &mut Walked) {
+pub(super) fn walk(directory: &Path, observer: &dyn LocalReadObserver, keep: &dyn Fn(&Path) -> bool, walked: &mut Walked) {
     let mut entries = 0;
+    let mut names = Vec::new();
     let mut failed = None;
     let mut subdirectories = Vec::new();
     let listing = ignore::WalkBuilder::new(directory)
@@ -389,6 +398,7 @@ fn walk(directory: &Path, observer: &dyn LocalReadObserver, keep: &dyn Fn(&Path)
             }
         };
         entries += 1;
+        names.push(entry.file_name().to_string_lossy().into_owned());
         let Some(kind) = entry.file_type() else { continue };
         let path = entry.path();
         if kind.is_dir() {
@@ -408,6 +418,7 @@ fn walk(directory: &Path, observer: &dyn LocalReadObserver, keep: &dyn Fn(&Path)
         }
         None => observer.observe(directory, LocalReadOutcome::Listed { entries }),
     }
+    walked.listings.push((directory.to_path_buf(), names));
     for subdirectory in subdirectories {
         if observer.admit(&subdirectory, LocalProbe::Listing) {
             walk(&subdirectory, observer, keep, walked);
@@ -427,7 +438,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// `path` relative to the checkout root, `/`-separated; `None` outside it
 /// or when a name is not UTF-8.
-fn repo_relative(root: &PathIdentity, path: &Path) -> Option<String> {
+pub(super) fn repo_relative(root: &PathIdentity, path: &Path) -> Option<String> {
     let components = PathIdentity::new(path).strip_prefix(root)?.to_vec();
     let names = components.iter().map(|name| name.to_str()).collect::<Option<Vec<_>>>()?;
     Some(names.join("/"))
@@ -515,13 +526,13 @@ fn within_scope(scope: &str, path: &str) -> bool {
 // ── Name views ───────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Declaration {
-    path: String,
+pub(super) struct Declaration {
+    pub(super) path: String,
     /// In-file qualified name.
-    qualified_name: String,
-    name: String,
-    kind: SymbolKindV2,
-    span: SourceRange,
+    pub(super) qualified_name: String,
+    pub(super) name: String,
+    pub(super) kind: SymbolKindV2,
+    pub(super) span: SourceRange,
 }
 
 impl Declaration {
@@ -579,7 +590,8 @@ impl NameView {
     }
 }
 
-fn names(declaration: &Declaration, name: &str) -> bool {
+/// The authored-name rule a `blast-radius` entry resolves by.
+pub(super) fn names(declaration: &Declaration, name: &str) -> bool {
     declaration.name == name
         || declaration.qualified_name == name
         || declaration
@@ -637,7 +649,7 @@ fn declarations_of(path: &Path, relative: &str, bytes: &[u8]) -> Result<Vec<Decl
 }
 
 /// Tree Hugger's kind as the report spells it (`function`, `enum_variant`).
-fn kind_token(kind: SymbolKindV2) -> String {
+pub(super) fn kind_token(kind: SymbolKindV2) -> String {
     let mut token = String::new();
     for (index, letter) in format!("{kind:?}").chars().enumerate() {
         if letter.is_uppercase() && index > 0 {

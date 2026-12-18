@@ -14,6 +14,7 @@ mod agent_cwd;
 mod agent_text_is_data;
 mod argv_normalization;
 mod authored_text_rendering;
+mod blast_radius_command;
 mod cfg_gate;
 mod characterization_error_routes;
 mod cli_process_fixture;

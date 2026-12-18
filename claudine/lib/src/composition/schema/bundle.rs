@@ -254,6 +254,7 @@ pub fn is_claudine_owned(effective: &EffectiveSchema, property: &str) -> bool {
     else {
         return false;
     };
-    // The registered host's triggers layer first, in its own order.
-    layers.triggers.iter().take(registered.triggers.len()).any(|layered| *layered == source)
+    // The registered host's triggers layer after the additive ones, in its
+    // own order; an additive layer types a key without owning it.
+    layers.triggers.iter().skip(layers.additive).take(registered.triggers.len()).any(|layered| *layered == source)
 }

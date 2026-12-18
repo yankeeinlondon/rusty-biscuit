@@ -399,6 +399,7 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
         ExpressionError::Binding(error) => binding_error_placement(error),
         ExpressionError::Callback { .. } => unreachable!("without_callbacks removes callback wrappers"),
         ExpressionError::List(_) => return None,
+        ExpressionError::BlastRadius { code, detail, .. } => Placement { code, detail: (**detail).clone() },
         ExpressionError::Provider { .. } | ExpressionError::Unavailable(_) | ExpressionError::ObservationPending { .. } => return None,
     };
     Some(placement)

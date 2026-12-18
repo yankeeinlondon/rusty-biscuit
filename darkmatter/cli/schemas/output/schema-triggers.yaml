@@ -41,6 +41,7 @@ types:
         name: string -> the trigger's `name` label; null when it declares none
         matched: boolean(required)
         pending: boolean(required) -> the payload holds schema slots; it resolves only for a matching document
+        registration_mode: enum(identifying,additive;required) -> how a host registration uses the trigger; an additive member types its keys under whatever host the document belongs to and never selects one
         conditions: condition[](required)
     condition:
         index: number(required) -> zero-based authored index

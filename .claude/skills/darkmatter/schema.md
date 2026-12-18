@@ -515,7 +515,10 @@ session's gate for the slot's defining file (or the request base,
 import" }` (deny → `SLOT_DENIED_CODE`, none → `SLOT_APPROVAL_REQUIRED_CODE`,
 the handler asked for this computed target; pre-flight never sees it), and
 `observe` records `Observation`s in the `DataRuntime` (read set, cache
-`InputCheck`s, DMLS watches). The refusal arrives as
+`InputCheck`s, DMLS watches). A listed member of an embedded registration's
+virtual bundle (`<name>/…`) is never asked about or observed: it is served
+from the verified bytes, and `grants/gate.rs::is_schema_file` never probes a
+relative (virtual) defining path. The refusal arrives as
 `SlotResolutionError::Refused`, so `session::needs_grant` and
 `cache::caches_failure` judge `Refused` codes as well as `Failed` ones. The
 template-type `SlotResultKind`s map to their own codes in

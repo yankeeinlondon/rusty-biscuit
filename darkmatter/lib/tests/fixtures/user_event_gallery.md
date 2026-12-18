@@ -1522,6 +1522,92 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: blast-radius/invalid-symbol-query
+
+### Terminal
+
+````text
+■ Error: Invalid Symbol Query: src/**# (blast-radius/invalid-symbol-query)
+  02:34:00 -07:00
+┃ The symbol query `src/**#` is not valid: nothing follows the `#` that separates the
+┃ path glob from the name glob.
+┃
+┃ Write a name glob such as `*Event`, or `path-glob#name-glob` such as `src/**#*Event`.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Symbol Query: src/**# (blast-radius/invalid-symbol-query) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The symbol query <code>src/**#</code> is not valid: nothing follows the `#` that separates the path glob from the name glob.</p><p>Write a name glob such as <code>*Event</code>, or <code>path-glob#name-glob</code> such as <code>src/**#*Event</code>.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Symbol Query: src/\*\*# (blast-radius/invalid-symbol-query) 02:34:00 -07:00
+> The symbol query `src/**#` is not valid: nothing follows the \`#\` that separates the path glob from the name glob.
+>
+> Write a name glob such as `*Event`, or `path-glob#name-glob` such as `src/**#*Event`.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Symbol Query: src/**# (blast-radius/invalid-symbol-query) 02:34:00 -07:00
+┃ The symbol query `src/**#` is not valid: nothing follows the `#` that separates the path glob from the name glob.
+┃
+┃ Write a name glob such as `*Event`, or `path-glob#name-glob` such as `src/**#*Event`.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/invalid-symbol-query",
+  "type": "blast-radius",
+  "subtype": "invalid-symbol-query",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "query": "src/**#",
+    "reason": "empty_name"
+  },
+  "title": "Invalid Symbol Query: src/**#",
+  "message": "The symbol query `src/**#` is not valid: nothing follows the \\`#\\` that separates the path glob from the name glob.\n\nWrite a name glob such as `*Event`, or `path-glob#name-glob` such as `src/**#*Event`."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/invalid-symbol-query",
+    "type": "blast-radius",
+    "subtype": "invalid-symbol-query",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "query": "src/**#",
+      "reason": "empty_name"
+    },
+    "title": "Invalid Symbol Query: src/**#",
+    "message": "The symbol query `src/**#` is not valid: nothing follows the \\`#\\` that separates the path glob from the name glob.\n\nWrite a name glob such as `*Event`, or `path-glob#name-glob` such as `src/**#*Event`."
+  }
+}
+````
+
 ## Catalog: blast-radius/listing-invalid
 
 ### Terminal
@@ -2065,6 +2151,84 @@ The `err` view is the classified record shared by public handlers and machine re
     },
     "title": "Outdated Blast-Radius Entry: LegacyEvent",
     "message": "The `blast-radius` entry `LegacyEvent` matches \\`lib/src/user_events/legacy.rs\\` only at the base: the change removed or moved it. Review the document for the change, then update or remove the entry."
+  }
+}
+````
+
+## Catalog: blast-radius/symbol-index-unavailable
+
+### Terminal
+
+````text
+■ Error: Symbol Index Unavailable (blast-radius/symbol-index-unavailable)
+  02:34:00 -07:00
+┃ The symbol index cannot answer: its database could not be opened. Set
+┃ `TREE_HUGGER_DB` to a writable file, or recover the call with `try(…, [])`.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Symbol Index Unavailable (blast-radius/symbol-index-unavailable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The symbol index cannot answer: its database could not be opened. Set <code>TREE_HUGGER_DB</code> to a writable file, or recover the call with <code>try(…, [])</code>.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Symbol Index Unavailable (blast-radius/symbol-index-unavailable) 02:34:00 -07:00
+> The symbol index cannot answer: its database could not be opened. Set `TREE_HUGGER_DB` to a writable file, or recover the call with `try(…, [])`.
+````
+
+### Plain hover
+
+````text
+■ Error: Symbol Index Unavailable (blast-radius/symbol-index-unavailable) 02:34:00 -07:00
+┃ The symbol index cannot answer: its database could not be opened. Set `TREE_HUGGER_DB` to a writable file, or recover the call with `try(…, [])`.
+````
+
+### JSON
+
+````json
+{
+  "code": "blast-radius/symbol-index-unavailable",
+  "type": "blast-radius",
+  "subtype": "symbol-index-unavailable",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "open_failed"
+  },
+  "title": "Symbol Index Unavailable",
+  "message": "The symbol index cannot answer: its database could not be opened. Set `TREE_HUGGER_DB` to a writable file, or recover the call with `try(…, [])`."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "blast-radius/symbol-index-unavailable",
+    "type": "blast-radius",
+    "subtype": "symbol-index-unavailable",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "open_failed"
+    },
+    "title": "Symbol Index Unavailable",
+    "message": "The symbol index cannot answer: its database could not be opened. Set `TREE_HUGGER_DB` to a writable file, or recover the call with `try(…, [])`."
   }
 }
 ````

@@ -71,7 +71,12 @@ mod counted {
     use crate::work_counters::{Work, WorkSnapshot, snapshot};
 
     /// The Claudine and Darkmatter work one preflight of `path` does.
+    ///
+    /// Claudine's compiled registration loads once per process, before
+    /// counting: its load parses the embedded template payloads' slot
+    /// expressions (the `blast-radius` member's), work no preflight repeats.
     fn work(path: &str) -> (PreflightGraph, WorkSnapshot, darkmatter::work_counters::WorkSnapshot) {
+        crate::composition::schema::bundle::claudine_hosts();
         let claudine = snapshot();
         let darkmatter = darkmatter::work_counters::snapshot();
         let graph = graph(path);

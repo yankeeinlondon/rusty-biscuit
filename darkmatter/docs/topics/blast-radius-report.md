@@ -6,8 +6,9 @@ tests to run, which documents may need an edit, and how much of the
 repository was actually searched. This page describes the report's data
 shape (version 1), which the Darkmatter library defines in
 `darkmatter::blast_radius`, and `darkmatter::blast_radius::blast_radius()`
-produces it. `claudine blast-radius --json` will print this data and the
-`blast_radius()` expression function will return it; both are **planned**.
+produces it. The `blast_radius()` expression function returns it to a
+composed document (see [In a document](#in-a-document)), and
+`claudine blast-radius --json` will print it (**planned**).
 
 ## Getting a report
 
@@ -62,6 +63,102 @@ println!("{}", serde_json::to_string(&report)?);
 
   `git-observation-failed` carries `bare_repository`, `merge_conflicts`,
   `base_object_unreadable`, `ownership_unverifiable`, or `backend`.
+
+## In a document
+
+A composed document can ask for the report, or for the current declarations
+of its own checkout, with four expression functions. Each answers for the
+Git checkout that contains the document itself, so a note transcluded from
+another checkout (`::file ~/notes/review.md`) reports on that checkout, not
+the one the command was run in.
+
+```markdown
+---
+report: "{{ blast_radius({base: 'head', document_roots: []}) }}"
+---
+
+{{ length(report.changes) }} files changed since `HEAD`.
+The entry point is defined in {{ find_symbol('src/**#main').path }}.
+```
+
+| Call | Returns |
+| --- | --- |
+| `blast_radius(options?)` | the version 1 report described on this page |
+| `get_symbols(query)` | every matching declaration (`symbol-record[]`), `[]` when none |
+| `find_symbol(query)` | the first record `get_symbols(query)` would return, or `null` |
+| `get_public_symbols()` | the names a `blast-radius` frontmatter entry can use for the document's package |
+
+**`blast_radius()` options.** `options` is optional, and `blast_radius()`
+and `blast_radius({})` are the same call. It accepts only `base` (a nonempty
+string: `default`, `head`, `upstream`, or a local ref or commit), `depth` (a
+whole number of at least 1), and `document_roots` (a list of nonempty
+strings; `[]` scans no documents). Any other key, a written `null`, or a
+value of the wrong type fails the call with an ordinary argument error. An
+explicit relative root (`./docs`) starts at the document's directory.
+
+The report compares the working tree with Git history, so it is made only
+when a document is really composed. A dry run (`md compose --dry-run`)
+leaves the expression as written and records why; validation and the editor
+never run it; and a schema `{{ … }}` slot may not call it.
+
+**Symbol queries.** A query is a case-sensitive glob over qualified names,
+written one of three ways:
+
+| Query | Searches |
+| --- | --- |
+| `"*Event"` | the document's package; outside a package, its package area; outside both, nothing (`[]`) |
+| `"src/**#*Event"` | the files the path glob before `#` selects, from the checkout root (`./` starts at the document's directory) |
+| `{name: "*Event"}` | the same as the plain string |
+
+Each record has the declaration's `name`, `qualified_name`, `kind`, its
+repository-relative `path`, and its one-based `span`; records are ordered by
+qualified name, path, kind, then span:
+
+```json
+{ "name": "UserEvent", "qualified_name": "UserEvent", "kind": "struct",
+  "path": "darkmatter/lib/src/user_events/event.rs",
+  "span": { "line": 12, "column": 1, "end_line": 40, "end_column": 2 } }
+```
+
+`get_public_symbols()` lists the exported, non-test declarations of the
+document's package (else its area), each spelled as the shortest name suffix
+that names it alone, in its package and in its area: functions first, then
+structs and classes, then enums, then the rest, each group in spelling
+order, at most 5,000 names.
+
+Answers come from Tree Hugger's symbol cache (`TREE_HUGGER_DB`, else
+`~/.tree-hugger.db`, taken from the request's captured environment and
+home). A command analyzes and stores any file the cache does not hold yet;
+the editor answers from what is stored and fills the rest in the background
+(see [Schema Slots](./schemas/schema-slots.md#in-the-editor)). Within one composition each scope is searched once and shared by
+every call, and the files behind a shared answer are recorded as read by
+every call that uses it. Inside a schema slot, a file the slot may not read
+is never opened and never appears in an answer, even one already searched
+for an earlier call, and "the document" is the document being validated,
+not the schema file the slot is written in, so one shared schema offers
+each document its own package's names (see
+[Schema Slots](./schemas/schema-slots.md#symbol-queries-search-the-validated-document)).
+
+**When a call fails.** A failed call stops composition with a registered
+code a `failure` handler can match on `err.code`, with typed facts in
+`err.detail` (see `darkmatter/docs/errors/user-events.md`):
+
+- `blast_radius()` fails with the report's own codes, such as
+  `blast-radius/invalid-base` with `err.detail.requested` and
+  `err.detail.reason`.
+- A symbol query that is not valid fails with
+  `blast-radius/invalid-symbol-query` (`err.detail.query`,
+  `err.detail.reason`, such as `empty_name` for `src/**#`).
+- A symbol cache that cannot be opened fails with
+  `blast-radius/symbol-index-unavailable`. It is a recoverable read failure,
+  so `try(get_public_symbols(), [])` gives `[]` instead.
+
+```yaml
+failure:
+    - when: "err.code == 'blast-radius/invalid-base'"
+      then:
+          - warn: "Base {{ err.detail.requested }} is not a local commit ({{ err.detail.reason }})."
+```
 
 ## The report
 

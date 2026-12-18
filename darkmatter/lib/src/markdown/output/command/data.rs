@@ -319,6 +319,9 @@ pub struct TriggerTraceData {
     /// Whether its payload is a template, resolved only for a matching
     /// document.
     pub pending: bool,
+    /// Its `registration-mode`: `identifying`, or `additive` for a trigger
+    /// that types its keys under any host and never selects one.
+    pub registration_mode: simplified_schema::triggers::RegistrationMode,
     /// Its conditions, in authored order.
     pub conditions: Vec<TriggerConditionData>,
 }
@@ -403,6 +406,7 @@ impl From<&simplified_schema::triggers::TriggerTraceEntry> for TriggerTraceData 
             name: trigger.name.clone(),
             matched: trigger.matched,
             pending: trigger.pending,
+            registration_mode: trigger.registration_mode,
             conditions: trigger
                 .conditions
                 .iter()

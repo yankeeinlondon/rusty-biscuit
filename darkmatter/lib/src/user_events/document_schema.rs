@@ -936,6 +936,14 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
                     detail["value"] = value.clone().into();
                     detail["others"] = others.clone().into();
                 }
+                Rule::InvalidValue { value, allowed } => {
+                    detail["value"] = value.clone().into();
+                    detail["allowed"] = allowed.to_vec().into();
+                }
+                Rule::AdditivePayload { fault, property } => {
+                    detail["additive"] = fault.token().into();
+                    if let Some(property) = property { detail["property"] = property.clone().into(); }
+                }
                 // The token is the whole fact; `_` covers rules a later
                 // version adds, which arrive with their token alone.
                 _ => {}

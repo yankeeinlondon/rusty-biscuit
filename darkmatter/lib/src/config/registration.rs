@@ -57,7 +57,7 @@ pub mod merge;
 pub mod namespaces;
 mod selection;
 
-pub use selection::{HostSelection, RegisteredHosts, Selected, registered_prompt_mode, select};
+pub use selection::{AdditiveMember, HostSelection, RegisteredHosts, Selected, registered_prompt_mode, select};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -204,11 +204,21 @@ pub struct RegisteredTrigger {
     /// names no host file. Diagnostics and inspection name it.
     pub location: PathBuf,
     /// Its conditions as admitted against the names `md` owns: every
-    /// matching alternative requires a key no `md` document has.
-    pub identifying: IdentifyingTrigger,
+    /// matching alternative requires a key no `md` document has. `None` for
+    /// an additive member (`registration-mode: additive`), which never
+    /// identifies its host and so is not held to that rule.
+    pub identifying: Option<IdentifyingTrigger>,
 }
 
 impl RegisteredTrigger {
+    /// Whether the member is additive (`registration-mode: additive`): it
+    /// types the keys its payload declares beneath whichever host the
+    /// document belongs to, and never selects a host.
+    #[must_use]
+    pub fn is_additive(&self) -> bool {
+        self.trigger.envelope.registration_mode == simplified_schema::triggers::RegistrationMode::Additive
+    }
+
     /// The installed trigger file.
     ///
     /// ## Panics
@@ -1023,6 +1033,8 @@ pub enum RegistrationReason {
     TriggerPayloadInvalid,
     /// An identifying trigger could match a document `md` owns.
     IdentifyTooBroad,
+    /// An additive trigger's payload declares a key `md` owns.
+    AdditiveOwnedKey { key: String },
     /// The lifecycle artifact does not load.
     LifecycleArtifactInvalid,
     /// The lifecycle artifact binds a root nothing declares.
@@ -1124,6 +1136,7 @@ impl RegistrationReason {
             Self::TriggerInvalid => "trigger_invalid",
             Self::TriggerPayloadInvalid => "trigger_payload_invalid",
             Self::IdentifyTooBroad => "identify_too_broad",
+            Self::AdditiveOwnedKey { .. } => "additive_owned_key",
             Self::LifecycleArtifactInvalid => "lifecycle_artifact_invalid",
             Self::LifecycleRootUndeclared { .. } => "lifecycle_root_undeclared",
             Self::LifecycleHostMismatch { .. } => "lifecycle_host_mismatch",
@@ -1202,6 +1215,7 @@ impl RegistrationReason {
             | Self::ExtensionPatternKey { member_name }
             | Self::BuiltinMemberRedeclared { member_name } => put("member_name", json!(member_name)),
             Self::LifecycleRootUndeclared { root } => put("root", json!(root)),
+            Self::AdditiveOwnedKey { key } => put("owned_key", json!(key)),
             Self::LifecycleHostMismatch { host, recorded } => {
                 put("host", json!(host));
                 put("recorded", json!(recorded));
@@ -2804,19 +2818,45 @@ fn load_trigger(
             return Err(refuse(HOST_REGISTRATION_CODE, at, RegistrationReason::TriggerInvalid, message).with_error(&error));
         }
     };
-    let identifying = admit_identifying_trigger(&envelope.conditions, owned).map_err(|refusal| {
-        let at = simplified_schema::yaml_documents::load_yaml_document(&text, path).ok().and_then(|loaded| {
+    let locate = |segments: &[&str]| {
+        let segments: Vec<String> = segments.iter().map(|segment| (*segment).to_string()).collect();
+        simplified_schema::yaml_documents::load_yaml_document(&text, path).ok().and_then(|loaded| {
             loaded
-                .byte_range(&simplified_schema::yaml_documents::locating_problem(&["match".to_string()]))
+                .byte_range(&simplified_schema::yaml_documents::locating_problem(&segments))
                 .map(|range| line_column(&text, range.start))
-        });
-        refuse(
-            HOST_IDENTIFY_TOO_BROAD_CODE,
-            at,
-            RegistrationReason::IdentifyTooBroad,
-            format!("the trigger could match a document `md` owns, so it cannot identify the host: {refusal}"),
-        )
-    })?;
+        })
+    };
+    let identifying = if envelope.registration_mode == simplified_schema::triggers::RegistrationMode::Additive {
+        // An additive layer applies under every host, `md` included, so it
+        // may not retype a key `md` owns: a baseline property, a lifecycle
+        // event, or a global.
+        let owned_key = envelope
+            .payload
+            .as_ref()
+            .and_then(serde_yaml_ng::Value::as_mapping)
+            .into_iter()
+            .flat_map(serde_yaml_ng::Mapping::keys)
+            .filter_map(serde_yaml_ng::Value::as_str)
+            .find(|key| owned.contains(*key));
+        if let Some(key) = owned_key {
+            return Err(refuse(
+                HOST_REGISTRATION_CODE,
+                locate(&["$schema", key]),
+                RegistrationReason::AdditiveOwnedKey { key: key.to_string() },
+                format!("the additive trigger declares `{key}`, which `md` owns; an additive layer may only type keys no host owns"),
+            ));
+        }
+        None
+    } else {
+        Some(admit_identifying_trigger(&envelope.conditions, owned).map_err(|refusal| {
+            refuse(
+                HOST_IDENTIFY_TOO_BROAD_CODE,
+                locate(&["match"]),
+                RegistrationReason::IdentifyTooBroad,
+                format!("the trigger could match a document `md` owns, so it cannot identify the host: {refusal}"),
+            )
+        })?)
+    };
     let mut trigger = LoadedTrigger::from_file(path.clone(), Arc::clone(&text), envelope, context.base_dir().to_path_buf());
     // A registered trigger is its own source: its payload resolves from its
     // file, never through the document's schema roots. It may be a root

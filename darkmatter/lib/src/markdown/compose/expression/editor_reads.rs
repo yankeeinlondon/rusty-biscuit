@@ -20,6 +20,9 @@
 //!   gate allowed it; nothing is fetched, registered, or written.
 //! - Source bytes are charged to the observation's shared work budget before
 //!   they are parsed, so a file larger than what is left stops the pass.
+//! - A symbol query (`get_symbols`, `find_symbol`, `get_public_symbols`)
+//!   answers from the stored symbol index alone, never analyzing a file, and
+//!   leaves out any listing or file the gate refuses.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -89,8 +92,9 @@ pub(crate) fn pending(function: &str, reason: PendingReason) -> ExpressionError 
 
 /// Admits a call to `name` that an editor observation's evaluation reached,
 /// before its arguments are evaluated or it runs. Pure functions and the
-/// guarded readers (`load_data`, `file_exists`) run. Any other reader (a
-/// listing included) and an effectful function are
+/// guarded readers (`load_data`, `file_exists`, and the symbol queries,
+/// which answer from stored analyses alone) run. Any other reader (a
+/// listing included, and `blast_radius()`) and an effectful function are
 /// [`PendingReason::Unsupported`], and a captured or volatile one is
 /// [`PendingReason::RuntimeOnly`]. An unknown name is left for dispatch to
 /// fail. A call evaluation never reaches is never judged here, so an unused

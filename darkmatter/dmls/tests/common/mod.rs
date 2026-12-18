@@ -187,6 +187,10 @@ pub struct LspFixture<'workspace> {
     /// dropped, for a fixture started with
     /// [`LspFixture::start_with_slot_gate`].
     slot_gate: Option<crossbeam_channel::Sender<()>>,
+    /// Holds each symbol index refresh until sent to (one refresh per
+    /// message) or dropped, for a fixture started with
+    /// [`LspFixture::start_with_symbol_gate`].
+    symbol_gate: Option<crossbeam_channel::Sender<()>>,
     /// Holds each host presentation until sent to (one per message) or
     /// dropped, for a fixture started with
     /// [`LspFixture::start_with_presentation_gate`].
@@ -347,6 +351,18 @@ impl<'workspace> LspFixture<'workspace> {
         fixture
     }
 
+    /// Like [`LspFixture::start_with_snapshot`], but each symbol index
+    /// refresh waits for [`LspFixture::release_symbol_refresh`] before it
+    /// analyzes anything, so a test can talk to the server while the editor
+    /// is answering from a cold or partial index.
+    pub fn start_with_symbol_gate(workspace: &'workspace LspWorkspace, snapshot: RequestSnapshot) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks { symbol_gate: Some(gate_rx), ..dmls::StartupHooks::default() };
+        let mut fixture = Self::spawn_with_all_hooks(workspace, Duration::ZERO, snapshot, hooks);
+        fixture.symbol_gate = Some(gate_tx);
+        fixture
+    }
+
     /// Like [`LspFixture::start_with_slot_gate`] (without a gate unless
     /// `gated`), with the slot worker answering remote reads from the
     /// transport cache under `cache_root` and the server timed by `clock`
@@ -481,6 +497,16 @@ impl<'workspace> LspFixture<'workspace> {
         self.buffer_received();
     }
 
+    /// [`LspFixture::barrier`], returning every startup event the server
+    /// reported before it, in order.
+    pub fn events_until_barrier(&mut self) -> Vec<dmls::StartupEvent> {
+        let token = self.send_barrier();
+        let mut events = self.startup_events_until(|event| *event == dmls::StartupEvent::Barrier(token));
+        events.pop();
+        self.buffer_received();
+        events
+    }
+
     /// Sends a barrier with a token no earlier one had.
     fn send_barrier(&mut self) -> u64 {
         self.last_barrier += 1;
@@ -511,6 +537,25 @@ impl<'workspace> LspFixture<'workspace> {
     /// Lets every current and later schema-slot job through.
     pub fn open_slot_gate(&mut self) {
         self.slot_gate = None;
+    }
+
+    /// Lets one held symbol index refresh through.
+    pub fn release_symbol_refresh(&self) {
+        if let Some(gate) = &self.symbol_gate {
+            gate.send(()).expect("symbol gate open");
+        }
+    }
+
+    /// Waits for the next finished symbol index refresh the server handled
+    /// and returns whether it was published.
+    pub fn wait_for_symbols_refreshed(&mut self) -> bool {
+        loop {
+            match self.next_event() {
+                Ok(dmls::StartupEvent::SymbolsRefreshed { published }) => return published,
+                Ok(_) => {}
+                Err(error) => panic!("no symbol refresh finished within {MESSAGE_BOUND:?}: {error}"),
+            }
+        }
     }
 
     /// Waits for the next finished schema-slot job the server handled and
@@ -929,6 +974,7 @@ impl<'workspace> LspFixture<'workspace> {
             registry_probe_gate: None,
             startup_probe_gate: None,
             slot_gate: None,
+            symbol_gate: None,
             presentation_gate: None,
             inbox_gate: None,
             last_barrier: 0,

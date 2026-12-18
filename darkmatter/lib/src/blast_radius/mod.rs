@@ -14,6 +14,7 @@ mod brackets;
 mod documents;
 mod findings;
 mod report;
+pub(crate) mod symbols;
 
 pub use report::{
     Bracket, BracketEntry, ChangeClass, ChangeRow, ChangeSide, CoverageReason, CoverageRecord, CoverageScope,
@@ -25,11 +26,17 @@ pub use report::{
 pub use report::BlastRadiusReport;
 pub use findings::{
     EntryFinding, EntrySide, EntrySite, MalformedReason, SymbolCandidate, UncheckableReason, entry_diagnostic,
-    error_diagnostic, listing_invalid_diagnostic,
+    error_diagnostic, listing_invalid_diagnostic, symbol_error_diagnostic,
+};
+pub(crate) use findings::{error_detail, symbol_error_detail};
+pub use symbols::{
+    AnalysisPolicy, FileSelection, IndexUnavailableReason, InvalidQueryReason, NameQuery, PUBLIC_SYMBOL_CAP,
+    RefreshOutcome, SymbolIndex, SymbolQueryError, SymbolReading, SymbolRecord, SymbolRefresh, SymbolRefreshKey,
 };
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 use sniff::SniffError;
@@ -252,31 +259,78 @@ pub fn blast_radius(request: &BlastRadiusRequest) -> Result<BlastRadiusReport, B
 /// its packages, Tree Hugger compares and searches it, and the result is
 /// mapped into the version 1 report.
 ///
-/// Every local read is admitted for now; the caller's read policy arrives
-/// with the expression and command bindings ([`Self::observer`] is where it
-/// plugs in).
-#[derive(Debug, Clone, Default)]
+/// Every local read the report makes outside Git is put to the caller's
+/// read observer ([`Self::with_observer`]) before the path is probed,
+/// listed, or read; without one every read is admitted.
+#[derive(Clone, Default)]
 pub struct InProcessProvider {
     cache: ProviderCache,
+    observer: Option<Arc<dyn LocalReadObserver + Send>>,
+}
+
+impl std::fmt::Debug for InProcessProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InProcessProvider")
+            .field("cache", &self.cache)
+            .field("observer", &self.observer.is_some())
+            .finish()
+    }
 }
 
 /// Whether the in-process provider uses Tree Hugger's persistent cache.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 enum ProviderCache {
-    /// `TREE_HUGGER_DB`, else `~/.tree-hugger.db`, as `hug` uses it.
+    /// `TREE_HUGGER_DB`, else `~/.tree-hugger.db`, read from the process, as
+    /// `hug` uses it.
     #[default]
     Configured,
+    /// The cache a caller opened from its captured inputs
+    /// ([`SymbolCache::configured_from`]).
+    Open(Arc<SymbolCache>),
     Disabled,
 }
 
 impl InProcessProvider {
     /// A provider that analyzes in memory only, never opening a database.
     pub fn uncached() -> Self {
-        Self { cache: ProviderCache::Disabled }
+        Self { cache: ProviderCache::Disabled, observer: None }
     }
 
-    fn observer(&self) -> &'static dyn LocalReadObserver {
-        &AdmitAll
+    /// The provider reading through the cache `snapshot` locates, as `hug`
+    /// would from the same launch: its captured `TREE_HUGGER_DB` (a relative
+    /// value is relative to its request directory), else
+    /// `.tree-hugger.db` in its captured home. Uncached when neither names a
+    /// database; the process itself is never read.
+    pub fn configured_from(snapshot: &crate::markdown::compose::RequestSnapshot) -> Self {
+        let variable = snapshot.env().get("TREE_HUGGER_DB").map(std::ffi::OsString::from);
+        match SymbolCache::configured_from(variable, Some(snapshot.request_dir()), snapshot.home()) {
+            Ok(cache) => Self::default().with_cache(Arc::new(cache)),
+            Err(_) => Self::uncached(),
+        }
+    }
+
+    /// The provider reading through `cache`, which the caller located from
+    /// its own captured environment and home.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<SymbolCache>) -> Self {
+        self.cache = ProviderCache::Open(cache);
+        self
+    }
+
+    /// The provider with `observer` admitting (and observing) every local
+    /// read outside Git: the caller's read policy.
+    #[must_use]
+    pub fn with_observer(mut self, observer: Arc<dyn LocalReadObserver + Send>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    fn observer(&self) -> &dyn LocalReadObserver {
+        match &self.observer {
+            Some(observer) => observer.as_ref(),
+            None => &AdmitAll,
+        }
     }
 }
 
@@ -296,8 +350,13 @@ impl BlastRadiusProvider for InProcessProvider {
             .unwrap_or_else(|| RepoInfo { root: root.clone(), ..RepoInfo::default() });
         // A cache that cannot be located leaves the analysis uncached,
         // which searches exactly as much.
-        let cache = match self.cache {
-            ProviderCache::Configured => SymbolCache::configured().ok(),
+        let configured;
+        let cache = match &self.cache {
+            ProviderCache::Configured => {
+                configured = SymbolCache::configured().ok();
+                configured.as_ref()
+            }
+            ProviderCache::Open(cache) => Some(cache.as_ref()),
             ProviderCache::Disabled => None,
         };
         let observer = self.observer();
@@ -308,7 +367,7 @@ impl BlastRadiusProvider for InProcessProvider {
             depth: request.options.depth,
             catalog: &catalog,
             observer,
-            cache: cache.as_ref().map_or(CachePolicy::Disabled, CachePolicy::Use),
+            cache: cache.map_or(CachePolicy::Disabled, CachePolicy::Use),
             transclusions: Some(&transclusions),
         })
         .map_err(|error| change_error(error, &request.options.base, &request.checkout))?;

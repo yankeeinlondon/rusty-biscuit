@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(not_a_file_reference, remote_reference, unresolvable_reference, manifest_unreadable, invalid_bundle_name, manifest_not_utf8, manifest_yaml_syntax, manifest_empty, manifest_not_a_mapping, unknown_manifest_field, missing_manifest_field, manifest_contract, manifest_unjudged, reserved_member_name, unsupported_format, not_a_host_manifest, sequence_states_need_format_4, malformed_previous_format, missing_digest, missing_lifecycle, catalog_extension, missing_companion_digest, companion_already_named, stray_digest, duplicate_member, case_collision, invalid_member_path, digest_mismatch, linked_member, member_unreadable, bundle_unavailable, wrong_loader, member_not_utf8, member_yaml_syntax, member_envelope, yaml_kind_invalid, list_rendering_kinds, rows_property_undeclared, rows_property_not_list, library_invalid, not_a_schema_document, library_declares_schema, library_without_types, not_a_bundle_member, not_a_namespace_schema, namespace_invalid, namespace_name_invalid, namespace_reserved, namespace_duplicate, extend_not_current, current_extended_twice, current_member_repeated, extension_not_by_name, extension_pattern_key, builtin_member_redeclared, no_verified_companion, declared_type_unresolved, not_a_schema_trigger, trigger_invalid, trigger_payload_invalid, lifecycle_artifact_invalid, lifecycle_root_undeclared, lifecycle_host_mismatch, catalog_invalid, facts_invalid, functions_incomplete; required) -> the check that refused the registration
+        reason: enum(not_a_file_reference, remote_reference, unresolvable_reference, manifest_unreadable, invalid_bundle_name, manifest_not_utf8, manifest_yaml_syntax, manifest_empty, manifest_not_a_mapping, unknown_manifest_field, missing_manifest_field, manifest_contract, manifest_unjudged, reserved_member_name, unsupported_format, not_a_host_manifest, sequence_states_need_format_4, malformed_previous_format, missing_digest, missing_lifecycle, catalog_extension, missing_companion_digest, companion_already_named, stray_digest, duplicate_member, case_collision, invalid_member_path, digest_mismatch, linked_member, member_unreadable, bundle_unavailable, wrong_loader, member_not_utf8, member_yaml_syntax, member_envelope, yaml_kind_invalid, list_rendering_kinds, rows_property_undeclared, rows_property_not_list, library_invalid, not_a_schema_document, library_declares_schema, library_without_types, not_a_bundle_member, not_a_namespace_schema, namespace_invalid, namespace_name_invalid, namespace_reserved, namespace_duplicate, extend_not_current, current_extended_twice, current_member_repeated, extension_not_by_name, extension_pattern_key, builtin_member_redeclared, no_verified_companion, declared_type_unresolved, not_a_schema_trigger, trigger_invalid, trigger_payload_invalid, additive_owned_key, lifecycle_artifact_invalid, lifecycle_root_undeclared, lifecycle_host_mismatch, catalog_invalid, facts_invalid, functions_incomplete; required) -> the check that refused the registration
         reference: string -> the `register` entry as written
         name: string -> the display label of the refused member
         property: string -> the bundle member the refusal is about
@@ -47,6 +47,7 @@ $schema:
         rows_property: string -> the property a list kind names for its rows
         namespace: string -> the expression namespace as declared
         member_name: string -> the namespace member as declared
+        owned_key: string -> the key an additive trigger declares that `md` owns
         root: string -> the lifecycle root the artifact names
         host: string -> the host the manifest claims
         recorded: string -> the host the lifecycle artifact records
@@ -159,6 +160,10 @@ The namespace member `{{ err.detail.member_name }}` {{ err.detail.reason == "cur
 
 ::block when="err.detail.reason == 'not_a_schema_trigger' || err.detail.reason == 'trigger_invalid' || err.detail.reason == 'trigger_payload_invalid'"
 {{ err.detail.reason == "not_a_schema_trigger" ? "The member is not a schema trigger." : err.detail.reason == "trigger_invalid" ? "The schema trigger is invalid." : "The schema trigger's payload is invalid." }}
+::end-block
+
+::block when="err.detail.reason == 'additive_owned_key'"
+The additive schema trigger declares `{{ err.detail.owned_key }}`, which `md` owns as a frontmatter property, lifecycle event, or global. An additive trigger types its keys beneath every host, so it may not retype one `md` owns. Rename the key, or register the trigger without `registration-mode: additive`.
 ::end-block
 
 ::block when="err.detail.reason == 'lifecycle_artifact_invalid' || err.detail.reason == 'lifecycle_root_undeclared' || err.detail.reason == 'lifecycle_host_mismatch'"

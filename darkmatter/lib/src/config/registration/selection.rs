@@ -2,10 +2,13 @@
 //!
 //! [`RegisteredHosts`] holds one request's loaded registrations, grouped by
 //! [`agreement`] once. [`RegisteredHosts::identify`] matches every usable
-//! host's registered triggers against a document's authored frontmatter and
-//! path, with ordinary trigger semantics; the same match decides which
-//! triggers' payloads apply. A document no host's trigger matches is an `md`
-//! document: nothing in a schema root ever names a host. Selection is
+//! host's identifying registered triggers against a document's authored
+//! frontmatter and path, with ordinary trigger semantics; the same match
+//! decides which triggers' payloads apply. A document no host's trigger
+//! matches is an `md` document: nothing in a schema root ever names a host.
+//! An additive trigger (`registration-mode: additive`) never takes part in
+//! that choice: every usable host's matching additive triggers are collected
+//! beside it ([`Selected::additive`]), whichever host is selected. Selection is
 //! passive: it reads no file, writes nothing, fetches nothing, and prompts
 //! for nothing.
 //!
@@ -71,13 +74,36 @@ pub struct Selected {
     /// [`RegisteredHosts::diagnostics`], so a caller reporting both should
     /// report each distinct record once.
     pub diagnostics: Vec<RegistrationDiagnostic>,
+    /// Every usable host's additive triggers that match the document, in
+    /// host (first-claim) then bundle-path order, whichever host was
+    /// selected, `md` and an ambiguous selection included. A host whose
+    /// registrations conflict contributes none.
+    pub additive: Vec<AdditiveMember>,
+}
+
+/// A matching additive trigger ([`Selected::additive`]).
+#[derive(Debug, Clone)]
+pub struct AdditiveMember {
+    /// The host that registers it.
+    pub profile: Arc<RegisteredHostProfile>,
+    /// Its index in the profile's
+    /// [`triggers`](RegisteredHostProfile::triggers).
+    pub index: usize,
+}
+
+impl AdditiveMember {
+    /// The registered trigger.
+    #[must_use]
+    pub fn trigger(&self) -> &super::RegisteredTrigger {
+        &self.profile.triggers()[self.index]
+    }
 }
 
 impl Selected {
     /// No host: an `md` document.
     #[must_use]
     pub const fn md() -> Self {
-        Self { selection: HostSelection::Md, matched: Vec::new(), diagnostics: Vec::new() }
+        Self { selection: HostSelection::Md, matched: Vec::new(), diagnostics: Vec::new(), additive: Vec::new() }
     }
 
     /// The selected profile's matched triggers, in bundle-path order; empty
@@ -224,6 +250,8 @@ impl RegisteredHosts {
     /// and `./` patterns from `context`'s tree root,
     /// [`FileResolutionContext::base_dir`], as for a user-level schema root).
     /// [`Selected::matched`] lists the selected host's matched triggers.
+    /// Only identifying triggers select a host; [`Selected::additive`]
+    /// lists the matching additive ones of every usable host.
     #[must_use]
     pub fn identify(&self, frontmatter: &Value, document: Option<&Path>, context: &FileResolutionContext) -> Selected {
         let frontmatter: Cow<'_, Value> = match frontmatter.as_object() {
@@ -238,29 +266,41 @@ impl RegisteredHosts {
             Some(document) => PathSubject::new(document, context).with_pattern_cwd(context.base_dir()),
             None => PathSubject::detached(),
         };
-        let matched_by = |profile: &RegisteredHostProfile| -> Vec<usize> {
+        let matched_by = |profile: &RegisteredHostProfile, additive: bool| -> Vec<usize> {
             profile
                 .triggers()
                 .iter()
                 .enumerate()
+                .filter(|(_, trigger)| trigger.is_additive() == additive)
                 .filter(|(_, trigger)| trigger.trigger.envelope.conditions.matches(&frontmatter, &subject))
                 .map(|(index, _)| index)
                 .collect()
         };
+        let additive: Vec<AdditiveMember> = self
+            .claims
+            .iter()
+            .filter_map(|claim| match claim {
+                HostClaim::Agreed { profile, .. } => Some(profile),
+                HostClaim::Conflict { .. } => None,
+            })
+            .flat_map(|profile| {
+                matched_by(profile, true).into_iter().map(|index| AdditiveMember { profile: Arc::clone(profile), index })
+            })
+            .collect();
         let mut hosts: Vec<String> = Vec::new();
         let mut agreed: Vec<(&Arc<RegisteredHostProfile>, Vec<usize>)> = Vec::new();
         let mut diagnostics = Vec::new();
         for claim in &self.claims {
             match claim {
                 HostClaim::Agreed { profile, .. } => {
-                    let matched = matched_by(profile);
+                    let matched = matched_by(profile, false);
                     if !matched.is_empty() {
                         hosts.push(profile.host().to_string());
                         agreed.push((profile, matched));
                     }
                 }
                 HostClaim::Conflict { host, claims } => {
-                    if claims.iter().any(|claim| !matched_by(claim).is_empty()) {
+                    if claims.iter().any(|claim| !matched_by(claim, false).is_empty()) {
                         hosts.push(host.clone());
                         diagnostics.extend(claim.diagnostics());
                     }
@@ -268,7 +308,7 @@ impl RegisteredHosts {
             }
         }
         if hosts.is_empty() {
-            return Selected::md();
+            return Selected { additive, ..Selected::md() };
         }
         if diagnostics.is_empty()
             && let [(profile, matched)] = agreed.as_mut_slice()
@@ -277,6 +317,7 @@ impl RegisteredHosts {
                 selection: HostSelection::Registered(Arc::clone(profile)),
                 matched: std::mem::take(matched),
                 diagnostics: Vec::new(),
+                additive,
             };
         }
         if hosts.len() > 1
@@ -313,7 +354,7 @@ impl RegisteredHosts {
                 related: Vec::new(),
             });
         }
-        Selected { selection: HostSelection::Ambiguous(hosts), matched: Vec::new(), diagnostics }
+        Selected { selection: HostSelection::Ambiguous(hosts), matched: Vec::new(), diagnostics, additive }
     }
 
     fn first_entry_of(&self, hosts: &[String]) -> Option<super::Registration> {
