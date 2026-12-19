@@ -190,6 +190,23 @@ of every live worktree on that host. To rehearse, use a linked worktree, or
 publish from fetched files with `observation_notes.py publish-receipt --kind
 rig`.
 
+**A stopped leg leaves its run folders, and build-wsl's disk fills.** Each
+leg writes `<clone dir>/cross-check-<host>-<pid>-<time>-{build,consume,…}`
+(1–3 GB each) and removes them only when it ends normally; a leg whose local
+`just cross-check` is killed leaves them, and the lock if it held one. On
+build-wsl one clone's target dir reached 70 GB, and the shared disk went from
+29 GB to 0 free within three legs; a full disk shows as `unable to write
+file` during checkout or `No space left on device (os error 28)` while
+compiling, and the summary says `the run never reached its tests`. That is
+not a test failure: with no leg running (`pgrep -af "nextest|cargo "`), remove
+the leftover run folders and `rusty-biscuit/target/<triple>/debug/incremental`
+of your own clone, `git worktree prune` in it, and rerun. The login shell
+there is zsh, where an unmatched glob aborts the whole command line, so wrap
+cleanup in `bash -c`. On an otherwise idle rig (measured 2026-12-18),
+`claudine` took 21 minutes on WSL2 and 22 on Windows, and `claudine-cli` 51
+and 53; one agent background job may run for two hours, so queue these two
+packages in a job of their own.
+
 **Working around a stale lock** (Linux). Make a private clone that only
 *reads* the standing one: `git clone --shared --no-checkout <clone
 dir>/rusty-biscuit ~/scratch/<name>`. Send any missing base commit as a
