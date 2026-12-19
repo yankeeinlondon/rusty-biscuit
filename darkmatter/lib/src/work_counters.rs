@@ -102,6 +102,12 @@ pub enum Work {
     /// A cached slot resolution's input file read again to confirm its bytes
     /// are unchanged.
     SlotInputRehash,
+    /// A directory listed to capture a symbol scope. An answer from the
+    /// scope's publication lists none.
+    SymbolScopeListing,
+    /// A source file read to capture a symbol scope. An answer from the
+    /// scope's publication reads none.
+    SymbolSourceRead,
     /// A shipped artifact's bytes decoded (any owner; counted by
     /// simplified-schema's shared loader).
     ArtifactDecode,
@@ -200,6 +206,8 @@ impl Work {
         Work::StandaloneImportCheck,
         Work::SlotResolution,
         Work::SlotInputRehash,
+        Work::SymbolScopeListing,
+        Work::SymbolSourceRead,
         Work::ArtifactDecode,
         Work::ArtifactAccept,
         Work::ArtifactGeneration,

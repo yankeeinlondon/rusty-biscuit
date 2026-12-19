@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::ExpressionError;
 use super::ResolutionContext;
+use super::data::{Observation, ObservationKind};
 use super::functions::{ReadKind, call_function, input_reading_functions};
 use super::read_gate::{GateRefusal, ReadGate, ReadLocation, ReadTarget};
 
@@ -134,6 +135,18 @@ fn every_input_reading_function_asks_the_gate_and_a_refusal_is_typed() {
         // Without a gate the same call answers.
         assert!(call_function(name, &args, Some(&base)).expect("registered").is_ok(), "{name}");
     }
+}
+
+/// A cached answer that used a file's indexed declarations is served only to
+/// a reader who may read that file's content.
+#[test]
+fn indexed_declarations_need_the_permission_a_content_read_needs() {
+    let target = |kind| {
+        let entry = "/work/src/lib.rs".to_owned();
+        ReadTarget::from_observation("get_public_symbols", &Observation { entry, kind, hash: None }).unwrap()
+    };
+    assert_eq!(target(ObservationKind::Indexed), target(ObservationKind::File));
+    assert_eq!(target(ObservationKind::Indexed).kind, ReadKind::Content);
 }
 
 #[test]

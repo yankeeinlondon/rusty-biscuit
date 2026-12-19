@@ -14,8 +14,8 @@ use std::rc::Rc;
 use tree_hugger::blast_radius::{
     BinaryLead, CoverageEntry, CoverageReason as ThReason, CoverageScope as ThScope, CoverageStage,
     CoverageStatus as ThStatus, ExportBinding, ExportChangeKind, FileAnalysisStatus, LedgerChangeKind, LedgerRow,
-    NameMatch as ThNameMatch, NextestPlacement, PackageEvidence, PackageOwner, Proof as ThProof, ReadEvidence,
-    RepositoryFacts, RunnerPlacement, TestPlacement, UnplacedReason as ThUnplaced, WitnessKind as ThWitnessKind,
+    NameMatch as ThNameMatch, NextestPlacement, PackageDependent, PackageEvidence, PackageOwner, Proof as ThProof, ReadEvidence,
+    RepositoryFacts, RunnerPlacement, SeedEvidence, TestPlacement, UnplacedReason as ThUnplaced, WitnessKind as ThWitnessKind,
     WitnessStep as ThStep, WitnessedTest,
 };
 use tree_hugger::change::{ChangeClass as ThClass, ChangeKind};
@@ -84,25 +84,33 @@ pub(crate) fn assemble(facts: &RepositoryFacts, lookups: &Lookups<'_>) -> Assemb
     let full = full_run_set(facts, &packages);
     let mut builder = Builder { texts: &texts, coverage: &mut coverage, entries: BTreeMap::new() };
 
-    // Bracket 1 and 3 candidates from the changed declarations.
+    let seams: BTreeMap<String, Seam> =
+        full.iter().map(|manifest| (manifest.clone(), seam(manifest, facts, &packages))).collect();
+    let state = |provider: &str| seams.get(provider).map(|seam| seam.decision.state);
+
+    // Bracket 1 candidates from the changed declarations, and what each
+    // change to a package's interface reaches in its consumers.
     let mut consumers: BTreeMap<String, Consumer> = BTreeMap::new();
-    for seed in &facts.seeds {
+    for (at, seed) in facts.seeds.iter().enumerate() {
         let provider = manifest_of(&seed.package);
+        // An incomplete inspection could hide an interface change behind any
+        // changed declaration of the package.
+        let interface = seams.get(&provider).is_some_and(|seam| seam.incomplete) || packages.exports(&provider, seed);
         for test in &seed.tests {
             let candidate = builder.seed_candidate(test);
             match test.package.as_ref().map(manifest_of) {
                 Some(owner) if owner == provider => {
                     builder.add((Bracket::ChangedSymbols, RunKind::Narrowed, provider.clone()), candidate);
                 }
-                Some(owner) => consumers.entry(owner).or_default().add(&provider, candidate),
-                None => {}
+                Some(owner) if interface => consumers.entry(owner).or_default().test(&provider, Change::Seed(at), candidate),
+                _ => {}
             }
         }
-        for dependent in &seed.dependents {
-            if let Some(owner) = dependent.package.as_ref().map(manifest_of)
-                && owner != provider
-            {
-                consumers.entry(owner).or_default().providers.insert(provider.clone());
+        for (owner, dependent) in elsewhere(&seed.dependents, &provider) {
+            let consumer = consumers.entry(owner).or_default();
+            consumer.providers.insert(provider.clone());
+            if interface {
+                consumer.uses(&provider, Change::Seed(at), dependent.proof, builder.use_witness(WitnessKind::Reference, Vec::new(), dependent));
             }
         }
     }
@@ -111,37 +119,54 @@ pub(crate) fn assemble(facts: &RepositoryFacts, lookups: &Lookups<'_>) -> Assemb
         for dependent in &package.dependents {
             consumers.entry(manifest_of(dependent)).or_default().providers.insert(provider.clone());
         }
+        for (at, export) in package.exports.iter().enumerate() {
+            for test in &export.tests {
+                if let Some(owner) = test.package.as_ref().map(manifest_of).filter(|owner| *owner != provider) {
+                    let candidate = builder.seed_candidate(test);
+                    consumers.entry(owner).or_default().test(&provider, Change::Export(at), candidate);
+                }
+            }
+            for (owner, dependent) in elsewhere(&export.dependents, &provider) {
+                let witness = builder.use_witness(WitnessKind::Reference, Vec::new(), dependent);
+                consumers.entry(owner).or_default().uses(&provider, Change::Export(at), dependent.proof, witness);
+            }
+        }
     }
 
     // Bracket 1 and changed-input candidates from the readers of changed
-    // paths.
-    for read in &facts.reads {
-        let Some(reader) = read.package.as_ref().map(manifest_of) else { continue };
-        let key = if full.contains(&reader) {
-            (Bracket::ChangedSymbols, RunKind::Narrowed, reader)
-        } else if read.role == ReadRole::TestRead {
-            (Bracket::ChangedPackages, RunKind::ChangedInput, reader)
-        } else {
-            continue;
-        };
-        let mut any = false;
+    // paths. A test is filed under its own package, a whole-binary lead
+    // under the reader's, whose target it is.
+    for (at, read) in facts.reads.iter().enumerate() {
+        let reader = read.package.as_ref().map(manifest_of);
         for test in &read.tests {
-            any = true;
+            let Some(owner) = test.package.as_ref().map(manifest_of) else { continue };
             let candidate = builder.read_candidate(read, test);
-            builder.add(key.clone(), candidate);
+            if let Some(provider) = reader.as_ref().filter(|provider| **provider != owner && read.role == ReadRole::ShippedEmbed)
+                && candidate.placed()
+            {
+                consumers.entry(owner.clone()).or_default().change(provider, Change::Read(at)).selected = true;
+            }
+            builder.add(input_key(&full, owner), candidate);
         }
+        let Some(reader) = reader else { continue };
+        if read.role == ReadRole::ShippedEmbed {
+            for (owner, dependent) in elsewhere(&read.dependents, &reader) {
+                let witness = builder.use_witness(read_kind(read), builder.read_steps(read), dependent);
+                consumers.entry(owner).or_default().uses(&reader, Change::Read(at), dependent.proof, witness);
+            }
+        }
+        if !full.contains(&reader) && read.role != ReadRole::TestRead {
+            continue;
+        }
+        let key = input_key(&full, reader);
         for lead in &read.binary_leads {
-            any = true;
             let candidate = builder.lead_candidate(read, lead);
             builder.add(key.clone(), candidate);
         }
-        if !any && key.1 == RunKind::ChangedInput {
+        if read.tests.is_empty() && read.binary_leads.is_empty() && key.1 == RunKind::ChangedInput {
             builder.entries.entry(key).or_default();
         }
     }
-
-    let seams: BTreeMap<String, SeamDecision> =
-        full.iter().map(|manifest| (manifest.clone(), seam(manifest, facts, &packages))).collect();
 
     let mut brackets = Vec::new();
     for ((bracket, run, manifest), candidates) in std::mem::take(&mut builder.entries) {
@@ -151,13 +176,13 @@ pub(crate) fn assemble(facts: &RepositoryFacts, lookups: &Lookups<'_>) -> Assemb
             RunKind::ChangedInput if !candidates.iter().any(trusted) => (RunStatus::NeedsReview, Some(EntryReason::NoTrustedSelector)),
             _ => (RunStatus::Proposed, None),
         };
-        brackets.push(entry(bracket, run, status, owner, lookups, None, candidates, reason));
+        brackets.push(entry(bracket, run, status, owner, lookups, None, candidates, Vec::new(), reason));
     }
 
     for manifest in &full {
         let Some(owner) = packages.owner(manifest) else { continue };
-        let seam = seams.get(manifest).cloned();
-        brackets.push(entry(Bracket::ChangedPackages, RunKind::FullPackage, RunStatus::Proposed, owner, lookups, seam, Vec::new(), None));
+        let seam = seams.get(manifest).map(|seam| seam.decision.clone());
+        brackets.push(entry(Bracket::ChangedPackages, RunKind::FullPackage, RunStatus::Proposed, owner, lookups, seam, Vec::new(), Vec::new(), None));
     }
     let review: BTreeSet<String> = facts
         .build_inputs
@@ -169,48 +194,86 @@ pub(crate) fn assemble(facts: &RepositoryFacts, lookups: &Lookups<'_>) -> Assemb
     for manifest in &review {
         let Some(owner) = packages.owner(manifest) else { continue };
         let reason = Some(EntryReason::EvidenceIncomplete);
-        brackets.push(entry(Bracket::ChangedPackages, RunKind::FullPackage, RunStatus::NeedsReview, owner, lookups, None, Vec::new(), reason));
+        brackets.push(entry(Bracket::ChangedPackages, RunKind::FullPackage, RunStatus::NeedsReview, owner, lookups, None, Vec::new(), Vec::new(), reason));
     }
 
     for (manifest, consumer) in consumers {
         let Some(owner) = packages.owner(&manifest) else { continue };
-        let state = |provider: &String| seams.get(provider).map(|seam| seam.state);
-        let changed = consumer.providers.iter().any(|provider| state(provider) == Some(SeamState::Changed));
-        let undetermined = consumer.providers.iter().any(|provider| state(provider) == Some(SeamState::Undetermined));
-        let unchanged = consumer.providers.iter().any(|provider| state(provider) == Some(SeamState::Unchanged));
-        let candidates: Vec<TestCandidate> = consumer
-            .candidates
-            .into_iter()
-            .filter(|(provider, _)| matches!(state(provider), Some(SeamState::Changed | SeamState::Undetermined)))
-            .flat_map(|(_, merged)| merged.into_values())
-            .fold(BTreeMap::new(), |mut all, merged| {
-                merge_into(&mut all, merged);
-                all
-            })
-            .into_values()
-            .map(Merged::finish)
-            .collect();
-        let (status, reason, candidates) = if full.contains(&manifest) {
+        let with = |wanted: SeamState| consumer.providers.iter().filter(move |provider| state(provider) == Some(wanted));
+        let changed = with(SeamState::Changed).next().is_some();
+        let undetermined = with(SeamState::Undetermined).next().is_some();
+        let unchanged = with(SeamState::Unchanged).next().is_some();
+        let searched = !damaged(facts, &manifest)
+            && !unsearched(facts, owner)
+            && with(SeamState::Changed)
+                .all(|provider| seams.get(provider).is_some_and(Seam::searchable) && !damaged(facts, provider) && !embeds_unsearched(facts, provider));
+
+        // Of the changed interfaces: a runnable test was selected here, a use
+        // is proven, or a use is at least spelled.
+        let (mut selected, mut proven, mut spelled) = (false, false, false);
+        let mut candidates = BTreeMap::new();
+        let mut uses: BTreeSet<Witness> = BTreeSet::new();
+        let mut leads: BTreeSet<Witness> = BTreeSet::new();
+        for ((provider, change), reached) in consumer.reached {
+            let certain = match state(&provider) {
+                // Beside a proven trigger, a declaration not known to be
+                // exported is still only a possible interface change.
+                Some(SeamState::Changed) => match change {
+                    Change::Seed(at) => packages.exports(&provider, &facts.seeds[at]),
+                    Change::Export(_) | Change::Read(_) => true,
+                },
+                Some(SeamState::Undetermined) => false,
+                _ => continue,
+            };
+            let placed = reached.candidates.values().any(Merged::placed);
+            let proven_test = reached.candidates.values().any(|candidate| candidate.proof != Proof::NameOnly);
+            for candidate in reached.candidates.into_values() {
+                merge_into(&mut candidates, candidate);
+            }
+            selected |= certain && placed;
+            if placed || reached.selected {
+                continue;
+            }
+            if certain && (proven_test || !reached.uses.is_empty()) {
+                proven = true;
+            } else {
+                spelled = true;
+            }
+            uses.extend(reached.uses);
+            leads.extend(reached.leads);
+        }
+        let candidates: Vec<TestCandidate> = candidates.into_values().map(Merged::finish).collect();
+
+        let (status, reason) = if full.contains(&manifest) {
             if !changed && !undetermined {
                 continue;
             }
-            (RunStatus::Skipped, Some(EntryReason::CoveredByFullRun), candidates)
-        } else if changed && candidates.iter().any(trusted) {
-            (RunStatus::Proposed, None, candidates)
-        } else if changed && !candidates.is_empty() {
-            (RunStatus::NeedsReview, Some(EntryReason::NoTrustedSelector), candidates)
-        } else if undetermined {
-            (RunStatus::NeedsReview, Some(EntryReason::EvidenceIncomplete), candidates)
+            (RunStatus::Skipped, Some(EntryReason::CoveredByFullRun))
+        } else if selected {
+            (RunStatus::Proposed, None)
+        } else if proven {
+            (RunStatus::NeedsReview, Some(EntryReason::NoTrustedSelector))
+        } else if spelled || undetermined || changed && !searched {
+            (RunStatus::NeedsReview, Some(EntryReason::EvidenceIncomplete))
         } else if changed {
-            // The search ran and no code of the consumer uses the changed
-            // interface.
+            // The search was complete, and nothing here uses the changed
+            // interface outside the tests a changed-input run selects.
             continue;
         } else if unchanged {
-            (RunStatus::Skipped, Some(EntryReason::SeamUnchanged), Vec::new())
+            (RunStatus::Skipped, Some(EntryReason::SeamUnchanged))
         } else {
             continue;
         };
-        brackets.push(entry(Bracket::Dependents, RunKind::Narrowed, status, owner, lookups, None, candidates, reason));
+        let shown = match reason {
+            Some(EntryReason::CoveredByFullRun) => BTreeSet::new(),
+            Some(EntryReason::EvidenceIncomplete) => uses.into_iter().chain(leads).collect(),
+            _ => uses,
+        };
+        let uses = shown
+            .into_iter()
+            .filter(|witness| !candidates.iter().flat_map(|candidate| &candidate.evidence).any(|evidence| evidence.steps.starts_with(&witness.steps)))
+            .collect();
+        brackets.push(entry(Bracket::Dependents, RunKind::Narrowed, status, owner, lookups, None, candidates, uses, reason));
     }
 
     Assembled { changes, brackets, coverage: coverage.into_iter().collect() }
@@ -225,6 +288,7 @@ fn entry(
     lookups: &Lookups<'_>,
     seam: Option<SeamDecision>,
     candidates: Vec<TestCandidate>,
+    uses: Vec<Witness>,
     reason: Option<EntryReason>,
 ) -> BracketEntry {
     BracketEntry {
@@ -235,8 +299,62 @@ fn entry(
         launch_directory: (lookups.launch)(owner),
         seam,
         candidates,
+        uses,
         reason,
     }
+}
+
+/// The entry a test that reads a changed path, or a whole-binary lead, of
+/// the package at `manifest` belongs to.
+fn input_key(full: &BTreeSet<String>, manifest: String) -> EntryKey {
+    if full.contains(&manifest) {
+        (Bracket::ChangedSymbols, RunKind::Narrowed, manifest)
+    } else {
+        (Bracket::ChangedPackages, RunKind::ChangedInput, manifest)
+    }
+}
+
+/// `dependents` in another package than `provider`, each with its manifest.
+fn elsewhere<'d>(dependents: &'d [PackageDependent], provider: &str) -> impl Iterator<Item = (String, &'d PackageDependent)> {
+    dependents.iter().filter_map(move |dependent| {
+        let owner = manifest_of(dependent.package.as_ref()?);
+        (owner != provider).then_some((owner, dependent))
+    })
+}
+
+// Why finding no use of a changed interface may not mean there is none. A
+// dependency declaration that proves no edge and the depth bound are not
+// reasons: registry dependencies alone would leave every package for review.
+
+/// Whether the reference search of `consumer`'s own files was incomplete.
+fn unsearched(facts: &RepositoryFacts, consumer: &PackageOwner) -> bool {
+    facts.coverage.iter().any(|entry| {
+        entry.stage == CoverageStage::References
+            && entry.status != ThStatus::Searched
+            && entry.reason != Some(ThReason::DepthTruncated)
+            && matches!(&entry.scope, ThScope::Package { dir } if *dir == consumer.dir)
+    })
+}
+
+/// Whether the cross-package search had no complete view of the package at
+/// `manifest`, which the coverage detail names.
+fn damaged(facts: &RepositoryFacts, manifest: &str) -> bool {
+    facts.coverage.iter().any(|entry| {
+        entry.stage == CoverageStage::Dependents
+            && matches!(entry.reason, Some(ThReason::IncompleteSources | ThReason::ProviderNotCaptured))
+            && entry.detail.as_deref() == Some(manifest)
+    })
+}
+
+/// Whether the package at `manifest` ships an embed of a changed file whose
+/// users could not all be looked for. That includes one whose declaration is
+/// gone: an unchanged public function may have passed its text on.
+fn embeds_unsearched(facts: &RepositoryFacts, manifest: &str) -> bool {
+    facts.reads.iter().any(|read| {
+        read.role == ReadRole::ShippedEmbed
+            && (!read.followed || read.callers_uncertain)
+            && read.package.as_ref().is_some_and(|reader| manifest_of(reader) == manifest)
+    })
 }
 
 /// A candidate whose selector can run as it stands.
@@ -249,6 +367,8 @@ struct Packages<'f> {
     by_manifest: BTreeMap<String, &'f PackageOwner>,
     by_dir: HashMap<&'f str, String>,
     evidence: BTreeMap<String, &'f PackageEvidence>,
+    /// Per package, [`interface_declarations`].
+    interface: BTreeMap<String, BTreeSet<(String, &'f str)>>,
 }
 
 impl<'f> Packages<'f> {
@@ -260,6 +380,10 @@ impl<'f> Packages<'f> {
         for package in &facts.packages {
             owners.push(&package.owner);
             owners.extend(&package.dependents);
+            for export in &package.exports {
+                owners.extend(export.tests.iter().filter_map(|test| test.package.as_ref()));
+                owners.extend(export.dependents.iter().filter_map(|dependent| dependent.package.as_ref()));
+            }
         }
         for input in &facts.build_inputs {
             owners.extend(input.affected.iter().chain(&input.needs_review));
@@ -272,6 +396,7 @@ impl<'f> Packages<'f> {
         for read in &facts.reads {
             owners.extend(read.package.as_ref());
             owners.extend(read.tests.iter().filter_map(|test| test.package.as_ref()));
+            owners.extend(read.dependents.iter().filter_map(|dependent| dependent.package.as_ref()));
         }
         let mut by_manifest = BTreeMap::new();
         let mut by_dir = HashMap::new();
@@ -280,11 +405,18 @@ impl<'f> Packages<'f> {
             by_manifest.entry(manifest_of(owner)).or_insert(owner);
         }
         let evidence = facts.packages.iter().map(|package| (manifest_of(&package.owner), package)).collect();
-        Self { by_manifest, by_dir, evidence }
+        let interface = facts.packages.iter().map(|package| (manifest_of(&package.owner), interface_declarations(package))).collect();
+        Self { by_manifest, by_dir, evidence, interface }
     }
 
     fn owner(&self, manifest: &str) -> Option<&'f PackageOwner> {
         self.by_manifest.get(manifest).copied()
+    }
+
+    /// Whether `seed` is known to belong to the interface of its package, at
+    /// `provider`.
+    fn exports(&self, provider: &str, seed: &SeedEvidence) -> bool {
+        self.interface.get(provider).is_some_and(|names| names.contains(&(text_of(&seed.path), seed.qualified_name.as_str())))
     }
 
     /// The manifest of the package at `dir`; the directory itself when the
@@ -327,8 +459,8 @@ fn below<'p>(path: &'p str, dir: &str) -> Option<&'p str> {
 
 /// The packages bracket 2 runs in full: every changed Cargo package (an
 /// owned file changed on either side), every member a build input is
-/// attributed to, and every package whose shipped code embeds a changed
-/// path.
+/// attributed to, and every package whose shipped code embeds, or may embed,
+/// a changed path.
 fn full_run_set(facts: &RepositoryFacts, packages: &Packages<'_>) -> BTreeSet<String> {
     let mut full: BTreeSet<String> = facts
         .packages
@@ -341,7 +473,7 @@ fn full_run_set(facts: &RepositoryFacts, packages: &Packages<'_>) -> BTreeSet<St
         facts
             .reads
             .iter()
-            .filter(|read| read.role == ReadRole::ShippedEmbed)
+            .filter(|read| read.role == ReadRole::ShippedEmbed || read.may_ship)
             .filter_map(|read| read.package.as_ref())
             .filter(|owner| is_cargo(owner))
             .map(manifest_of),
@@ -350,10 +482,31 @@ fn full_run_set(facts: &RepositoryFacts, packages: &Packages<'_>) -> BTreeSet<St
     full
 }
 
+/// A package's seam decision, and whether the inspection behind it could
+/// have missed a trigger. A `changed` decision can be incomplete too.
+struct Seam {
+    decision: SeamDecision,
+    incomplete: bool,
+}
+
+impl Seam {
+    /// Whether searching for the uses of what the triggers name covers every
+    /// change of the interface. An integration test or golden file names
+    /// nothing to search for.
+    fn searchable(&self) -> bool {
+        !self.incomplete
+            && self
+                .decision
+                .triggers
+                .iter()
+                .all(|trigger| !matches!(trigger.kind, SeamTriggerKind::IntegrationTest | SeamTriggerKind::GoldenInput))
+    }
+}
+
 /// The shared-interface decision of the package at `manifest`.
-fn seam(manifest: &str, facts: &RepositoryFacts, packages: &Packages<'_>) -> SeamDecision {
+fn seam(manifest: &str, facts: &RepositoryFacts, packages: &Packages<'_>) -> Seam {
     let Some(owner) = packages.owner(manifest) else {
-        return SeamDecision { state: SeamState::Undetermined, triggers: Vec::new() };
+        return Seam { decision: SeamDecision { state: SeamState::Undetermined, triggers: Vec::new() }, incomplete: true };
     };
     let evidence = packages.evidence.get(manifest);
     let mut triggers = BTreeSet::new();
@@ -393,23 +546,28 @@ fn seam(manifest: &str, facts: &RepositoryFacts, packages: &Packages<'_>) -> Sea
         if row.kind == LedgerChangeKind::Added {
             continue;
         }
-        let path = text_of(row.path());
-        let Some(relative) = below(&path, &owner.dir) else { continue };
-        if GOLDEN_DIRS.iter().any(|dir| relative.starts_with(dir)) {
-            triggers.insert(SeamTrigger { kind: SeamTriggerKind::GoldenInput, path: path.clone(), declaration: None });
-        } else if row.language == Some(ProgrammingLanguage::Rust) && relative.starts_with("tests/") {
-            let edited = row.kind != LedgerChangeKind::Modified
-                || row.declarations.iter().any(|change| change.kind != ChangeKind::Added);
-            if edited {
-                triggers.insert(SeamTrigger { kind: SeamTriggerKind::IntegrationTest, path, declaration: None });
-            }
-        }
+        let edited = row.kind != LedgerChangeKind::Modified || row.declarations.iter().any(|change| change.kind != ChangeKind::Added);
+        // A file moved away from a tests or golden directory is gone from it.
+        let found = [&row.current, &row.base].into_iter().filter(|side| owns(side)).flatten().find_map(|side| {
+            let path = text_of(&side.path);
+            let relative = below(&path, &owner.dir)?;
+            let kind = if GOLDEN_DIRS.iter().any(|dir| relative.starts_with(dir)) {
+                SeamTriggerKind::GoldenInput
+            } else if edited && relative.starts_with("tests/") && relative.ends_with(".rs") {
+                SeamTriggerKind::IntegrationTest
+            } else {
+                return None;
+            };
+            Some(SeamTrigger { kind, path, declaration: None })
+        });
+        triggers.extend(found);
     }
 
     for read in &facts.reads {
         if read.package.as_ref().is_none_or(|reader| manifest_of(reader) != manifest) {
             continue;
         }
+        incomplete |= read.may_ship;
         let path = text_of(&read.path);
         if read.role == ReadRole::ShippedEmbed {
             triggers.insert(SeamTrigger { kind: SeamTriggerKind::ShippedEmbed, path, declaration: None });
@@ -421,9 +579,10 @@ fn seam(manifest: &str, facts: &RepositoryFacts, packages: &Packages<'_>) -> Sea
         }
     }
 
+    // A source nobody could read may embed the changed file.
     incomplete |= facts.coverage.iter().any(|entry| {
-        entry.status == ThStatus::Limited
-            && entry.stage == CoverageStage::Declarations
+        entry.status != ThStatus::Searched
+            && (entry.stage == CoverageStage::Declarations || matches!(entry.reason, Some(ThReason::ReadFailed | ThReason::ReadDenied)))
             && entry.scope == ThScope::Package { dir: owner.dir.clone() }
     });
     let state = if !triggers.is_empty() {
@@ -433,21 +592,51 @@ fn seam(manifest: &str, facts: &RepositoryFacts, packages: &Packages<'_>) -> Sea
     } else {
         SeamState::Unchanged
     };
-    SeamDecision { state, triggers: triggers.into_iter().collect() }
+    Seam { decision: SeamDecision { state, triggers: triggers.into_iter().collect() }, incomplete }
 }
 
-/// Per consumer package, the providers whose interface it depends on and
-/// the candidates each reaches in it.
+/// One change to a provider's interface: an index into the facts' seeds or
+/// reads, or into the provider's exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    Seed(usize),
+    Export(usize),
+    Read(usize),
+}
+
+/// What one change reaches in one consumer package.
+#[derive(Default)]
+struct Reached {
+    candidates: BTreeMap<(Selector, SourceLocation), Merged>,
+    /// A changed-input or bracket 1 entry of the consumer already selects a
+    /// runnable test for this change.
+    selected: bool,
+    uses: BTreeSet<Witness>,
+    /// Uses by name only.
+    leads: BTreeSet<Witness>,
+}
+
+/// One package's dependence on the changed ones: every provider it depends
+/// on, and what each change to a provider's interface reaches in it.
 #[derive(Default)]
 struct Consumer {
     providers: BTreeSet<String>,
-    candidates: BTreeMap<String, BTreeMap<(Selector, SourceLocation), Merged>>,
+    reached: BTreeMap<(String, Change), Reached>,
 }
 
 impl Consumer {
-    fn add(&mut self, provider: &str, candidate: Merged) {
+    fn change(&mut self, provider: &str, change: Change) -> &mut Reached {
         self.providers.insert(provider.to_owned());
-        merge_into(self.candidates.entry(provider.to_owned()).or_default(), candidate);
+        self.reached.entry((provider.to_owned(), change)).or_default()
+    }
+
+    fn test(&mut self, provider: &str, change: Change, candidate: Merged) {
+        merge_into(&mut self.change(provider, change).candidates, candidate);
+    }
+
+    fn uses(&mut self, provider: &str, change: Change, proof: ThProof, witness: Witness) {
+        let reached = self.change(provider, change);
+        if proof == ThProof::NameOnly { &mut reached.leads } else { &mut reached.uses }.insert(witness);
     }
 }
 
@@ -516,6 +705,13 @@ impl Builder<'_, '_> {
         steps
     }
 
+    /// `dependent`'s first use, after `steps` and whatever leads from the
+    /// change to the item it uses.
+    fn use_witness(&self, kind: WitnessKind, mut steps: Vec<WitnessStep>, dependent: &PackageDependent) -> Witness {
+        steps.extend(dependent.witness.iter().chain(dependent.sites.first()).map(|step| self.step(step)));
+        Witness { kind, steps }
+    }
+
     fn step(&self, step: &ThStep) -> WitnessStep {
         WitnessStep {
             location: self.location(&step.path, Some(&step.site.span)),
@@ -564,6 +760,10 @@ struct Merged {
 impl Merged {
     fn new(distance: Option<usize>, proof: Proof, selector: Selector, source: SourceLocation, witness: Witness) -> Self {
         Self { distance, proof, selector, source, evidence: BTreeMap::from([(witness.kind, witness)]) }
+    }
+
+    fn placed(&self) -> bool {
+        matches!(self.selector, Selector::Nextest(_))
     }
 
     fn absorb(&mut self, other: Merged) {
@@ -681,6 +881,24 @@ fn coverage_record(entry: &CoverageEntry, packages: &Packages<'_>) -> CoverageRe
     CoverageRecord { stage, scope, status, reason }
 }
 
+/// The declarations, on either side, whose own change changed `package`'s
+/// exported interface. An alias change is no change of what it names.
+fn interface_declarations(package: &PackageEvidence) -> BTreeSet<(String, &str)> {
+    package
+        .exports
+        .iter()
+        .filter(|export| {
+            !matches!(export.kind, ExportChangeKind::AliasAdded | ExportChangeKind::AliasRemoved | ExportChangeKind::AliasRedirected)
+        })
+        .flat_map(|export| [&export.current, &export.base])
+        .flatten()
+        .filter_map(|binding| match binding {
+            ExportBinding::Declaration { path, qualified_name, .. } => Some((text_of(path), qualified_name.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
 fn change_row(row: &LedgerRow, facts: &RepositoryFacts, texts: &Texts<'_>) -> ChangeRow {
     let status = match row.kind {
         LedgerChangeKind::Added => FileChangeStatus::Added,
@@ -706,26 +924,9 @@ fn change_row(row: &LedgerRow, facts: &RepositoryFacts, texts: &Texts<'_>) -> Ch
         .or(row.base.as_ref())
         .and_then(|side| side.owner.as_ref())
         .map(manifest_of);
-    let export_changes: BTreeSet<(String, &str)> = owner_manifest
+    let export_changes = owner_manifest
         .and_then(|manifest| facts.packages.iter().find(|package| manifest_of(&package.owner) == manifest))
-        .map(|package| {
-            package
-                .exports
-                .iter()
-                .filter(|export| {
-                    !matches!(
-                        export.kind,
-                        ExportChangeKind::AliasAdded | ExportChangeKind::AliasRemoved | ExportChangeKind::AliasRedirected
-                    )
-                })
-                .flat_map(|export| [&export.current, &export.base])
-                .flatten()
-                .filter_map(|binding| match binding {
-                    ExportBinding::Declaration { path, qualified_name, .. } => Some((text_of(path), qualified_name.as_str())),
-                    _ => None,
-                })
-                .collect()
-        })
+        .map(interface_declarations)
         .unwrap_or_default();
     let declarations = row
         .declarations

@@ -105,11 +105,12 @@ pub struct ReadTarget {
 
 impl ReadTarget {
     /// The target an observation names. A file or URL observation is a
-    /// content read, an existence answer or missing probe is a probe, and a
+    /// content read, as is the use of a file's indexed declarations, an existence answer or missing probe is a probe, and a
     /// listing is a listing.
     pub(crate) fn from_observation(function: &str, observation: &Observation) -> Option<Self> {
         let (kind, location) = match observation.kind {
-            ObservationKind::File => (ReadKind::Content, ReadLocation::Local(PathBuf::from(&observation.entry))),
+            // Stored declarations reveal what reading the file would.
+            ObservationKind::File | ObservationKind::Indexed => (ReadKind::Content, ReadLocation::Local(PathBuf::from(&observation.entry))),
             ObservationKind::Url => (ReadKind::Content, ReadLocation::Remote(url::Url::parse(&observation.entry).ok()?)),
             ObservationKind::Exists | ObservationKind::MissingProbe => {
                 (ReadKind::Probe, ReadLocation::Local(PathBuf::from(&observation.entry)))

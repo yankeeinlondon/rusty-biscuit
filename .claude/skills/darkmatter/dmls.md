@@ -1194,7 +1194,10 @@ Code: `dmls/src/slot_jobs.rs`, `overlay/mod.rs::schema_for`,
 - Invalidation: `note_schema_buffer` (open/change/close of any path),
   watched changes, saves (`recheck_stats` in `ServerRescan` or the schema
   watch fallback), grants, `dmls.refreshSchemaSlots`, and
-  `didChangeConfiguration` (`invalidate_all`). Watches: one `RelativePattern`
+  `didChangeConfiguration` (`invalidate_all`). Every on-disk change goes
+  through `ServerState::slot_inputs_changed`, which also invalidates every
+  entry for a `.darkmatter.yaml` (no resolution records having read its
+  permissions) and feeds the symbol scopes below. Watches: one `RelativePattern`
   per recorded path (`slot_watch_registration`, id
   `dmls-schema-slot-watchers`), plus `.git/index` and `HEAD` whenever the
   document is in a repository (`slot_jobs::slot_reads`): a refused read is
@@ -1237,27 +1240,49 @@ Code: `dmls/src/slot_jobs.rs`, `overlay/mod.rs::schema_for`,
   `tests/l1/schema_slots_editor.rs`, `slot_jobs::tests`.
 - Symbol queries (`get_symbols`/`find_symbol`/`get_public_symbols`): a job
   runs its session `with_symbol_reading(SymbolReading::stored_only(generation))`,
-  so a slot answers from Tree Hugger's stored rows and never analyzes; the
+  so a slot answers from its scope's last publication and never lists,
+  reads, or analyzes; the
   generation is `SlotSnapshots`' symbol generation captured at `demand_with`
   and is part of `slots/cache.rs::resolution_key` and the `SymbolMemo` key.
-  A scope with unstored files leaves a `SymbolRefresh` on the job's
-  `DataRuntime` (`take_symbol_refreshes` → `SlotResult::symbol_refreshes`);
-  the router coalesces them per `SymbolRefreshKey` (checkout, selection,
-  database) in `symbol_jobs::SymbolRefreshes` and sends each to the
-  `dmls-symbols` worker (`spawn_symbol_worker`, cancel flag per job). A
-  refresh that analyzed something publishes (`Internal::SymbolsRefreshed` →
+  Every such answer (unless no root of the scope may be listed) leaves a
+  `SymbolRefresh` on the job's
+  `DataRuntime` (`take_symbol_refreshes` → `SlotResult::slot_symbols` after
+  the slots, `property_symbols` after the observation).
+  `symbol_jobs::SymbolRefreshes` decides which run, per `SymbolRefreshKey`
+  (checkout, selection, database): a scope is `Unverified`, `Running`, or
+  `Verified`, and a request for a verified one queues nothing. Each
+  document's latest refresh is kept as its claim (per `Part`), so
+  `source_changed` (watched changes and saves; source files, `Cargo.toml`,
+  `.gitignore`, directories below the scope's roots) reruns the scope without
+  a slot job; a change while running reruns it once at `finish`. A failed,
+  canceled, or `RefreshOutcome::unstored` refresh waits for the next request
+  or change. Files one claim's refresh was refused are captured by another
+  claim that admits them (`SymbolRefresh::admits_any`, judged once per
+  claim). `documents_stale` withdraws the refreshes of documents whose inputs
+  changed, `clear` drops everything (a grant, the refresh command, the
+  configuration, a `.darkmatter.yaml`), `forget` a closed document's claims;
+  a scope with no claim goes. `sync_slot_watches` registers one recursive
+  source pattern per outermost scope root (`symbol_inputs`) in the slot
+  registration; a client without watches gets `saved_unwatched` on each save.
+  An open buffer's unsaved text is not a source change: a capture reads disk.
+  Jobs run on the `dmls-symbols` worker (`spawn_symbol_worker`, cancel flag
+  per job). A
+  refresh whose `RefreshOutcome::published` is true is announced
+  (`Internal::SymbolsRefreshed` →
   `SlotSnapshots::publish_symbols`: bump the generation, then
-  `invalidate_paths` over its listed directories, so only documents whose
-  slots listed that scope go stale and are re-demanded through
-  `request_affected`); one that analyzed nothing, failed, or was canceled
-  publishes nothing, so a cold scope cannot loop. An additive registered
+  `invalidate_paths` over its `roots`, so only documents whose slots recorded
+  a listing of one go stale and are re-demanded through `request_affected`);
+  one that confirmed the scope unchanged, failed, or was canceled announces
+  nothing. The source files behind an answer are `ObservationKind::Indexed`
+  observations, which get no file watch of their own. An additive registered
   layer that degraded to no suggestions (`SchemaLayers::withheld`) demands a
   job by itself in `schema_for`; without that a document whose only template
   is Claudine's `blast-radius` member would never be resolved. Seams:
   `StartupHooks::symbol_gate`, `LspFixture::{start_with_symbol_gate,
   release_symbol_refresh, wait_for_symbols_refreshed}`,
   `StartupEvent::{SymbolRefreshQueued, SymbolRefreshing, SymbolsRefreshed}`.
-  Tests: `tests/l1/symbol_suggestions.rs`, `slot_jobs::tests::a_published_symbol_refresh_*`.
+  Tests: `tests/l1/symbol_suggestions.rs`, `symbol_jobs::tests` (the
+  state machine over a fake `Refresh`), `slot_jobs::tests::a_published_symbol_refresh_*`.
 
 ### Property observation (uncontracted `load_data`)
 

@@ -292,8 +292,8 @@ pub enum StartupEvent {
     /// [`StartupHooks::symbol_gate`] wait).
     SymbolRefreshing,
     /// The dispatch thread handled a finished symbol refresh: `published`
-    /// when it stored new analyses, so the documents whose resolutions
-    /// listed its scope were marked stale and refreshed.
+    /// when it changed what an answer may hold, so the documents whose
+    /// resolutions listed its scope were marked stale and refreshed.
     SymbolsRefreshed { published: bool },
     /// The dispatch thread reached the `dmls/test/barrier` notification
     /// carrying this token: every message before it has been handled, the
@@ -535,20 +535,7 @@ fn send_watch_registration(
     replace: bool,
 ) {
     if replace {
-        let params = lsp_types::UnregistrationParams {
-            unregisterations: vec![lsp_types::Unregistration {
-                id: registration.id.clone(),
-                method: registration.method.clone(),
-            }],
-        };
-        if let Ok(value) = serde_json::to_value(params) {
-            let request = Request::new(
-                RequestId::from(format!("{request_id}/unregister")),
-                lsp_types::request::UnregisterCapability::METHOD.to_string(),
-                value,
-            );
-            let _ = sender.send(Message::Request(request));
-        }
+        send_watch_unregistration(sender, &registration.id, &registration.method, request_id);
     }
     let params = RegistrationParams {
         registrations: vec![registration],
@@ -562,6 +549,21 @@ fn send_watch_registration(
         value,
     );
     let _ = sender.send(Message::Request(request));
+}
+
+/// Withdraws the watcher registration `id` under `{request_id}/unregister`.
+fn send_watch_unregistration(sender: &Sender<Message>, id: &str, method: &str, request_id: &str) {
+    let params = lsp_types::UnregistrationParams {
+        unregisterations: vec![lsp_types::Unregistration { id: id.to_string(), method: method.to_string() }],
+    };
+    if let Ok(value) = serde_json::to_value(params) {
+        let request = Request::new(
+            RequestId::from(format!("{request_id}/unregister")),
+            lsp_types::request::UnregisterCapability::METHOD.to_string(),
+            value,
+        );
+        let _ = sender.send(Message::Request(request));
+    }
 }
 
 /// The watcher registrations DMLS has sent, so a client rejection can switch
@@ -582,7 +584,9 @@ struct WatchLedger {
     slot: HashSet<RequestId>,
     /// The paths the last schema-slot registration watches.
     slot_paths: std::collections::BTreeSet<PathBuf>,
-    /// Whether a schema-slot registration was ever sent.
+    /// The folders it watches for source files, for symbol queries.
+    symbol_roots: std::collections::BTreeSet<PathBuf>,
+    /// Whether a schema-slot registration is in force.
     slot_registered: bool,
     /// Outstanding repository discovery-input registration request ids.
     discovery: HashSet<RequestId>,
@@ -929,7 +933,7 @@ pub struct ServerState {
     slot_jobs: Sender<crate::slot_jobs::SlotJob>,
     /// The symbol worker's refresh queue.
     symbol_jobs: Sender<crate::symbol_jobs::SymbolJob>,
-    /// The symbol index refreshes queued or running.
+    /// The symbol scopes the open documents ask about.
     symbol_refreshes: crate::symbol_jobs::SymbolRefreshes,
     /// The configuration-level host registration warnings last published,
     /// by the normalized path of the file each names.
@@ -1066,6 +1070,28 @@ impl ServerState {
             owners.paths.extend(self.overlay.slots().invalidate_paths(&[path]));
             owners
         })
+    }
+
+    /// Applies on-disk changes at `paths` to the slot resolutions that read
+    /// them and to the symbol scopes they lie in.
+    ///
+    /// A `.darkmatter.yaml` holds the permissions every slot read is judged
+    /// by, and no resolution records having read one, so a change to it
+    /// makes every resolution stale.
+    ///
+    /// ## Returns
+    ///
+    /// The documents whose resolutions went stale.
+    fn slot_inputs_changed(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let slots = self.overlay.slots();
+        if paths.iter().any(|path| path.ends_with(darkmatter::config::schema::CONFIG_FILE_NAME)) {
+            self.symbol_refreshes.clear();
+            return slots.invalidate_all();
+        }
+        let stale = slots.invalidate_paths(paths);
+        self.symbol_refreshes.documents_stale(&stale);
+        self.symbol_refreshes.source_changed(paths);
+        stale
     }
 
     /// Restores the disk view of a closed buffer in the workspace index,
@@ -2687,7 +2713,8 @@ impl Router {
     /// Keeps the schema-slot watches equal to the paths the installed slot
     /// resolutions read, plus each repository `HEAD` (and the branch ref it
     /// names) the installed host registrations depend on: one watcher per
-    /// path, whatever its extension. A client that cannot root a watcher at
+    /// path, whatever its extension. The source files behind a symbol query
+    /// are watched by one pattern per folder it searched. A client that cannot root a watcher at
     /// a folder (or rejected one) is served by the save-driven `stat`
     /// re-check instead.
     fn sync_slot_watches(&mut self) {
@@ -2699,14 +2726,26 @@ impl Router {
         }
         let mut paths = self.state.overlay.slots().watched_paths();
         paths.extend(self.state.overlay.host_head_paths());
-        if paths == self.watches.slot_paths {
+        let symbol_roots = self.state.symbol_refreshes.roots();
+        if paths == self.watches.slot_paths && symbol_roots == self.watches.symbol_roots {
             return;
         }
-        let Some(registration) = crate::workspace::watch::slot_watch_registration(&paths) else {
-            return;
-        };
         let replace = self.watches.slot_registered;
         let id = self.watches.issue("register-slot-watchers");
+        self.watches.symbol_roots = symbol_roots;
+        let Some(registration) = crate::workspace::watch::slot_watch_registration(&paths, &self.watches.symbol_roots) else {
+            self.watches.slot_paths = paths;
+            self.watches.slot_registered = false;
+            if replace {
+                send_watch_unregistration(
+                    &self.connection.sender,
+                    crate::workspace::watch::SLOT_WATCH_REGISTRATION_ID,
+                    DidChangeWatchedFiles::METHOD,
+                    &id,
+                );
+            }
+            return;
+        };
         self.watches.slot.insert(RequestId::from(id.clone()));
         self.watches.slot_registered = true;
         self.watches.slot_paths = paths;
@@ -2846,10 +2885,16 @@ impl Router {
             Internal::IndexRound { build, facts } => self.finish_index_round(build, facts),
             Internal::SlotPrepared(mut result) => {
                 let uri = result.uri.clone();
-                // Whatever became of the job, the scopes it found missing are
-                // analyzed in the background, one refresh per key at a time.
-                for refresh in std::mem::take(&mut result.symbol_refreshes) {
-                    self.state.symbol_refreshes.request(refresh);
+                // Whatever became of the job, the scopes it answered from are
+                // verified in the background. One that was canceled may not
+                // have reached all of its queries.
+                if self.state.documents.is_open(&uri) {
+                    use crate::symbol_jobs::Part;
+                    let refreshes = &self.state.symbol_refreshes;
+                    if let Some(slots) = result.slot_symbols.take() {
+                        refreshes.request(&result.path, Part::Slots, slots, !result.canceled);
+                    }
+                    refreshes.request(&result.path, Part::Properties, std::mem::take(&mut result.property_symbols), !result.canceled);
                 }
                 let outcome = self.state.overlay.slots().install_checked(*result);
                 let installed = outcome == crate::slot_jobs::InstallOutcome::Installed;
@@ -2863,9 +2908,9 @@ impl Router {
             }
             Internal::SymbolsRefreshed(result) => {
                 let published = match self.state.symbol_refreshes.finish(*result) {
-                    Some(listed) => {
+                    Some(roots) => {
                         let mut owners = InputOwners::default();
-                        owners.paths.extend(self.state.overlay.slots().publish_symbols(&listed));
+                        owners.paths.extend(self.state.overlay.slots().publish_symbols(&roots));
                         self.state.request_affected(&owners);
                         true
                     }
@@ -3532,6 +3577,9 @@ impl Router {
             return invalid_params(id);
         };
         self.state.state_changed();
+        // Both commands resolve every slot again, a grant under other
+        // permissions; each resolution asks for its symbol scopes anew.
+        self.state.symbol_refreshes.clear();
         match params.command.as_str() {
             GRANT_SLOT_READ_COMMAND => {
                 let Some(choice) = params
@@ -3545,7 +3593,9 @@ impl Router {
                     return Response::new_err(id, ErrorCode::InvalidParams as i32, message);
                 }
             }
-            REFRESH_SCHEMA_SLOTS_COMMAND => self.state.overlay.slots().invalidate_all(),
+            REFRESH_SCHEMA_SLOTS_COMMAND => {
+                self.state.overlay.slots().invalidate_all();
+            }
             other => {
                 return Response::new_err(id, ErrorCode::InvalidParams as i32, format!("dmls has no command `{other}`"));
             }
@@ -3730,6 +3780,9 @@ impl Router {
                     tracing::warn!("{error}");
                 }
                 self.state.close_buffer(&uri);
+                if let Some(path) = uri_to_file_path(&uri) {
+                    self.state.symbol_refreshes.forget(&path);
+                }
                 let owners = self.state.note_schema_buffer(&uri, None);
                 self.state.overlay.forget(&uri);
                 self.state.graph_facts.borrow_mut().remove(&uri);
@@ -3777,13 +3830,19 @@ impl Router {
                 // `didChangeWatchedFiles`, so it skips the scan.
                 tracing::debug!(uri = params.text_document.uri.as_str(), "didSave");
                 let mut owners = InputOwners::default();
-                if let Some(path) = uri_to_file_path(&params.text_document.uri) {
-                    owners.paths.extend(self.state.overlay.slots().invalidate_paths(&[path]));
+                let saved = uri_to_file_path(&params.text_document.uri);
+                if let Some(path) = &saved {
+                    owners.paths.extend(self.state.slot_inputs_changed(std::slice::from_ref(path)));
                 }
                 // Without watches, a save is when a slot's other inputs are
                 // re-checked: by `stat`, not by content.
                 if self.state.watch_mode == WatchMode::ServerRescan || self.state.schema_watch_fallback {
-                    owners.paths.extend(self.state.overlay.slots().recheck_stats());
+                    let stale = self.state.overlay.slots().recheck_stats();
+                    self.state.symbol_refreshes.documents_stale(&stale);
+                    owners.paths.extend(stale);
+                    if let Some(path) = &saved {
+                        self.state.symbol_refreshes.saved_unwatched(path);
+                    }
                 }
                 // Schemas are read from disk, so saving one (open or not) is an
                 // input change; unsaved edits are not.
@@ -3837,6 +3896,7 @@ impl Router {
                 self.after_config_change(&workspace, refresh);
                 // A slot can read the environment or context, which no file
                 // event reports: every snapshot is refreshed.
+                self.state.symbol_refreshes.clear();
                 self.state.overlay.slots().invalidate_all();
                 self.state.request_refresh_all();
             }
@@ -3945,7 +4005,7 @@ impl Router {
         for change in &changes {
             self.state.note_repository_change(&change.path);
         }
-        owners.paths.extend(self.state.overlay.slots().invalidate_paths(&changed));
+        owners.paths.extend(self.state.slot_inputs_changed(&changed));
         self.state.prepare_workspace_registries();
         // These rebuild the list (and, for the config file, everything the
         // configuration shapes).

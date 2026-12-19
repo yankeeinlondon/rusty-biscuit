@@ -92,6 +92,18 @@ fn candidate(distance: Option<usize>, proof: Proof, test: &str, line: usize) -> 
     }
 }
 
+/// A use of a changed interface in `claudine`'s shipped code.
+fn use_at(line: usize, dangling: bool) -> Witness {
+    Witness {
+        kind: WitnessKind::Reference,
+        steps: vec![WitnessStep {
+            location: SourceLocation { path: "claudine/lib/src/events.rs".into(), range: Some(range(line, 5, line, 16)) },
+            owner: Some("report_title".into()),
+            dangling,
+        }],
+    }
+}
+
 fn diagnostic(code: &'static str, file: &str, line: usize, column: usize) -> Diagnostic {
     ExpressionDiagnostic {
         code,
@@ -167,6 +179,7 @@ fn sample_report() -> BlastRadiusReport {
                 candidate(Some(1), Proof::Established, "events::title", 3),
                 candidate(None, Proof::FileRead, "events::fixture", 40),
             ],
+            uses: vec![],
             reason: None,
         },
         BracketEntry {
@@ -184,6 +197,7 @@ fn sample_report() -> BlastRadiusReport {
                 }],
             }),
             candidates: vec![],
+            uses: vec![],
             reason: None,
         },
         BracketEntry {
@@ -210,6 +224,7 @@ fn sample_report() -> BlastRadiusReport {
                 source: SourceLocation { path: "claudine/lib/tests/l1/run.rs".into(), range: None },
                 evidence: vec![],
             }],
+            uses: vec![use_at(12, false), use_at(30, true)],
             reason: Some(EntryReason::NoTrustedSelector),
         },
     ];
@@ -268,6 +283,7 @@ fn reversed(mut report: BlastRadiusReport) -> BlastRadiusReport {
     report.brackets.reverse();
     for entry in &mut report.brackets {
         entry.candidates.reverse();
+        entry.uses.reverse();
     }
     report.documents.reverse();
     for document in &mut report.documents {
@@ -414,6 +430,7 @@ fn version_1_serializes_every_row_kind() {
                         }]
                     }
                 ],
+                "uses": [],
                 "reason": null
             },
             {
@@ -431,6 +448,7 @@ fn version_1_serializes_every_row_kind() {
                     }]
                 },
                 "candidates": [],
+                "uses": [],
                 "reason": null
             },
             {
@@ -458,6 +476,30 @@ fn version_1_serializes_every_row_kind() {
                     "source": { "path": "claudine/lib/tests/l1/run.rs", "range": null },
                     "evidence": []
                 }],
+                "uses": [
+                    {
+                        "kind": "reference",
+                        "steps": [{
+                            "location": {
+                                "path": "claudine/lib/src/events.rs",
+                                "range": { "line": 12, "column": 5, "end_line": 12, "end_column": 16 }
+                            },
+                            "owner": "report_title",
+                            "dangling": false
+                        }]
+                    },
+                    {
+                        "kind": "reference",
+                        "steps": [{
+                            "location": {
+                                "path": "claudine/lib/src/events.rs",
+                                "range": { "line": 30, "column": 5, "end_line": 30, "end_column": 16 }
+                            },
+                            "owner": "report_title",
+                            "dangling": true
+                        }]
+                    }
+                ],
                 "reason": "no_trusted_selector"
             }
         ],
@@ -565,6 +607,7 @@ fn candidates_order_by_distance_then_proof() {
             candidate(Some(1), Proof::Established, "e_established", 5),
             candidate(Some(0), Proof::ChangedTest, "f_changed", 6),
         ],
+        uses: vec![],
         reason: None,
     }];
     let ordered: Vec<_> = report

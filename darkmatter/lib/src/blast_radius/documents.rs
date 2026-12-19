@@ -10,6 +10,7 @@
 //! `blast-radius` frontmatter list) share one [`DocumentRow`] per document.
 //! User contract: `darkmatter/docs/topics/blast-radius-report.md`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -21,7 +22,7 @@ use biscuit_file::yaml::{YamlPathSegment, locate_yaml_key, locate_yaml_value};
 use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, GlobReference, PathIdentity};
 use sniff::filesystem::git::{CommittedEntry, CommittedTreeSnapshot};
 use sniff::filesystem::repo::RepoInfo;
-use tree_hugger::blast_radius::{CurrentRead, LocalProbe, LocalReadObserver, LocalReadOutcome, RepositoryFacts};
+use tree_hugger::blast_radius::{CurrentRead, LocalProbe, LocalReadObserver, LocalReadOutcome, ReadSide, RepositoryFacts};
 use tree_hugger::change::ChangeKind;
 use tree_hugger::package::checkout::GitPath;
 use tree_hugger::{ProgrammingLanguage, SourceFile, SymbolKindV2, SymbolQuery, SymbolScope, TreeHuggerError};
@@ -456,43 +457,56 @@ fn source_range(text: &str, span: &Range<usize>) -> Option<SourceRange> {
 struct Changes {
     /// Every current and base path of a changed row.
     paths: BTreeSet<String>,
-    /// Changed declarations by side: `(path, in-file qualified name)`. An
-    /// added or modified declaration is on the current side, a removed or
-    /// modified one on the base side.
-    declarations: HashMap<EntrySide, HashSet<(String, String)>>,
-    /// Changed declarations by in-file qualified name.
-    by_name: HashMap<String, Vec<(String, EntrySide)>>,
+    declarations: Vec<ChangedDeclaration>,
+    /// Positions in `declarations` by last name segment ([`last_segment`]).
+    by_last_segment: HashMap<String, Vec<usize>>,
+}
+
+/// One changed declaration: an addition has no base path, a removal no
+/// current one.
+struct ChangedDeclaration {
+    current: Option<String>,
+    base: Option<String>,
+    /// In-file qualified name.
+    qualified_name: String,
+}
+
+impl ChangedDeclaration {
+    fn path(&self, side: EntrySide) -> Option<&str> {
+        match side {
+            EntrySide::Current => self.current.as_deref(),
+            EntrySide::Base => self.base.as_deref(),
+        }
+    }
 }
 
 impl Changes {
     fn of(facts: &RepositoryFacts) -> Self {
-        let mut changes = Self { paths: BTreeSet::new(), declarations: HashMap::new(), by_name: HashMap::new() };
+        let mut changes = Self { paths: BTreeSet::new(), declarations: Vec::new(), by_last_segment: HashMap::new() };
         for row in &facts.changes {
             let current = row.current.as_ref().and_then(|side| side.portable_path()).map(str::to_owned);
             let base = row.base.as_ref().and_then(|side| side.portable_path()).map(str::to_owned);
             changes.paths.extend(current.iter().chain(base.iter()).cloned());
             for declaration in &row.declarations {
-                let sides: &[(EntrySide, &Option<String>)] = match declaration.kind {
-                    ChangeKind::Added => &[(EntrySide::Current, &current)],
-                    ChangeKind::Removed => &[(EntrySide::Base, &base)],
-                    ChangeKind::Modified => &[(EntrySide::Current, &current), (EntrySide::Base, &base)],
-                };
-                for (side, path) in sides {
-                    let Some(path) = path else { continue };
-                    let name = declaration.qualified_name.clone();
-                    changes.declarations.entry(*side).or_default().insert((path.clone(), name.clone()));
-                    changes.by_name.entry(name).or_default().push((path.clone(), *side));
-                }
+                let qualified_name = declaration.qualified_name.clone();
+                let last = last_segment(&qualified_name).to_owned();
+                changes.by_last_segment.entry(last).or_default().push(changes.declarations.len());
+                changes.declarations.push(ChangedDeclaration {
+                    current: current.clone().filter(|_| declaration.kind != ChangeKind::Removed),
+                    base: base.clone().filter(|_| declaration.kind != ChangeKind::Added),
+                    qualified_name,
+                });
             }
         }
         changes
     }
+}
 
-    fn declaration_changed(&self, side: EntrySide, path: &str, qualified_name: &str) -> bool {
-        self.declarations
-            .get(&side)
-            .is_some_and(|set| set.contains(&(path.to_owned(), qualified_name.to_owned())))
-    }
+/// The last `::`- or `.`-separated segment of `name`, without `r#`.
+fn last_segment(name: &str) -> &str {
+    let last = name.rsplit("::").next().unwrap_or(name);
+    let last = last.rsplit('.').next().unwrap_or(last);
+    last.strip_prefix("r#").unwrap_or(last)
 }
 
 /// Package areas and packages, by repository-relative directory.
@@ -550,15 +564,77 @@ impl Declaration {
     }
 }
 
-/// Every declaration of one scope on one side, and why the list may be
-/// incomplete.
-#[derive(Debug, Default)]
-struct NameView {
-    declarations: Vec<Declaration>,
-    limit: Option<UncheckableReason>,
+/// The Rust module each file belongs to on one side.
+#[derive(Clone, Copy)]
+struct Modules<'a> {
+    facts: &'a RepositoryFacts,
+    side: ReadSide,
 }
 
-impl NameView {
+impl<'a> Modules<'a> {
+    fn of(facts: &'a RepositoryFacts, side: EntrySide) -> Self {
+        let side = match side {
+            EntrySide::Current => ReadSide::Current,
+            EntrySide::Base => ReadSide::Base,
+        };
+        Self { facts, side }
+    }
+
+    /// Whether `written` names the declaration `qualified_name` of `path`
+    /// through the modules that mount the file: `api::run` for the `run` of
+    /// `api.rs`. Any `::`-bounded suffix of the module path followed by the
+    /// in-file name counts.
+    fn qualifies(&self, path: &str, qualified_name: &str, written: &str) -> bool {
+        let (written, in_file) = (without_raw(written), without_raw(qualified_name));
+        // Checked before the routes, which may have to be worked out.
+        let Some(modules) = written.strip_suffix(in_file.as_ref()).and_then(|head| head.strip_suffix("::")) else {
+            return false;
+        };
+        let modules: Vec<&str> = modules.split("::").collect();
+        self.facts.rust_module_routes(self.side, path).iter().any(|route| {
+            let names: Vec<&str> = route.iter().map(|step| last_segment(&step.qualified_name)).collect();
+            names.ends_with(&modules)
+        })
+    }
+
+    /// Whether `target` covers the declaration `qualified_name` of `path`:
+    /// it is that declaration, or a module holding it, in the module's own
+    /// file or in one mounted through the module.
+    fn covers(&self, target: &Declaration, path: &str, qualified_name: &str) -> bool {
+        let inside = || {
+            ["::", "."].iter().any(|separator| {
+                qualified_name.strip_prefix(&target.qualified_name).is_some_and(|rest| rest.starts_with(separator))
+            })
+        };
+        if target.path == path && (target.qualified_name == qualified_name || (target.is_module() && inside())) {
+            return true;
+        }
+        target.is_module() && {
+            let item = without_raw(&target.qualified_name);
+            let mut routes = self.facts.rust_module_routes(self.side, path).iter().flatten();
+            routes.any(|step| step.path == target.path && step.qualified_name == item)
+        }
+    }
+}
+
+/// `name` as Rust compares it: no segment keeps its `r#`.
+pub(super) fn without_raw(name: &str) -> Cow<'_, str> {
+    if name.contains("r#") {
+        Cow::Owned(name.split("::").map(|part| part.strip_prefix("r#").unwrap_or(part)).collect::<Vec<_>>().join("::"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Every declaration of one scope (or one file) on one side, and why the
+/// list may be incomplete.
+struct NameView<'a> {
+    declarations: Vec<Declaration>,
+    limit: Option<UncheckableReason>,
+    modules: Modules<'a>,
+}
+
+impl NameView<'_> {
     fn limit(&mut self, reason: UncheckableReason) {
         self.limit.get_or_insert(reason);
     }
@@ -566,47 +642,58 @@ impl NameView {
     /// The declarations `name` selects: exact short-name, qualified-name,
     /// or qualified-suffix equality, with no case folding, each once.
     fn matching(&self, name: &str) -> Vec<Declaration> {
+        self.selected(|declaration| names(declaration, name))
+    }
+
+    /// [`Self::matching`], where a name may also start at the modules that
+    /// mount the declaring file. A file mounted several ways still declares
+    /// each item once.
+    fn matching_in_modules(&self, name: &str) -> Vec<Declaration> {
+        self.selected(|declaration| self.names(declaration, name))
+    }
+
+    fn names(&self, declaration: &Declaration, name: &str) -> bool {
+        names(declaration, name) || self.modules.qualifies(&declaration.path, &declaration.qualified_name, name)
+    }
+
+    fn selected(&self, select: impl Fn(&Declaration) -> bool) -> Vec<Declaration> {
         let mut seen = HashSet::new();
         self.declarations
             .iter()
-            .filter(|declaration| names(declaration, name))
+            .filter(|declaration| select(declaration))
             .filter(|declaration| seen.insert((*declaration).clone()))
             .cloned()
             .collect()
     }
-
-    /// `declaration` and, for a module, everything declared inside it.
-    fn covered<'v>(&'v self, declaration: &'v Declaration) -> Vec<&'v Declaration> {
-        if !declaration.is_module() {
-            return vec![declaration];
-        }
-        let inside = |other: &&Declaration| {
-            other.path == declaration.path
-                && ["::", "."].iter().any(|separator| {
-                    other.qualified_name.starts_with(&format!("{}{separator}", declaration.qualified_name))
-                })
-        };
-        std::iter::once(declaration).chain(self.declarations.iter().filter(inside)).collect()
-    }
 }
 
-/// The authored-name rule a `blast-radius` entry resolves by.
+/// The authored-name rule a `blast-radius` entry resolves by within one
+/// file; [`NameView::matching_in_modules`] adds the modules around it.
 pub(super) fn names(declaration: &Declaration, name: &str) -> bool {
-    declaration.name == name
-        || declaration.qualified_name == name
-        || declaration
-            .qualified_name
-            .strip_suffix(name)
-            .is_some_and(|head| head.ends_with("::") || head.ends_with('.'))
+    declaration.name == name || without_raw(&declaration.name) == name || names_qualified(&declaration.qualified_name, name)
 }
 
-struct Views {
-    current: NameView,
-    base: NameView,
+/// Whether `written` is `qualified_name` or a qualified suffix of it, with
+/// or without its `r#`s.
+fn names_qualified(qualified_name: &str, written: &str) -> bool {
+    let suffix = |name: &str| {
+        name.strip_suffix(written).is_some_and(|head| head.is_empty() || head.ends_with("::") || head.ends_with('.'))
+    };
+    suffix(qualified_name) || suffix(&without_raw(qualified_name))
 }
 
-impl Views {
-    fn side(&self, side: EntrySide) -> &NameView {
+struct Views<'a> {
+    current: NameView<'a>,
+    base: NameView<'a>,
+}
+
+impl<'a> Views<'a> {
+    fn empty(facts: &'a RepositoryFacts) -> Self {
+        let view = |side| NameView { declarations: Vec::new(), limit: None, modules: Modules::of(facts, side) };
+        Self { current: view(EntrySide::Current), base: view(EntrySide::Base) }
+    }
+
+    fn side(&self, side: EntrySide) -> &NameView<'a> {
         match side {
             EntrySide::Current => &self.current,
             EntrySide::Base => &self.base,
@@ -784,13 +871,13 @@ struct Inspector<'a, 's> {
     graph: PassiveGraph<'s>,
     changes: Changes,
     scopes: Scopes,
-    views: HashMap<String, Rc<Views>>,
+    views: HashMap<String, Rc<Views<'a>>>,
     /// Every file of the base tree, listed on first need.
     base_paths: Option<Vec<String>>,
     findings: DocumentFindings,
 }
 
-impl Inspector<'_, '_> {
+impl<'a> Inspector<'a, '_> {
     /// Every readable document under `roots`, once each, with one coverage
     /// record per root.
     fn collect(&mut self, roots: &[DocumentRoot]) -> Vec<DocumentSite> {
@@ -919,16 +1006,30 @@ impl Inspector<'_, '_> {
             if !(code.contains("::") || code.contains('.')) {
                 continue;
             }
-            let Some(changed) = self.changes.by_name.get(code).cloned() else { continue };
-            let in_scope: Vec<_> = changed.into_iter().filter(|(path, _)| within_scope(&scope, path)).collect();
-            if in_scope.is_empty() {
-                continue;
-            }
-            let views = self.views(&scope);
-            for (path, side) in in_scope {
-                let unique = views.side(side).matching(code).iter().filter(|found| found.qualified_name == code).count() == 1;
-                if unique {
-                    reasons.push(reason(DocumentReasonKind::CodeSpan, code, &code_span.span, Some(path), Some(code.to_owned())));
+            for side in [EntrySide::Current, EntrySide::Base] {
+                let modules = Modules::of(self.scan.facts, side);
+                let changed: Vec<(String, String)> = self
+                    .changes
+                    .by_last_segment
+                    .get(last_segment(code))
+                    .into_iter()
+                    .flatten()
+                    .map(|at| &self.changes.declarations[*at])
+                    .filter_map(|change| Some((change.path(side)?, change.qualified_name.as_str())))
+                    .filter(|(path, name)| {
+                        within_scope(&scope, path) && (names_qualified(name, code) || modules.qualifies(path, name, code))
+                    })
+                    .map(|(path, name)| (path.to_owned(), name.to_owned()))
+                    .collect();
+                if changed.is_empty() {
+                    continue;
+                }
+                if let [found] = self.views(&scope).side(side).matching_in_modules(code).as_slice()
+                    && changed.iter().any(|(path, name)| found.path == *path && found.qualified_name == *name)
+                {
+                    let (path, name) = (found.path.clone(), found.qualified_name.clone());
+                    reasons.push(reason(DocumentReasonKind::CodeSpan, code, &code_span.span, Some(path), Some(name)));
+                    break;
                 }
             }
         }
@@ -1029,7 +1130,7 @@ impl Inspector<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     fn judge_name(
         &self,
-        views: &Views,
+        views: &Views<'_>,
         name: &str,
         path: Option<&str>,
         found: &mut Vec<Diagnostic>,
@@ -1037,8 +1138,10 @@ impl Inspector<'_, '_> {
         finding: &mut dyn FnMut(Option<&str>, EntryFinding) -> Diagnostic,
         reason: &dyn Fn(DocumentReasonKind, &str, Option<&str>) -> DocumentReason,
     ) {
-        let current = views.current.matching(name);
-        let base = views.base.matching(name);
+        // `path#Name` names a declaration of that file itself.
+        let matching = |view: &NameView<'_>| if path.is_some() { view.matching(name) } else { view.matching_in_modules(name) };
+        let current = matching(&views.current);
+        let base = matching(&views.base);
         let candidates = |matches: &[Declaration]| {
             let mut candidates: Vec<SymbolCandidate> = matches.iter().map(Declaration::candidate).collect();
             candidates.sort_by(|a, b| (&a.path, a.span, &a.qualified_name).cmp(&(&b.path, b.span, &b.qualified_name)));
@@ -1053,23 +1156,13 @@ impl Inspector<'_, '_> {
             found.push(finding(path, EntryFinding::AmbiguousSymbol { side: EntrySide::Base, candidates: candidates(&base) }));
         }
         match (current.as_slice(), base.as_slice()) {
-            ([target], _) => {
-                for covered in views.current.covered(target) {
-                    if self.changes.declaration_changed(EntrySide::Current, &covered.path, &covered.qualified_name) {
-                        reasons.push(reason(DocumentReasonKind::DeclaredSymbol, &covered.path, Some(&covered.qualified_name)));
-                    }
-                }
-            }
+            // A module can survive while something in it is removed, which
+            // only its base side shows.
+            ([target], [was]) if target.is_module() => self.covered(views, Some(target), Some(was), reasons, reason),
+            ([target], _) => self.covered(views, Some(target), None, reasons, reason),
             ([], [target]) => {
                 found.push(finding(path, EntryFinding::Outdated));
-                let path_changed = self.changes.paths.contains(&target.path);
-                for covered in views.base.covered(target) {
-                    if path_changed
-                        || self.changes.declaration_changed(EntrySide::Base, &covered.path, &covered.qualified_name)
-                    {
-                        reasons.push(reason(DocumentReasonKind::DeclaredSymbol, &covered.path, Some(&covered.qualified_name)));
-                    }
-                }
+                self.covered(views, None, Some(target), reasons, reason);
             }
             ([], []) => {
                 let limit = views.current.limit.or(views.base.limit);
@@ -1083,6 +1176,33 @@ impl Inspector<'_, '_> {
             }
             _ => {}
         }
+    }
+
+    /// Adds one reason for each changed declaration that `current` covers in
+    /// the working tree or `base` covered at the base. A target found only at
+    /// the base is itself a reason, edited or not: its name selects nothing
+    /// any more.
+    fn covered(
+        &self,
+        views: &Views<'_>,
+        current: Option<&Declaration>,
+        base: Option<&Declaration>,
+        reasons: &mut Vec<DocumentReason>,
+        reason: &dyn Fn(DocumentReasonKind, &str, Option<&str>) -> DocumentReason,
+    ) {
+        let mut found = BTreeSet::new();
+        if let (None, Some(target)) = (current, base) {
+            found.insert((target.path.as_str(), target.qualified_name.as_str()));
+        }
+        for change in &self.changes.declarations {
+            let name = change.qualified_name.as_str();
+            let covering = [(EntrySide::Current, current), (EntrySide::Base, base)].into_iter().find_map(|(side, target)| {
+                let path = change.path(side)?;
+                views.side(side).modules.covers(target?, path, name).then_some(path)
+            });
+            found.extend(covering.map(|path| (path, name)));
+        }
+        reasons.extend(found.into_iter().map(|(path, name)| reason(DocumentReasonKind::DeclaredSymbol, path, Some(name))));
     }
 
     /// The context an authored path or glob resolves in: beside the
@@ -1173,11 +1293,11 @@ impl Inspector<'_, '_> {
     // ── Name views ──
 
     /// Both sides' declarations in `scope`, built once.
-    fn views(&mut self, scope: &str) -> Rc<Views> {
+    fn views(&mut self, scope: &str) -> Rc<Views<'a>> {
         if let Some(views) = self.views.get(scope) {
             return Rc::clone(views);
         }
-        let mut current = NameView::default();
+        let Views { mut current, mut base } = Views::empty(self.scan.facts);
         let directory = self.root.join(scope);
         let mut walked = Walked::default();
         if !self.scan.observer.admit(&directory, LocalProbe::Listing) {
@@ -1192,7 +1312,6 @@ impl Inspector<'_, '_> {
             current.limit(UncheckableReason::ReadFailed);
         }
 
-        let mut base = NameView::default();
         for path in walked.files {
             let Some(relative) = repo_relative(&self.root_identity, &path) else { continue };
             let declarations = match self.capture.read(&path) {
@@ -1238,9 +1357,8 @@ impl Inspector<'_, '_> {
     }
 
     /// The views of the one file a `path#Name` entry names.
-    fn file_views(&self, relative: &str, absolute: &Path) -> Views {
-        let mut current = NameView::default();
-        let mut base = NameView::default();
+    fn file_views(&self, relative: &str, absolute: &Path) -> Views<'a> {
+        let Views { mut current, mut base } = Views::empty(self.scan.facts);
         let unchanged = !self.changes.paths.contains(relative);
         match self.capture.read(absolute) {
             PassiveRead::Bytes(bytes) => match declarations_of(absolute, relative, &bytes) {

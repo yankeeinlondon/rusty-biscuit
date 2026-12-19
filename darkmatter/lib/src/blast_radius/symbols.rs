@@ -2,46 +2,84 @@
 //! behind `get_symbols`, `find_symbol`, and `get_public_symbols`.
 //!
 //! The index is Tree Hugger's per-file extraction behind its content-keyed
-//! [`SymbolCache`]: a file whose bytes were analyzed before is answered from
-//! its stored rows. Every listing and every file is put to the caller's
-//! [`LocalReadObserver`] before it is listed, probed, or read, and a
-//! [`ScopeIndex`] keeps what it listed and read so a caller can record those
+//! [`SymbolCache`], which also holds the last **publication** of each scope:
+//! which analysis every file of the scope had. Two operations use it, and
+//! they never share work:
+//!
+//! - [`SymbolIndex::refresh`] lists the scope, reads its files, analyzes what
+//!   changed, and publishes the result as a whole. Nothing else in this module
+//!   lists a directory or reads a source file.
+//! - [`SymbolIndex::published`] answers from the last publication alone, so
+//!   its answer is as old as that publication.
+//!
+//! Every listing and every file is put to the caller's
+//! [`LocalReadObserver`] before it is listed, probed, read, or served, and a
+//! [`ScopeIndex`] keeps what it used so a caller can record those
 //! observations on every use of the answer. User contract:
 //! `darkmatter/docs/topics/blast-radius-report.md`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use biscuit_file::{FileReference, FileReferenceKind, GlobReference, PathIdentity};
+use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, GlobReference, PathIdentity};
 use serde::Serialize;
-use tree_hugger::blast_radius::{LocalProbe, LocalReadObserver};
-use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache};
-use tree_hugger::{ProgrammingLanguage, SourceFile, SymbolKindV2, SymbolQuery, SymbolScope, TreeHuggerError};
+use tree_hugger::blast_radius::{LocalProbe, LocalReadObserver, LocalReadOutcome};
+use tree_hugger::cache::{
+    AnalysisKey, CacheLookup, CacheMiss, ScopeClaim, ScopeName, ScopePublication, StoreError, StoredScope, SymbolCache,
+};
+use tree_hugger::{Capability, ProgrammingLanguage, SourceFile, SymbolKindV2, SymbolQuery, SymbolScope};
 
 use super::SourceRange;
-use super::documents::{Declaration, Walked, checkout_context, checkout_context_in, kind_token, names, repo_relative, walk};
+use super::documents::{Declaration, Walked, checkout_context, checkout_context_in, kind_token, names, repo_relative, walk, without_raw};
+
+/// The files that shape a symbol scope without being source: a `Cargo.toml`
+/// decides whether a Rust file under `tests/` is test code, and a
+/// `.gitignore` which files a capture lists.
+const SCOPE_FILE_NAMES: &[&str] = &["Cargo.toml", ".gitignore"];
+
+/// Whether a change to the file at `path` can change what a capture of a
+/// scope holding it finds. Judged by name.
+pub fn is_symbol_input(path: &Path) -> bool {
+    ProgrammingLanguage::from_path(path).is_some()
+        || path.file_name().is_some_and(|name| SCOPE_FILE_NAMES.iter().any(|known| name == *known))
+}
+
+/// The file extensions (lowercase, matched in any letter case) and the exact
+/// file names [`is_symbol_input`] accepts, for a file watcher.
+pub fn symbol_inputs() -> (Vec<&'static str>, &'static [&'static str]) {
+    let extensions = ProgrammingLanguage::ALL.iter().flat_map(|language| language.extensions().iter().copied()).collect();
+    (extensions, SCOPE_FILE_NAMES)
+}
 
 /// The most names `get_public_symbols()` returns.
 pub const PUBLIC_SYMBOL_CAP: usize = 5_000;
 
-/// Whether a query may analyze files the index has no stored rows for.
+/// How old a publication a command's advisory answer may come from. An
+/// older one is verified again before it answers.
+pub(crate) const ADVISORY_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Whether a query may list, read, and analyze its scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnalysisPolicy {
-    /// Analyze and store what is missing (composition and validation).
+    /// Refresh the scope when the answer must be current, or when the last
+    /// publication is too old for an advisory one (composition and
+    /// validation).
     AnalyzeMissing,
-    /// Answer from stored rows alone, never waiting on analysis (the
-    /// editor); a file with no stored analysis contributes nothing.
+    /// Answer from the last publication alone, whatever its age, never
+    /// listing a directory or reading a source file (the editor); a scope
+    /// never published answers nothing.
     StoredOnly,
 }
 
 /// How an evaluation reads the symbol index: its [`AnalysisPolicy`], and
 /// the index generation its caller has published (part of every memo and
 /// slot-resolution key, so a stored-only answer computed before a
-/// publication is never served after it). `Default` analyzes what is
-/// missing at generation 0, what composition and validation use.
+/// publication is never served after it). `Default` refreshes as needed
+/// at generation 0, what composition and validation use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SymbolReading {
     pub policy: AnalysisPolicy,
@@ -55,7 +93,7 @@ impl Default for SymbolReading {
 }
 
 impl SymbolReading {
-    /// Stored rows alone, at the published index `generation` (the editor).
+    /// The last publication alone, at the published index `generation` (the editor).
     pub fn stored_only(generation: u64) -> Self {
         Self { policy: AnalysisPolicy::StoredOnly, generation }
     }
@@ -270,33 +308,47 @@ impl IndexedDeclaration {
     }
 }
 
-/// One source file an index read: its absolute path, the BLAKE3 of the bytes
-/// read, and its declarations.
+/// One source file an answer used.
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedFile {
     pub(crate) path: PathBuf,
-    pub(crate) hash: [u8; 32],
+    /// The BLAKE3 of the bytes read; `None` when the declarations came from
+    /// the scope's publication and the file was not read.
+    pub(crate) hash: Option<[u8; 32]>,
     pub(crate) declarations: Vec<IndexedDeclaration>,
 }
 
-/// What one selection's index read, and the declarations it found. A caller
+/// What one selection's answer used, and the declarations it found. A caller
 /// that serves it again admits each file again first and records its
 /// listings, files, and probes as the inputs of that use.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScopeIndex {
     pub(crate) files: Vec<IndexedFile>,
-    /// Each directory listed, with its entry names.
-    pub(crate) listings: Vec<(PathBuf, Vec<String>)>,
+    /// Each directory listed, with its entry names; or each root of the
+    /// scope with `None`, when the answer came from the publication and
+    /// nothing was listed.
+    pub(crate) listings: Vec<(PathBuf, Option<Vec<String>>)>,
     /// Each path probed for existence and the answer (the `Cargo.toml` that
     /// decides whether a Rust file under `tests/` is test code).
     pub(crate) probes: Vec<(PathBuf, bool)>,
-    /// Source files with no stored analysis, under
-    /// [`AnalysisPolicy::StoredOnly`]: the answer is incomplete until they
-    /// are analyzed.
-    pub(crate) unstored: usize,
-    /// Source files analyzed (and stored) by this index rather than served
-    /// from stored rows, under [`AnalysisPolicy::AnalyzeMissing`].
-    pub(crate) analyzed: usize,
+}
+
+/// An answer from a scope's last publication.
+#[derive(Debug, Clone)]
+pub(crate) struct PublishedIndex {
+    pub(crate) index: ScopeIndex,
+    /// Whether the publication may stand in for a refresh: there is one, it
+    /// was verified within [`ADVISORY_AGE`], and every admitted file's stored
+    /// declarations were usable.
+    pub(crate) fresh: bool,
+}
+
+/// What [`SymbolIndex::refresh`] captured and did.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Refreshed {
+    /// The declarations as the files hold them now.
+    pub(crate) index: ScopeIndex,
+    pub(crate) outcome: RefreshOutcome,
 }
 
 /// The index of one admitted checkout.
@@ -305,17 +357,20 @@ pub struct SymbolIndex {
     checkout: PathBuf,
     root_identity: PathIdentity,
     cache: Option<Arc<SymbolCache>>,
-    policy: AnalysisPolicy,
+    gated: bool,
 }
 
 impl SymbolIndex {
     /// The index of `checkout` (its root) through `cache`; `None` analyzes
-    /// in memory and stores nothing (then [`AnalysisPolicy::StoredOnly`]
-    /// answers nothing).
-    pub fn new(checkout: impl Into<PathBuf>, cache: Option<Arc<SymbolCache>>, policy: AnalysisPolicy) -> Self {
+    /// in memory, stores nothing, and has no publications.
+    ///
+    /// `gated` says the observers passed to this index may refuse a file.
+    /// Their captures can be partial, so those are published apart and only
+    /// another gated reader, which judges every file itself, is served them.
+    pub fn new(checkout: impl Into<PathBuf>, cache: Option<Arc<SymbolCache>>, gated: bool) -> Self {
         let checkout = checkout.into();
         let root_identity = PathIdentity::new(&checkout);
-        Self { checkout, root_identity, cache, policy }
+        Self { checkout, root_identity, cache, gated }
     }
 
     /// The checkout root.
@@ -323,30 +378,211 @@ impl SymbolIndex {
         &self.checkout
     }
 
-    /// Indexes `selection`, admitting every listing and file through
-    /// `observer` before it is listed or read. A refused file, one in no
-    /// supported language, or one with no stored rows under
-    /// [`AnalysisPolicy::StoredOnly`] contributes nothing.
+    /// Captures `selection` as it is now and publishes it.
+    ///
+    /// Every listing and file is admitted through `observer` before it is
+    /// listed or read; a refused file, or one in no supported language,
+    /// contributes nothing. Once `cancel` is set nothing further is admitted
+    /// and nothing is published. A publication that fails does not fail the
+    /// capture: the index returned is current either way.
     ///
     /// ## Errors
     ///
     /// [`SymbolQueryError::InvalidQuery`] for a path glob that does not
     /// parse; [`SymbolQueryError::IndexUnavailable`] when the cache cannot
     /// serve.
-    pub(crate) fn index(
+    pub(crate) fn refresh(
         &self,
         selection: &FileSelection,
         observer: &dyn LocalReadObserver,
-    ) -> Result<ScopeIndex, SymbolQueryError> {
-        let mut walked = Walked::default();
-        let keep = |path: &Path| ProgrammingLanguage::from_path(path).is_some() && observer.admit(path, LocalProbe::Path);
+        cancel: &AtomicBool,
+    ) -> Result<Refreshed, SymbolQueryError> {
+        let scope = self.resolve(selection)?;
+        // Taken before the walk, so a publication made while this one walks
+        // supersedes it. A failure matters only if something was admitted.
+        let claims = self.claim(&scope);
+        let capture = Capture { observer, cancel, refused: Mutex::default() };
+        let walked = self.walk(&scope, &capture);
+        crate::note_work!(SymbolScopeListing, walked.listings.len());
+        let mut refreshed = Refreshed {
+            index: ScopeIndex {
+                listings: walked.listings.into_iter().map(|(directory, names)| (directory, Some(names))).collect(),
+                ..ScopeIndex::default()
+            },
+            outcome: RefreshOutcome { roots: scope.roots.clone(), ..RefreshOutcome::default() },
+        };
+        let mut files = walked.files;
+        files.sort();
+        files.dedup();
+        let admitted = !files.is_empty();
+        let claims = if admitted { claims? } else { claims.unwrap_or_default() };
+        let manifests = ManifestProbes::new(&capture);
+        let mut mapping = Vec::with_capacity(files.len());
+        for path in files {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            let Some(relative) = repo_relative(&self.root_identity, &path) else { continue };
+            // A link is never followed: its target may leave the checkout.
+            if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+                continue;
+            }
+            crate::note_work!(SymbolSourceRead);
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let hash = biscuit_hash::blake3_hash_bytes(&bytes);
+            let extracted = self.extract(&path, &relative, bytes, &manifests)?;
+            refreshed.outcome.analyzed += usize::from(extracted.analyzed);
+            mapping.extend(extracted.analysis.map(|analysis| (path.clone(), analysis)));
+            refreshed.index.files.push(IndexedFile { path, hash: Some(hash), declarations: extracted.declarations });
+        }
+        refreshed.index.probes = manifests.into_probes();
+        // Read after the last admission: a capture that was not canceled by
+        // now was refused only what the caller's observer refused.
+        refreshed.outcome.canceled = cancel.load(Ordering::Acquire);
+        let refused = capture.refused.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if !refreshed.outcome.canceled {
+            let published = self.publish(&scope, &claims, mapping, &refused, admitted, refreshed.outcome.analyzed > 0);
+            refreshed.outcome.published = published.changed;
+            refreshed.outcome.unstored = published.unstored;
+        }
+        refreshed.outcome.refused = refused.into_paths();
+        Ok(refreshed)
+    }
+
+    /// Publishes a finished capture.
+    fn publish(
+        &self,
+        scope: &Scope,
+        claims: &Claims,
+        mut mapping: Vec<(PathBuf, AnalysisKey)>,
+        refused: &Refused,
+        admitted: bool,
+        analyzed: bool,
+    ) -> Publish {
+        let mut published = Publish::default();
+        let Some(cache) = &self.cache else { return published };
+        let partial = !refused.is_empty();
+        // Nothing admitted proves an empty scope only when nothing was
+        // refused either, and is worth storing only to replace an inventory.
+        if !admitted && (partial || !claims.replace_something()) {
+            return published;
+        }
+        if partial {
+            let carried = match self.last_publication(cache, scope) {
+                Ok(previous) => previous.into_iter().flat_map(|stored| stored.files),
+                Err(error) => {
+                    tracing::debug!(%error, "the symbol index's previous publication could not be read");
+                    published.unstored = true;
+                    return published;
+                }
+            };
+            mapping.extend(carried.filter(|file| refused.covers(&file.path)).map(|file| (file.path, file.analysis)));
+        }
+        // A gated reader takes the newer of the two publications and, within
+        // one second, the restricted one, so a capture that finds nothing
+        // refused any more replaces that one too.
+        let restricted = claims.restricted.as_ref().filter(|claim| partial || claim.generation() > 0);
+        let complete = claims.complete.as_ref().filter(|_| !partial);
+        for claim in complete.into_iter().chain(restricted) {
+            published.changed |= match cache.publish_scope(claim, mapping.clone()) {
+                Ok(ScopePublication::Published { .. } | ScopePublication::Superseded) => true,
+                // Same files, but rows that were damaged or too narrow to
+                // serve have been written again.
+                Ok(ScopePublication::Unchanged { .. }) => analyzed,
+                Ok(ScopePublication::Incomplete { missing }) => {
+                    tracing::debug!(missing, "the symbol index was not published: analyses could not be stored");
+                    published.unstored = true;
+                    false
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "the symbol index was not published");
+                    published.unstored = true;
+                    false
+                }
+            };
+        }
+        published
+    }
+
+    /// The answer of `selection`'s last publication: nothing is listed and no
+    /// source file is read. A file `observer` refuses, or whose stored
+    /// declarations cannot be used, contributes nothing.
+    ///
+    /// ## Errors
+    ///
+    /// As [`refresh`](Self::refresh).
+    pub(crate) fn published(
+        &self,
+        selection: &FileSelection,
+        observer: &dyn LocalReadObserver,
+    ) -> Result<PublishedIndex, SymbolQueryError> {
+        let scope = self.resolve(selection)?;
+        let mut index = ScopeIndex {
+            listings: scope.roots.iter().map(|root| (root.clone(), None)).collect(),
+            ..ScopeIndex::default()
+        };
+        let stored = match &self.cache {
+            Some(cache) => self.last_publication(cache, &scope).map_err(|_| open_failed())?,
+            None => None,
+        };
+        let Some(stored) = stored else { return Ok(PublishedIndex { index, fresh: false }) };
+        let mut fresh = stored.verified_within(ADVISORY_AGE);
+        let manifests = ManifestProbes::new(observer);
+        for file in stored.files {
+            let Some(relative) = repo_relative(&self.root_identity, &file.path) else { continue };
+            if !observer.admit(&file.path, LocalProbe::Path) {
+                continue;
+            }
+            let test_file = file.is_test_file(|directory| manifests.hold(directory));
+            let Ok(records) = file.declarations else {
+                fresh = false;
+                continue;
+            };
+            let declarations = records
+                .into_iter()
+                .map(|record| {
+                    let mut declaration = indexed(record, &relative, "");
+                    declaration.test |= test_file;
+                    declaration
+                })
+                .collect();
+            index.files.push(IndexedFile { path: file.path, hash: None, declarations });
+        }
+        index.files.sort_by(|left, right| left.path.cmp(&right.path));
+        index.probes = manifests.into_probes();
+        Ok(PublishedIndex { index, fresh })
+    }
+
+    /// The publication a reader of `scope` is served: the complete one, or
+    /// for a gated reader the more recently verified of it and the
+    /// restricted one.
+    fn last_publication(&self, cache: &SymbolCache, scope: &Scope) -> Result<Option<StoredScope>, StoreError> {
+        let query = declarations_query();
+        let complete = cache.stored_scope(&scope.name(false), &query)?;
+        if !self.gated {
+            return Ok(complete);
+        }
+        let restricted = cache.stored_scope(&scope.name(true), &query)?;
+        Ok(match (complete, restricted) {
+            (Some(complete), Some(restricted)) if complete.verified_at > restricted.verified_at => Some(complete),
+            (complete, restricted) => restricted.or(complete),
+        })
+    }
+
+    fn claim(&self, scope: &Scope) -> Result<Claims, SymbolQueryError> {
+        let Some(cache) = &self.cache else { return Ok(Claims::default()) };
+        let begin = |restricted| cache.begin_scope(scope.name(restricted)).map_err(|_| open_failed());
+        Ok(Claims { complete: Some(begin(false)?), restricted: if self.gated { Some(begin(true)?) } else { None } })
+    }
+
+    /// Where `selection` is and what its publications are named. Judges the
+    /// glob's spelling; lists nothing.
+    fn resolve(&self, selection: &FileSelection) -> Result<Scope, SymbolQueryError> {
         match selection {
             FileSelection::Directory(relative) => {
                 let mut directory = self.checkout.clone();
                 directory.extend(relative.split('/').filter(|part| !part.is_empty()));
-                if directory.is_dir() && observer.admit(&directory, LocalProbe::Listing) {
-                    walk(&directory, observer, &keep, &mut walked);
-                }
+                Ok(Scope { roots: vec![directory.clone()], glob: None, root: directory, selector: Vec::new() })
             }
             FileSelection::Glob { pattern, document } => {
                 let invalid =
@@ -356,144 +592,258 @@ impl SymbolIndex {
                     .is_ok_and(|reference| reference.class().kind == FileReferenceKind::ExplicitRelative);
                 // An explicit relative glob is written beside the document;
                 // any other spelling is relative to the checkout.
-                let context = if explicit {
-                    checkout_context_in(&self.checkout, document)
+                let (context, base) = if explicit {
+                    let base = repo_relative(&self.root_identity, document)
+                        .unwrap_or_else(|| document.to_string_lossy().into_owned());
+                    (checkout_context_in(&self.checkout, document), base)
                 } else {
-                    checkout_context(&self.checkout)
+                    (checkout_context(&self.checkout), String::new())
                 };
-                for root in glob.roots(&context) {
-                    if repo_relative(&self.root_identity, &root).is_none() {
-                        return Err(invalid());
-                    }
-                    if root.is_dir() && observer.admit(&root, LocalProbe::Listing) {
-                        walk(&root, observer, &|path| glob.matches(path, &context) && keep(path), &mut walked);
-                    }
+                let roots = glob.roots(&context);
+                if roots.iter().any(|root| repo_relative(&self.root_identity, root).is_none()) {
+                    return Err(invalid());
                 }
+                Ok(Scope {
+                    roots,
+                    glob: Some((glob, context)),
+                    root: self.checkout.clone(),
+                    selector: vec!["glob".to_owned(), base, pattern.clone()],
+                })
             }
         }
-        let mut index = ScopeIndex { listings: walked.listings, ..ScopeIndex::default() };
-        let mut files = walked.files;
-        files.sort();
-        files.dedup();
-        let probes = RefCell::new(Vec::new());
-        for path in files {
-            let Some(relative) = repo_relative(&self.root_identity, &path) else { continue };
-            // A link is never followed: its target may leave the checkout.
-            if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let hash = biscuit_hash::blake3_hash_bytes(&bytes);
-            let (declarations, stored) = self.extract(&path, &relative, bytes, observer, &probes)?;
-            match stored {
-                Stored::Served => {}
-                Stored::Missing => index.unstored += 1,
-                Stored::Analyzed => index.analyzed += 1,
-            }
-            index.files.push(IndexedFile { path, hash, declarations });
-        }
-        index.probes = probes.into_inner();
-        Ok(index)
     }
 
-    /// The declarations of one file's bytes; empty for bytes that are not
-    /// a supported source, or that have no stored rows when only stored rows
-    /// may answer.
+    fn walk(&self, scope: &Scope, observer: &dyn LocalReadObserver) -> Walked {
+        let mut walked = Walked::default();
+        let keep = |path: &Path| {
+            ProgrammingLanguage::from_path(path).is_some()
+                && scope.glob.as_ref().is_none_or(|(glob, context)| glob.matches(path, context))
+                && observer.admit(path, LocalProbe::Path)
+        };
+        for root in &scope.roots {
+            if root.is_dir() && observer.admit(root, LocalProbe::Listing) {
+                walk(root, observer, &keep, &mut walked);
+            }
+        }
+        walked
+    }
+
+    /// The declarations of one file's bytes; empty for bytes that are not a
+    /// supported source.
     fn extract(
         &self,
         path: &Path,
         relative: &str,
         bytes: Vec<u8>,
-        observer: &dyn LocalReadObserver,
-        probes: &RefCell<Vec<(PathBuf, bool)>>,
-    ) -> Result<(Vec<IndexedDeclaration>, Stored), SymbolQueryError> {
-        let holds_manifest = |dir: &Path| {
-            let manifest = dir.join("Cargo.toml");
-            if !observer.admit(&manifest, LocalProbe::Path) {
-                return false;
-            }
-            let exists = manifest.is_file();
-            probes.borrow_mut().push((manifest, exists));
-            exists
+        manifests: &ManifestProbes<'_>,
+    ) -> Result<Extracted, SymbolQueryError> {
+        let Ok(source) =
+            SourceFile::from_historical_bytes(path.to_path_buf(), bytes, None, |directory| manifests.hold(directory))
+        else {
+            return Ok(Extracted::default());
         };
-        let Ok(source) = SourceFile::from_historical_bytes(path.to_path_buf(), bytes, None, holds_manifest) else {
-            return Ok((Vec::new(), Stored::Served));
-        };
-        let query = SymbolQuery::new().scopes([SymbolScope::Item, SymbolScope::Member]);
-        let unavailable = || SymbolQueryError::IndexUnavailable { reason: IndexUnavailableReason::OpenFailed };
-        let (result, stored) = match (&self.cache, self.policy) {
-            (None, AnalysisPolicy::StoredOnly) => return Ok((Vec::new(), Stored::Missing)),
-            (None, AnalysisPolicy::AnalyzeMissing) => (source.query(&query), Stored::Served),
-            (Some(cache), AnalysisPolicy::AnalyzeMissing) => match cache.query(source, &query) {
+        let query = declarations_query();
+        let (result, analysis, analyzed) = match &self.cache {
+            None => match source.query(&query) {
+                Ok(result) => (result, None, false),
+                Err(_) => return Ok(Extracted::default()),
+            },
+            Some(cache) => match cache.query(source, &query) {
                 Ok(cached) if matches!(cached.lookup, CacheLookup::Miss(CacheMiss::Unavailable(_))) => {
-                    return Err(unavailable());
+                    return Err(open_failed());
                 }
                 Ok(cached) => {
-                    let stored = if matches!(cached.lookup, CacheLookup::Hit) { Stored::Served } else { Stored::Analyzed };
-                    (Ok(cached.result), stored)
+                    let analyzed = !matches!(cached.lookup, CacheLookup::Hit);
+                    (cached.result, Some(cached.analysis), analyzed)
                 }
-                Err(error) => (Err(error), Stored::Served),
+                Err(_) => return Ok(Extracted::default()),
             },
-            (Some(cache), AnalysisPolicy::StoredOnly) => match cache.query_stored(&source, &query) {
-                Ok(Some(result)) => (Ok(result), Stored::Served),
-                Ok(None) if cache.unavailable_reason().is_some() => return Err(unavailable()),
-                Ok(None) => return Ok((Vec::new(), Stored::Missing)),
-                Err(error) => (Err(error), Stored::Served),
-            },
-        };
-        let result = match result {
-            Ok(result) => result,
-            Err(TreeHuggerError::GrammarUnavailable { .. }) | Err(_) => return Ok((Vec::new(), Stored::Served)),
         };
         let prefix = result.name_prefix().to_owned();
-        let declarations = result
-            .index
-            .symbols
-            .into_iter()
-            .map(|record| {
-                let span = &record.source.declaration_span;
-                let qualified_name = record.identity.qualified_name;
-                IndexedDeclaration {
-                    declaration: Declaration {
-                        path: relative.to_owned(),
-                        qualified_name: qualified_name.strip_prefix(&prefix).unwrap_or(&qualified_name).to_owned(),
-                        name: record.identity.name,
-                        kind: record.kind,
-                        span: SourceRange {
-                            line: span.start.line as usize,
-                            column: span.start.column as usize,
-                            end_line: span.end.line as usize,
-                            end_column: span.end.column as usize,
-                        },
-                    },
-                    exported: record.visibility.is_exported,
-                    test: record.visibility.is_test,
-                }
-            })
-            .collect();
-        Ok((declarations, stored))
+        let declarations = result.index.symbols.into_iter().map(|record| indexed(record, relative, &prefix)).collect();
+        Ok(Extracted { declarations, analysis, analyzed })
     }
 }
 
-/// Where one file's declarations came from.
-enum Stored {
-    /// Stored rows, or nothing to analyze (not a supported source, a
-    /// grammar that is not built in, an uncached in-memory analysis).
-    Served,
-    /// Nothing is stored and [`AnalysisPolicy::StoredOnly`] may not analyze.
-    Missing,
-    /// Analyzed now and stored.
-    Analyzed,
+/// What every capture analyzes and every publication is read for. The flags
+/// say which declarations the source itself marks as tests.
+fn declarations_query() -> SymbolQuery {
+    SymbolQuery::new().scopes([SymbolScope::Item, SymbolScope::Member]).capabilities([Capability::Flags])
 }
 
-/// The analysis a stored-only symbol query found missing, to be run off
-/// the request path (the editor's background worker): the same checkout,
-/// selection, database, and read admission as the query that asked for it,
-/// under [`AnalysisPolicy::AnalyzeMissing`].
+fn open_failed() -> SymbolQueryError {
+    SymbolQueryError::IndexUnavailable { reason: IndexUnavailableReason::OpenFailed }
+}
+
+/// Tree Hugger's `record` of the file at `relative`, without the `prefix` its
+/// qualified name carries.
+fn indexed(record: tree_hugger::SymbolRecord, relative: &str, prefix: &str) -> IndexedDeclaration {
+    let span = &record.source.declaration_span;
+    let qualified_name = record.identity.qualified_name;
+    IndexedDeclaration {
+        declaration: Declaration {
+            path: relative.to_owned(),
+            qualified_name: qualified_name.strip_prefix(prefix).unwrap_or(&qualified_name).to_owned(),
+            name: record.identity.name,
+            kind: record.kind,
+            span: SourceRange {
+                line: span.start.line as usize,
+                column: span.start.column as usize,
+                end_line: span.end.line as usize,
+                end_column: span.end.column as usize,
+            },
+        },
+        exported: record.visibility.is_exported,
+        test: record.visibility.is_test,
+    }
+}
+
+/// A [`FileSelection`] resolved in its checkout.
+struct Scope {
+    /// The directories a capture walks.
+    roots: Vec<PathBuf>,
+    /// Which files below the roots are selected; `None` for all of them.
+    glob: Option<(GlobReference, FileResolutionContext)>,
+    root: PathBuf,
+    /// The parts that, with `root`, identify the selection; empty for a
+    /// directory.
+    selector: Vec<String>,
+}
+
+impl Scope {
+    /// The publication's name. A `restricted` one may lack files that were
+    /// refused to the process that captured it.
+    fn name(&self, restricted: bool) -> ScopeName {
+        let mut parts = self.selector.clone();
+        if restricted {
+            parts.push("restricted".to_owned());
+        }
+        let selector = if parts.is_empty() { String::new() } else { serde_json::json!(parts).to_string() };
+        ScopeName::selected(&self.root, selector)
+    }
+}
+
+#[derive(Default)]
+struct Claims {
+    complete: Option<ScopeClaim>,
+    restricted: Option<ScopeClaim>,
+}
+
+impl Claims {
+    fn replace_something(&self) -> bool {
+        self.complete.iter().chain(&self.restricted).any(|claim| claim.generation() > 0)
+    }
+}
+
+/// What storing a finished capture did.
+#[derive(Default)]
+struct Publish {
+    /// A reader of the scope may now see something else than before.
+    changed: bool,
+    /// Something could not be stored.
+    unstored: bool,
+}
+
+#[derive(Default)]
+struct Extracted {
+    declarations: Vec<IndexedDeclaration>,
+    /// `None` when nothing was stored: no cache, or not a file that can be
+    /// analyzed.
+    analysis: Option<AnalysisKey>,
+    /// Analyzed now rather than answered from stored rows.
+    analyzed: bool,
+}
+
+/// A refresh's reads: refuses everything once canceled, and keeps what the
+/// caller's observer refused.
+struct Capture<'a> {
+    observer: &'a dyn LocalReadObserver,
+    cancel: &'a AtomicBool,
+    /// Locked only because an observer must be shareable; one walk uses it.
+    refused: Mutex<Refused>,
+}
+
+impl LocalReadObserver for Capture<'_> {
+    fn admit(&self, path: &Path, probe: LocalProbe) -> bool {
+        if self.cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        let admitted = self.observer.admit(path, probe);
+        if !admitted {
+            let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+            match probe {
+                LocalProbe::Listing => refused.directories.push(path.to_path_buf()),
+                // A refused manifest only leaves a test file unrecognized.
+                _ if ProgrammingLanguage::from_path(path).is_some() => {
+                    refused.files.insert(path.to_path_buf());
+                }
+                _ => {}
+            }
+        }
+        admitted
+    }
+
+    fn observe(&self, path: &Path, outcome: LocalReadOutcome<'_>) {
+        self.observer.observe(path, outcome);
+    }
+}
+
+#[derive(Default)]
+struct Refused {
+    files: BTreeSet<PathBuf>,
+    directories: Vec<PathBuf>,
+}
+
+impl Refused {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.directories.is_empty()
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        self.files.contains(path) || self.directories.iter().any(|directory| path.starts_with(directory))
+    }
+
+    fn into_paths(self) -> Vec<PathBuf> {
+        self.directories.into_iter().chain(self.files).collect()
+    }
+}
+
+/// Which directories hold a `Cargo.toml`, each admitted and probed once.
+struct ManifestProbes<'a> {
+    observer: &'a dyn LocalReadObserver,
+    /// By directory; `None` when the probe was refused.
+    known: RefCell<BTreeMap<PathBuf, Option<bool>>>,
+}
+
+impl<'a> ManifestProbes<'a> {
+    fn new(observer: &'a dyn LocalReadObserver) -> Self {
+        Self { observer, known: RefCell::default() }
+    }
+
+    fn hold(&self, directory: &Path) -> bool {
+        if let Some(known) = self.known.borrow().get(directory) {
+            return known.unwrap_or(false);
+        }
+        let manifest = directory.join("Cargo.toml");
+        let answer = self.observer.admit(&manifest, LocalProbe::Path).then(|| manifest.is_file());
+        self.known.borrow_mut().insert(directory.to_path_buf(), answer);
+        answer.unwrap_or(false)
+    }
+
+    fn into_probes(self) -> Vec<(PathBuf, bool)> {
+        let known = self.known.into_inner();
+        known.into_iter().filter_map(|(directory, answer)| Some((directory.join("Cargo.toml"), answer?))).collect()
+    }
+}
+
+/// The capture a stored-only symbol query asks for, to be run off the
+/// request path (the editor's background worker): the same checkout,
+/// selection, database, and read admission as the query that asked for it.
 #[derive(Clone)]
 pub struct SymbolRefresh {
     key: SymbolRefreshKey,
     reads: Arc<dyn LocalReadObserver + Send + Sync>,
+    gated: bool,
 }
 
 impl std::fmt::Debug for SymbolRefresh {
@@ -514,50 +864,71 @@ pub struct SymbolRefreshKey {
 /// What one [`SymbolRefresh::run`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefreshOutcome {
-    /// Files analyzed and stored now; `0` when everything admitted was
-    /// already stored (or could not be analyzed), so nothing new is visible.
+    /// Files analyzed and stored now; `0` when every admitted file was
+    /// already stored or could not be analyzed. Says nothing about whether an
+    /// answer changed: a deletion analyzes nothing. Use
+    /// [`published`](Self::published).
     pub analyzed: usize,
-    /// Stopped by its cancel flag before every admitted file was visited.
+    /// Stopped by its cancel flag, so nothing was published.
     pub canceled: bool,
-    /// Every directory the refresh listed. An editor resolution that read
-    /// the scope recorded the same listings, so these name it.
-    pub listed: Vec<PathBuf>,
+    /// A later answer from the publication may differ from an earlier one:
+    /// this was the first publication, the scope's files or their contents
+    /// changed, or another process published meanwhile. `false` when the
+    /// publication was confirmed unchanged or nothing could be published.
+    pub published: bool,
+    /// The capture finished but could not be stored (in whole or in part), so
+    /// the publication may not hold what it found.
+    pub unstored: bool,
+    /// The directories and source files the read admission refused.
+    pub refused: Vec<PathBuf>,
+    /// The directories the scope is rooted at. An answer from the publication
+    /// recorded a listing of each, so these name it.
+    pub roots: Vec<PathBuf>,
 }
 
 impl SymbolRefresh {
-    pub(crate) fn new(key: SymbolRefreshKey, reads: Arc<dyn LocalReadObserver + Send + Sync>) -> Self {
-        Self { key, reads }
+    /// `gated` as in [`SymbolIndex::new`].
+    pub(crate) fn new(key: SymbolRefreshKey, reads: Arc<dyn LocalReadObserver + Send + Sync>, gated: bool) -> Self {
+        Self { key, reads, gated }
     }
 
     pub fn key(&self) -> &SymbolRefreshKey {
         &self.key
     }
 
-    /// Analyzes and stores every admitted file of the selection that has no
-    /// stored analysis. Each listing and file is admitted again first, and
-    /// once `cancel` is set nothing further is admitted.
+    /// The directories a capture would walk; empty for an invalid glob.
+    /// Lists nothing.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        SymbolIndex::new(&self.key.checkout, None, self.gated)
+            .resolve(&self.key.selection)
+            .map(|scope| scope.roots)
+            .unwrap_or_default()
+    }
+
+    /// Whether this refresh would read any of `refused`, the paths another
+    /// refresh of the same key reported in
+    /// [`RefreshOutcome::refused`]. Its capture then holds declarations the
+    /// other's cannot.
+    pub fn admits_any(&self, refused: &[PathBuf]) -> bool {
+        refused.iter().any(|path| {
+            let probe = if path.is_dir() { LocalProbe::Listing } else { LocalProbe::Path };
+            self.reads.admit(path, probe)
+        })
+    }
+
+    /// Captures the selection as it is now and publishes it. Each listing and
+    /// file is admitted again first, and once `cancel` is set nothing further
+    /// is admitted.
     ///
     /// ## Errors
     ///
-    /// As [`SymbolIndex::index`].
+    /// [`SymbolQueryError`] when the selection's glob is invalid or the
+    /// database cannot serve.
     pub fn run(&self, cancel: &AtomicBool) -> Result<RefreshOutcome, SymbolQueryError> {
-        struct Canceling<'a> {
-            reads: &'a dyn LocalReadObserver,
-            cancel: &'a AtomicBool,
-        }
-        impl LocalReadObserver for Canceling<'_> {
-            fn admit(&self, path: &Path, probe: LocalProbe) -> bool {
-                !self.cancel.load(Ordering::Acquire) && self.reads.admit(path, probe)
-            }
-        }
         let cache = Arc::new(SymbolCache::open(self.key.database.clone()));
-        let index = SymbolIndex::new(&self.key.checkout, Some(cache), AnalysisPolicy::AnalyzeMissing)
-            .index(&self.key.selection, &Canceling { reads: self.reads.as_ref(), cancel })?;
-        Ok(RefreshOutcome {
-            analyzed: index.analyzed,
-            canceled: cancel.load(Ordering::Acquire),
-            listed: index.listings.into_iter().map(|(directory, _)| directory).collect(),
-        })
+        SymbolIndex::new(&self.key.checkout, Some(cache), self.gated)
+            .refresh(&self.key.selection, self.reads.as_ref(), cancel)
+            .map(|refreshed| refreshed.outcome)
     }
 }
 
@@ -591,10 +962,11 @@ fn kind_rank(kind: SymbolKindV2) -> u8 {
 }
 
 /// Every spelling the authored-name rule resolves `declaration` by: its
-/// short name and each `::`/`.`-bounded suffix of its qualified name.
+/// short name and each `::`/`.`-bounded suffix of its qualified name, without
+/// `r#`, whose `#` an entry would read as a path's.
 fn spellings(declaration: &Declaration) -> BTreeSet<String> {
-    let qualified = &declaration.qualified_name;
-    let mut spellings = BTreeSet::from([declaration.name.clone(), qualified.clone()]);
+    let qualified = &without_raw(&declaration.qualified_name);
+    let mut spellings = BTreeSet::from([without_raw(&declaration.name).into_owned(), qualified.to_string()]);
     for (index, _) in qualified.match_indices("::").chain(qualified.match_indices('.')) {
         let separator = if qualified[index..].starts_with("::") { 2 } else { 1 };
         let suffix = &qualified[index + separator..];
@@ -621,12 +993,54 @@ fn spelling_counts<'d>(candidates: impl IntoIterator<Item = &'d IndexedDeclarati
     counts
 }
 
+/// The names that could belong to another declaration through the module its
+/// file is, without working out which file each module mounts: a spelling
+/// `api::run` may also name the `run` of `api.rs` when some `mod api;` and
+/// some file-level `run` both exist.
+struct ModuleNames {
+    /// Names of modules that hold nothing in their own file, so whose `mod`
+    /// item may mount another.
+    mounts: std::collections::HashSet<String>,
+    /// Every Rust declaration's complete in-file name.
+    in_file: std::collections::HashSet<String>,
+}
+
+impl ModuleNames {
+    fn of(declarations: &[&IndexedDeclaration]) -> Self {
+        let rust = || {
+            declarations
+                .iter()
+                .map(|indexed| &indexed.declaration)
+                .filter(|declaration| ProgrammingLanguage::from_path(Path::new(&declaration.path)) == Some(ProgrammingLanguage::Rust))
+        };
+        let holders: std::collections::HashSet<(&str, &str)> = rust()
+            .filter_map(|declaration| Some((declaration.path.as_str(), declaration.qualified_name.rsplit_once("::")?.0)))
+            .collect();
+        Self {
+            mounts: rust()
+                .filter(|module| module.kind == SymbolKindV2::Module)
+                .filter(|module| !holders.contains(&(module.path.as_str(), module.qualified_name.as_str())))
+                .map(|module| without_raw(&module.name).into_owned())
+                .collect(),
+            in_file: rust().map(|declaration| without_raw(&declaration.qualified_name).into_owned()).collect(),
+        }
+    }
+
+    fn may_also_name(&self, spelling: &str) -> bool {
+        spelling.match_indices("::").any(|(at, separator)| {
+            let module = spelling[..at].rsplit("::").next().unwrap_or_default();
+            self.mounts.contains(module) && self.in_file.contains(&spelling[at + separator.len()..])
+        })
+    }
+}
+
 /// The public names of `scope`'s declarations, as `get_public_symbols()`
 /// returns them: for each exported non-test declaration, the shortest
 /// spelling that resolves to it alone among every declaration of `scope`
 /// and, when given, of the enclosing `area` (a package's names must also be
-/// unique where an authored entry resolves them); a declaration with no such
-/// spelling is left out. Preferred kinds first, then spelling order,
+/// unique where an authored entry resolves them), and that names no other
+/// through its module ([`ModuleNames`]); a declaration with no such spelling
+/// is left out. Preferred kinds first, then spelling order,
 /// deduplicated, at most [`PUBLIC_SYMBOL_CAP`].
 pub(crate) fn public_names<'d>(
     scope: &[&'d IndexedDeclaration],
@@ -634,8 +1048,10 @@ pub(crate) fn public_names<'d>(
 ) -> Vec<String> {
     let in_scope = spelling_counts(scope.iter().copied());
     let in_area = area.map(|area| spelling_counts(area.iter().copied()));
+    let modules = ModuleNames::of(area.unwrap_or(scope));
     let unique = |spelling: &String| {
-        in_scope.get(spelling) == Some(&1) && in_area.as_ref().is_none_or(|area| area.get(spelling) == Some(&1))
+        !modules.may_also_name(spelling)
+            && in_scope.get(spelling) == Some(&1) && in_area.as_ref().is_none_or(|area| area.get(spelling) == Some(&1))
     };
     let mut chosen: Vec<(u8, String)> = scope
         .iter()
@@ -702,6 +1118,32 @@ mod tests {
         ];
         let scope: Vec<&IndexedDeclaration> = declarations.iter().collect();
         assert_eq!(public_names(&scope, None), ["one::run", "two::run", "Thing", "Mode"]);
+    }
+
+    #[test]
+    fn public_names_leave_out_a_spelling_another_module_file_may_answer() {
+        let at = |path: &str, qualified_name: &str, kind| {
+            let mut indexed = declaration(qualified_name, kind, true);
+            indexed.declaration.path = path.into();
+            indexed
+        };
+        let function = SymbolKindV2::Function;
+        let declarations = [
+            // `api::run` is written in `lib.rs` and is also `api.rs`'s `run`.
+            at("a/lib/src/lib.rs", "api::run", function),
+            at("a/cli/src/main.rs", "api", SymbolKindV2::Module),
+            at("a/cli/src/api.rs", "run", function),
+            // `title` is no module's, and `inline` holds its items itself.
+            at("a/lib/src/lib.rs", "Event::title", SymbolKindV2::Method),
+            at("a/lib/src/lib.rs", "inline", SymbolKindV2::Module),
+            at("a/lib/src/lib.rs", "inline::title", function),
+            at("a/lib/src/lib.rs", "title", function),
+            at("a/lib/src/lib.rs", "r#type", function),
+        ];
+        let area: Vec<&IndexedDeclaration> = declarations.iter().collect();
+        let names = public_names(&area[..1], Some(&area));
+        assert!(names.is_empty(), "{names:?}");
+        assert_eq!(public_names(&area[3..], Some(&area)), ["Event::title", "inline::title", "type", "inline"]);
     }
 
     #[test]

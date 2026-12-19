@@ -32,6 +32,7 @@ pub(crate) use findings::{error_detail, symbol_error_detail};
 pub use symbols::{
     AnalysisPolicy, FileSelection, IndexUnavailableReason, InvalidQueryReason, NameQuery, PUBLIC_SYMBOL_CAP,
     RefreshOutcome, SymbolIndex, SymbolQueryError, SymbolReading, SymbolRecord, SymbolRefresh, SymbolRefreshKey,
+    is_symbol_input, symbol_inputs,
 };
 
 use std::num::NonZeroUsize;

@@ -182,7 +182,7 @@ impl InputCheck {
     pub(crate) fn rechecks(&self) -> bool {
         matches!(
             self.observation.kind,
-            ObservationKind::File | ObservationKind::Exists | ObservationKind::MissingProbe
+            ObservationKind::File | ObservationKind::Exists | ObservationKind::MissingProbe | ObservationKind::Indexed
         )
     }
 
@@ -207,6 +207,9 @@ impl InputCheck {
             }
             ObservationKind::Exists => path.exists(),
             ObservationKind::MissingProbe => !path.exists(),
+            // Indexed declarations are as old as their publication, whatever
+            // the file holds now; nothing here reads it.
+            ObservationKind::Indexed => true,
             ObservationKind::Url | ObservationKind::Listing | ObservationKind::Glob => false,
         }
     }

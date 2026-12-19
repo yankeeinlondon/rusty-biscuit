@@ -653,6 +653,10 @@ fn no_handler_local_coercion_helpers_remain() {
         ),
         ("blast_radius.rs", include_str!("../../src/markdown/compose/expression/functions/blast_radius.rs")),
         (
+            "blast_radius_publication_tests.rs",
+            include_str!("../../src/markdown/compose/expression/functions/blast_radius_publication_tests.rs"),
+        ),
+        (
             "blast_radius_tests.rs",
             include_str!("../../src/markdown/compose/expression/functions/blast_radius_tests.rs"),
         ),

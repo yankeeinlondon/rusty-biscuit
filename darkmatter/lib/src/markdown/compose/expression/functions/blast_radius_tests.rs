@@ -1,7 +1,7 @@
 //! The symbol calls and `blast_radius()` through the one dispatch entry:
 //! argument validation, document scope, read-gate admission before any
 //! probe, request-local memoization that re-admits on every use, and the
-//! passive deferral.
+//! passive deferral. `publication` holds what a scope's publication serves.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,10 @@ use crate::markdown::compose::context::repository_scope_catalog;
 use crate::markdown::compose::expression::data::ObservationKind;
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadLocation, ReadTarget};
 use crate::markdown::compose::expression::{ExpressionError, ResolutionContext};
+
+#[cfg(feature = "work-counters")]
+#[path = "blast_radius_publication_tests.rs"]
+mod publication;
 
 const LIB: &str = "pub fn alpha() {}\n\npub struct Widget;\n\nfn private_helper() {}\n";
 const SECRET: &str = "pub fn hidden_secret() {}\n";
@@ -68,8 +72,12 @@ impl Fixture {
     fn context(&self, directory: &str) -> ResolutionContext {
         self.context_with_env(directory, HashMap::from([(
             "TREE_HUGGER_DB".to_owned(),
-            biscuit_file::to_forward_slash_string(&self._temp.path().join("th.db")),
+            biscuit_file::to_forward_slash_string(&self.database()),
         )]))
+    }
+
+    fn database(&self) -> PathBuf {
+        self._temp.path().join("th.db")
     }
 
     fn context_with_env(&self, directory: &str, env: HashMap<String, String>) -> ResolutionContext {
@@ -282,20 +290,22 @@ fn a_cold_stored_only_query_answers_empty_and_asks_for_one_refresh_that_then_ser
         .find(|refresh| refresh.key().selection == crate::blast_radius::FileSelection::Directory("a".into()))
         .expect("the area refresh");
     let outcome = area.run(&AtomicBool::new(false)).unwrap();
-    assert!(outcome.analyzed >= 3 && !outcome.canceled, "{outcome:?}");
-    assert!(outcome.listed.contains(&fixture.root.join("a")), "{outcome:?}");
-    assert_eq!(area.run(&AtomicBool::new(false)).unwrap().analyzed, 0, "a second run finds everything stored");
+    assert!(outcome.analyzed >= 3 && !outcome.canceled && outcome.published, "{outcome:?}");
+    assert_eq!(outcome.roots, [fixture.root.join("a")]);
+    let again = area.run(&AtomicBool::new(false)).unwrap();
+    assert_eq!((again.analyzed, again.published), (0, false), "a second run confirms the publication");
 
     // The same request at the same generation keeps its memoized answer; the
     // published generation serves what the refresh stored.
     assert_eq!(call("get_public_symbols", vec![], &context).unwrap(), json!([]));
     let published = stored_only(&context, 1);
     assert_eq!(call("get_public_symbols", vec![], &published).unwrap(), json!(["alpha", "hidden_secret"]));
-    assert!(published.data.take_symbol_refreshes().is_empty(), "a complete answer asks for nothing");
+    let requested: Vec<_> = published.data.take_symbol_refreshes().iter().map(|refresh| refresh.key().clone()).collect();
+    assert_eq!(requested, [area.key().clone()], "a published answer asks for its scope to be verified");
 }
 
 #[test]
-fn an_editor_observation_reads_stored_rows_alone_and_a_canceled_refresh_reads_nothing() {
+fn an_editor_observation_reads_the_publication_alone_and_a_canceled_refresh_publishes_nothing() {
     let fixture = Fixture::new();
     let mut context = fixture.context("a/docs");
     let remote = crate::markdown::compose::remote_fetch::RemoteFetchRuntime::cache_only(
@@ -312,7 +322,8 @@ fn an_editor_observation_reads_stored_rows_alone_and_a_canceled_refresh_reads_no
     let refreshes = context.data.take_symbol_refreshes();
     assert_eq!(refreshes.len(), 1, "{refreshes:?}");
     let outcome = refreshes[0].run(&AtomicBool::new(true)).unwrap();
-    assert_eq!((outcome.analyzed, outcome.canceled), (0, true), "{outcome:?}");
+    assert_eq!((outcome.analyzed, outcome.canceled, outcome.published), (0, true, false), "{outcome:?}");
+    assert!(!fixture.database().exists(), "a canceled first refresh creates no database");
 }
 
 #[test]

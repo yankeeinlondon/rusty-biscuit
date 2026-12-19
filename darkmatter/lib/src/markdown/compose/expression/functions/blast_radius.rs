@@ -13,11 +13,15 @@
 //! schema slot the document is the validated one, not the schema file
 //! ([`DocumentScope`]).
 //!
+//! `get_symbols()` and `find_symbol()` promise the declarations as they are
+//! now, so a command refreshes their scope, once per request. The names
+//! `get_public_symbols()` offers are advisory: a command takes them from the
+//! scope's last publication while that is recent enough.
+//!
 //! An editor evaluation (an editor observation, or a slot whose
-//! [`SymbolReading`] is stored-only) never analyzes: it answers from the rows
-//! already in Tree Hugger's cache, and a scope with files missing from it
-//! queues one [`SymbolRefresh`] on the memo for the host to run off the
-//! request path ([`DataRuntime::take_symbol_refreshes`]). The reading's
+//! [`SymbolReading`] is stored-only) never lists or reads a scope: it answers
+//! from the last publication, and queues one [`SymbolRefresh`] per scope on
+//! the memo for the host to run off the request path ([`DataRuntime::take_symbol_refreshes`]). The reading's
 //! generation is part of the memo key, so a host that published a refresh
 //! is never served the answer from before it.
 //! User contract: `darkmatter/docs/topics/blast-radius-report.md`.
@@ -26,6 +30,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
@@ -171,7 +176,7 @@ fn get_public_symbols_fn(_: &BoundCall<'_>, context: &ResolutionContext) -> Resu
         (None, Some(package)) => (package.clone(), None),
         (None, None) => return Ok(Value::Array(Vec::new())),
     };
-    let served = serve(FUNCTION, context, checkout, &FileSelection::Directory(indexed))?;
+    let served = serve(FUNCTION, context, checkout, &FileSelection::Directory(indexed), Need::Advisory)?;
     let all: Vec<&IndexedDeclaration> = served.declarations().collect();
     let names = match package {
         Some(package) => {
@@ -209,7 +214,7 @@ fn symbol_records(
             }
         }
     };
-    let served = serve(function, context, &checkout, &selection)?;
+    let served = serve(function, context, &checkout, &selection, Need::Current)?;
     Ok(matching_records(served.declarations(), &query))
 }
 
@@ -334,8 +339,8 @@ fn symbol_cache(context: &ResolutionContext) -> Result<Arc<SymbolCache>, SymbolQ
 }
 
 /// How a symbol call in `context` reads the index: as its evaluation was
-/// told, and from stored rows alone in an editor observation, which never
-/// waits on analysis.
+/// told, and from the last publication alone in an editor observation, which
+/// never waits on a capture.
 fn reading(context: &ResolutionContext) -> SymbolReading {
     match context.editor {
         Some(_) => SymbolReading { policy: AnalysisPolicy::StoredOnly, ..context.symbol_reading },
@@ -355,6 +360,15 @@ impl Served {
     }
 }
 
+/// What a call needs from a scope's declarations when it may refresh them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// The declarations as the files hold them now.
+    Current,
+    /// A recent publication will do.
+    Advisory,
+}
+
 /// The index of `selection`, computed once per request for this read
 /// authority, admitted again for this use, with every listing, probe, and
 /// file the use may see recorded as its observations.
@@ -363,36 +377,61 @@ fn serve(
     context: &ResolutionContext,
     checkout: &Path,
     selection: &FileSelection,
+    need: Need,
 ) -> Result<Served, ExpressionError> {
     let database = symbol_database(context).map_err(|error| symbol_error(function, &error))?;
-    let cache = context.data.symbol_memo().cache_at(database.clone());
+    let memo = context.data.symbol_memo();
     let reading = reading(context);
-    let key = ScopeKey {
+    let slot = memo.scope(ScopeKey {
         checkout: checkout.to_path_buf(),
         selection: selection.clone(),
         authority: authority(context),
         reading,
         generation: context.data.memo_generation(),
-    };
+    });
     let reads = ContextReads::new(function, context, false);
-    let memo = context.data.symbol_memo();
-    let index = memo
-        .scope(key, || {
-            let index = SymbolIndex::new(checkout, Some(cache), reading.policy).index(selection, &reads)?;
-            // A stored-only answer that is missing files asks for them to be
-            // analyzed off the request path, under the same admission.
-            if index.unstored > 0 {
+    let gated = context.slot_gate.is_some();
+    let symbols = SymbolIndex::new(checkout, Some(memo.cache_at(database.clone())), gated);
+    let index = match reading.policy {
+        AnalysisPolicy::StoredOnly => slot.published(|| {
+            let published = symbols.published(selection, &reads)?;
+            // Every answer asks for the scope to be verified, since nothing
+            // here can tell whether its files changed. A scope none of whose
+            // roots may be listed has nothing to verify.
+            if published.index.listings.iter().any(|(root, _)| reads.admit(root, LocalProbe::Listing)) {
                 let key = SymbolRefreshKey { checkout: checkout.to_path_buf(), selection: selection.clone(), database };
-                memo.request_refresh(SymbolRefresh::new(key, Arc::new(reads.gate.clone())));
+                memo.request_refresh(SymbolRefresh::new(key, Arc::new(reads.gate.clone()), gated));
             }
-            Ok(index)
-        })
-        .map_err(|error| symbol_error(function, &error))?;
+            Ok(Some(published.index))
+        }),
+        AnalysisPolicy::AnalyzeMissing => {
+            let recent = match need {
+                // What this request captured already is newer than any
+                // publication it could read.
+                Need::Advisory if !slot.is_current() => slot.published(|| {
+                    let published = symbols.published(selection, &reads)?;
+                    Ok(published.fresh.then_some(published.index))
+                }),
+                _ => Ok(None),
+            };
+            match recent {
+                Ok(None) => slot
+                    .current(|| Ok(symbols.refresh(selection, &reads, &AtomicBool::new(false))?.index))
+                    .map(Some),
+                recent => recent,
+            }
+        }
+    }
+    .map_err(|error| symbol_error(function, &error))?
+    .unwrap_or_default();
     // A memoized answer is served only as far as this use may read it now.
     let data = &context.data;
     for (directory, names) in &index.listings {
         if reads.admit(directory, LocalProbe::Listing) {
-            data.observe(Observation::listing(ObservationKind::Listing, entry(directory), names.clone()));
+            data.observe(match names {
+                Some(names) => Observation::listing(ObservationKind::Listing, entry(directory), names.clone()),
+                None => Observation { entry: entry(directory), kind: ObservationKind::Listing, hash: None },
+            });
         }
     }
     for (path, exists) in &index.probes {
@@ -403,7 +442,8 @@ fn serve(
     let mut admitted = Vec::new();
     for (position, file) in index.files.iter().enumerate() {
         if reads.admit(&file.path, LocalProbe::Path) {
-            data.observe(Observation { entry: entry(&file.path), kind: ObservationKind::File, hash: Some(file.hash) });
+            let kind = if file.hash.is_some() { ObservationKind::File } else { ObservationKind::Indexed };
+            data.observe(Observation { entry: entry(&file.path), kind, hash: file.hash });
             admitted.push(position);
         }
     }
@@ -512,15 +552,46 @@ pub(crate) struct ScopeKey {
     generation: u64,
 }
 
-type ScopeSlot = Arc<OnceLock<Result<Arc<ScopeIndex>, SymbolQueryError>>>;
+type ScopeAnswer<T> = OnceLock<Result<T, SymbolQueryError>>;
+
+/// One scope's answers within a request, each computed by its first caller
+/// while every concurrent caller waits.
+#[derive(Default)]
+struct ScopeSlot {
+    /// What this request's refresh captured.
+    current: ScopeAnswer<Arc<ScopeIndex>>,
+    /// The last publication's answer; `None` when it may not stand in for a
+    /// refresh.
+    published: ScopeAnswer<Option<Arc<ScopeIndex>>>,
+}
+
+impl ScopeSlot {
+    fn is_current(&self) -> bool {
+        self.current.get().is_some()
+    }
+
+    fn current(
+        &self,
+        refresh: impl FnOnce() -> Result<ScopeIndex, SymbolQueryError>,
+    ) -> Result<Arc<ScopeIndex>, SymbolQueryError> {
+        self.current.get_or_init(|| refresh().map(Arc::new)).clone()
+    }
+
+    fn published(
+        &self,
+        read: impl FnOnce() -> Result<Option<ScopeIndex>, SymbolQueryError>,
+    ) -> Result<Option<Arc<ScopeIndex>>, SymbolQueryError> {
+        self.published.get_or_init(|| read().map(|index| index.map(Arc::new))).clone()
+    }
+}
 
 /// The symbol calls' request-local state, held by the request's
-/// [`DataRuntime`]: one opened cache per database path, one single-flight
-/// slot per [`ScopeKey`], and the refreshes stored-only answers asked for.
+/// [`DataRuntime`]: one opened cache per database path, one [`ScopeSlot`] per
+/// [`ScopeKey`], and the refreshes stored-only answers asked for.
 #[derive(Default)]
 pub(crate) struct SymbolMemo {
     caches: Mutex<HashMap<PathBuf, Arc<SymbolCache>>>,
-    scopes: Mutex<HashMap<ScopeKey, ScopeSlot>>,
+    scopes: Mutex<HashMap<ScopeKey, Arc<ScopeSlot>>>,
     refreshes: Mutex<Vec<SymbolRefresh>>,
 }
 
@@ -542,24 +613,16 @@ impl SymbolMemo {
         Arc::clone(caches.entry(path.clone()).or_insert_with(|| Arc::new(SymbolCache::open(path))))
     }
 
-    /// The index for `key`: computed by the first caller, every concurrent
-    /// caller waiting for that one computation.
-    fn scope(
-        &self,
-        key: ScopeKey,
-        compute: impl FnOnce() -> Result<ScopeIndex, SymbolQueryError>,
-    ) -> Result<Arc<ScopeIndex>, SymbolQueryError> {
-        let slot = {
-            let mut scopes = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(scopes.entry(key).or_default())
-        };
-        slot.get_or_init(|| compute().map(Arc::new)).clone()
+    fn scope(&self, key: ScopeKey) -> Arc<ScopeSlot> {
+        let mut scopes = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(scopes.entry(key).or_default())
     }
 
-    /// How many scope indexes were computed (each key once).
+    /// How many scopes were answered (each key once).
     #[cfg(test)]
     pub(crate) fn computed(&self) -> usize {
-        self.scopes.lock().unwrap_or_else(PoisonError::into_inner).values().filter(|slot| slot.get().is_some()).count()
+        let scopes = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
+        scopes.values().filter(|slot| slot.current.get().is_some() || slot.published.get().is_some()).count()
     }
 }
 

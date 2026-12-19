@@ -407,6 +407,18 @@ $schema:
   expressions are **planned, not supported**. A trigger that uses one is
   skipped as invalid.
 
+### Additive triggers: typing a key under any host
+
+A host can type a key that belongs to no host (Claudine's `blast-radius`
+list, for example) with `registration-mode: additive`. Such a trigger never
+decides which host owns a document; when it matches, its `$schema` layers
+into whatever schema the document already has, under `md`, Claudine, or
+another host. It may not make a property `required`, give it a `default`,
+close the root, or declare a key `md` itself owns. When its only `{{{ … }}}`
+slots fill `suggest(...)` lists and the editor cannot evaluate them yet, the
+entry is an ordinary string: you get no suggestions, but no error either,
+and the type still refuses a wrong value (`blast-radius: 3`).
+
 ### When a trigger is broken
 
 A trigger file that fails to load is **skipped**, and the other triggers

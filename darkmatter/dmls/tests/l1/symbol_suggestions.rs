@@ -1,6 +1,7 @@
 //! Symbol suggestions in the editor: a schema slot that calls
-//! `get_public_symbols()` answers from the stored symbol index alone, a
-//! scope with files nothing analyzed yet is refreshed on the symbol worker,
+//! `get_public_symbols()` answers from its scope's last publication alone;
+//! the scope is captured on the symbol worker when it is first asked about
+//! and when one of its files changes, never because a document was edited;
 //! and the published refresh is what the next resolution serves.
 //!
 //! Boundary: the LSP protocol (an in-memory `Connection` driving the real
@@ -14,9 +15,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use darkmatter::work_counters::{Work, snapshot as work};
+use dmls::StartupEvent;
 use serde_json::{Value, json};
 
 use crate::common::{LspFixture, LspWorkspace};
+use crate::host_registration_watches::{CHANGED, CREATED, DELETED, watching_params};
 
 const SCHEMA_TEXT: &str = "kind: schema\n$schema:\n    symbol: string(no-coerce; suggest({{ try(get_public_symbols(), []) }}))\n";
 
@@ -94,13 +98,17 @@ fn uri(path: &Path) -> String {
     url::Url::from_file_path(path).unwrap().to_string()
 }
 
-/// Opens `path` with `text` and waits for its first slot job to be
-/// installed.
-fn open_resolved(fixture: &mut LspFixture<'_>, path: &Path, text: &str) {
+fn did_open(fixture: &mut LspFixture<'_>, path: &Path, text: &str) {
     fixture.notify(
         "textDocument/didOpen",
         json!({ "textDocument": { "uri": uri(path), "languageId": "markdown", "version": 1, "text": text } }),
     );
+}
+
+/// Opens `path` with `text` and waits for its first slot job to be
+/// installed.
+fn open_resolved(fixture: &mut LspFixture<'_>, path: &Path, text: &str) {
+    did_open(fixture, path, text);
     assert!(fixture.wait_for_slot_prepared(), "the first job is installed");
 }
 
@@ -156,7 +164,7 @@ fn a_cold_editor_answers_empty_while_indexing_and_serves_the_published_refresh()
     // answer asked for is running and held. The document is judged as an
     // ordinary string field meanwhile.
     open_resolved(&mut fixture, &doc, &text);
-    fixture.wait_for_event(dmls::StartupEvent::SymbolRefreshing);
+    fixture.wait_for_event(StartupEvent::SymbolRefreshing);
     let diagnostics = published(&mut fixture, &doc);
     assert!(problems(&diagnostics).is_empty(), "{diagnostics:#?}");
     let cold = suggestions(&mut fixture, &doc, &text);
@@ -189,22 +197,317 @@ fn documents_in_different_packages_are_suggested_their_own_scope_and_one_refresh
     assert!(fixture.wait_for_symbols_refreshed());
     resolve_after_publication(&mut fixture);
 
-    // The area's refresh already stored package `two`: its page resolves
-    // complete, and asks for no refresh of its own.
-    let diagnostics = open_and_resolve(&mut fixture, &two, &text);
+    // The area's refresh already captured package `two`: its page resolves
+    // complete, and queues no refresh of its own.
+    did_open(&mut fixture, &two, &text);
+    let mut events = fixture.startup_events_until(|event| matches!(event, StartupEvent::SlotPrepared { .. }));
+    events.extend(fixture.events_until_barrier());
+    let diagnostics = published(&mut fixture, &two);
     assert!(problems(&diagnostics).is_empty(), "{diagnostics:#?}");
     let in_one = suggestions(&mut fixture, &one, &text);
     let in_two = suggestions(&mut fixture, &two, &text);
-    let events = fixture.events_until_barrier();
     fixture.shutdown();
     assert!(in_one.iter().any(|label| label == "one_alpha") && !in_one.iter().any(|label| label == "two_beta"), "{in_one:?}");
     assert!(in_two.iter().any(|label| label == "two_beta") && !in_two.iter().any(|label| label == "one_alpha"), "{in_two:?}");
-    assert!(!events.contains(&dmls::StartupEvent::SymbolRefreshQueued), "{events:?}");
+    assert!(!events.contains(&StartupEvent::SymbolRefreshQueued), "{events:?}");
 }
 
-/// A refused listing and an index that cannot be opened both leave the
-/// field an ordinary string with no suggestions, publish no problem, and
-/// queue no refresh.
+/// Package `one`'s page, with the area captured and its names offered.
+struct Warm<'workspace> {
+    fixture: LspFixture<'workspace>,
+    page: PathBuf,
+    text: String,
+}
+
+impl<'workspace> Warm<'workspace> {
+    fn new(workspace: &'workspace LspWorkspace, checkout: &Checkout, initialize: Value) -> Self {
+        let (page, text) = (checkout.path("a/one/docs/page.md"), page("anything"));
+        checkout.write("a/one/docs/page.md", &text);
+        let mut fixture = LspFixture::start_with_symbol_gate(workspace, checkout.snapshot(HashMap::new()));
+        fixture.initialize(initialize);
+        open_resolved(&mut fixture, &page, &text);
+        fixture.release_symbol_refresh();
+        assert!(fixture.wait_for_symbols_refreshed());
+        resolve_after_publication(&mut fixture);
+        // Nothing is queued or held at the gate, so a refresh a test causes
+        // is reported as queued.
+        let events = fixture.events_until_barrier();
+        assert_eq!(count(&events, &StartupEvent::SymbolRefreshQueued), 0, "{events:?}");
+        Self { fixture, page, text }
+    }
+
+    fn report(&mut self, changes: &[(PathBuf, u32)]) {
+        let changes: Vec<Value> = changes.iter().map(|(path, kind)| json!({ "uri": uri(path), "type": kind })).collect();
+        self.fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+    }
+
+    /// Reports `changes`, whose one refresh must change the publication, and
+    /// returns what the page is offered then.
+    fn after(&mut self, changes: &[(PathBuf, u32)]) -> Vec<String> {
+        self.report(changes);
+        self.fixture.wait_for_event(StartupEvent::SymbolRefreshQueued);
+        self.fixture.release_symbol_refresh();
+        assert!(self.fixture.wait_for_symbols_refreshed(), "{changes:?} changed the scope");
+        resolve_after_publication(&mut self.fixture);
+        self.offered()
+    }
+
+    fn offered(&mut self) -> Vec<String> {
+        suggestions(&mut self.fixture, &self.page, &self.text)
+    }
+}
+
+fn offers(labels: &[String], name: &str) -> bool {
+    labels.iter().any(|label| label == name)
+}
+
+fn count(events: &[StartupEvent], wanted: &StartupEvent) -> usize {
+    events.iter().filter(|event| *event == wanted).count()
+}
+
+#[test]
+fn a_created_edited_renamed_and_deleted_source_changes_the_suggestions() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+    let (extra, renamed) = (checkout.path("a/one/src/extra.rs"), checkout.path("a/one/src/renamed.rs"));
+
+    checkout.write("a/one/src/extra.rs", "pub fn created() {}\n");
+    let created = warm.after(&[(extra.clone(), CREATED)]);
+    assert!(offers(&created, "created") && offers(&created, "one_alpha"), "{created:?}");
+
+    checkout.write("a/one/src/extra.rs", "pub fn edited() {}\n");
+    let edited = warm.after(&[(extra.clone(), CHANGED)]);
+    assert!(offers(&edited, "edited") && !offers(&edited, "created"), "{edited:?}");
+
+    std::fs::rename(&extra, &renamed).unwrap();
+    std::fs::write(&renamed, "pub fn renamed() {}\n").unwrap();
+    let moved = warm.after(&[(extra, DELETED), (renamed.clone(), CREATED)]);
+    assert!(offers(&moved, "renamed") && !offers(&moved, "edited"), "{moved:?}");
+
+    // Nothing is analyzed for a deletion, and the publication still changes.
+    std::fs::remove_file(&renamed).unwrap();
+    let deleted = warm.after(&[(renamed, DELETED)]);
+    assert!(!offers(&deleted, "renamed") && offers(&deleted, "one_alpha"), "{deleted:?}");
+    warm.fixture.shutdown();
+}
+
+/// Each edit changes the document's inline schema, so each runs a slot job
+/// whose query is answered again.
+#[test]
+fn typing_captures_nothing_once_the_scope_is_verified() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+    let inline = |description: &str| {
+        format!(
+            "---\n$schema:\n  symbol: \"string(suggest({{{{ try(get_public_symbols(), []) }}}})) -> {description}\"\nsymbol: anything\n---\n"
+        )
+    };
+    let mut text = String::new();
+    for version in 2..6 {
+        text = inline(&"typed ".repeat(version));
+        warm.fixture.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": { "uri": uri(&warm.page), "version": version }, "contentChanges": [{ "text": text }] }),
+        );
+        warm.fixture.barrier();
+        assert!(warm.fixture.wait_for_slot_prepared());
+        let events = warm.fixture.events_until_barrier();
+        assert_eq!(count(&events, &StartupEvent::SymbolRefreshQueued), 0, "edit {version}: {events:?}");
+    }
+    let offered = suggestions(&mut warm.fixture, &warm.page.clone(), &text);
+    warm.fixture.shutdown();
+    assert!(offers(&offered, "one_alpha"), "{offered:?}");
+}
+
+#[test]
+fn changes_during_a_running_refresh_run_exactly_one_more() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+    let source = checkout.path("a/one/src/lib.rs");
+    checkout.write("a/one/src/lib.rs", "pub fn first() {}\n");
+    warm.report(&[(source.clone(), CHANGED)]);
+    // The worker can report the job it took before the dispatch thread
+    // reports having queued it, so the refresh is counted over both spans.
+    let mut meanwhile = warm.fixture.startup_events_until(|event| *event == StartupEvent::SymbolRefreshing);
+    for text in ["pub fn second() {}\n", "pub fn third() {}\n"] {
+        checkout.write("a/one/src/lib.rs", text);
+        warm.report(&[(source.clone(), CHANGED)]);
+    }
+    meanwhile.extend(warm.fixture.events_until_barrier());
+    assert_eq!(count(&meanwhile, &StartupEvent::SymbolRefreshQueued), 1, "{meanwhile:?}");
+
+    warm.fixture.release_symbol_refresh();
+    assert!(warm.fixture.wait_for_symbols_refreshed());
+    warm.fixture.wait_for_event(StartupEvent::SymbolRefreshQueued);
+    resolve_after_publication(&mut warm.fixture);
+    warm.fixture.release_symbol_refresh();
+    // The first capture read the last text already, so the second confirms it.
+    assert!(!warm.fixture.wait_for_symbols_refreshed());
+    let after = warm.fixture.events_until_barrier();
+    let offered = warm.offered();
+    warm.fixture.shutdown();
+    assert_eq!(count(&after, &StartupEvent::SymbolRefreshQueued), 0, "{after:?}");
+    assert!(offers(&offered, "third"), "{offered:?}");
+}
+
+#[test]
+fn an_unrelated_change_captures_nothing_and_an_unchanged_scope_resolves_no_document() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    checkout.write("a/one/notes.md", "# Notes\n");
+    checkout.write("b/src/lib.rs", "pub fn outside() {}\n");
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+
+    checkout.write("a/one/notes.md", "# Edited\n");
+    warm.report(&[(checkout.path("a/one/notes.md"), CHANGED), (checkout.path("b/src/lib.rs"), CHANGED)]);
+    let unrelated = warm.fixture.events_until_barrier();
+    assert_eq!(count(&unrelated, &StartupEvent::SymbolRefreshQueued), 0, "{unrelated:?}");
+
+    warm.report(&[(checkout.path("a/one/src/lib.rs"), CHANGED)]);
+    warm.fixture.wait_for_event(StartupEvent::SymbolRefreshQueued);
+    warm.fixture.release_symbol_refresh();
+    assert!(!warm.fixture.wait_for_symbols_refreshed(), "the file holds what it held");
+    let unchanged = warm.fixture.events_until_barrier();
+    warm.fixture.shutdown();
+    assert_eq!(count(&unchanged, &StartupEvent::SlotJobQueued), 0, "{unchanged:?}");
+}
+
+#[test]
+fn a_permission_change_captures_the_scope_again() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/a/two/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+    let refused = warm.offered();
+    assert!(!offers(&refused, "one_alpha"), "{refused:?}");
+
+    let config = checkout.home.join(".darkmatter.yaml");
+    std::fs::write(&config, "permissions:\n    file-read:\n        - \"~/repo/**\"\n").unwrap();
+    let admitted = warm.after(&[(config, CHANGED)]);
+    warm.fixture.shutdown();
+    assert!(offers(&admitted, "one_alpha"), "{admitted:?}");
+}
+
+/// Each package's page names a schema file of its own package, and the one
+/// permission is relative to the schema file that reads: package `one`'s
+/// slots may read only package `one`, and package `two`'s only `two`.
+#[test]
+fn a_document_that_may_read_files_another_was_refused_gets_its_own_refresh() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["../src/*.rs"]);
+    let text = "---\n$schema: ../schemas/symbol.schema.yaml\nsymbol: anything\n---\n\n# Page\n";
+    for package in ["one", "two"] {
+        checkout.write(&format!("a/{package}/schemas/symbol.schema.yaml"), SCHEMA_TEXT);
+        checkout.write(&format!("a/{package}/docs/page.md"), text);
+    }
+    let (one, two) = (checkout.path("a/one/docs/page.md"), checkout.path("a/two/docs/page.md"));
+    let mut fixture = LspFixture::start_with_symbol_gate(&workspace, checkout.snapshot(HashMap::new()));
+    fixture.initialize(watching_params(&checkout.repo));
+    for (others, page, name) in [(0, &one, "one_alpha"), (1, &two, "two_beta")] {
+        open_resolved(&mut fixture, page, text);
+        fixture.release_symbol_refresh();
+        assert!(fixture.wait_for_symbols_refreshed(), "{name}");
+        // Both pages share the area's scope, so every open one resolves again.
+        resolve_after_publication(&mut fixture);
+        for _ in 0..others {
+            assert!(fixture.wait_for_slot_prepared());
+        }
+        let offered = suggestions(&mut fixture, page, text);
+        assert!(offers(&offered, name), "{name}: {offered:?}");
+    }
+    fixture.shutdown();
+}
+
+/// The source-file patterns of the last slot registration in force, by base
+/// folder; empty once it was withdrawn.
+fn source_watches(fixture: &LspFixture<'_>) -> Vec<(String, String)> {
+    let id = json!("dmls-schema-slot-watchers");
+    let last = fixture.buffered_server_requests().iter().rev().find(|request| {
+        request.params["registrations"][0]["id"] == id || request.params["unregisterations"][0]["id"] == id
+    });
+    let watchers = last.map(|request| request.params["registrations"][0]["registerOptions"]["watchers"].clone());
+    let watchers = watchers.and_then(|watchers| watchers.as_array().cloned()).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    watchers
+        .iter()
+        .map(|watcher| (text(&watcher["globPattern"]["baseUri"]), text(&watcher["globPattern"]["pattern"])))
+        .filter(|(_, pattern)| pattern.contains("*.[rR][sS]"))
+        .collect()
+}
+
+#[test]
+fn a_searched_scope_is_watched_by_one_pattern_until_no_document_asks_about_it() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let (one, two) = (checkout.path("a/one/docs/page.md"), checkout.path("a/two/docs/page.md"));
+    let plain = checkout.path("plain.md");
+    let text = page("anything");
+    for path in ["a/one/docs/page.md", "a/two/docs/page.md"] {
+        checkout.write(path, &text);
+    }
+    let mut fixture = LspFixture::start_with_symbol_gate(&workspace, checkout.snapshot(HashMap::new()));
+    fixture.initialize(watching_params(&checkout.repo));
+    did_open(&mut fixture, &plain, "# Plain\n");
+    fixture.barrier();
+    assert_eq!(source_watches(&fixture), [], "no symbol query ran");
+
+    for page in [&one, &two] {
+        open_resolved(&mut fixture, page, &text);
+        fixture.barrier();
+        let watched = source_watches(&fixture);
+        let [(base, pattern)] = watched.as_slice() else { panic!("{watched:?}") };
+        assert!(base.trim_end_matches('/').ends_with("/repo/a"), "{base}");
+        assert!(pattern.starts_with("**/{") && pattern.contains("Cargo.toml"), "{pattern}");
+    }
+    for (page, left) in [(&one, 1), (&two, 0)] {
+        fixture.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(page) } }));
+        fixture.barrier();
+        assert_eq!(source_watches(&fixture).len(), left, "{}", page.display());
+    }
+    fixture.release_symbol_refresh();
+    fixture.shutdown();
+}
+
+#[test]
+fn without_watches_a_save_in_the_checkout_verifies_its_scopes() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, params(&checkout.repo));
+    checkout.write("a/one/src/lib.rs", "pub fn by_another_program() {}\n");
+    warm.fixture.notify("textDocument/didSave", json!({ "textDocument": { "uri": uri(&warm.page) } }));
+    warm.fixture.wait_for_event(StartupEvent::SymbolRefreshQueued);
+    warm.fixture.release_symbol_refresh();
+    assert!(warm.fixture.wait_for_symbols_refreshed());
+    resolve_after_publication(&mut warm.fixture);
+    let offered = warm.offered();
+    warm.fixture.shutdown();
+    assert!(offers(&offered, "by_another_program"), "{offered:?}");
+}
+
+/// The sources are gone and no change was reported, so every name offered
+/// can only come from the publication.
+#[test]
+fn a_warm_completion_lists_no_folder_and_reads_no_source() {
+    let workspace = LspWorkspace::new();
+    let checkout = Checkout::new(&workspace, &["~/repo/**"]);
+    let mut warm = Warm::new(&workspace, &checkout, watching_params(&checkout.repo));
+    let (two, text) = (checkout.path("a/two/docs/page.md"), page("anything"));
+    checkout.write("a/two/docs/page.md", &text);
+    for package in ["one", "two"] {
+        std::fs::remove_dir_all(checkout.path(&format!("a/{package}/src"))).unwrap();
+    }
+    let before = work();
+    open_and_resolve(&mut warm.fixture, &two, &text);
+    let (in_one, in_two) = (warm.offered(), suggestions(&mut warm.fixture, &two, &text));
+    let done = work().since(&before);
+    warm.fixture.shutdown();
+    assert!(offers(&in_one, "one_alpha"), "{in_one:?}");
+    assert!(offers(&in_two, "two_beta"), "{in_two:?}");
+    assert_eq!((done.get(Work::SymbolScopeListing), done.get(Work::SymbolSourceRead)), (0, 0));
+}
+
 /// An installed host's additive `blast-radius` member (Claudine's shape):
 /// a pass that cannot resolve its template layers it with no suggestions,
 /// and that withheld layer alone demands the slot job that resolves it and
@@ -247,7 +550,7 @@ fn an_installed_additive_member_is_refreshed_and_then_suggests_the_package_names
     };
 
     open_resolved(&mut fixture, &doc, text);
-    fixture.wait_for_event(dmls::StartupEvent::SymbolRefreshing);
+    fixture.wait_for_event(StartupEvent::SymbolRefreshing);
     let diagnostics = published(&mut fixture, &doc);
     assert!(problems(&diagnostics).is_empty(), "{diagnostics:#?}");
     let cold = entry(&mut fixture);
@@ -262,6 +565,9 @@ fn an_installed_additive_member_is_refreshed_and_then_suggests_the_package_names
     assert!(!warm.iter().any(|label| label == "two_beta"), "{warm:?}");
 }
 
+/// A refused listing and an index that cannot be opened both leave the
+/// field an ordinary string with no suggestions, publish no problem, and
+/// queue no refresh.
 #[test]
 fn a_denied_or_failed_lookup_keeps_an_ordinary_validation_result() {
     for (reads, env) in [
@@ -284,7 +590,7 @@ fn a_denied_or_failed_lookup_keeps_an_ordinary_validation_result() {
         fixture.shutdown();
         assert!(problems(&diagnostics).is_empty(), "{reads:?} {env:?}: {diagnostics:#?}");
         assert!(!offered.iter().any(|label| label == "one_alpha"), "{offered:?}");
-        assert!(!events.contains(&dmls::StartupEvent::SymbolRefreshQueued), "{reads:?} {env:?}: {events:?}");
+        assert!(!events.contains(&StartupEvent::SymbolRefreshQueued), "{reads:?} {env:?}: {events:?}");
         assert!(!checkout.database().exists(), "nothing was analyzed or stored");
     }
 }

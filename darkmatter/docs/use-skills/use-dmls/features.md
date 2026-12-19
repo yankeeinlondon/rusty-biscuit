@@ -49,7 +49,15 @@ globs match the file, matching trigger files, and the document's own
 
 - **Completion** offers keys (required ones marked), `enum`/`literal`
   members, `suggest(...)` candidates, `file(...)` paths, `style.*` keys, and
-  booleans.
+  booleans. A `suggest(...)` list built from a symbol query
+  (`get_public_symbols()`, as in the `blast-radius` list) offers the names
+  of the edited document's own package. DMLS reads them from the last index
+  in Tree Hugger's cache. The list is empty at first and fills in once the
+  package is indexed in the background; after that, saving, creating, or
+  deleting a source file updates it, and typing in the document costs
+  nothing. An editor that cannot watch files gets the update at the next
+  save in the checkout. A failed or
+  refused lookup leaves the value an ordinary, valid string.
 - **Hover** shows a key's type, constraints, default, and `-> description`.
   Hovering a `$schema` or `file` *value* says where it resolves, or where the
   file would be created.

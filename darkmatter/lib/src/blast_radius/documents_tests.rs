@@ -24,7 +24,8 @@ fn signature() -> git2::Signature<'static> {
     git2::Signature::now("documents fixture", "fixture@example.com").unwrap()
 }
 
-/// A checkout on `main` with `files` committed and the `geo/lib` package.
+/// A checkout on `main` with `files` committed and the `geo/lib` package,
+/// plus `geo/twin` when the fixture writes its manifest.
 struct Repo {
     dir: TempDir,
 }
@@ -62,13 +63,17 @@ impl Repo {
     }
 
     fn catalog(&self) -> RepoInfo {
-        let package = Package {
-            relative: "geo/lib".into(),
-            name: "geo".into(),
-            ecosystem: PackageEcosystem::Cargo,
-            ..Package::default()
-        };
-        RepoInfo { is_monorepo: true, root: self.root().to_path_buf(), packages: Some(vec![package]), ..RepoInfo::default() }
+        let packages = [("geo/lib", "geo"), ("geo/twin", "twin")]
+            .into_iter()
+            .filter(|(relative, _)| self.root().join(relative).join("Cargo.toml").is_file())
+            .map(|(relative, name)| Package {
+                relative: relative.into(),
+                name: name.into(),
+                ecosystem: PackageEcosystem::Cargo,
+                ..Package::default()
+            })
+            .collect();
+        RepoInfo { is_monorepo: true, root: self.root().to_path_buf(), packages: Some(packages), ..RepoInfo::default() }
     }
 
     fn facts(&self, catalog: &RepoInfo) -> RepositoryFacts {
@@ -541,6 +546,262 @@ fn entries_are_checked_on_an_empty_diff() {
     let found = findings_of(&findings);
     let codes: Vec<_> = codes_in(&found, "api.md").into_iter().map(|row| (row.0, row.1)).collect();
     assert_eq!(codes, [(Some(4), "blast-radius/missing-symbol")]);
+}
+
+// ── Modules in their own files ───────────────────────────────────────
+
+const LIB_RS: &str = "geo/lib/src/lib.rs";
+const API_RS: &str = "geo/lib/src/api.rs";
+const API: &str = "pub fn run() -> u32 { 1 }\n\npub fn keep() {}\n";
+/// [`API`] with only `run` edited.
+const API_EDITED: &str = "pub fn run() -> u32 { 2 }\n\npub fn keep() {}\n";
+
+/// A document in the `geo` area declaring `entries`, with `body`.
+fn declaring(entries: &[&str], body: &str) -> String {
+    let items: String = entries.iter().map(|entry| format!("    - \"{entry}\"\n")).collect();
+    format!("---\nblast-radius:\n{items}---\n{body}\n")
+}
+
+fn symbol(target: &str, path: &str, declaration: &str) -> (DocumentReasonKind, String, Option<String>, Option<String>) {
+    reason(DocumentReasonKind::DeclaredSymbol, target, path, Some(declaration))
+}
+
+/// [`reasons`] checked as a set, and `path`'s finding codes by line.
+#[track_caller]
+fn assert_document(
+    findings: &DocumentFindings,
+    path: &str,
+    mut expected: Vec<(DocumentReasonKind, String, Option<String>, Option<String>)>,
+    codes: &[(usize, &str)],
+) {
+    expected.sort();
+    assert_eq!(reasons(findings, path), expected, "{path}");
+    let found = findings_of(findings);
+    let file = path.rsplit('/').next().unwrap();
+    let found: Vec<_> = codes_in(&found, file).into_iter().map(|row| (row.0.unwrap(), row.1.trim_start_matches("blast-radius/"))).collect();
+    assert_eq!(found, codes, "{path}");
+    let rows = findings.documents.iter().filter(|row| row.path == path).flat_map(|row| &row.reasons).count();
+    assert_eq!(rows, reasons(findings, path).len(), "{path} repeats a reason");
+}
+
+#[test]
+fn a_module_entry_covers_its_declarations_in_every_layout() {
+    /// Module files, the file holding `run`, its name there, and its name
+    /// from the crate root.
+    type Layout = (&'static [(&'static str, &'static str)], &'static str, &'static str, &'static str);
+    let layouts: [Layout; 7] = [
+        (&[(LIB_RS, "pub mod api;\n"), (API_RS, API)], API_RS, "run", "api::run"),
+        (&[(LIB_RS, "pub mod api;\n"), ("geo/lib/src/api/mod.rs", API)], "geo/lib/src/api/mod.rs", "run", "api::run"),
+        (
+            &[(LIB_RS, "pub mod api;\n"), (API_RS, "pub mod deep;\n"), ("geo/lib/src/api/deep.rs", API)],
+            "geo/lib/src/api/deep.rs",
+            "run",
+            "api::deep::run",
+        ),
+        (
+            &[(LIB_RS, "pub mod outer {\n    pub mod api;\n}\n"), ("geo/lib/src/outer/api.rs", API)],
+            "geo/lib/src/outer/api.rs",
+            "run",
+            "outer::api::run",
+        ),
+        (
+            &[(LIB_RS, "#[path = \"elsewhere.rs\"]\npub mod api;\n"), ("geo/lib/src/elsewhere.rs", API)],
+            "geo/lib/src/elsewhere.rs",
+            "run",
+            "api::run",
+        ),
+        (
+            &[(LIB_RS, "#[cfg(test)]\nmod api;\n"), (API_RS, "pub mod inner {\n    pub fn run() -> u32 { 1 }\n}\n")],
+            API_RS,
+            "inner::run",
+            "api::inner::run",
+        ),
+        (&[(LIB_RS, "pub mod api {\n    pub fn run() -> u32 { 1 }\n}\n")], LIB_RS, "api::run", "api::run"),
+    ];
+    for (files, path, in_file, qualified) in layouts {
+        let file_form = format!("{LIB_RS}#api");
+        let child = format!("{path}#run");
+        let doc = declaring(&["api", &file_form, qualified, &child, path], &format!("Call `{qualified}` or `run`."));
+        let mut committed = files.to_vec();
+        committed.push(("geo/docs/api.md", &doc));
+        let repo = Repo::new(&committed);
+        let text = files.iter().find(|(file, _)| *file == path).unwrap().1;
+        repo.write(path, &text.replace("{ 1 }", "{ 2 }"));
+
+        assert_document(
+            &repo.scan(),
+            "geo/docs/api.md",
+            vec![
+                symbol("api", path, in_file),
+                symbol(&file_form, path, in_file),
+                symbol(qualified, path, in_file),
+                symbol(&child, path, in_file),
+                reason(DocumentReasonKind::DeclaredPath, path, path, None),
+                reason(DocumentReasonKind::CodeSpan, qualified, path, Some(in_file)),
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_sibling_module_file_is_not_covered() {
+    let doc = declaring(&["api", "geo/lib/src/lib.rs#api", "api::keep", "geo/lib/src/api.rs#keep"], "`api::keep` and `other::run`");
+    let repo = Repo::new(&[
+        (LIB_RS, "pub mod api;\npub mod other;\n"),
+        (API_RS, "pub fn keep() {}\n"),
+        ("geo/lib/src/other.rs", API),
+        // In the module's directory, but no `mod` item mounts it.
+        ("geo/lib/src/api/stray.rs", API),
+        ("geo/docs/api.md", &doc),
+    ]);
+    repo.write("geo/lib/src/other.rs", API_EDITED);
+    repo.write("geo/lib/src/api/stray.rs", API_EDITED);
+
+    assert_document(
+        &repo.scan(),
+        "geo/docs/api.md",
+        vec![reason(DocumentReasonKind::CodeSpan, "other::run", "geo/lib/src/other.rs", Some("run"))],
+        &[],
+    );
+}
+
+#[test]
+fn a_removed_module_file_keeps_its_impact_from_the_base() {
+    let doc = declaring(&["api", "geo/lib/src/lib.rs#api", "api::run", "geo/lib/src/api.rs#run", "geo/lib/src/api.rs"], "`api::run`");
+    let children = |target: &str| [symbol(target, API_RS, "run"), symbol(target, API_RS, "keep")];
+    let direct = || {
+        vec![
+            symbol("api::run", API_RS, "run"),
+            symbol("geo/lib/src/api.rs#run", API_RS, "run"),
+            reason(DocumentReasonKind::DeclaredPath, API_RS, API_RS, None),
+            reason(DocumentReasonKind::CodeSpan, "api::run", API_RS, Some("run")),
+        ]
+    };
+
+    // The header stays, so the module entries are still current.
+    let repo = Repo::new(&[(LIB_RS, "pub mod api;\n"), (API_RS, API), ("geo/docs/api.md", &doc)]);
+    repo.remove(API_RS);
+    let mut expected = direct();
+    expected.extend(children("api").into_iter().chain(children("geo/lib/src/lib.rs#api")));
+    let outdated = "outdated-entry";
+    assert_document(&repo.scan(), "geo/docs/api.md", expected.clone(), &[(5, outdated), (6, outdated), (7, outdated)]);
+
+    // The header goes too.
+    repo.write(LIB_RS, "pub fn other() {}\n");
+    expected.extend([symbol("api", LIB_RS, "api"), symbol("geo/lib/src/lib.rs#api", LIB_RS, "api")]);
+    let every: Vec<_> = (3..=7).map(|line| (line, outdated)).collect();
+    assert_document(&repo.scan(), "geo/docs/api.md", expected, &every);
+}
+
+#[test]
+fn unchanged_children_of_a_removed_module_header_are_not_reported() {
+    let doc = declaring(&["api", "geo/lib/src/lib.rs#api", "api::keep"], "Body");
+    let repo = Repo::new(&[(LIB_RS, "pub mod api;\n"), (API_RS, API), ("geo/docs/api.md", &doc)]);
+    repo.write(LIB_RS, "pub fn other() {}\n");
+    let header = || {
+        vec![
+            symbol("api", LIB_RS, "api"),
+            symbol("geo/lib/src/lib.rs#api", LIB_RS, "api"),
+            // Unedited, but no longer reachable by the name the entry uses.
+            symbol("api::keep", API_RS, "keep"),
+        ]
+    };
+    let outdated = [(3, "outdated-entry"), (4, "outdated-entry"), (5, "outdated-entry")];
+    assert_document(&repo.scan(), "geo/docs/api.md", header(), &outdated);
+
+    // Only the edited child joins the header.
+    repo.write(API_RS, API_EDITED);
+    let mut expected = header();
+    expected.extend([symbol("api", API_RS, "run"), symbol("geo/lib/src/lib.rs#api", API_RS, "run")]);
+    assert_document(&repo.scan(), "geo/docs/api.md", expected, &outdated);
+}
+
+#[test]
+fn a_child_removed_from_a_surviving_inline_module_is_covered() {
+    let doc = declaring(&["api", "geo/lib/src/lib.rs#api"], "Body");
+    let repo = Repo::new(&[
+        (LIB_RS, "pub mod api {\n    pub fn run() {}\n    pub fn keep() {}\n}\n"),
+        ("geo/docs/api.md", &doc),
+    ]);
+    repo.write(LIB_RS, "pub mod api {\n    pub fn keep() {}\n}\n");
+
+    assert_document(
+        &repo.scan(),
+        "geo/docs/api.md",
+        vec![symbol("api", LIB_RS, "api::run"), symbol("geo/lib/src/lib.rs#api", LIB_RS, "api::run")],
+        &[],
+    );
+}
+
+#[test]
+fn a_file_mounted_by_two_crates_declares_each_item_once() {
+    let doc = declaring(&["api::run", "api", "geo/lib/src/main.rs#api"], "`api::run`");
+    let repo = Repo::new(&[
+        (LIB_RS, "pub mod api;\n"),
+        ("geo/lib/src/main.rs", "mod api;\n\nfn main() {}\n"),
+        (API_RS, API),
+        ("geo/docs/api.md", &doc),
+    ]);
+    repo.write(API_RS, API_EDITED);
+
+    let findings = repo.scan();
+
+    // `api` names two `mod` items; `api::run` is one function.
+    assert_document(
+        &findings,
+        "geo/docs/api.md",
+        vec![
+            symbol("api::run", API_RS, "run"),
+            symbol("geo/lib/src/main.rs#api", API_RS, "run"),
+            reason(DocumentReasonKind::CodeSpan, "api::run", API_RS, Some("run")),
+        ],
+        &[(4, "ambiguous-symbol")],
+    );
+}
+
+#[test]
+fn a_module_qualified_name_in_two_packages_is_ambiguous() {
+    let doc = declaring(&["api::run", "geo/lib/src/lib.rs#api", "geo/lib/src/lib.rs#api::run"], "`api::run`");
+    let repo = Repo::new(&[
+        (LIB_RS, "pub mod api;\n"),
+        (API_RS, API),
+        ("geo/twin/Cargo.toml", "[package]\nname = \"twin\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("geo/twin/src/lib.rs", "pub mod api;\n"),
+        ("geo/twin/src/api.rs", API),
+        ("geo/docs/api.md", &doc),
+    ]);
+    repo.write(API_RS, API_EDITED);
+
+    let findings = repo.scan();
+
+    // `path#Name` names a declaration of that file, and `run` is not in
+    // `lib.rs`.
+    assert_document(
+        &findings,
+        "geo/docs/api.md",
+        vec![symbol("geo/lib/src/lib.rs#api", API_RS, "run")],
+        &[(3, "ambiguous-symbol"), (5, "missing-symbol")],
+    );
+    let found = findings_of(&findings);
+    let candidates: Vec<_> =
+        codes_in(&found, "api.md")[0].2["candidates"].as_array().unwrap().iter().map(|item| item["path"].as_str().unwrap()).collect();
+    assert_eq!(candidates, [API_RS, "geo/twin/src/api.rs"]);
+}
+
+#[test]
+fn a_raw_module_name_covers_and_qualifies() {
+    let doc = declaring(&["type", "geo/lib/src/lib.rs#r#type", "geo/lib/src/lib.rs#type", "type::run"], "Body");
+    let repo = Repo::new(&[(LIB_RS, "pub mod r#type;\n"), ("geo/lib/src/type.rs", API), ("geo/docs/api.md", &doc)]);
+    repo.write("geo/lib/src/type.rs", API_EDITED);
+
+    let path = "geo/lib/src/type.rs";
+    assert_document(
+        &repo.scan(),
+        "geo/docs/api.md",
+        ["type", "geo/lib/src/lib.rs#r#type", "geo/lib/src/lib.rs#type", "type::run"].map(|entry| symbol(entry, path, "run")).to_vec(),
+        &[],
+    );
 }
 
 // ── Reads through transclusion ───────────────────────────────────────

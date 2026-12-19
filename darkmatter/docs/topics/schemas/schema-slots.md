@@ -806,7 +806,9 @@ any of those lies in a Git repository, that repository's `.git/index` and
 `HEAD` (a repository `file-read` entry counts only when the committed
 `.darkmatter.yaml` at `HEAD` allows the file too). DMLS watches each
 path itself, whatever its extension, so saving a data file, creating a
-missing one, or staging a change refreshes the documents that read it. An
+missing one, or staging a change refreshes the documents that read it. A
+change to a `.darkmatter.yaml` resolves every open document's slots again,
+because your `permissions` decide each read. An
 unsaved edit to any open file a resolution read refreshes them too, whatever
 its format (a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV data file, a
 Markdown file `frontmatter()` reads, or a schema file a contract imports),
@@ -818,13 +820,14 @@ that keeps a file's size and timestamp is not noticed until something else
 refreshes it.
 
 **Symbol suggestions.** In the editor a symbol query (`get_symbols`,
-`find_symbol`, `get_public_symbols`) answers only from what Tree Hugger's
-symbol cache already stores; it never parses a source file while you work.
-A scope with files nothing has analyzed yet answers what is stored, `[]`
-when nothing is, and the server analyzes those files on a background worker
-of its own, one refresh per checkout and scope at a time. When a refresh has
-stored every admitted file, the documents whose resolutions read that scope
-resolve again and their suggestions appear:
+`find_symbol`, `get_public_symbols`) answers only from the last index of its
+scope that Tree Hugger's symbol cache stores; it never lists a folder or
+opens a source file while you work. A scope that was never indexed answers
+`[]`. The server checks the scope against its files on a background worker
+of its own: once when a document first asks about it, and again when one of
+its files changes. When a check finds a difference (a file added, edited,
+removed, or renamed, or the first index), the documents whose resolutions
+used that scope resolve again and their suggestions appear:
 
 ```mermaid
 sequenceDiagram
@@ -832,28 +835,54 @@ sequenceDiagram
     participant S as Slot worker
     participant Y as Symbol worker
     E->>S: open page.md (no resolution yet)
-    S->>S: get_public_symbols() from stored rows: []
+    S->>S: get_public_symbols() from the stored index: []
     S-->>E: install: symbol is an ordinary string
-    S->>Y: refresh package a/one (area a)
-    Y->>Y: analyze and store the area's files
-    Y-->>S: published: page.md is stale
+    S->>Y: check package a/one (area a)
+    Y->>Y: list and analyze the area's files, store the index
+    Y-->>S: the index changed: page.md is stale
     S->>S: resolve again: ["one_alpha", "OneWidget"]
     S-->>E: install: completion offers the names
+    Note over E,Y: typing in page.md checks nothing again
+    E->>Y: a/one/src/lib.rs was saved
+    Y->>Y: analyze the changed file, store the index
+    Y-->>S: the index changed: page.md is stale
 ```
+
+What starts another check, for a page whose names come from area `a`:
+
+| You | The server |
+| --- | --- |
+| keep typing in `page.md`, or open another page of area `a` | checks nothing: the index is known to be current |
+| save, create, delete, or rename a source file, a `Cargo.toml`, or a `.gitignore` below `a`, in any program | checks `a` once; saves made while a check runs add one more check after it, not one each |
+| edit `a/notes.md` or a source file of area `b` | checks nothing |
+| switch branches so that nothing in `a` differs | checks `a`, finds no difference, and resolves no document again |
+| change `permissions.file-read`, approve a read, or run `dmls.refreshSchemaSlots` | forgets what it knew and checks each scope again when a document next asks |
+
+The server learns of these changes from the editor, by asking it to watch
+the source files below each folder a query searched (one watch per folder,
+none when no open document uses a symbol query). Two cases are noticed
+later. An editor that cannot watch files has each scope checked on every
+save of a file in the same checkout. An editor that reports a deleted
+folder only by the folder's own name may not report it at all, because the
+watch names source files; the next change in the scope catches up.
 
 | State | Diagnostics | Completion |
 | --- | --- | --- |
-| cold (nothing stored yet) | ordinary: the value is any string | no names |
-| refresh running | ordinary, from what is stored | what is stored |
+| cold (never indexed) | ordinary: the value is any string | no names |
+| refresh running | ordinary, from the last index | the last index's names |
 | refresh published | ordinary | the scope's names |
-| a read refused, or no symbol cache (`try(…, [])`) | ordinary; nothing is refreshed | no names |
+| a read refused, or no symbol cache (`try(…, [])`) | ordinary | no names |
 
 A refresh reads exactly what the query could, under the same
 `permissions.file-read`, and stores into the same cache (`TREE_HUGGER_DB`,
 else `~/.tree-hugger.db`). A command that evaluates the same queries
-(`md compose`, `md schema validate`) fills the same cache, so a scope it
-already analyzed is suggested at once. A refresh that stores nothing new
-(every admitted file was already analyzed, or none can be) changes nothing.
+(`md compose`, `md schema validate`) stores the same index, so a scope it
+already searched is suggested at once. When `permissions.file-read` refuses
+a file, the refresh keeps what an earlier index recorded for it and the
+answer still leaves it out. If another open document may read files this one
+may not, the scope is checked once more with that document's permissions, so
+both get every name they may see. A check that fails (the cache is locked,
+for example) is tried again at the next edit or file change.
 
 The same happens for a suggestion an installed host adds to keys you wrote,
 such as Claudine's `blast-radius` list: a page whose only template is that

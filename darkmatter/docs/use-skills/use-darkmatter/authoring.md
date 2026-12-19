@@ -232,6 +232,49 @@ unknown `ctx.*` key gives a warning with a "did you mean" suggestion.
   admitted member name (built-in, then the host's) with `null` values. See
   `docs/topics/state-management/context-variables.md#host-members-of-current`.
 
+### Blast radius and symbol queries
+
+Four functions answer for the Git checkout that contains the document
+itself (a note transcluded from another checkout answers for that one):
+
+```markdown
+---
+report: "{{ blast_radius({base: 'main', document_roots: []}) }}"
+---
+
+{{ length(report.changes) }} files changed since `main`.
+`main` is in {{ find_symbol('src/**#main').path }}.
+```
+
+- `blast_radius(options?)` returns the version 1 change report: changed
+  files and declarations, test brackets, documents that may need an edit,
+  and coverage. `options` takes only `base` (`default`, `head`,
+  `upstream`, or a local ref), `depth` (a whole number of at least 1), and
+  `document_roots` (a list; `[]` scans none). It runs only when a document is
+  really composed: a dry run leaves it unevaluated, validation and the
+  editor never run it, and a schema slot may not call it.
+- `get_symbols(query)` returns matching declarations (`name`,
+  `qualified_name`, `kind`, `path`, `span`), `[]` when none;
+  `find_symbol(query)` returns the first or `null`. A query is a
+  case-sensitive glob: `"*Event"` searches the document's package (else its
+  package area), `"src/**#*Event"` the files the path glob selects, and
+  `{name: "*Event"}` is the same as the plain string.
+- `get_public_symbols()` lists the exported names of the document's package,
+  as a `suggest(...)` list in a schema slot uses them:
+  `string(no-coerce; suggest({{{ try(get_public_symbols(), []) }}}))`. A
+  command may answer from an index up to an hour old, so use
+  `get_symbols(query)` when the answer must include the latest saved edit.
+  In the editor all three symbol calls answer from the last index, so they
+  are empty until the package is first indexed.
+- A failure stops composition with a registered code a `failure` handler
+  matches on `err.code`: `blast-radius/invalid-base` (with
+  `err.detail.requested` and `err.detail.reason`), `blast-radius/no-checkout`,
+  `blast-radius/invalid-symbol-query`, or
+  `blast-radius/symbol-index-unavailable` (recoverable, so `try(…, [])`
+  gives `[]`).
+- The report's fields are in `docs/topics/blast-radius-report.md`; the
+  `claudine blast-radius` command prints the same report.
+
 ### Loading data
 
 ```md

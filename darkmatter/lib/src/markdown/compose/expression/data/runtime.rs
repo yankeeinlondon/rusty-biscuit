@@ -114,6 +114,11 @@ pub enum ObservationKind {
     /// A glob pattern was listed; the entry is the pattern as written and
     /// the hash is of the sorted matched paths.
     Glob,
+    /// A local source file's stored declarations were used, from the last
+    /// publication of the symbol index; the file itself was not read. The
+    /// answer is as old as that publication by design, so an edit of the file
+    /// does not make it stale.
+    Indexed,
 }
 
 /// One input an expression function observed.

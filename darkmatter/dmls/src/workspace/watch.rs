@@ -16,9 +16,11 @@
 //! watches exactly the paths schema-slot resolutions read (plus a
 //! repository's `.git/index` and `HEAD`) and each repository `HEAD` and
 //! branch ref the host registrations depend on, so a change to one
-//! refreshes the documents that read it. A repository whose root no workspace
-//! folder holds (the workspace is one package inside it) gets its discovery
-//! inputs watched by [`DISCOVERY_WATCH_REGISTRATION_ID`].
+//! refreshes the documents that read it, and the source files below each
+//! folder a symbol query searched, one recursive pattern per folder. A
+//! repository whose root no workspace folder holds (the workspace is one
+//! package inside it) gets its discovery inputs watched by
+//! [`DISCOVERY_WATCH_REGISTRATION_ID`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -169,22 +171,11 @@ pub fn schema_watch_registration<'a>(
     folders: impl IntoIterator<Item = &'a WatchedFolder>,
     search_roots: &BTreeSet<PathBuf>,
 ) -> Option<Registration> {
-    let searchable: Vec<&Path> = search_roots.iter().map(PathBuf::as_path).filter(|root| root.parent().is_some()).collect();
-    let outermost =
-        searchable.iter().filter(|root| !searchable.iter().any(|other| other != *root && root.starts_with(other)));
     let watchers: Vec<FileSystemWatcher> = folders
         .into_iter()
         .filter_map(folder_patterns)
-        .chain(outermost.filter_map(|root| search_patterns(root)))
-        .flat_map(|(base_uri, patterns)| {
-            patterns.into_iter().map(move |pattern| FileSystemWatcher {
-                glob_pattern: GlobPattern::Relative(RelativePattern {
-                    base_uri: OneOf::Right(base_uri.clone()),
-                    pattern,
-                }),
-                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-            })
-        })
+        .chain(outermost(search_roots).filter_map(|root| recursive_patterns(root, &[YAML_GLOB, YML_GLOB, JSON_GLOB])))
+        .flat_map(|(base_uri, patterns)| patterns.into_iter().map(move |pattern| relative_watcher(base_uri.clone(), pattern)))
         .collect();
     if watchers.is_empty() {
         return None;
@@ -207,10 +198,22 @@ pub const SLOT_WATCH_REGISTRATION_ID: &str = "dmls-schema-slot-watchers";
 /// watched from its nearest existing ancestor, so its creation is seen.
 /// Requires the client's `relativePatternSupport`.
 ///
+/// Each of `symbol_roots`, the folders symbol queries searched, is watched
+/// for source files at any depth by one pattern
+/// ([`symbol_inputs`](darkmatter::blast_radius::symbol_inputs)), in any
+/// letter case of the extension. One below another is covered by it.
+///
 /// ## Returns
 ///
-/// `None` when there is no path to watch.
-pub fn slot_watch_registration<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Option<Registration> {
+/// `None` when there is nothing to watch.
+pub fn slot_watch_registration<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    symbol_roots: &BTreeSet<PathBuf>,
+) -> Option<Registration> {
+    let source_glob = source_glob();
+    let sources = outermost(symbol_roots)
+        .filter_map(|root| recursive_patterns(root, &[&source_glob]))
+        .flat_map(|(base_uri, patterns)| patterns.into_iter().map(move |pattern| relative_watcher(base_uri.clone(), pattern)));
     let watchers: Vec<FileSystemWatcher> = paths
         .into_iter()
         .filter_map(|path| {
@@ -221,14 +224,9 @@ pub fn slot_watch_registration<'a>(paths: impl IntoIterator<Item = &'a PathBuf>)
             let relative = path.strip_prefix(base).ok()?;
             let segments: Option<Vec<String>> =
                 relative.components().map(|component| component.as_os_str().to_str().map(escape_glob)).collect();
-            Some(FileSystemWatcher {
-                glob_pattern: GlobPattern::Relative(RelativePattern {
-                    base_uri: OneOf::Right(crate::workspace::file_path_to_uri(base)?),
-                    pattern: segments?.join("/"),
-                }),
-                kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
-            })
+            Some(relative_watcher(crate::workspace::file_path_to_uri(base)?, segments?.join("/")))
         })
+        .chain(sources)
         .collect();
     if watchers.is_empty() {
         return None;
@@ -264,10 +262,42 @@ fn folder_patterns(watched: &WatchedFolder) -> Option<(lsp_types::Uri, Vec<Strin
     Some((base_uri, vec![format!("{}/*", escape_glob(name))]))
 }
 
-/// The base URI and patterns watching every schema file below `root`, from
-/// its nearest existing ancestor while it is absent. The patterns name it
-/// there, so they still apply once it exists.
-fn search_patterns(root: &Path) -> Option<(lsp_types::Uri, Vec<String>)> {
+/// A watcher of every change to the files `pattern` matches below `base_uri`.
+fn relative_watcher(base_uri: lsp_types::Uri, pattern: String) -> FileSystemWatcher {
+    FileSystemWatcher {
+        glob_pattern: GlobPattern::Relative(RelativePattern { base_uri: OneOf::Right(base_uri), pattern }),
+        kind: Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete),
+    }
+}
+
+/// The folders of `roots` that no other one holds. A filesystem root is left
+/// out: it is never watched recursively.
+fn outermost(roots: &BTreeSet<PathBuf>) -> impl Iterator<Item = &Path> {
+    let watchable = move || roots.iter().map(PathBuf::as_path).filter(|root| root.parent().is_some());
+    watchable().filter(move |root| !watchable().any(|other| other != *root && root.starts_with(other)))
+}
+
+/// The one glob matching every file a symbol query's scope depends on.
+fn source_glob() -> String {
+    let (extensions, names) = darkmatter::blast_radius::symbol_inputs();
+    let any_case = |extension: &str| -> String {
+        extension
+            .chars()
+            .map(|character| match character.to_ascii_uppercase() {
+                upper if upper == character => character.to_string(),
+                upper => format!("[{character}{upper}]"),
+            })
+            .collect()
+    };
+    let patterns = extensions.into_iter().map(|extension| format!("*.{}", any_case(extension)));
+    let patterns: Vec<String> = patterns.chain(names.iter().map(|name| name.to_string())).collect();
+    format!("**/{{{}}}", patterns.join(","))
+}
+
+/// The base URI and patterns watching the files `globs` match below `root`,
+/// from its nearest existing ancestor while it is absent. The patterns name
+/// it there, so they still apply once it exists.
+fn recursive_patterns(root: &Path, globs: &[&str]) -> Option<(lsp_types::Uri, Vec<String>)> {
     let base = root.ancestors().find(|ancestor| ancestor.is_dir()).filter(|base| base.parent().is_some())?;
     let segments: Option<Vec<String>> = root
         .strip_prefix(base)
@@ -276,7 +306,7 @@ fn search_patterns(root: &Path) -> Option<(lsp_types::Uri, Vec<String>)> {
         .map(|component| component.as_os_str().to_str().map(escape_glob))
         .collect();
     let segments = segments?;
-    let mut patterns: Vec<String> = [YAML_GLOB, YML_GLOB, JSON_GLOB]
+    let mut patterns: Vec<String> = globs
         .iter()
         .map(|glob| segments.iter().map(String::as_str).chain([*glob]).collect::<Vec<_>>().join("/"))
         .collect();
@@ -498,6 +528,31 @@ mod tests {
     /// The JSON glob and the YAML ones match exactly the schema files a save
     /// counts as ([`crate::overlay::is_schema_source_path`]).
     #[test]
+    fn symbol_roots_are_watched_for_exactly_the_files_a_scope_depends_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(temp.path()).unwrap();
+        std::fs::create_dir_all(root.join("a/one")).unwrap();
+        // `a/one` is covered by `a`, and `later` does not exist yet.
+        let roots = BTreeSet::from([root.join("a"), root.join("a/one"), root.join("later")]);
+        let registration = slot_watch_registration([], &roots).unwrap();
+        let options: DidChangeWatchedFilesRegistrationOptions =
+            serde_json::from_value(registration.register_options.unwrap()).unwrap();
+        let patterns = relative_patterns(&options);
+        let uri = |path: &Path| crate::workspace::file_path_to_uri(path).unwrap().as_str().to_string();
+        let glob = source_glob();
+        assert_eq!(
+            patterns.iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([(uri(&root.join("a")), glob.clone()), (uri(&root), format!("later/{glob}")), (uri(&root), "later".into())])
+        );
+        let matcher = globset::GlobBuilder::new(&glob).literal_separator(true).build().unwrap().compile_matcher();
+        for path in ["lib.rs", "src/deep/LIB.Rs", "x/y.php5", "x/Cargo.toml", "x/.gitignore", "x/y.md", "x/rs", "x/cargo.lock"] {
+            let path = Path::new(path);
+            assert_eq!(matcher.is_match(path), darkmatter::blast_radius::is_symbol_input(path), "{}", path.display());
+        }
+        assert!(slot_watch_registration([], &BTreeSet::new()).is_none());
+    }
+
+    #[test]
     fn the_json_watch_glob_matches_every_letter_case() {
         let glob = globset::Glob::new(JSON_GLOB).unwrap().compile_matcher();
         for path in ["a/b.json", "b.JSON", "b.jSoN", "b.json5", "a.json.md"] {
@@ -626,7 +681,7 @@ mod tests {
 
         let heads = registrations.head_paths();
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(slot_watch_registration(&heads).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(slot_watch_registration(&heads, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let uri = |path: &Path| crate::workspace::file_path_to_uri(path).unwrap().as_str().to_string();
         assert_eq!(
             relative_patterns(&options),

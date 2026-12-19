@@ -188,9 +188,12 @@ pub(crate) struct SlotResult {
     pub remote_expiry: Option<SystemTime>,
     pub input_generation: u64,
     pub dispatched: (SystemTime, Instant),
-    /// The background analyses the job's stored-only symbol queries found
-    /// missing ([`crate::symbol_jobs`]).
-    pub symbol_refreshes: Vec<darkmatter::blast_radius::SymbolRefresh>,
+    /// The refresh of each scope the slots' symbol queries answered from
+    /// ([`crate::symbol_jobs`]); `None` when the job served the installed
+    /// pins, whose queries did not run again.
+    pub slot_symbols: Option<Vec<darkmatter::blast_radius::SymbolRefresh>>,
+    /// The same for the property observation.
+    pub property_symbols: Vec<darkmatter::blast_radius::SymbolRefresh>,
 }
 
 /// A path a resolution depended on, with what `stat` said after it ran.
@@ -636,18 +639,18 @@ impl SlotSnapshots {
         marked
     }
 
-    /// Publishes a finished symbol refresh that listed `listed`: advances
-    /// the symbol generation the next jobs read at, and marks stale every
-    /// entry whose resolution or observation listed one of those
-    /// directories (a stored-only symbol query records each directory it
-    /// listed), outdating a job in flight that did.
+    /// Publishes a finished symbol refresh of a scope rooted at `roots`:
+    /// advances the symbol generation the next jobs read at, and marks stale
+    /// every entry whose resolution or observation recorded a listing of one
+    /// of them (a stored-only symbol query records its scope's roots),
+    /// outdating a job in flight that did.
     ///
     /// ## Returns
     ///
     /// The documents marked.
-    pub(crate) fn publish_symbols(&self, listed: &[PathBuf]) -> Vec<PathBuf> {
+    pub(crate) fn publish_symbols(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
         self.inner().symbol_generation += 1;
-        self.invalidate_paths(listed)
+        self.invalidate_paths(roots)
     }
 
     /// The symbol generation the next demanded job reads at.
@@ -658,13 +661,18 @@ impl SlotSnapshots {
 
     /// Marks every entry stale (a refresh command, a grant, a configuration
     /// change).
-    pub fn invalidate_all(&self) {
+    ///
+    /// ## Returns
+    ///
+    /// The documents marked.
+    pub fn invalidate_all(&self) -> Vec<PathBuf> {
         let mut inner = self.inner();
         inner.note_change(None);
         for entry in inner.entries.values_mut() {
             entry.stale = true;
             entry.generation += 1;
         }
+        inner.entries.keys().cloned().collect()
     }
 
     /// The rescan fallback: re-`stat`s every path an installed resolution
@@ -785,8 +793,8 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
     let started = std::time::Instant::now();
     let data = DataRuntime::new();
     // A symbol query answers from the stored index alone, at the generation
-    // published when the job was demanded; what is missing is refreshed in
-    // the background ([`crate::symbol_jobs`]).
+    // published when the job was demanded; each scope it answered from is
+    // verified in the background ([`crate::symbol_jobs`]).
     let mut session = SlotSession::for_context(data.clone(), &job.context)
         .with_run_grants(job.once_grants.iter().cloned())
         .with_cancel(Arc::clone(&job.cancel))
@@ -829,6 +837,7 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         let error = if job.templated { job.pinned_error.clone() } else { error };
         (served, error, job.pinned_reads.clone())
     };
+    let slot_symbols = (resolves || !job.templated).then(|| data.take_symbol_refreshes());
     let (properties, selected) = observed::collect(|| {
         if job.cancel.load(Ordering::Acquire) { None } else { observe(&job, &session, bundle.as_ref()) }
     });
@@ -871,7 +880,8 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         remote_expiry,
         input_generation: job.input_generation,
         dispatched: job.dispatched,
-        symbol_refreshes: data.take_symbol_refreshes(),
+        slot_symbols,
+        property_symbols: data.take_symbol_refreshes(),
     }
 }
 

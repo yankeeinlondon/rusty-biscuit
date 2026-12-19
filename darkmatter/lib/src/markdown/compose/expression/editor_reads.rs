@@ -21,8 +21,9 @@
 //! - Source bytes are charged to the observation's shared work budget before
 //!   they are parsed, so a file larger than what is left stops the pass.
 //! - A symbol query (`get_symbols`, `find_symbol`, `get_public_symbols`)
-//!   answers from the stored symbol index alone, never analyzing a file, and
-//!   leaves out any listing or file the gate refuses.
+//!   answers from its scope's last publication in the symbol index, never
+//!   listing a directory or reading a source file, and leaves out any file
+//!   the gate refuses.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -654,7 +654,8 @@ index event of that commit refreshes the document.
 | a watched-file event names a recorded path | each one that recorded it |
 | an open buffer's text changes, or the file is saved | each one that recorded that file |
 | a save, when the client cannot watch (the `stat` rescan below) | each one whose recorded path changed size, modification time, kind, or existence |
-| `dmls.grantSlotRead`, `dmls.refreshSchemaSlots`, or `workspace/didChangeConfiguration` | every one |
+| `dmls.grantSlotRead`, `dmls.refreshSchemaSlots`, `workspace/didChangeConfiguration`, or a change to a `.darkmatter.yaml` | every one |
+| a background check of a symbol query's scope found a difference | each one that searched the scope |
 
 A stale resolution keeps being served, marked stale, until its refresh is
 installed.
@@ -670,6 +671,14 @@ paths changes. A folder that a recursive `%` reference searched is watched
 for schema files at any depth instead (see
 [Watching schema folders](./indexing.md#watching-schema-folders)).
 
+The same registration watches the folders symbol queries
+(`get_public_symbols()` and its relatives) searched, with one recursive
+pattern per folder that names every source extension, `Cargo.toml`, and
+`.gitignore`. These events mark nothing stale: they start a background check
+of the scope, and only a check that finds a difference does (see
+[Symbol suggestions](../topics/schemas/schema-slots.md#in-the-editor)). The
+pattern is withdrawn with the last open document that asks about the scope.
+
 **The `stat` fallback.** A client in server-rescan mode, one without
 `relativePatternSupport`, and one that rejects the registration get no slot
 watches. Instead, every save re-`stat`s each recorded path and compares
@@ -677,4 +686,5 @@ size, modification time, whether it is a folder, and whether it exists.
 Contents are not compared, so a rewrite that keeps a file's size and
 timestamp is noticed only when something else refreshes the resolution. A
 resolution that searched folders for a recursive `%` reference is always
-refreshed, because no `stat` shows what the search would now find.
+refreshed, because no `stat` shows what the search would now find. A save
+also starts the check of every symbol scope in the saved file's checkout.

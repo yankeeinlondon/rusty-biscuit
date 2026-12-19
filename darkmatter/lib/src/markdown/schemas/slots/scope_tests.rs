@@ -192,14 +192,24 @@ fn an_unavailable_index_leaves_an_ordinary_string_and_validation_passing() {
     assert!(valid);
 }
 
+/// A suggested name is advisory: the next command may take it from the
+/// scope's publication, until that was last verified more than an hour ago.
 #[test]
-fn a_changed_source_is_offered_to_the_next_command() {
+fn a_changed_source_is_offered_to_the_first_command_past_the_bound() {
     let fixture = Fixture::new();
     let database = fixture.database();
     let (before, _) = fixture.validate(&fixture.session(&DataRuntime::new()), "a/two/docs/page.md", &database);
     assert!(!before.contains(&"two_delta".to_owned()));
     fixture.write("a/two/src/lib.rs", "pub fn two_beta() {}\n\npub fn two_delta() {}\n");
-    let (after, _) = fixture.validate(&fixture.session(&DataRuntime::new()), "a/two/docs/page.md", &database);
+    let next = || fixture.validate(&fixture.session(&DataRuntime::new()), "a/two/docs/page.md", &database).0;
+    let age = |seconds: i64| {
+        let sql = format!("UPDATE package SET last_used = last_used - {seconds}");
+        tree_hugger::cache::testing::execute(&fixture.home.join("symbols.db"), &sql);
+    };
+    age(3_540);
+    assert_eq!(next(), before, "59 minutes old");
+    age(61);
+    let after = next();
     assert!(after.contains(&"two_delta".to_owned()), "{after:?}");
 }
 

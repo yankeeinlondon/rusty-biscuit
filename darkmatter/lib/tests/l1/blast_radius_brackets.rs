@@ -413,3 +413,792 @@ fn documents_and_transcluded_test_reads_come_from_the_same_report() {
         report.brackets
     );
 }
+
+/// The report of `packages` with `edits` written over the commit (`None`
+/// deletes the file).
+fn report_of(packages: &[PackageSpec<'_>], edits: &[(&str, Option<&str>)]) -> BlastRadiusReport {
+    let repo = committed(&workspace(packages, &[]));
+    for (path, contents) in edits {
+        match contents {
+            Some(contents) => write(repo.path(), path, contents),
+            None => std::fs::remove_file(repo.path().join(path)).unwrap(),
+        }
+    }
+    uncached_report(repo.path())
+}
+
+/// Every entry as `bracket package run status[/reason]`, then the selected
+/// tests (`package:target:test`, `*` for a whole binary) and the uses with
+/// no selected test (`path#owner`, `!` when dangling). Comparing the whole
+/// list catches an extra entry as well as a missing one.
+fn rows(report: &BlastRadiusReport) -> Vec<String> {
+    let value = serde_json::to_value(report).unwrap();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or("-").to_owned();
+    value["brackets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let reason = entry["reason"].as_str().map(|reason| format!("/{reason}")).unwrap_or_default();
+            let mut row = format!("{} {} {} {}{reason}", entry["bracket"], text(&entry["package"]["name"]), text(&entry["run"]), text(&entry["status"]));
+            let tests: Vec<String> = entry["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|candidate| {
+                    let selector = &candidate["selector"];
+                    if selector["runner"] == "unplaced" {
+                        return format!("unplaced:{}", text(&selector["reason"]));
+                    }
+                    let test = selector["test_name"].as_str().unwrap_or("*");
+                    format!("{}:{}:{test}", text(&selector["package"]), text(&selector["target_name"]))
+                })
+                .collect();
+            if !tests.is_empty() {
+                row.push_str(&format!(" tests[{}]", tests.join(", ")));
+            }
+            let uses: Vec<String> = entry["uses"]
+                .as_array()
+                .expect("`uses` is always present")
+                .iter()
+                .map(|witness| {
+                    let step = witness["steps"].as_array().unwrap().last().unwrap();
+                    let dangling = if step["dangling"] == true { "!" } else { "" };
+                    format!("{}#{}{dangling}", text(&step["location"]["path"]), text(&step["owner"]))
+                })
+                .collect();
+            if !uses.is_empty() {
+                row.push_str(&format!(" uses[{}]", uses.join(", ")));
+            }
+            row
+        })
+        .collect()
+}
+
+/// `kit`'s exported reader of its template, embedded in shipped code.
+const RENDER: &str = "pub fn render() -> &'static str {\n    include_str!(\"../templates/message.txt\")\n}\n";
+/// `app`'s wrapper of it and the unit test that reaches it in two steps.
+const USES_RENDER: &str = "pub fn use_api() -> usize {\n    kit::render().len()\n}\n\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn output() {\n        assert!(super::use_api() > 0);\n    }\n}\n";
+const LOCAL_RENDER: &str = "#[test]\nfn renders() {\n    assert!(!kit::render().is_empty());\n}\n";
+const MESSAGE: &str = "kit/lib/templates/message.txt";
+
+#[test]
+fn a_test_reached_through_an_embedding_reader_is_filed_under_its_own_package() {
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", RENDER), ("templates/message.txt", "old\n"), ("tests/local.rs", LOCAL_RENDER)]),
+            ("app", &["kit"], "", &[("src/lib.rs", USES_RENDER)]),
+        ],
+        &[(MESSAGE, Some("new\n"))],
+    );
+
+    assert_eq!(rows(&report), [
+        "1 kit narrowed proposed tests[kit:local:renders]",
+        "2 app changed_input proposed tests[app:app:tests::output]",
+        "2 kit full_package proposed",
+    ]);
+    let app = entry(&report, Bracket::ChangedPackages, RunKind::ChangedInput, "app");
+    assert_eq!((app.package.manifest.as_str(), app.package.area.as_deref()), ("app/lib/Cargo.toml", Some("app")));
+    let evidence = &app.candidates[0].evidence;
+    let steps: Vec<_> = evidence[0].steps.iter().map(|step| (step.location.path.as_str(), step.owner.as_deref())).collect();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].kind, WitnessKind::FileRead);
+    assert_eq!(steps, [
+        ("kit/lib/src/lib.rs", Some("render")),
+        ("app/lib/src/lib.rs", Some("use_api")),
+        ("app/lib/src/lib.rs", Some("tests::output")),
+    ]);
+}
+
+#[test]
+fn a_reached_test_keeps_the_transclusion_chain_under_its_own_package() {
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[
+                ("src/lib.rs", &RENDER.replace("message.txt", "page.md")),
+                ("templates/page.md", "# Page\n\n::file ./part.md\n"),
+                ("templates/part.md", "Old part.\n"),
+            ]),
+            ("app", &["kit"], "", &[("src/lib.rs", USES_RENDER)]),
+        ],
+        &[("kit/lib/templates/part.md", Some("New part.\n"))],
+    );
+
+    assert_eq!(rows(&report), ["2 app changed_input proposed tests[app:app:tests::output]", "2 kit full_package proposed"]);
+    let app = entry(&report, Bracket::ChangedPackages, RunKind::ChangedInput, "app");
+    let evidence = &app.candidates[0].evidence;
+    assert_eq!(evidence.iter().map(|witness| witness.kind).collect::<Vec<_>>(), [WitnessKind::Transclusion]);
+    let paths: Vec<_> = evidence[0].steps.iter().map(|step| step.location.path.as_str()).collect();
+    assert_eq!(paths, ["kit/lib/templates/page.md", "kit/lib/src/lib.rs", "app/lib/src/lib.rs", "app/lib/src/lib.rs"]);
+}
+
+/// A run-time read changes no interface, so the consumer holds both its
+/// changed-input run and the bracket 3 row that says why nothing else runs.
+#[test]
+fn a_test_reached_through_a_runtime_reader_is_a_changed_input_run_of_its_package() {
+    let render = "pub fn render() -> String {\n    let path = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"templates/message.txt\");\n    std::fs::read_to_string(path).unwrap()\n}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", render), ("templates/message.txt", "old\n")]),
+            ("app", &["kit"], "", &[("src/lib.rs", USES_RENDER)]),
+        ],
+        &[(MESSAGE, Some("new\n"))],
+    );
+
+    assert_eq!(rows(&report), [
+        "2 app changed_input proposed tests[app:app:tests::output]",
+        "2 kit full_package proposed",
+        "3 app narrowed skipped/seam_unchanged",
+    ]);
+}
+
+#[test]
+fn a_test_that_embeds_another_packages_file_is_a_changed_input_run() {
+    let direct = "#[test]\nfn direct() {\n    assert!(!include_str!(\"../../../kit/lib/templates/message.txt\").is_empty());\n}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", "pub fn kit() {}\n"), ("templates/message.txt", "old\n")]),
+            ("app", &[], "", &[("src/lib.rs", "pub fn app() {}\n"), ("tests/reads.rs", direct)]),
+        ],
+        &[(MESSAGE, Some("new\n"))],
+    );
+
+    assert_eq!(rows(&report), ["2 app changed_input proposed tests[app:reads:direct]", "2 kit full_package proposed"]);
+}
+
+/// `viewer` is unchanged: its library reads `kit`'s file for `app`'s test,
+/// and its own `tests/lead.rs` reads it in a constant no test names.
+#[test]
+fn a_whole_binary_lead_stays_with_its_reader_and_a_reader_without_tests_gets_no_entry() {
+    let viewer_lib = "pub fn render() -> &'static str {\n    let path = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../kit/lib/templates/message.txt\");\n    path\n}\n\n\
+pub fn read() -> String {\n    std::fs::read_to_string(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../../kit/lib/templates/message.txt\")).unwrap()\n}\n";
+    let app = "#[test]\nfn through_viewer() {\n    assert!(!viewer::read().is_empty());\n}\n";
+    let lead = "const DATA: &str = include_str!(\"../../../kit/lib/templates/message.txt\");\n\n#[test]\nfn unrelated() {}\n";
+    let kit: PackageSpec<'_> = ("kit", &[], "", &[("src/lib.rs", "pub fn kit() {}\n"), ("templates/message.txt", "old\n")]);
+    let consumer: PackageSpec<'_> = ("app", &["viewer"], "", &[("src/lib.rs", "pub fn app() {}\n"), ("tests/it.rs", app)]);
+    let edits: &[(&str, Option<&str>)] = &[(MESSAGE, Some("new\n"))];
+
+    let without_lead = report_of(&[kit, consumer, ("viewer", &[], "", &[("src/lib.rs", viewer_lib)])], edits);
+    assert_eq!(rows(&without_lead), [
+        "2 app changed_input proposed tests[app:it:through_viewer]",
+        "2 kit full_package proposed",
+    ]);
+
+    let with_lead = report_of(&[kit, consumer, ("viewer", &[], "", &[("src/lib.rs", viewer_lib), ("tests/lead.rs", lead)])], edits);
+    assert_eq!(rows(&with_lead), [
+        "2 app changed_input proposed tests[app:it:through_viewer]",
+        "2 kit full_package proposed",
+        "2 viewer changed_input proposed tests[viewer:lead:*]",
+    ]);
+}
+
+#[test]
+fn a_reached_test_in_a_changed_package_is_in_that_packages_bracket_1_entry() {
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", RENDER), ("templates/message.txt", "old\n")]),
+            ("app", &["kit"], "", &[("src/lib.rs", USES_RENDER), ("notes.md", "old\n")]),
+        ],
+        &[(MESSAGE, Some("new\n")), ("app/lib/notes.md", Some("new\n"))],
+    );
+
+    assert_eq!(rows(&report), [
+        "1 app narrowed proposed tests[app:app:tests::output]",
+        "2 app full_package proposed",
+        "2 kit full_package proposed",
+        "3 app narrowed skipped/covered_by_full_run",
+    ]);
+}
+
+// ── Bracket 3: a consumer's uses, with and without a selected test ───────────
+
+const KIT_API: &str = "pub fn api(value: u32) -> u32 {\n    value + 1\n}\n\npub fn steady() -> u32 {\n    1\n}\n";
+/// `app` calls `kit::api` in shipped code; its only test starts a process,
+/// so no source path leads from the call to a test.
+const APP_CALLS: &str = "pub fn used() -> u32 {\n    kit::api(1)\n}\n";
+const SPAWNS: &str = "#[test]\nfn spawns() {\n    assert!(std::process::Command::new(\"app\").status().is_ok());\n}\n";
+const KIT_LIB: &str = "kit/lib/src/lib.rs";
+const KIT_FULL: &str = "2 kit full_package proposed";
+const APP_USED: &str = "3 app narrowed needs_review/no_trusted_selector uses[app/lib/src/lib.rs#used]";
+const APP_DANGLES: &str = "3 app narrowed needs_review/no_trusted_selector uses[app/lib/src/lib.rs#used!]";
+const APP_INCOMPLETE: &str = "3 app narrowed needs_review/evidence_incomplete";
+
+fn changed_signature() -> String {
+    KIT_API.replace("api(value: u32)", "api(value: u32, step: u32)")
+}
+
+/// `kit` with `library` changed to `edited`, and `app` with `source` and a
+/// process-spawning test.
+fn kit_and_app(library: &str, edited: &str, source: &str) -> Vec<String> {
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", library)]),
+            ("app", &["kit"], "", &[("src/lib.rs", source), ("tests/spawn.rs", SPAWNS)]),
+        ],
+        &[(KIT_LIB, Some(edited))],
+    );
+    rows(&report)
+}
+
+#[test]
+fn a_use_of_a_changed_signature_without_a_test_is_left_for_review() {
+    assert_eq!(kit_and_app(KIT_API, &changed_signature(), APP_CALLS), [KIT_FULL, APP_USED]);
+}
+
+#[test]
+fn a_use_of_a_removed_export_is_kept_and_marked_dangling() {
+    let removed = "pub fn steady() -> u32 {\n    1\n}\n";
+    assert_eq!(kit_and_app(KIT_API, removed, APP_CALLS), [KIT_FULL, APP_DANGLES]);
+}
+
+const ALIASES: &str = "mod imp {\n    pub fn first() -> u32 {\n        1\n    }\n    pub fn second() -> u32 {\n        2\n    }\n}\n\n\
+pub use imp::first as exposed;\npub use imp::first as steady;\n";
+const APP_EXPOSED: &str = "pub fn used() -> u32 {\n    kit::exposed()\n}\n";
+
+#[test]
+fn a_use_of_a_redirected_alias_is_kept_and_still_resolves() {
+    let redirected = ALIASES.replace("imp::first as exposed", "imp::second as exposed");
+    assert_eq!(kit_and_app(ALIASES, &redirected, APP_EXPOSED), [KIT_FULL, APP_USED]);
+    let steady = APP_EXPOSED.replace("exposed", "steady");
+    assert_eq!(kit_and_app(ALIASES, &redirected, &steady), [KIT_FULL], "the other alias of the same item did not change");
+}
+
+#[test]
+fn a_test_that_uses_a_redirected_alias_is_proposed() {
+    let test = "#[test]\nfn reaches() {\n    assert_eq!(app::used(), 1);\n}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", ALIASES)]),
+            ("app", &["kit"], "", &[("src/lib.rs", APP_EXPOSED), ("tests/it.rs", test)]),
+        ],
+        &[(KIT_LIB, Some(&ALIASES.replace("imp::first as exposed", "imp::second as exposed")))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, "3 app narrowed proposed tests[app:it:reaches]"]);
+}
+
+#[test]
+fn a_use_of_a_removed_alias_dangles() {
+    let removed = ALIASES.replace("pub use imp::first as exposed;\n", "");
+    assert_eq!(kit_and_app(ALIASES, &removed, APP_EXPOSED), [KIT_FULL, APP_DANGLES]);
+}
+
+#[test]
+fn a_use_of_an_export_made_private_dangles() {
+    for narrowed in ["fn api(", "pub(crate) fn api("] {
+        assert_eq!(kit_and_app(KIT_API, &KIT_API.replace("pub fn api(", narrowed), APP_CALLS), [KIT_FULL, APP_DANGLES], "{narrowed}");
+    }
+}
+
+#[test]
+fn a_use_through_a_module_made_private_dangles() {
+    let library = "pub mod inner {\n    pub fn api(value: u32) -> u32 {\n        value\n    }\n}\n";
+    let source = "pub fn used() -> u32 {\n    kit::inner::api(1)\n}\n";
+    assert_eq!(kit_and_app(library, &library.replace("pub mod", "mod"), source), [KIT_FULL, APP_DANGLES]);
+}
+
+/// The process-spawning `app`, whose shipped code renders the template, and
+/// `idle`, which depends on `kit` and renders nothing.
+#[test]
+fn a_consumer_of_an_embedding_reader_without_a_test_is_left_for_review() {
+    let source = "pub fn used() -> usize {\n    kit::render().len()\n}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", RENDER), ("templates/message.txt", "old\n")]),
+            ("app", &["kit"], "", &[("src/lib.rs", source), ("tests/spawn.rs", SPAWNS)]),
+            ("idle", &["kit"], "", &[("src/lib.rs", "pub fn idle() {}\n")]),
+        ],
+        &[(MESSAGE, Some("new\n"))],
+    );
+
+    assert_eq!(rows(&report), [KIT_FULL, APP_USED]);
+    let app = entry(&report, Bracket::Dependents, RunKind::Narrowed, "app");
+    let steps: Vec<_> = app.uses[0].steps.iter().map(|step| (step.location.path.as_str(), step.owner.as_deref())).collect();
+    assert_eq!(app.uses[0].kind, WitnessKind::FileRead);
+    assert_eq!(steps, [(KIT_LIB, Some("render")), ("app/lib/src/lib.rs", Some("used"))]);
+}
+
+/// The embed has no declaration to follow, so nobody can tell who uses it.
+#[test]
+fn an_embed_outside_any_declaration_leaves_the_consumers_for_review() {
+    let library = "registry! {\n    static ref MESSAGE: &str = include_str!(\"../templates/message.txt\");\n}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", library), ("templates/message.txt", "old\n")]),
+            ("app", &["kit"], "", &[("src/lib.rs", "pub fn app() {}\n")]),
+        ],
+        &[(MESSAGE, Some("new\n"))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+/// `app` has a source that does not parse, so "no use found" proves
+/// nothing there; `idle` was searched completely.
+#[test]
+fn a_consumer_whose_search_was_incomplete_is_left_for_review() {
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", KIT_API)]),
+            ("app", &["kit"], "", &[("src/lib.rs", "mod broken;\npub fn app() {}\n"), ("src/broken.rs", "pub fn (((\n")]),
+            ("idle", &["kit"], "", &[("src/lib.rs", "pub fn idle() {}\n")]),
+        ],
+        &[(KIT_LIB, Some(&changed_signature()))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+/// An optional dependency proves no use, so the call is a lead.
+#[test]
+fn a_consumer_with_only_name_only_uses_is_left_for_review_with_its_leads() {
+    let optional = "\n[dependencies]\nkit = { path = \"../../kit/lib\", optional = true }\n";
+    let report = report_of(
+        &[("kit", &[], "", &[("src/lib.rs", KIT_API)]), ("app", &[], optional, &[("src/lib.rs", APP_CALLS)])],
+        &[(KIT_LIB, Some(&changed_signature()))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, &format!("{APP_INCOMPLETE} uses[app/lib/src/lib.rs#used]")]);
+}
+
+/// Neither trigger names a symbol whose uses could be searched for.
+#[test]
+fn a_seam_changed_only_by_a_test_or_golden_file_leaves_the_consumers_for_review() {
+    let packages: &[PackageSpec<'_>] = &[
+        ("kit", &[], "", &[("src/lib.rs", KIT_API), ("tests/it.rs", ITEST), ("tests/snapshots/out.snap", "old\n")]),
+        ("app", &["kit"], "", &[("src/lib.rs", "pub fn app() {}\n")]),
+    ];
+    let edited = ITEST.replace("1 + 1", "2 + 0");
+    let integration = report_of(packages, &[("kit/lib/tests/it.rs", Some(&edited))]);
+    assert_eq!(rows(&integration), ["1 kit narrowed proposed tests[kit:it:integration]", KIT_FULL, APP_INCOMPLETE]);
+    let golden = report_of(packages, &[("kit/lib/tests/snapshots/out.snap", Some("new\n"))]);
+    assert_eq!(rows(&golden), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+/// `api`'s signature and `steady`'s body change together: only a use of
+/// `api` is a use of the changed interface.
+#[test]
+fn a_use_of_a_body_edited_function_is_no_use_of_the_changed_interface() {
+    let edited = changed_signature().replace("    1\n", "    2 - 1\n");
+    let steady = "pub fn used() -> u32 {\n    kit::steady()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn steady_works() {\n        assert_eq!(super::used(), 1);\n    }\n}\n";
+    assert_eq!(kit_and_app(KIT_API, &edited, steady), [KIT_FULL]);
+    assert_eq!(kit_and_app(KIT_API, &edited, APP_CALLS), [KIT_FULL, APP_USED], "control: the same change, used");
+}
+
+#[test]
+fn a_declared_but_unused_dependency_gets_no_entry() {
+    assert_eq!(kit_and_app(KIT_API, &changed_signature(), "pub fn app() {}\n"), [KIT_FULL]);
+}
+
+#[test]
+fn a_proposed_consumer_still_shows_a_changed_use_no_test_reaches() {
+    let edited = changed_signature().replace("steady()", "steady(value: u32)");
+    let source = format!(
+        "{APP_CALLS}\npub fn tested() -> u32 {{\n    kit::steady()\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn steady_works() {{\n        assert_eq!(super::tested(), 1);\n    }}\n}}\n"
+    );
+    assert_eq!(kit_and_app(KIT_API, &edited, &source), [
+        KIT_FULL,
+        "3 app narrowed proposed tests[app:app:tests::steady_works] uses[app/lib/src/lib.rs#used]",
+    ]);
+}
+
+/// `app` never names `kit`: it uses the path `mid` re-exports under another
+/// name.
+#[test]
+fn a_changed_alias_is_followed_through_another_packages_reexport() {
+    let redirected = ALIASES.replace("imp::first as exposed", "imp::second as exposed");
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", ALIASES)]),
+            ("mid", &["kit"], "", &[("src/lib.rs", "pub use kit::exposed as offered;\n")]),
+            ("app", &["mid"], "", &[("src/lib.rs", "pub fn used() -> u32 {\n    mid::offered()\n}\n")]),
+        ],
+        &[(KIT_LIB, Some(&redirected))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, APP_USED]);
+}
+
+/// A consumer already run in full and an unchanged interface keep their own
+/// reasons.
+#[test]
+fn a_covered_consumer_and_an_unchanged_seam_stay_distinct_from_a_use_without_a_test() {
+    let packages: &[PackageSpec<'_>] =
+        &[("kit", &[], "", &[("src/lib.rs", KIT_API)]), ("app", &["kit"], "", &[("src/lib.rs", APP_CALLS), ("notes.md", "old\n")])];
+    let covered = report_of(packages, &[(KIT_LIB, Some(&changed_signature())), ("app/lib/notes.md", Some("new\n"))]);
+    assert_eq!(rows(&covered), ["2 app full_package proposed", KIT_FULL, "3 app narrowed skipped/covered_by_full_run"]);
+    let unchanged = report_of(packages, &[(KIT_LIB, Some(&KIT_API.replace("value + 1", "value + 2 - 1")))]);
+    assert_eq!(rows(&unchanged), [KIT_FULL, "3 app narrowed skipped/seam_unchanged"]);
+}
+
+/// The consumer's only test of the changed call cannot be placed; the call
+/// it already shows is not repeated as a use.
+#[test]
+fn an_unplaced_test_is_shown_once_and_needs_review() {
+    let harness = "\n[[test]]\nname = \"custom\"\npath = \"tests/custom.rs\"\nharness = false\n";
+    let custom = "#[test]\nfn calls() {\n    assert_eq!(kit::api(1), 2);\n}\n\nfn main() {}\n";
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", KIT_API)]),
+            ("app", &["kit"], harness, &[("src/lib.rs", "pub fn app() {}\n"), ("tests/custom.rs", custom)]),
+        ],
+        &[(KIT_LIB, Some(&changed_signature()))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, "3 app narrowed needs_review/no_trusted_selector tests[unplaced:custom_harness]"]);
+}
+
+/// A field use is found by name only, which is no proof of a use.
+#[test]
+fn a_changed_public_field_type_changes_the_seam() {
+    let library = "pub struct Level {\n    pub value: u32,\n}\n";
+    let rows = kit_and_app(library, &library.replace("u32", "u64"), "pub fn used(level: &kit::Level) -> u32 {\n    level.value as u32\n}\n");
+    assert_eq!(rows, [KIT_FULL, "3 app narrowed needs_review/evidence_incomplete uses[app/lib/src/lib.rs#used]"]);
+}
+
+/// A trait method is public without `pub`.
+#[test]
+fn a_changed_trait_method_signature_changes_the_seam() {
+    let library = "pub trait Render {\n    fn render(&self) -> u32;\n}\n";
+    let edited = library.replace("&self", "&self, width: u32");
+    let rows = kit_and_app(library, &edited, "pub struct Page;\n\nimpl kit::Render for Page {\n    fn render(&self) -> u32 {\n        1\n    }\n}\n");
+    assert!(!rows.iter().any(|row| row.contains("seam_unchanged")), "{rows:?}");
+}
+
+const GAUGE: &str = "pub struct Gauge;\n\nimpl Gauge {\n    pub fn scaled(factor: u32) -> u32 {\n        factor\n    }\n\n    fn hidden(&self) -> u32 {\n        1\n    }\n}\n";
+const APP_GAUGE: &str = "pub fn used() -> u32 {\n    kit::Gauge::scaled(1)\n}\n";
+
+#[test]
+fn a_changed_public_method_signature_changes_the_seam_and_reaches_its_consumers() {
+    let edited = GAUGE.replace("factor: u32", "factor: u32, offset: u32");
+    let report = report_of(
+        &[("kit", &[], "", &[("src/lib.rs", GAUGE)]), ("app", &["kit"], "", &[("src/lib.rs", APP_GAUGE)])],
+        &[(KIT_LIB, Some(&edited))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, APP_USED]);
+    let seam = entry(&report, Bracket::ChangedPackages, RunKind::FullPackage, "kit").seam.clone().unwrap();
+    let triggers: Vec<_> = seam.triggers.iter().map(|trigger| (trigger.kind, trigger.declaration.as_deref())).collect();
+    assert_eq!(triggers, [(SeamTriggerKind::ExportedDeclaration, Some("kit::Gauge::scaled"))]);
+    assert!(report.changes[0].declarations.iter().any(|change| change.qualified_name == "Gauge::scaled" && change.interface_changed));
+}
+
+#[test]
+fn a_removed_or_narrowed_public_method_leaves_a_dangling_use() {
+    let removed = GAUGE.replace("    pub fn scaled(factor: u32) -> u32 {\n        factor\n    }\n\n", "");
+    assert_eq!(kit_and_app(GAUGE, &removed, APP_GAUGE), [KIT_FULL, APP_DANGLES]);
+    let narrowed = GAUGE.replace("pub fn scaled", "fn scaled");
+    assert_eq!(kit_and_app(GAUGE, &narrowed, APP_GAUGE), [KIT_FULL, APP_DANGLES]);
+}
+
+#[test]
+fn a_method_edit_outside_the_public_interface_leaves_the_seam_unchanged() {
+    let unchanged = "3 app narrowed skipped/seam_unchanged";
+    let private = GAUGE.replace("fn hidden(&self)", "fn hidden(&self, step: u32)");
+    assert_eq!(kit_and_app(GAUGE, &private, APP_GAUGE), [KIT_FULL, unchanged]);
+    let body = GAUGE.replace("        factor\n", "        factor + 1 - 1\n");
+    assert_eq!(kit_and_app(GAUGE, &body, APP_GAUGE), [KIT_FULL, unchanged]);
+    let unexported = GAUGE.replace("pub struct", "struct");
+    let edited = unexported.replace("factor: u32", "factor: u32, offset: u32");
+    assert_eq!(kit_and_app(&unexported, &edited, "pub fn app() {}\n"), [KIT_FULL, unchanged]);
+}
+
+/// `kit` owns no changed file: it runs in full, with a changed seam, because
+/// it embeds `assets`' template.
+#[test]
+fn consumers_of_a_package_that_embeds_another_owners_file_are_searched() {
+    let render = "pub fn render() -> &'static str {\n    include_str!(\"../../../assets/lib/message.txt\")\n}\n";
+    let source = "pub fn used() -> usize {\n    kit::render().len()\n}\n";
+    let report = report_of(
+        &[
+            ("assets", &[], "", &[("src/lib.rs", "pub fn assets() {}\n"), ("message.txt", "old\n")]),
+            ("kit", &[], "", &[("src/lib.rs", render)]),
+            ("app", &["kit"], "", &[("src/lib.rs", source)]),
+            ("idle", &["kit"], "", &[("src/lib.rs", "pub fn idle() {}\n")]),
+        ],
+        &[("assets/lib/message.txt", Some("new\n"))],
+    );
+    assert_eq!(rows(&report), ["2 assets full_package proposed", KIT_FULL, APP_USED]);
+}
+
+// ── Bracket 3: what one searchable change must not hide ──────────────────────
+
+const KIT_GOLDEN: &str = "kit/lib/tests/golden/out.txt";
+const KIT_TEST: &str = "kit/lib/tests/it.rs";
+const KIT_TEST_RUN: &str = "1 kit narrowed proposed tests[kit:it:integration]";
+/// Uses the one export of every `kit` below that no test changes.
+const APP_STEADY: &str = "pub fn used() -> u32 {\n    kit::steady()\n}\n";
+const APP_RENDERS: &str = "pub fn used() -> usize {\n    kit::render().len()\n}\n";
+/// Enough lines that a moved golden file is paired with its old path.
+const GOLDEN: &str = "a first line of output\na second line of output\na third line of output\na fourth line of output\n";
+
+fn kit_app_report(kit: &[(&str, &str)], app: &[(&str, &str)], edits: &[(&str, Option<&str>)]) -> BlastRadiusReport {
+    report_of(&[("kit", &[], "", kit), ("app", &["kit"], "", app)], edits)
+}
+
+fn kit_triggers(report: &BlastRadiusReport) -> Vec<(SeamTriggerKind, &str)> {
+    let seam = entry(report, Bracket::ChangedPackages, RunKind::FullPackage, "kit").seam.as_ref().unwrap();
+    seam.triggers.iter().map(|trigger| (trigger.kind, trigger.path.as_str())).collect()
+}
+
+fn edited_test() -> String {
+    ITEST.replace("1 + 1", "2 + 0")
+}
+
+#[test]
+fn a_searchable_change_does_not_hide_a_changed_test_or_golden_file() {
+    let embed = format!("{RENDER}\npub fn steady() -> u32 {{\n    1\n}}\n");
+    let (signature, redirected, test) = (changed_signature(), ALIASES.replace("imp::first as exposed", "imp::second as exposed"), edited_test());
+    let golden: (&str, Option<&str>) = (KIT_GOLDEN, Some("new\n"));
+    let integration: (&str, Option<&str>) = (KIT_TEST, Some(&test));
+    let cases = [
+        ("signature", KIT_API, (KIT_LIB, Some(signature.as_str())), SeamTriggerKind::ExportedDeclaration),
+        ("alias", ALIASES, (KIT_LIB, Some(redirected.as_str())), SeamTriggerKind::PublicReexport),
+        ("embed", embed.as_str(), (MESSAGE, Some("new\n")), SeamTriggerKind::ShippedEmbed),
+    ];
+    for (name, library, searchable, kind) in cases {
+        let files = [("src/lib.rs", library), ("templates/message.txt", "old\n"), ("tests/it.rs", ITEST), ("tests/golden/out.txt", "old\n")];
+        let app = [("src/lib.rs", APP_STEADY)];
+        let both = |other| {
+            let mut triggers = vec![(kind, searchable.0), other];
+            triggers.sort_unstable();
+            triggers
+        };
+
+        let report = kit_app_report(&files, &app, &[searchable, golden]);
+        assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE], "{name} and golden file");
+        assert_eq!(kit_triggers(&report), both((SeamTriggerKind::GoldenInput, KIT_GOLDEN)), "{name}");
+
+        let report = kit_app_report(&files, &app, &[searchable, integration]);
+        assert_eq!(rows(&report), [KIT_TEST_RUN, KIT_FULL, APP_INCOMPLETE], "{name} and integration test");
+        assert_eq!(kit_triggers(&report), both((SeamTriggerKind::IntegrationTest, KIT_TEST)), "{name}");
+    }
+}
+
+#[test]
+fn every_trigger_of_a_mixed_change_is_listed_and_the_consumer_is_decided_once() {
+    let (signature, test) = (changed_signature(), edited_test());
+    let files = [("src/lib.rs", KIT_API), ("tests/it.rs", ITEST), ("tests/golden/out.txt", "old\n")];
+    let edits: &[(&str, Option<&str>)] = &[(KIT_LIB, Some(&signature)), (KIT_TEST, Some(&test)), (KIT_GOLDEN, Some("new\n"))];
+
+    let unused = kit_app_report(&files, &[("src/lib.rs", APP_STEADY)], edits);
+    assert_eq!(rows(&unused), [KIT_TEST_RUN, KIT_FULL, APP_INCOMPLETE]);
+    assert_eq!(kit_triggers(&unused), [
+        (SeamTriggerKind::ExportedDeclaration, KIT_LIB),
+        (SeamTriggerKind::IntegrationTest, KIT_TEST),
+        (SeamTriggerKind::GoldenInput, KIT_GOLDEN),
+    ]);
+
+    let used = kit_app_report(&files, &[("src/lib.rs", APP_CALLS)], edits);
+    assert_eq!(rows(&used), [KIT_TEST_RUN, KIT_FULL, APP_USED]);
+
+    let reaches = "#[test]\nfn reaches() {\n    assert_eq!(app::used(), 2);\n}\n";
+    let tested = kit_app_report(&files, &[("src/lib.rs", APP_CALLS), ("tests/app.rs", reaches)], edits);
+    assert_eq!(rows(&tested), [KIT_TEST_RUN, KIT_FULL, "3 app narrowed proposed tests[app:app:reaches]"]);
+
+    let edits = [edits, &[("app/lib/notes.md", Some("new\n"))]].concat();
+    let covered = kit_app_report(&files, &[("src/lib.rs", APP_STEADY), ("notes.md", "old\n")], &edits);
+    assert_eq!(rows(&covered), [KIT_TEST_RUN, "2 app full_package proposed", KIT_FULL, "3 app narrowed skipped/covered_by_full_run"]);
+}
+
+#[test]
+fn a_golden_file_counts_beside_a_body_edit_and_beside_another_providers_change() {
+    let body = KIT_API.replace("value + 1", "value + 2 - 1");
+    let files = [("src/lib.rs", KIT_API), ("tests/golden/out.txt", "old\n")];
+    let report = kit_app_report(&files, &[("src/lib.rs", APP_STEADY)], &[(KIT_LIB, Some(&body)), (KIT_GOLDEN, Some("new\n"))]);
+    assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE]);
+    assert_eq!(kit_triggers(&report), [(SeamTriggerKind::GoldenInput, KIT_GOLDEN)]);
+
+    let signature = changed_signature();
+    let report = report_of(
+        &[
+            ("kit", &[], "", &[("src/lib.rs", KIT_API)]),
+            ("other", &[], "", &[("src/lib.rs", "pub fn other() {}\n"), ("tests/golden/out.txt", "old\n")]),
+            ("app", &["kit", "other"], "", &[("src/lib.rs", APP_STEADY)]),
+        ],
+        &[(KIT_LIB, Some(&signature)), ("other/lib/tests/golden/out.txt", Some("new\n"))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, "2 other full_package proposed", APP_INCOMPLETE]);
+}
+
+/// `kit`'s exports are only partly known, or one of its files was not
+/// compared, so the one change that was found may not be the only one.
+#[test]
+fn a_change_found_by_an_incomplete_inspection_leaves_the_consumers_for_review() {
+    let signed = |library: &str| library.replace("api(value: u32)", "api(value: u32, step: u32)");
+    let app = [("src/lib.rs", APP_STEADY)];
+
+    let glob = format!("{KIT_API}\nmod inner {{\n    pub fn extra() {{}}\n}}\npub use inner::*;\n");
+    let generated = format!("registry! {{\n    extra\n}}\n\n{KIT_API}");
+    for library in [&glob, &generated] {
+        let report = kit_app_report(&[("src/lib.rs", library)], &app, &[(KIT_LIB, Some(&signed(library)))]);
+        assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE], "{library}");
+    }
+
+    let java = [("src/lib.rs", KIT_API), ("src/Legacy.java", "class Legacy {}\n")];
+    let legacy: (&str, Option<&str>) = ("kit/lib/src/Legacy.java", Some("class Legacy { int x; }\n"));
+    let signature = signed(KIT_API);
+    assert_eq!(rows(&kit_app_report(&java, &app, &[legacy])), [KIT_FULL, APP_INCOMPLETE]);
+    assert_eq!(rows(&kit_app_report(&java, &app, &[legacy, (KIT_LIB, Some(&signature))])), [KIT_FULL, APP_INCOMPLETE]);
+
+    let library = format!("pub mod broken;\n{KIT_API}");
+    let broken = [("src/lib.rs", library.as_str()), ("src/broken.rs", "pub fn (((\n")];
+    let repaired: (&str, Option<&str>) = ("kit/lib/src/broken.rs", Some("pub fn fixed() {}\n"));
+    assert_eq!(rows(&kit_app_report(&broken, &app, &[repaired])), [KIT_FULL, APP_INCOMPLETE]);
+    assert_eq!(rows(&kit_app_report(&broken, &app, &[repaired, (KIT_LIB, Some(&signed(&library)))])), [KIT_FULL, APP_INCOMPLETE]);
+
+    // An added alias has no earlier use, so it starts no search of its own.
+    let library = format!("mod broken;\nmod imp {{\n    pub fn new() {{}}\n}}\n{KIT_API}");
+    let aliased = format!("{library}\npub use imp::new as extra;\n");
+    let report = kit_app_report(
+        &[("src/lib.rs", &library), ("src/broken.rs", "pub fn fine() {}\n")],
+        &app,
+        &[("kit/lib/src/broken.rs", Some("pub fn (((\n")), (KIT_LIB, Some(&aliased))],
+    );
+    assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+/// `steady` is public through a glob, which the export view cannot list, so
+/// its changed signature may be an interface change.
+#[test]
+fn a_use_of_a_possibly_exported_declaration_is_shown_beside_a_proven_change() {
+    let library = "mod inner {\n    pub fn steady() -> u32 {\n        1\n    }\n}\npub use inner::*;\n\npub fn api(value: u32) -> u32 {\n    value\n}\n";
+    let hidden = library.replace("steady()", "steady(value: u32)");
+    let both = hidden.replace("api(value: u32)", "api(value: u32, step: u32)");
+    let leads = format!("{APP_INCOMPLETE} uses[app/lib/src/lib.rs#used]");
+    assert_eq!(kit_and_app(library, &hidden, APP_STEADY), [KIT_FULL, &leads], "alone: undetermined");
+    assert_eq!(kit_and_app(library, &both, APP_STEADY), [KIT_FULL, &leads], "beside a changed export");
+
+    // A test that reaches it is listed, but proves nothing about `api`.
+    let tested = format!("{APP_STEADY}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn steady_works() {{\n        assert_eq!(super::used(), 1);\n    }}\n}}\n");
+    assert_eq!(kit_and_app(library, &both, &tested), [KIT_FULL, &format!("{APP_INCOMPLETE} tests[app:app:tests::steady_works]")]);
+}
+
+#[test]
+fn a_changed_input_run_does_not_replace_the_review_a_golden_file_needs() {
+    let embed = [("src/lib.rs", RENDER), ("templates/message.txt", "old\n"), ("tests/golden/out.txt", "old\n")];
+    let input = "2 app changed_input proposed tests[app:app:tests::output]";
+    let own = kit_app_report(&embed, &[("src/lib.rs", USES_RENDER)], &[(MESSAGE, Some("new\n")), (KIT_GOLDEN, Some("new\n"))]);
+    assert_eq!(rows(&own), [input, KIT_FULL, APP_INCOMPLETE]);
+
+    let others = report_of(
+        &[
+            ("kit", &[], "", &embed),
+            ("other", &[], "", &[("src/lib.rs", "pub fn other() {}\n"), ("tests/golden/out.txt", "old\n")]),
+            ("app", &["kit", "other"], "", &[("src/lib.rs", USES_RENDER)]),
+        ],
+        &[(MESSAGE, Some("new\n")), ("other/lib/tests/golden/out.txt", Some("new\n"))],
+    );
+    assert_eq!(rows(&others), [input, KIT_FULL, "2 other full_package proposed", APP_INCOMPLETE]);
+}
+
+/// `render()` keeps its signature while the text it returns goes away with
+/// the declaration that embedded it, or with one of two `#[cfg]` variants.
+#[test]
+fn an_embed_whose_reader_cannot_be_followed_leaves_the_consumers_for_review() {
+    let private = "const TEXT: &str = include_str!(\"../templates/message.txt\");\n\npub fn render() -> &'static str {\n    TEXT\n}\n";
+    let twins = format!("#[cfg(unix)]\n{RENDER}\n#[cfg(not(unix))]\n{RENDER}");
+    // The export view cannot say which variant it lists, so the use of the
+    // edited function is shown as well.
+    let lead = format!("{APP_INCOMPLETE} uses[app/lib/src/lib.rs#used]");
+    for (library, edited, app) in [
+        (private, "pub fn render() -> &'static str {\n    \"\"\n}\n".to_owned(), APP_INCOMPLETE),
+        (&twins, twins.replace("include_str!(\"../templates/message.txt\")", "\"\""), &lead),
+    ] {
+        let report = kit_app_report(
+            &[("src/lib.rs", library), ("templates/message.txt", "old\n")],
+            &[("src/lib.rs", APP_RENDERS)],
+            &[(KIT_LIB, Some(&edited)), (MESSAGE, None)],
+        );
+        assert_eq!(rows(&report), [KIT_FULL, app], "{library}");
+        assert_eq!(kit_triggers(&report), [(SeamTriggerKind::ShippedEmbed, MESSAGE)], "{library}");
+    }
+}
+
+/// The private method's only caller is tied to it by name, so the public
+/// function it feeds is never reached; with a written type it is.
+#[test]
+fn an_embed_reached_by_name_only_in_its_own_package_leaves_the_consumers_for_review() {
+    let library = "struct Page;\n\nimpl Page {\n    fn text(&self) -> &'static str {\n        include_str!(\"../templates/message.txt\")\n    }\n}\n\n\
+macro_rules! page {\n    () => {\n        Page\n    };\n}\n\npub fn render() -> &'static str {\n    let page = page!();\n    page.text()\n}\n";
+    let render = |library: &str| {
+        let report = kit_app_report(&[("src/lib.rs", library), ("templates/message.txt", "old\n")], &[("src/lib.rs", APP_RENDERS)], &[(MESSAGE, Some("new\n"))]);
+        rows(&report)
+    };
+    assert_eq!(render(library), [KIT_FULL, APP_INCOMPLETE]);
+    assert_eq!(render(&library.replace("let page = page!()", "let page: Page = page!()")), [KIT_FULL, APP_USED]);
+
+    // `format!` calls the method without writing its name.
+    let display = "struct Page;\n\nimpl std::fmt::Display for Page {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.write_str(include_str!(\"../templates/message.txt\"))\n    }\n}\n\npub fn render() -> String {\n    format!(\"{}\", Page)\n}\n";
+    assert_eq!(render(display), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+#[test]
+fn a_golden_file_or_integration_test_moved_away_still_changes_the_seam() {
+    let files = [("src/lib.rs", KIT_API), ("tests/it.rs", ITEST), ("tests/golden/out.txt", GOLDEN)];
+    let cases = [
+        (KIT_GOLDEN, GOLDEN, "kit/lib/docs/out.txt", SeamTriggerKind::GoldenInput, KIT_GOLDEN),
+        (KIT_GOLDEN, GOLDEN, "app/lib/docs/out.txt", SeamTriggerKind::GoldenInput, KIT_GOLDEN),
+        (KIT_GOLDEN, GOLDEN, "kit/lib/tests/golden/renamed.txt", SeamTriggerKind::GoldenInput, "kit/lib/tests/golden/renamed.txt"),
+        (KIT_TEST, ITEST, "kit/lib/examples/it.rs", SeamTriggerKind::IntegrationTest, KIT_TEST),
+        (KIT_TEST, ITEST, "kit/lib/docs/it.txt", SeamTriggerKind::IntegrationTest, KIT_TEST),
+    ];
+    for (from, contents, to, kind, path) in cases {
+        let report = kit_app_report(&files, &[("src/lib.rs", APP_STEADY)], &[(from, None), (to, Some(contents))]);
+        assert_eq!(kit_triggers(&report), [(kind, path)], "{to}");
+        let expected: &[&str] = if to.starts_with("app/") {
+            &["2 app full_package proposed", KIT_FULL, "3 app narrowed skipped/covered_by_full_run"]
+        } else {
+            &[KIT_FULL, APP_INCOMPLETE]
+        };
+        assert_eq!(rows(&report), expected, "{to}");
+        assert!(report.changes.iter().any(|row| row.status == FileChangeStatus::Moved), "{to}: {:?}", report.changes);
+    }
+}
+
+/// The embedding source is unchanged but refused, so its embed is unknown.
+#[test]
+fn an_unreadable_source_may_hide_an_embed() {
+    struct Refuse;
+    impl tree_hugger::blast_radius::LocalReadObserver for Refuse {
+        fn admit(&self, path: &Path, _probe: tree_hugger::blast_radius::LocalProbe) -> bool {
+            !path.ends_with("page.rs")
+        }
+    }
+    let library = format!("pub mod page;\n\n{KIT_API}");
+    let kit = [("src/lib.rs", library.as_str()), ("src/page.rs", RENDER), ("templates/message.txt", "old\n")];
+    let repo = committed(&workspace(&[("kit", &[], "", &kit), ("app", &["kit"], "", &[("src/lib.rs", APP_STEADY)])], &[]));
+    write(repo.path(), MESSAGE, "new\n");
+
+    let provider = InProcessProvider::uncached().with_observer(std::sync::Arc::new(Refuse));
+    let report = blast_radius_with(&provider, &request(repo.path(), ChangedBase::Head)).unwrap();
+
+    assert_eq!(rows(&report), [KIT_FULL, APP_INCOMPLETE]);
+}
+
+/// Whether the file that embeds the message is compiled into the library
+/// depends on a `cfg_attr` path, which nothing here can decide.
+#[test]
+fn an_embed_in_a_module_of_uncertain_route_leaves_the_seam_undetermined() {
+    let library = format!("#[cfg_attr(unix, path = \"unix.rs\")]\npub mod page;\n\n{KIT_API}");
+    let mounted = "#[path = \"../src/unix.rs\"]\nmod unix;\n\n#[test]\nfn renders() {\n    assert!(!unix::render().is_empty());\n}\n";
+    let files = [("src/lib.rs", library.as_str()), ("src/unix.rs", RENDER), ("templates/message.txt", "old\n"), ("tests/mounts.rs", mounted)];
+    let run = "1 kit narrowed proposed tests[kit:mounts:renders]";
+    for (files, expected) in [(&files[..3], vec![KIT_FULL, APP_INCOMPLETE]), (&files[..], vec![run, KIT_FULL, APP_INCOMPLETE])] {
+        let report = kit_app_report(files, &[("src/lib.rs", APP_STEADY)], &[(MESSAGE, Some("new\n"))]);
+        assert_eq!(rows(&report), expected);
+        let seam = entry(&report, Bracket::ChangedPackages, RunKind::FullPackage, "kit").seam.as_ref().unwrap();
+        assert_eq!((seam.state, seam.triggers.len()), (SeamState::Undetermined, 0));
+    }
+
+    // Another owner's file: `kit` may ship it, so `kit` runs in full too.
+    let embeds = RENDER.replace("../templates/message.txt", "../../../assets/lib/message.txt");
+    let report = report_of(
+        &[
+            ("assets", &[], "", &[("src/lib.rs", "pub fn assets() {}\n"), ("message.txt", "old\n")]),
+            ("kit", &[], "", &[("src/lib.rs", &library), ("src/unix.rs", &embeds)]),
+            ("app", &["kit"], "", &[("src/lib.rs", APP_STEADY)]),
+        ],
+        &[("assets/lib/message.txt", Some("new\n"))],
+    );
+    assert_eq!(rows(&report), ["2 assets full_package proposed", KIT_FULL, APP_INCOMPLETE]);
+
+    // No crate mounts the file: the text is in no product.
+    let orphan = [("src/lib.rs", KIT_API), ("src/orphan.rs", RENDER), ("templates/message.txt", "old\n")];
+    let report = kit_app_report(&orphan, &[("src/lib.rs", APP_STEADY)], &[(MESSAGE, Some("new\n"))]);
+    assert_eq!(rows(&report), [KIT_FULL, "3 app narrowed skipped/seam_unchanged"]);
+}

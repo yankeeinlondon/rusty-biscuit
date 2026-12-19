@@ -383,6 +383,19 @@ fn a_pins_only_pass_uses_only_a_pinned_snapshot() {
     assert_eq!(session.resolve(&pending, "t", &context, true).unwrap().json_schema, pinned.json_schema);
 }
 
+/// An answer from a symbol publication never read the file, so nothing that
+/// happens to the file makes the answer stale by itself.
+#[test]
+fn an_indexed_declaration_input_holds_whatever_became_of_the_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let check = InputCheck::capture(Observation {
+        entry: biscuit_file::to_forward_slash_string(&temp.path().join("gone.rs")),
+        kind: ObservationKind::Indexed,
+        hash: None,
+    });
+    assert!(check.rechecks() && check.holds(true) && check.holds(false));
+}
+
 /// Q19: across commands an unchanged `stat` stands for unchanged bytes, and
 /// a changed `stat` makes the check rehash.
 #[test]

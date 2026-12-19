@@ -1168,7 +1168,7 @@ types:
             category(Blast Radius);
             fallible;
             example(get_public_symbols() => ["attach", "UserEvent"]; display-only: result depends on the sources of the checkout);
-        ) -> Returns the exported, non-test declarations of the document's package, else its package area, each spelled as the shortest name suffix a `blast-radius` entry resolves to it alone: functions first, then structs and classes, then enums, then the rest, each group in spelling order, at most 5,000 names. Outside a package or area the list is empty, as it is for a scope nothing has analyzed yet.
+        ) -> Returns the exported, non-test declarations of the document's package, else its package area, each spelled as the shortest name suffix a `blast-radius` entry resolves to it alone: functions first, then structs and classes, then enums, then the rest, each group in spelling order, at most 5,000 names. Outside a package or area the list is empty. The names are suggestions, not a current inventory: a command may answer from an index verified within the last hour, and the editor answers from the last index made, so the list is empty there until the scope is first indexed.
 
     # Network
     ipv4: |-

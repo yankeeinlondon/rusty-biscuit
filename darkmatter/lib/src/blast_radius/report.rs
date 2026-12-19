@@ -243,6 +243,13 @@ pub struct BracketEntry {
     /// (bracket 2), `null` elsewhere.
     pub seam: Option<SeamDecision>,
     pub candidates: Vec<TestCandidate>,
+    /// Bracket 3 only: uses of a changed interface in this package that no
+    /// selected test reaches, one witness per using declaration, its last
+    /// step the use. With reason `evidence_incomplete` they are leads (a use
+    /// by name only, or of a declaration that may not be exported), otherwise
+    /// proven. A use already shown as a candidate's
+    /// evidence is not repeated.
+    pub uses: Vec<Witness>,
     /// Why the entry is skipped or needs review; `null` for a proposal.
     pub reason: Option<EntryReason>,
 }
@@ -255,9 +262,11 @@ pub enum EntryReason {
     SeamUnchanged,
     /// Already covered by a bracket 2 full run.
     CoveredByFullRun,
-    /// The consumer's tests cannot be narrowed to a trusted selector.
+    /// The package is affected, but no test that shows it has a trusted
+    /// selector: none was found, or none can be placed.
     NoTrustedSelector,
-    /// Inspection was incomplete, so the decision is left open.
+    /// Inspection was incomplete, or part of the change names no symbol
+    /// whose uses could be searched for, so the decision is left open.
     EvidenceIncomplete,
     /// The package exceeds the full-run ceiling for a dependent.
     TooLargeForFullRun,
@@ -569,7 +578,8 @@ impl BlastRadiusReport {
     ///   path; declarations by qualified name, kind, change, then base span
     /// - `brackets` by bracket, package manifest, run kind; candidates by
     ///   numbered distance (a file-read-only candidate after all of them),
-    ///   proof, package manifest, runner selector, then source location
+    ///   proof, package manifest, runner selector, then source location;
+    ///   uses by witness kind, then step locations
     /// - `documents` by path; reasons by location, kind, then target
     /// - `coverage` by stage, scope, status, then reason
     /// - `diagnostics` by file, line, column, code, then message
@@ -595,6 +605,8 @@ impl BlastRadiusReport {
                 candidate.evidence.dedup();
             }
             entry.candidates.sort_by(candidate_order);
+            entry.uses.sort();
+            entry.uses.dedup();
             if let Some(seam) = &mut entry.seam {
                 seam.triggers.sort();
                 seam.triggers.dedup();
