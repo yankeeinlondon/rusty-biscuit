@@ -209,6 +209,72 @@ Reports never show configuration values or permission contents.
 claudine doctor --json | jq -r '.[] | select(.severity == "error") | .id'
 ```
 
+## Change analysis: `claudine blast-radius`
+
+`claudine blast-radius` compares the working tree of the Git checkout you
+run it in with a base and reports what the change can affect. It starts no
+build and runs no test, and it needs no Claudine configuration.
+
+```bash
+claudine blast-radius                      # this branch's work, against the default branch
+claudine blast-radius --base head --json   # uncommitted changes, as one version 1 JSON report
+claudine blast-radius select-tests         # exact test filters for the current build
+```
+
+| Option | Meaning |
+|---|---|
+| `--base BASE` | `default` (the default: merge base with `origin/HEAD`'s target), `head` (uncommitted only), `upstream`, or any local ref or commit; nothing is fetched |
+| `--depth N` | reference steps to follow toward tests (default `2`, at least `1`) |
+| `--document-root DIR` (repeatable) / `--no-documents` | which folders to scan for documents that may need an edit; `./x` is relative to where you ran it, `x` to the checkout root |
+| `--json` | the report as JSON (the same data Darkmatter's `blast_radius()` returns) |
+
+- **Read it in three brackets.** Bracket 1 is the tests the changed
+  declarations reach in their own packages, nearest first. Bracket 2 runs
+  each changed package in full, says whether its shared interface changed,
+  and adds focused runs (`changed_input`) of tests elsewhere that read a
+  changed file. Bracket 3 lists the packages that depend on a changed
+  interface; it is skipped when the interface did not change.
+  Where no runnable test was found for a dependent, its `needs_review` entry
+  lists the code that uses the interface (`uses` in `--json`).
+- **Not everything is decided for you.** A `needs_review` entry, a test
+  shown as `not runnable`, a `name_only` lead, and any coverage line other
+  than `outside repository` need a person. Coverage says which scopes each
+  stage searched; an empty list means "nothing found" only for a searched
+  scope.
+- **Each filter is data.** Run it from the launch directory the report
+  names, as one argument: `just test-slice '<filter>'`.
+- **`select-tests` prints a slice plan.** It lists the bracket 1 tests in
+  the current build once per launch directory (`just test-slice …
+  --list-json`), counts them once against one budget for the whole change
+  (`BISCUIT_SLICE_MAX_TESTS`, default `200`), and prints JSON. Tests are
+  taken nearest first until the budget is full, so a parameterized test or a
+  whole binary can be partly selected. The plan has
+  `areas[].filters[]` with `filter` and `expect_count`, plus `overflow`
+  (left out by the budget; bracket 2 covers them), `absent_selectors`, and
+  `unavailable`. Run each filter with
+  `just test-slice '<filter>' --expect-count=<expect_count>` and select again
+  after an edit, rather than reuse an old plan.
+- Exit status: `0` for a report or plan (including limited coverage and
+  findings), `1` when no report could be made (a registered code such as
+  `blast-radius/invalid-base` or `blast-radius/no-checkout` on stderr), `2`
+  for a usage error or an unusable `BISCUIT_SLICE_MAX_TESTS`.
+
+A document can name the code it describes, so the report lists it when that
+code changes. Any Markdown document may carry the list; writing it never
+makes the document Claudine's, and the editor suggests the public names of
+the document's package, following source edits in the background:
+
+```yaml
+blast-radius:
+    - UserEvent                                          # a name in this document's package area
+    - darkmatter/lib/src/user_events/record.rs#UserEvent # one declaration in one file
+    - ./examples.md                                      # a path beside this document
+```
+
+Every entry is checked on every run; a bad one is a finding such as
+`blast-radius/missing-symbol` at its line. Canonical page:
+`claudine/docs/topics/blast-radius.md`.
+
 ## Environment variables you may set
 
 | Variable | Effect |

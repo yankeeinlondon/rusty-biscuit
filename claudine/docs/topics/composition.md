@@ -1022,7 +1022,7 @@ never reach this write.
 - **`hash`** — auto-stamped Darkmatter `Simple` content hash on each successful write (see [`hash` property (auto-stamped)](#hash-property-auto-stamped))
 - **`agent`** — optional provider hint (see Provider Selection)
 - **`policy`** — content freshness policy (**planned**; not read today)
-- **`blast_radius`** — list of source files that trigger re-generation when changed (**planned**; not read today)
+- **`blast_radius`** — list of source files that trigger re-generation when changed (**planned**; not read today). This is not the `blast-radius` list, which `claudine blast-radius` reads today to flag a document when the code it names changes; see [Blast Radius](./blast-radius.md#naming-code-in-a-document)
 
 ### Inline-Compose / Sequence Mismatch
 

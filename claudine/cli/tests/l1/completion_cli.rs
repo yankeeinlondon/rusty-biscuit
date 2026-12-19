@@ -398,7 +398,7 @@ fn blast_radius_and_its_options_complete_through_the_binary() {
 
     assert_eq!(run_complete_trailing(root, &["blast-r"]), vec!["blast-radius"]);
     let got = run_complete_trailing(root, &["blast-radius", "--"]);
-    for flag in ["--base", "--depth", "--root", "--no-documents", "--json"] {
+    for flag in ["--base", "--depth", "--document-root", "--no-documents", "--json"] {
         assert!(got.iter().any(|c| c == flag), "expected {flag} in candidates, got {got:?}");
     }
 }

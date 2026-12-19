@@ -72,7 +72,7 @@ pub struct ReportArgs {
     /// Scan DIR for affected documents instead of the default roots
     /// (repeatable); `./x` is relative to the launch directory, `x` to the
     /// checkout root
-    #[arg(long = "root", value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+    #[arg(long = "document-root", value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
     pub roots: Vec<String>,
     /// Scan no documents
     #[arg(long, conflicts_with = "roots")]
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn roots_are_kept_as_authored_and_no_documents_is_an_empty_list() {
-        let roots = parse(&["--root", "./docs", "--root", "guides", "--base", "head", "--depth", "3"]).unwrap();
+        let roots = parse(&["--document-root", "./docs", "--document-root", "guides", "--base", "head", "--depth", "3"]).unwrap();
         let options = roots.report.options();
         assert_eq!(options.document_roots, Some(vec!["./docs".to_owned(), "guides".to_owned()]));
         assert_eq!((options.base, options.depth.get()), (ChangedBase::Head, 3));
@@ -248,6 +248,9 @@ mod tests {
         let args = parse(&["select-tests", "--base", "main", "--no-documents"]).unwrap();
         let Some(BlastRadiusCommand::SelectTests(report)) = args.command else { panic!("select-tests") };
         assert_eq!(report.options().base, ChangedBase::Reference("main".to_owned()));
+        let args = parse(&["select-tests", "--document-root", "./docs", "--document-root", "guides"]).unwrap();
+        let Some(BlastRadiusCommand::SelectTests(report)) = args.command else { panic!("select-tests") };
+        assert_eq!(report.options().document_roots, Some(vec!["./docs".to_owned(), "guides".to_owned()]));
         for refused in [&["--json", "select-tests"][..], &["--base", "head", "select-tests"], &["select-tests", "--json"]] {
             assert!(parse(refused).is_err(), "{refused:?} must be a usage error");
         }
@@ -260,7 +263,8 @@ mod tests {
             &["--depth", "-1"],
             &["--depth", "x"],
             &["--base", ""],
-            &["--root", "docs", "--no-documents"],
+            &["--document-root", "docs", "--no-documents"],
+            &["--root", "docs"],
         ] {
             let error = parse(argv).expect_err("usage error");
             assert_eq!(error.exit_code(), crate::args::EXIT_USAGE, "{argv:?}: {error}");

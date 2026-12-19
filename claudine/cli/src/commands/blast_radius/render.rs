@@ -15,7 +15,7 @@ use biscuit_terminal::components::renderable::{RenderableTerminalContent, Termin
 use biscuit_terminal::terminal::Terminal;
 use darkmatter::blast_radius::{
     Bracket, BracketEntry, BlastRadiusReport, CoverageScope, CoverageStatus, DocumentReason, PackageRef, Selector,
-    SourceRange, TestCandidate,
+    SourceRange, TestCandidate, Witness,
 };
 use darkmatter::markdown::compose::expression::Diagnostic;
 use serde::Serialize;
@@ -149,12 +149,28 @@ fn entry_lines(entry: &BracketEntry) -> Vec<String> {
         lines.push(format!("shared interface {}", token(&seam.state)));
     }
     lines.extend(entry.candidates.iter().map(|candidate| candidate_line(entry, candidate)));
+    // The report leaves out the uses its candidates already cover, so each
+    // one here has no test to run.
+    lines.extend(entry.uses.iter().filter_map(use_line));
     lines
 }
 
+/// The place in this package that a use's evidence ends at.
+fn use_line(used: &Witness) -> Option<String> {
+    let site = used.steps.last()?;
+    let owner = site.owner.as_deref().map_or_else(String::new, |owner| format!(" in {}", code(owner)));
+    let line = site.location.range.as_ref().map_or_else(String::new, |range| format!(" line {}", range.line));
+    let dangling = if site.dangling { ", names something that is gone" } else { "" };
+    Some(format!("use{owner} ({}{line}){dangling}", code(&site.location.path)))
+}
+
 fn candidate_line(entry: &BracketEntry, candidate: &TestCandidate) -> String {
-    let distance = candidate.distance.map_or_else(|| "file read".to_owned(), |distance| format!("distance {distance}"));
-    let evidence = format!("{distance}, {}", token(&candidate.proof));
+    // A test with no distance was reached only by reading a changed file,
+    // which its proof already says.
+    let evidence = candidate.distance.map_or_else(
+        || token(&candidate.proof),
+        |distance| format!("distance {distance}, {}", token(&candidate.proof)),
+    );
     let source = code(&candidate.source.path);
     match &candidate.selector {
         Selector::Nextest(selector) => match (selector.filter.as_deref(), entry.launch_directory.as_deref()) {
@@ -249,8 +265,8 @@ fn push_block(out: &mut String, block: &str) {
 mod tests {
     use darkmatter::blast_radius::{
         ChangeRow, ChangeSide, CoverageReason, CoverageRecord, DocumentReasonKind, DocumentRow, FileAnalysis,
-        FileChangeStatus, NameMatch, NextestSelector, Proof, ReportBase, RunKind, RunStatus, SourceLocation, Stage,
-        UnplacedReason,
+        EntryReason, FileChangeStatus, NameMatch, NextestSelector, Proof, ReportBase, RunKind, RunStatus,
+        SourceLocation, Stage, UnplacedReason, WitnessKind, WitnessStep,
     };
 
     use super::*;
@@ -312,6 +328,7 @@ mod tests {
                 })),
                 candidate(Selector::Unplaced { reason: UnplacedReason::CustomHarness, nextest: None }),
             ],
+            uses: Vec::new(),
             reason: None,
         }];
         report.documents = vec![DocumentRow {
@@ -384,6 +401,59 @@ mod tests {
         let line = text.lines().find(|line| line.contains("`just test-slice` from `kit/`: ")).expect(&text);
         assert!(line.contains(FILTER), "the filter is shown verbatim: {line}");
         assert!(!text.contains(&format!("'{FILTER}'")), "the filter is never shell-quoted: {text}");
+    }
+
+    #[test]
+    fn a_test_reached_only_by_a_file_read_names_its_proof_once() {
+        let mut report = report();
+        let mut reader = candidate(Selector::Unplaced { reason: UnplacedReason::CustomHarness, nextest: None });
+        reader.distance = None;
+        reader.proof = Proof::FileRead;
+        report.brackets[0].candidates = vec![reader];
+        let text = render(&report, None, &plain());
+        assert!(text.contains("- file read (`kit/lib/src/lib.rs`): not runnable (custom harness)"), "{text}");
+        assert!(!text.contains("file read, file read"), "{text}");
+    }
+
+    fn used_at(line: usize, owner: Option<&str>, dangling: bool) -> Witness {
+        let range = SourceRange { line, column: 5, end_line: line, end_column: 13 };
+        Witness {
+            kind: WitnessKind::Reference,
+            steps: vec![
+                WitnessStep {
+                    location: SourceLocation { path: "kit/lib/src/lib.rs".into(), range: None },
+                    owner: Some("helper".into()),
+                    dangling: false,
+                },
+                WitnessStep {
+                    location: SourceLocation { path: "app/src/lib.rs".into(), range: Some(range) },
+                    owner: owner.map(str::to_owned),
+                    dangling,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn an_entry_shows_each_use_no_candidate_covers_after_its_candidates() {
+        let mut report = report();
+        let entry = &mut report.brackets[0];
+        entry.bracket = Bracket::Dependents;
+        entry.status = RunStatus::NeedsReview;
+        entry.reason = Some(EntryReason::NoTrustedSelector);
+        entry.uses = vec![used_at(12, Some("start"), false), used_at(30, None, true)];
+        let with_tests = render(&report, None, &plain());
+        order(&with_tests, &["`just test-slice`", "- use in `start` (`app/src/lib.rs` line 12)\n", "Documents"]);
+
+        report.brackets[0].candidates.clear();
+        let text = render(&report, None, &plain());
+        order(&text, &[
+            "needs review, narrowed (no trusted selector)",
+            "- use in `start` (`app/src/lib.rs` line 12)\n",
+            "- use (`app/src/lib.rs` line 30), names something that is gone\n",
+            "Documents",
+        ]);
+        assert!(!text.contains("`helper`"), "{text}");
     }
 
     #[test]

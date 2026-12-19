@@ -245,6 +245,22 @@ everything. Only the caller's schema can keep a key back (`isolated`), and
 `with: {key: null}` clears a key so only a fallback can fill it. See
 [What a called document receives](docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives).
 
+### Change Analysis
+
+`claudine blast-radius` answers "what can this change affect?" for the Git
+checkout you run it in: the changed declarations, the tests to run (nearest
+first, then each changed package, then its dependents), the documents that
+may need an edit, and what each search covered. `--json` prints the same
+version 1 report Darkmatter's `blast_radius()` returns, and
+`claudine blast-radius select-tests` turns the nearest tests into exact
+`just test-slice` filters for the current build. The report starts no
+build or test; `select-tests` builds and lists tests but runs none. See [Blast Radius](docs/topics/blast-radius.md).
+
+```sh
+claudine blast-radius --base main
+claudine blast-radius select-tests --base main
+```
+
 ### Performance Reporting
 
 All wrapper and composition commands support an opt-in `--perf` flag that emits a detailed performance report to **stderr** after the command completes:

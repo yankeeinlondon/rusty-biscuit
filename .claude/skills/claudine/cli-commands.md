@@ -26,6 +26,12 @@ Detail behind [SKILL.md](SKILL.md). Full flag reference: [cli-reference.md](cli-
 | `claudine doctor [--fix] [--json]` | Seven ordered checks (`config`, `registration`, `darkmatter-permissions`, `repo-config`, `stray-config-keys`, `tts`, `path`); dispatched before configuration loads, never prompts, writes no user file without `--fix` (registration and permissions repairs; a plain run's only write is the self-deleting temporary folder of each native-Windows PowerShell `path` probe); exit 1 while an `error` row remains — see [`claudine doctor`](../../../claudine/docs/cli/doctor.md) |
 | `claudine registrations [<filepath>\|publish]` | List, print, or publish the Darkmatter host registration as JSON (hidden; maintainers; dispatched before configuration loads; `just install` runs `publish`) — see [`claudine registrations`](../../../claudine/docs/cli/registrations.md) |
 
+**Change Analysis**
+
+| Command | Description |
+|---------|-------------|
+| `claudine blast-radius [--base] [--depth] [--document-root…\|--no-documents] [--json]` | The version 1 repository report from Darkmatter's `blast_radius_with(&InProcessProvider::configured_from(snapshot), …)` for the checkout containing the launch directory (`cli/src/commands/blast_radius/mod.rs`); dispatched beside `Doctor` before configuration and first-run setup; reads only the launch snapshot. Human view in `render.rs` (plain and unwrapped when redirected, filters as verbatim code spans; frozen in `tests/l1/snapshots/…the_redirected_human_report…snap`). Exit 0 for any report, 1 for a `BlastRadiusError` (registered code on stderr) or a stdout write failure, 2 for usage. `select-tests` (`slices.rs`, listing decoder in `slices/listing.rs`) ranks bracket 1 candidates, lists each launch directory once through `just test-slice '<union>' --list-json` (`JustRunner`), matches, and counts once against `BISCUIT_SLICE_MAX_TESTS` (parsed before the report; bad value exits 2); prints a version 1 `SlicePlan`, runs no test. Tests: `tests/l1/blast_radius_command.rs`, `tests/level2/level2_blast_radius_capture.rs` — see [Blast Radius](topics/blast-radius.md) |
+
 **Wrapped Execution**
 
 | Command | Description |

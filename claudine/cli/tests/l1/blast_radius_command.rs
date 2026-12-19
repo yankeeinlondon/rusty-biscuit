@@ -179,6 +179,34 @@ fn an_unresolved_base_is_the_registered_invalid_base_error() {
     assert!(run.stderr.contains("blast-radius/invalid-base"), "{}", run.stderr);
 }
 
+/// Every document declares the changed file, so only the roots decide which
+/// are reported. The launch directory is `kit`, so `./docs` is `kit/docs`
+/// and the implicit `guides` starts at the checkout root.
+#[test]
+fn repeated_document_roots_replace_the_default_roots() {
+    const DECLARES: &str = "---\nblast-radius:\n    - kit/lib/src/lib.rs\n---\n\n# Page\n";
+    let pages = ["kit/docs/near.md", "guides/far.md", "docs/default.md", "README.md"].map(|path| (path, DECLARES));
+    let fixture = workspace("blast-roots", LIB, &pages, &[("kit/lib/src/lib.rs", EDITED)]);
+    let documents = |roots: &[&str]| {
+        let mut child = fixture.command_builder().ambient_context(&fixture.cwd().join("kit")).build();
+        child.env("TREE_HUGGER_DB", fixture.workspace_path().join("tree-hugger.db"));
+        let run = run(child, &[&["--base", "head", "--json"][..], roots].concat());
+        assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+        let report: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout));
+        let mut paths: Vec<String> = report["documents"]
+            .as_array()
+            .expect("`documents` is a list")
+            .iter()
+            .map(|document| document["path"].as_str().expect("a document has a path").to_owned())
+            .collect();
+        paths.sort();
+        paths
+    };
+
+    assert_eq!(documents(&["--document-root", "./docs", "--document-root", "guides"]), ["guides/far.md", "kit/docs/near.md"]);
+    assert_eq!(documents(&[]), ["README.md", "docs/default.md", "kit/docs/near.md"], "control: the default roots");
+}
+
 #[test]
 fn outside_a_checkout_there_is_no_report() {
     let fixture = CliProcessFixture::named("blast-outside");
@@ -203,6 +231,100 @@ fn select_tests_prints_one_slice_plan() {
     let plan: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout));
     assert_eq!((plan["version"].as_u64(), plan["limit"].as_u64()), (Some(1), Some(200)));
     assert_eq!((plan["total_reached"].as_u64(), plan["selected"].as_u64()), (Some(0), Some(0)));
+}
+
+/// A `kit` function that ships a text file, its own test, and an `app` test
+/// that calls it.
+#[cfg(feature = "test-fixtures")]
+fn embedding_workspace(prefix: &str, edits: &[(&str, &str)]) -> CliProcessFixture {
+    const KIT: &str = "pub fn render() -> &'static str {\n    include_str!(\"message.txt\")\n}\n\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn renders() {\n        assert!(!super::render().is_empty());\n    }\n}\n";
+    let extra = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"kit/lib\", \"app/lib\"]\nresolver = \"2\"\n"),
+        ("kit/lib/src/message.txt", "one\n"),
+        (
+            "app/lib/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nkit = { path = \"../../kit/lib\" }\n",
+        ),
+        ("app/lib/src/lib.rs", "pub fn app() {}\n"),
+        ("app/lib/tests/it.rs", "#[test]\nfn prints_the_message() {\n    assert!(!kit::render().is_empty());\n}\n"),
+        ("app/justfile", "test:\n    @just _test_local_all app\n"),
+    ];
+    workspace(prefix, KIT, &extra, edits)
+}
+
+/// Installs a `just` that answers every listing request with nextest's
+/// listing of both packages.
+#[cfg(feature = "test-fixtures")]
+fn install_listing_just(fixture: &CliProcessFixture) {
+    let root = sniff::filesystem::git::repo_root(fixture.cwd()).unwrap().expect("the fixture is a checkout");
+    // Nextest reports physical directories; macOS's temporary directory is a symlink.
+    let root = biscuit_file::canonicalize_simplified(&root).unwrap();
+    let suite = |package: &str, id: &str, kind: &str, binary: &str, test: &str| {
+        json!({
+            "package-name": package,
+            "binary-id": id,
+            "binary-name": binary,
+            "kind": kind,
+            "cwd": root.join(package).join("lib"),
+            "status": "listed",
+            "testcases": { test: { "ignored": false, "filter-match": { "status": "matches" } } },
+        })
+    };
+    let listing = json!({ "rust-suites": {
+        "kit": suite("kit", "kit", "lib", "kit", "tests::renders"),
+        "app::it": suite("app", "app::it", "test", "it", "prints_the_message"),
+    } });
+    fixture.install_fixture_executable(&biscuit_test_harness::bin_exe!("claudine-fake-relay"), "just");
+    let relay = json!({
+        "program": biscuit_test_harness::bin_exe!("claudine-fake-echo"),
+        "args": [],
+        "stderr": fixture.workspace_path().join("just-stderr.txt"),
+        "stdout": [listing.to_string()],
+    });
+    common::write(&fixture.bin_dir().join("just.relay.json"), &relay.to_string());
+}
+
+/// The plan's selected `binary::test` names and its absent selectors.
+#[cfg(feature = "test-fixtures")]
+fn selected_tests(fixture: &CliProcessFixture) -> (Vec<String>, Value) {
+    install_listing_just(fixture);
+    let mut child = fixture.command_builder().fake_only_path().build();
+    child.env("TREE_HUGGER_DB", fixture.workspace_path().join("tree-hugger.db"));
+    let run = run(child, &["select-tests", "--base", "head", "--no-documents"]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let plan: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|error| panic!("{error}: {}", run.stdout));
+    assert_eq!((&plan["unavailable"], &plan["listing_errors"]), (&json!([]), &json!([])), "{plan:#}");
+    let mut selected: Vec<String> = plan["areas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|area| area["filters"].as_array().into_iter().flatten().map(move |filter| (area, filter)))
+        .flat_map(|(area, filter)| filter["cases"].as_array().into_iter().flatten().map(move |case| (area, case)))
+        .map(|(area, case)| {
+            format!("{} {} {}", area["launch_directory"].as_str().unwrap(), case["binary_id"].as_str().unwrap(), case["test"].as_str().unwrap())
+        })
+        .collect();
+    selected.sort();
+    (selected, plan["absent_selectors"].clone())
+}
+
+/// `app` is unchanged, so its test is in `app`'s changed-input run, not
+/// among the tests of the changed symbols a slice is chosen from.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn select_tests_looks_for_no_consumer_test_in_the_reading_package() {
+    let fixture = embedding_workspace("blast-select-reader", &[("kit/lib/src/message.txt", "two\n")]);
+    assert_eq!(selected_tests(&fixture), (vec!["kit kit tests::renders".to_owned()], json!([])));
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn select_tests_selects_a_changed_consumers_test_of_a_shipped_text() {
+    let edits = [("kit/lib/src/message.txt", "two\n"), ("app/lib/src/lib.rs", "pub fn app() {}\n\npub fn more() {}\n")];
+    let fixture = embedding_workspace("blast-select-consumer", &edits);
+    let expected = vec!["app app::it prints_the_message".to_owned(), "kit kit tests::renders".to_owned()];
+    assert_eq!(selected_tests(&fixture), (expected, json!([])));
 }
 
 /// Refused before the report: with no checkout and no `just`, any later

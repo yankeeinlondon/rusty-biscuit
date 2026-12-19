@@ -39,6 +39,9 @@ Composition:
   inline-compose    Inline composition: generate and replace body
   sequence          Run a serial sequence of composition steps from a single document
 
+Change Analysis:
+  blast-radius      Report what a working-tree change can affect and which tests to run
+
 Administration:
   config            Manage Claudine configuration with a TUI
   sync              Re-sync hook registrations with detected agents
@@ -52,6 +55,14 @@ Administration:
   context           Show Darkmatter runtime context, expression engine, and side effects
   errors            Show the diagnostic error-code contract (codes, dispositions, details)
 ```
+
+[`claudine blast-radius`](../topics/blast-radius.md) compares the working
+tree with a base commit and reports the changed declarations, the tests to
+run in three brackets, the documents that may need an edit, and how much of
+the repository each search covered. `claudine blast-radius select-tests`
+matches the nearest tests to the current build and prints the exact
+`just test-slice` filters, within one test budget. Neither runs a test, and
+both work without a Claudine configuration.
 
 [`claudine setup`](./setup.md) sets Claudine up with Darkmatter again, for
 example after an upgrade.

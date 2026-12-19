@@ -131,6 +131,7 @@ fn entry(
         launch_directory: launch_directory.map(str::to_owned),
         seam: None,
         candidates,
+        uses: Vec::new(),
         reason: None,
     }
 }
@@ -176,6 +177,27 @@ fn selected_tests(plan: &SlicePlan) -> Vec<(String, String)> {
         .flat_map(|area| area.filters.iter())
         .flat_map(|filter| filter.cases.iter())
         .map(|case| (case.binary_id.clone(), case.test.clone()))
+        .collect()
+}
+
+/// `total_reached`, `selected`, `overflow`, and `cutoff_rank`.
+fn budget_counts(plan: &SlicePlan) -> (usize, usize, usize, Option<usize>) {
+    (
+        plan.total_reached,
+        plan.selected,
+        plan.overflow,
+        plan.cutoff_rank,
+    )
+}
+
+/// Each launch directory with the sum of its filters' expected counts.
+fn area_counts(plan: &SlicePlan) -> Vec<(&str, usize)> {
+    plan.areas
+        .iter()
+        .map(|area| {
+            let count = area.filters.iter().map(|filter| filter.expect_count).sum();
+            (area.launch_directory.as_str(), count)
+        })
         .collect()
 }
 
@@ -801,7 +823,7 @@ fn ambiguous_runner_identity_gets_no_filter() {
 }
 
 #[test]
-fn a_family_over_the_cap_overflows_at_its_rank() {
+fn a_family_over_the_cap_is_partly_selected_before_any_farther_test() {
     let listing = Listing {
         suites: vec![
             generated_suite("gamma", "big", 214),
@@ -834,11 +856,13 @@ fn a_family_over_the_cap_overflows_at_its_rank() {
             plan.overflow,
             plan.cutoff_rank
         ),
-        (215, 0, 215, Some(1))
+        (215, 200, 15, Some(1))
     );
     assert!(
-        plan.areas.is_empty(),
-        "a nearer family that does not fit is never skipped for a farther test"
+        selected_tests(&plan)
+            .iter()
+            .all(|(binary, _)| binary == "gamma"),
+        "a farther test never displaces a nearer case"
     );
 
     let entries = [
@@ -861,7 +885,7 @@ fn a_family_over_the_cap_overflows_at_its_rank() {
             plan.overflow,
             plan.cutoff_rank
         ),
-        (215, 1, 214, Some(2))
+        (215, 200, 15, Some(2))
     );
 
     let plan = allocate(request(&entries, &root(), 215), &listings);
@@ -869,7 +893,7 @@ fn a_family_over_the_cap_overflows_at_its_rank() {
 }
 
 #[test]
-fn two_areas_share_one_budget() {
+fn two_areas_share_one_budget_and_the_farther_family_is_partly_selected() {
     let listings = BTreeMap::from([
         (
             "one".to_owned(),
@@ -906,18 +930,9 @@ fn two_areas_share_one_budget() {
             plan.overflow,
             plan.cutoff_rank
         ),
-        (260, 130, 130, Some(2))
+        (260, 200, 60, Some(2))
     );
-    assert_eq!(plan.areas.len(), 1);
-    assert_eq!(plan.areas[0].launch_directory, "one");
-    assert_eq!(
-        plan.areas[0]
-            .filters
-            .iter()
-            .map(|filter| filter.expect_count)
-            .sum::<usize>(),
-        130
-    );
+    assert_eq!(area_counts(&plan), [("one", 130), ("two", 70)]);
 
     let plan = allocate(request(&entries, &root(), 260), &listings);
     assert_eq!(
@@ -928,6 +943,93 @@ fn two_areas_share_one_budget() {
         ["one", "two"]
     );
     assert_eq!(plan.selected, 260);
+}
+
+#[test]
+fn a_lone_family_over_the_cap_contributes_its_first_cases_in_listing_order() {
+    let suite = generated_suite("gamma", "big", 214);
+    let expected: Vec<_> = suite.cases[..200]
+        .iter()
+        .map(|case| ("gamma".to_owned(), case.name.clone()))
+        .collect();
+    let listings = BTreeMap::from([(
+        "ws".to_owned(),
+        AreaListing::Listed(Listing {
+            suites: vec![suite],
+        }),
+    )]);
+    let entries = [entry(
+        "gamma",
+        Some("ws"),
+        vec![family("gamma", "lib", "gamma", "big", 1)],
+    )];
+
+    let plan = allocate(request(&entries, &root(), 200), &listings);
+
+    assert_eq!(budget_counts(&plan), (214, 200, 14, Some(1)));
+    assert_eq!(selected_tests(&plan), expected);
+}
+
+#[test]
+fn a_whole_binary_over_the_cap_is_partly_selected() {
+    let listings = BTreeMap::from([(
+        "ws".to_owned(),
+        AreaListing::Listed(Listing {
+            suites: vec![generated_suite("gamma", "t", 214)],
+        }),
+    )]);
+    let entries = [entry(
+        "gamma",
+        Some("ws"),
+        vec![candidate(
+            selector("gamma", "lib", "gamma", None, NameMatch::WholeBinary),
+            None,
+            Proof::FileRead,
+            WitnessKind::FileRead,
+        )],
+    )];
+
+    let plan = allocate(request(&entries, &root(), 200), &listings);
+
+    assert_eq!(budget_counts(&plan), (214, 200, 14, Some(1)));
+    assert_eq!(area_counts(&plan), [("ws", 200)]);
+}
+
+#[test]
+fn a_limit_on_a_family_boundary_cuts_at_the_next_candidate() {
+    let listings = BTreeMap::from([(
+        "ws".to_owned(),
+        AreaListing::Listed(Listing {
+            suites: vec![
+                generated_suite("gamma", "f", 5),
+                generated_suite("delta", "f", 3),
+            ],
+        }),
+    )]);
+    let entries = [
+        entry(
+            "gamma",
+            Some("ws"),
+            vec![family("gamma", "lib", "gamma", "f", 1)],
+        ),
+        entry(
+            "delta",
+            Some("ws"),
+            vec![family("delta", "lib", "delta", "f", 2)],
+        ),
+    ];
+
+    let plan = allocate(request(&entries, &root(), 5), &listings);
+
+    assert_eq!(budget_counts(&plan), (8, 5, 3, Some(2)));
+    assert!(
+        selected_tests(&plan)
+            .iter()
+            .all(|(binary, _)| binary == "gamma")
+    );
+
+    let plan = allocate(request(&entries[..1], &root(), 5), &listings);
+    assert_eq!(budget_counts(&plan), (5, 5, 0, None));
 }
 
 #[test]
@@ -1075,6 +1177,35 @@ fn exact_filters_split_at_the_argument_budget() {
             assert!(filter.filter.contains(&format!("test(={})", case.test)));
         }
     }
+}
+
+#[test]
+fn a_partly_selected_family_splits_into_filters_that_count_to_the_limit() {
+    let long = "x".repeat(120);
+    let listings = BTreeMap::from([(
+        "ws".to_owned(),
+        AreaListing::Listed(Listing {
+            suites: vec![generated_suite("gamma", &long, 214)],
+        }),
+    )]);
+    let entries = [entry(
+        "gamma",
+        Some("ws"),
+        vec![family("gamma", "lib", "gamma", &long, 1)],
+    )];
+
+    let plan = allocate(request(&entries, &root(), 200), &listings);
+
+    assert_eq!(budget_counts(&plan), (214, 200, 14, Some(1)));
+    let filters = &plan.areas[0].filters;
+    assert!(filters.len() > 1, "200 long names need several filters");
+    assert_eq!(area_counts(&plan), [("ws", 200)]);
+    for filter in filters {
+        assert!(filter.filter.len() <= FILTER_BUDGET);
+        assert_eq!(filter.filter.matches("test(=").count(), filter.expect_count);
+    }
+    let distinct: BTreeSet<_> = selected_tests(&plan).into_iter().collect();
+    assert_eq!(distinct.len(), 200, "every case lands in exactly one filter");
 }
 
 #[test]

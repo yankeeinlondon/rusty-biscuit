@@ -6,15 +6,19 @@ A small inner bracket gives fast iterations while the change is still moving; th
 
 ### Bracket 1: the changed symbols, within their package
 
-- run `hug blast-radius` in each package you changed (`--base <ref>` for the commit your work started from, `--depth 2` to follow dependents one step further). It lists the declarations you changed and the declarations in the same package that depend on them, test code included
-- the bracket is the tests among those dependents, plus the tests you added or changed. Include a `name_only` dependent; it is unproven, not ruled out
-- a symbol search does not see a test that reaches your change only by spawning a binary or reading a file (a golden file, a template, a fixture). Add the tests you know do that
-- run the bracket with `just test-slice '<filterset>'`, and iterate here until it passes
-- if the bracket cannot be narrowed this way (the installed `hug` has no `blast-radius` command, or the report is empty for a change you know has dependents), or is more than 200 tests, skip to bracket 2 and say so in your report
+- from the repository root, run `claudine blast-radius select-tests --base <ref>` (`<ref>` is the commit your work started from; `head` when the work is uncommitted). It finds the tests your changed declarations reach in their own packages, lists them against the current build with `just test-slice --list-json`, and prints a JSON slice plan; it runs no test
+- run each filter in `areas` from its `launch_directory` exactly as printed: `just test-slice '<filter>' --expect-count=<expect_count>`. Iterate here until they pass
+- **select fresh after every edit that can change the set**: a new or renamed test, a moved module, a changed signature. Never rerun a filter from an older plan; `--expect-count` makes a stale filter run nothing (exit 3) rather than something else, and that means select again, not drop the flag
+- the plan applies **one budget of 200 tests to the whole change**, across every package area, and takes tests nearest first until it is full, so a parameterized test or a whole binary can be partly selected. `overflow` counts the reached tests it left out and `cutoff_rank` is the rank of the first one; bracket 2's full run covers them, so do not raise `BISCUIT_SLICE_MAX_TESTS` to fit them in
+- `absent_selectors` (a reached test the build does not have) and `unavailable` (one that cannot be listed or named exactly) are not passes. Add the ones you can name to your slices by hand, together with the tests you know reach your change only by spawning a binary
+- read the human report (`claudine blast-radius --base <ref>`) for what it could not decide: `needs_review` entries, `not runnable` tests, and limited coverage
+- if `claudine` has no `blast-radius` command, fall back to `hug blast-radius --base <ref> --depth 2` in each package you changed: the bracket is the tests among the dependents it lists (include `name_only` ones; they are unproven, not ruled out), plus the tests you added or changed, run with `just test-slice '<filterset>'`
+- if the bracket cannot be narrowed either way (the plan selects nothing for a change you know has dependents), skip to bracket 2 and say so in your report
 
 ### Bracket 2: the packages you changed, in full
 
 - the first run of each package or area goes **to completion**: `just test --no-fail-fast`. Never cap it with `--max-fail`; one complete list costs one run, and a capped run hides the size of the job
+- the report's bracket 2 may also hold **changed-input runs** (`changed_input`): tests in a package you did not change that read a file you changed (a fixture, a golden file, a template). Run those focused, with `just test-slice` and the filters the report gives, not the whole package; a `needs_review` changed-input run has no trusted filter, so find those tests by hand
 - when it shows failures, group them by cause before fixing anything, and fix from that list. Verify fixes with `just test-slice`; rerun in full once the list is worked through, not once per batch of fixes
 - where sub-agents share the work, split it so that no two edit the same file. `just test-slice` holds one lock for the whole host, so each sub-agent verifies its fixes in one slice at the end of its work, not after every edit
 

@@ -208,8 +208,8 @@ Darkmatter's schema files beside it (see
 ### The `blast-radius` list
 
 Any Markdown document can name the code it describes in a `blast-radius`
-list, so a review tool can flag it when that code changes (the
-`claudine blast-radius` command is **planned**). The list is typed by `blast-radius.yaml`, an additive trigger: it
+list, so `claudine blast-radius` lists the document when that code changes
+and checks every entry on every run (see [Blast Radius](./blast-radius.md)). The list is typed by `blast-radius.yaml`, an additive trigger: it
 applies to an `md` skill, a Claudine prompt, or any other document, and
 writing it never makes a document Claudine's.
 
@@ -226,8 +226,11 @@ blast-radius:
 - Each entry is a string. Its suggestions come from
   `get_public_symbols()`, the public declarations of the document's package;
   when there are none the entry is an ordinary string, and any string is
-  accepted either way. Editor suggestions bound to the document's own scope
-  are **planned**.
+  accepted either way. In the editor the suggestions are the document's
+  own package's names, read from what Tree Hugger's cache already holds;
+  while the package is still being indexed the list is empty, and it fills
+  in once indexing finishes and follows each source file you save (see
+  [Schema Slots](darkmatter/docs/topics/schemas/schema-slots.md#in-the-editor)).
 - `blast-radius: null` is the same as leaving it out; any other value that
   is not a list of strings is refused at `/blast-radius`.
 - The key is `isolated`: a child document never inherits its parent's list.

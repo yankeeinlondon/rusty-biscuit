@@ -87,9 +87,9 @@ pub(crate) struct SlicePlan {
     pub selected: usize,
     /// Reached cases left out by the budget; bracket 2 covers them.
     pub overflow: usize,
-    /// The rank of the first candidate whose new cases did not fit; `null`
-    /// when everything fit. Every candidate from this rank on is left out,
-    /// so selection never skips a nearer candidate for a farther one.
+    /// The rank of the first case left out; `null` when everything fit. The
+    /// candidate at this rank may be partly selected; nothing a farther
+    /// candidate alone reached is selected.
     pub cutoff_rank: Option<usize>,
     /// One row per launch directory with a selection, in first-rank order.
     pub areas: Vec<AreaSlice>,
@@ -460,8 +460,9 @@ struct Reached {
 }
 
 /// Matches the bracket 1 candidates to their launch directories' listings
-/// and fills the budget nearest rank first. A directory absent from
-/// `listings` is unlistable.
+/// and fills the budget case by case, nearest rank first and in listing
+/// order within a candidate, so a family or whole binary can be partly
+/// selected. A directory absent from `listings` is unlistable.
 pub(crate) fn allocate(
     request: SliceRequest<'_>,
     listings: &BTreeMap<String, AreaListing>,
@@ -470,6 +471,8 @@ pub(crate) fn allocate(
     let mut unavailable = Vec::new();
     // Keyed by manifest directory, binary ID, and runtime name; the first
     // insertion is the nearest rank, because candidates arrive in rank order.
+    // Iteration is therefore by rank, then listing order, which nextest keeps
+    // sorted by test name: the same build is always cut at the same case.
     let mut reached: IndexMap<(PathBuf, String, String), Reached> = IndexMap::new();
 
     for ranked in ranked(request.entries) {
@@ -598,20 +601,10 @@ pub(crate) fn allocate(
     }
 
     let total_reached = reached.len();
-    let mut by_rank: BTreeMap<usize, Vec<Reached>> = BTreeMap::new();
-    for case in reached.into_values() {
-        by_rank.entry(case.rank).or_default().push(case);
-    }
     let budget = request.limit.get() as usize;
-    let mut chosen = Vec::new();
-    let mut cutoff_rank = None;
-    for (rank, cases) in by_rank {
-        if chosen.len() + cases.len() > budget {
-            cutoff_rank = Some(rank);
-            break;
-        }
-        chosen.extend(cases);
-    }
+    let mut chosen: Vec<Reached> = reached.into_values().collect();
+    let cutoff_rank = chosen.get(budget).map(|first_left_out| first_left_out.rank);
+    chosen.truncate(budget);
     let selected = chosen.len();
 
     SlicePlan {

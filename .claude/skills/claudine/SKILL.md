@@ -2766,6 +2766,7 @@ of a topic doc.
 - [Signal Handling](topics/signal-handling.md) — user Ctrl+C vs wrapper-driven SIGTERM/SIGKILL, the unified wait loop, termination labels (`Aborted`/`Interrupted`/`TimedOut`), non-interactive ladder, Windows parity
 - [System Prompt](topics/system-prompt.md) — launch-context discovery, `--append`/`--replace`, Darkmatter preparation, per-provider delivery
 - [MCP Catalog](topics/mcp-catalog.md) and [MCP Mode](topics/mcp-mode.md)
+- [Blast Radius](topics/blast-radius.md) — `claudine blast-radius` and `select-tests`: options, the human view, what needs a person, the slice plan, exits; the report's data shape is Darkmatter's `darkmatter/docs/topics/blast-radius-report.md`
 - [Protect Service](topics/protect-service.md) — deny catalog, scan surfaces, rule groups, merge semantics, dispatch integration
 - [Messaging](topics/messaging.md) — outbound routes (Discord/Slack/Signal/WhatsApp), the config-TUI route manager, webhook redaction invariants, the desktop-notification boundary
 - [Traces and Logging](topics/traces-and-logging.md), [Log Reporting](topics/log-reporting.md)

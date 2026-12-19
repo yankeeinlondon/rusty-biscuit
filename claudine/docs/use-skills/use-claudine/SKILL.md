@@ -1,6 +1,6 @@
 ---
 name: use-claudine
-description: Use the Claudine CLI and Rust library as a caller. Covers wrapped execution of agentic CLIs (`claudine claude|codex|gemini|opencode|kimi|qwen|goose|kilo|pi|antigravity`), the universal switches (`--yolo`, `-i`, `--edit`, `-m`, `--asp`/`--rsp`, `--timeout`, `--dry-run`, `--mcp`), executable Markdown with `claudine compose`, `inline-compose`, and `sequence` (Darkmatter composition by proxy — `{{{ }}}` interpolation, `ctx.*`, `::file` transclusion, `::block when=`, `::shell`, `$(...)`, `$schema`), lifecycle events (`initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`) and their actions (`say`, `effect`, `message`, `notify`, `shell`, `set`, `retry`, `resume`, `proxy`, `prep`, `edit`, `break`), `loop:`, sequences and groups, provider/model selection, shell pre-flight approval, shared skills/commands/agents sync, hooks and actions in `~/.claudine/config.yaml`, MCP, and the library/`claudine-contract` APIs. For changing Claudine's own source, load the repo's `claudine` skill instead.
+description: Use the Claudine CLI and Rust library as a caller. Covers wrapped execution of agentic CLIs (`claudine claude|codex|gemini|opencode|kimi|qwen|goose|kilo|pi|antigravity`), the universal switches (`--yolo`, `-i`, `--edit`, `-m`, `--asp`/`--rsp`, `--timeout`, `--dry-run`, `--mcp`), executable Markdown with `claudine compose`, `inline-compose`, and `sequence` (Darkmatter composition by proxy — `{{{ }}}` interpolation, `ctx.*`, `::file` transclusion, `::block when=`, `::shell`, `$(...)`, `$schema`), lifecycle events (`initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`) and their actions (`say`, `effect`, `message`, `notify`, `shell`, `set`, `retry`, `resume`, `proxy`, `prep`, `edit`, `break`), `loop:`, sequences and groups, provider/model selection, shell pre-flight approval, shared skills/commands/agents sync, hooks and actions in `~/.claudine/config.yaml`, MCP, change analysis (`claudine blast-radius`, `select-tests`, the `blast-radius` frontmatter list), and the library/`claudine-contract` APIs. For changing Claudine's own source, load the repo's `claudine` skill instead.
 ---
 
 # Using Claudine
@@ -30,6 +30,7 @@ This skill is for **callers**. To change Claudine itself, load the repo's
 | You want to… | Read |
 |---|---|
 | Run an agent through Claudine, or learn the switches and admin commands | [cli.md](cli.md) |
+| Find what a change can affect and which tests to run (`claudine blast-radius`) | [cli.md](cli.md#change-analysis-claudine-blast-radius) |
 | Write a prompt document for `compose`/`inline-compose` (Darkmatter features, provider choice, system prompt) | [composition.md](composition.md) |
 | React to a run: speech, notifications, retry, hand off, loop | [lifecycle.md](lifecycle.md) |
 | Run several steps or parallel work | [sequences.md](sequences.md) |
@@ -146,5 +147,7 @@ rusty-biscuit monorepo (main checkout `/Volumes/coding/personal/rusty-biscuit/`)
 - `claudine/docs/topics/system-prompt.md`, `pre-flight-checks.md`,
   `timeouts.md`, and `schemas.md`
 - `claudine/docs/cli/sequence.md` and `steer.md`
+- `claudine/docs/topics/blast-radius.md`: `claudine blast-radius` and
+  `select-tests`
 - `claudine/contract/README.md`: the `InferenceAdapter` crate
 - `darkmatter/docs/`: everything the composition pipeline does

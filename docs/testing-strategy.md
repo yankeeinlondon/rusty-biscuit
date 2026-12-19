@@ -507,8 +507,10 @@ Two options change what a slice does with its selection:
   0 even when the selection is empty or larger than the limit. It takes the
   same lock and the same build. It is refused, before anything is built, with
   any other option, under the CI profile, or when nextest is not installed. A
-  tool that chooses tests from a listing (such as the blast-radius test
-  selection) uses it to learn the exact runtime names.
+  tool that chooses tests from a listing uses it to learn the exact runtime
+  names: `claudine blast-radius select-tests` lists each launch directory
+  once this way and prints exact filters with their expected counts (see
+  `claudine/docs/topics/blast-radius.md#selecting-the-built-tests`).
 - **`--expect-count=<N>` runs only the selection you expect.** After the slice
   sizes its selection, a count other than `N` runs nothing and exits 3, so a
   build change since the selection was planned cannot run a different set of
