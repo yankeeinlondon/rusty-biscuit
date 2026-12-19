@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 6
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -379,6 +379,327 @@ docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
     - .claude/skills/darkmatter/SKILL.md
     - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_6:
+    - claudine/cli/src/commands/blast_radius/render.rs
+docs_updated_during_phase_6:
+    - claudine/README.md
+    - claudine/docs/cli/index.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/topics/composition.md
+    - darkmatter/docs/topics/blast-radius-report.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cli.md
+    - docs/testing-strategy.md
+    - prompts/_test-scope.md
+docs_created_during_phase_6:
+    - claudine/docs/topics/blast-radius.md
+skills_files_updated_during_phase_6:
+    - .claude/skills/os/build-hosts.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+source-code:
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/cli/Cargo.toml
+    - darkmatter/lib/Cargo.toml
+    - tree-hugger/lib/src/shared/symbol.rs
+    - tree-hugger/lib/src/error.rs
+    - tree-hugger/lib/src/file/source_file.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/ignore_directives.rs
+    - tree-hugger/lib/src/queries/mod.rs
+    - tree-hugger/lib/src/file/extract/attributes.rs
+    - tree-hugger/lib/src/file/extract/classify.rs
+    - tree-hugger/lib/src/file/extract/complexity/tests.rs
+    - tree-hugger/lib/src/package/references/c/facts.rs
+    - tree-hugger/lib/src/package/references/csharp/facts.rs
+    - tree-hugger/lib/src/package/references/go/facts.rs
+    - tree-hugger/lib/src/package/references/java/facts.rs
+    - tree-hugger/lib/src/package/references/lua/facts.rs
+    - tree-hugger/lib/src/package/references/perl/facts.rs
+    - tree-hugger/lib/src/package/references/php/facts.rs
+    - tree-hugger/lib/src/package/references/python/facts.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/scala/facts.rs
+    - tree-hugger/lib/src/package/references/shell/facts.rs
+    - tree-hugger/lib/src/package/references/swift.rs
+    - tree-hugger/lib/src/package/references/swift/facts.rs
+    - tree-hugger/cli/src/report.rs
+    - tree-hugger/lib/tests/l1/grammar_tiers.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/phase6_neovim_query_reuse.rs
+    - tree-hugger/lib/tests/l1/query_compile.rs
+    - tree-hugger/lib/tests/l1/rule_registry_consistency.rs
+    - tree-hugger/lib/tests/l1/symbols_occurrences.rs
+    - darkmatter/lib/src/lib.rs
+    - darkmatter/lib/src/blast_radius/mod.rs
+    - darkmatter/lib/src/blast_radius/report.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/blast_radius_report.rs
+    - sniff/lib/src/filesystem/git/changed_paths.rs
+    - sniff/lib/src/filesystem/git/changed_paths_tests.rs
+    - sniff/lib/src/filesystem/git/discovery.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/status.rs
+    - sniff/lib/src/filesystem/repo/lockfile/cargo.rs
+    - sniff/lib/src/filesystem/repo/manifest_index.rs
+    - sniff/lib/src/filesystem/repo/mod.rs
+    - sniff/lib/tests/l1/main.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/analysis/mod.rs
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/mod.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/testing.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/change/mod.rs
+    - tree-hugger/lib/src/file/query.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/lookup.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/rust/placement.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/tests/l1/cache_tests.rs
+    - tree-hugger/lib/tests/l1/comparison_facts.rs
+    - tree-hugger/lib/tests/l1/symbols_query.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports.rs
+    - sniff/lib/src/filesystem/git/observe_renames_tests.rs
+    - sniff/lib/tests/l1/cargo_lock_dependencies.rs
+    - tree-hugger/lib/src/blast_radius/repository.rs
+    - tree-hugger/lib/src/blast_radius/repository/code.rs
+    - tree-hugger/lib/src/blast_radius/witnesses.rs
+    - tree-hugger/lib/src/cache/storage/input_reads.rs
+    - tree-hugger/lib/src/package/references/evidence.rs
+    - tree-hugger/lib/src/package/references/input_reads.rs
+    - tree-hugger/lib/src/package/references/rust/dependencies.rs
+    - tree-hugger/lib/src/package/references/rust/dependencies/tests.rs
+    - tree-hugger/lib/src/package/references/rust/exports.rs
+    - tree-hugger/lib/src/package/references/rust/reads.rs
+    - tree-hugger/lib/src/package/references/rust/workspace.rs
+    - tree-hugger/lib/src/package/references/rust/workspace/tests.rs
+    - tree-hugger/lib/tests/l1/blast_radius_repository.rs
+    - tree-hugger/lib/tests/l1/blast_radius_witnesses.rs
+    - tree-hugger/lib/tests/l1/cargo_dependency_edges.rs
+    - tree-hugger/lib/tests/l1/rust_input_reads.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/resolution_damaged_alternatives.rs
+    - just/devops.just
+    - claudine/cli/src/commands/mod.rs
+    - claudine/cli/src/commands/blast_radius/mod.rs
+    - claudine/cli/src/commands/blast_radius/slices.rs
+    - claudine/cli/src/commands/blast_radius/slices/listing.rs
+    - claudine/cli/src/commands/blast_radius/slices/tests.rs
+    - claudine/cli/tests/fixtures/blast_radius/nextest-list.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/registration/partials/classification.yaml
+    - darkmatter/lib/src/blast_radius/brackets.rs
+    - darkmatter/lib/src/blast_radius/documents.rs
+    - darkmatter/lib/src/blast_radius/documents_tests.rs
+    - darkmatter/lib/src/blast_radius/findings.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/reference/mod.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/user-events/blast-radius/ambiguous-symbol/event.md
+    - darkmatter/user-events/blast-radius/git-observation-failed/event.md
+    - darkmatter/user-events/blast-radius/invalid-base/event.md
+    - darkmatter/user-events/blast-radius/invalid-document-root/event.md
+    - darkmatter/user-events/blast-radius/listing-invalid/event.md
+    - darkmatter/user-events/blast-radius/malformed-entry/event.md
+    - darkmatter/user-events/blast-radius/missing-path/event.md
+    - darkmatter/user-events/blast-radius/missing-symbol/event.md
+    - darkmatter/user-events/blast-radius/no-checkout/event.md
+    - darkmatter/user-events/blast-radius/outdated-entry/event.md
+    - darkmatter/user-events/blast-radius/uncheckable-entry/event.md
+    - darkmatter/lib/tests/fixtures/registration_baseline/err.json
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/blast_radius_brackets.rs
+    - darkmatter/lib/tests/l1/blast_radius_events.rs
+    - darkmatter/lib/tests/l1/context_construction_guard.rs
+    - darkmatter/lib/tests/l1/error_contract_domains.rs
+    - darkmatter/lib/tests/l1/located_diagnostic_guard.rs
+    - claudine/cli/tests/l1/snapshots/l1__context_command__context_expressions_function_order_snapshot.snap
+    - claudine/lib/src/composition/schema/bundle.rs
+    - claudine/lib/src/composition/schema/shipped.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scaling.rs
+    - claudine/lib/tests/l1/additive_registration.rs
+    - claudine/lib/tests/l1/claudine_identification.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/main.rs
+    - claudine/registration/action.yaml
+    - claudine/registration/blast-radius.yaml
+    - claudine/registration/lifecycle-events.yaml
+    - darkmatter/cli/schemas/output/schema-triggers.yaml
+    - darkmatter/cli/src/commands/schema/about.rs
+    - darkmatter/cli/src/commands/schema/triggers.rs
+    - darkmatter/cli/tests/l1/compose_additive_suggestions.rs
+    - darkmatter/cli/tests/l1/main.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_completions.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/lib/src/blast_radius/symbols.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/runtime.rs
+    - darkmatter/lib/src/markdown/compose/expression/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/blast_radius_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate.rs
+    - darkmatter/lib/src/markdown/compose/expression/read_gate_tests.rs
+    - darkmatter/lib/src/markdown/compose/expression/resolve_ctx.rs
+    - darkmatter/lib/src/markdown/compose/passive.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+    - darkmatter/lib/src/markdown/output/command/data.rs
+    - darkmatter/lib/src/markdown/schemas/mod.rs
+    - darkmatter/lib/src/markdown/schemas/preparation_memo.rs
+    - darkmatter/lib/src/markdown/schemas/slots/cache.rs
+    - darkmatter/lib/src/markdown/schemas/slots/evaluator.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/src/markdown/schemas/slots/mod.rs
+    - darkmatter/lib/src/markdown/schemas/slots/scope_tests.rs
+    - darkmatter/lib/src/markdown/schemas/slots/session.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-darkmatter-schema-body.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/darkmatter-schemas-partials-fm.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-inline.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-root-union.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-baseline-schema-file.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/embedded-darkmatter-base.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/document_baseline.json
+    - darkmatter/lib/tests/fixtures/registration_baseline/fm.json
+    - darkmatter/lib/tests/l1/additive_triggers.rs
+    - darkmatter/lib/tests/l1/blast_radius_functions.rs
+    - darkmatter/lib/tests/l1/function_binding_registry.rs
+    - darkmatter/lib/tests/l1/glob_implementation_guard.rs
+    - darkmatter/lib/tests/l1/host_template_bundle_scope.rs
+    - darkmatter/lib/tests/l1/lifecycle_schema_generation.rs
+    - darkmatter/lib/tests/l1/shipped_schema_corpus.rs
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/registration/partials/functions.yaml
+    - darkmatter/registration/partials/lifecycle.yaml
+    - darkmatter/registration/partials/md-lifecycle.yaml
+    - darkmatter/user-events/blast-radius/invalid-symbol-query/event.md
+    - darkmatter/user-events/blast-radius/symbol-index-unavailable/event.md
+    - darkmatter/user-events/integration/malformed/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - simplified-schema/lib/generated/shipped.json
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/member_envelope.rs
+    - simplified-schema/lib/src/resolve/bundle.rs
+    - simplified-schema/lib/src/slots.rs
+    - simplified-schema/lib/src/slots/pending.rs
+    - simplified-schema/lib/src/slots/reads.rs
+    - simplified-schema/lib/src/slots/substitute.rs
+    - simplified-schema/lib/src/triggers/assemble.rs
+    - simplified-schema/lib/src/triggers/envelope.rs
+    - simplified-schema/lib/src/triggers/mod.rs
+    - simplified-schema/lib/tests/l1/dynamic_slots.rs
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/registration_mode.rs
+    - simplified-schema/schemas/schema-trigger.yaml
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+    - claudine/cli/src/args.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/src/telemetry.rs
+    - claudine/cli/src/commands/help.rs
+    - claudine/cli/src/commands/blast_radius/render.rs
+    - claudine/cli/src/completion/root_menu.rs
+    - claudine/cli/src/completion/engine/tests.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/blast_radius_command.rs
+    - claudine/cli/tests/l1/completion_cli.rs
+    - claudine/cli/tests/l1/error_guards/transport-allow.toml
+    - claudine/cli/tests/l1/snapshots/l1__wrap_basics__help_lists_wrapper_subcommands.snap
+    - claudine/cli/tests/l1/snapshots/l1__blast_radius_command__the_redirected_human_report_with_a_finding_and_a_limited_search.snap
+    - claudine/cli/tests/level2/main.rs
+    - claudine/cli/tests/level2/level2_blast_radius_capture.rs
+    - darkmatter/lib/src/markdown/compose/expression/editor_reads.rs
+    - darkmatter/dmls/src/lib.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/slot_jobs.rs
+    - darkmatter/dmls/src/symbol_jobs.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/symbol_suggestions.rs
+    - darkmatter/cli/tests/l1/claudine_schema_bundle.rs
+documentation:
+    - .claude/skills/os/build-hosts.md
+    - tree-hugger/README.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/symbol-reports/streaming-and-failures.md
+    - darkmatter/README.md
+    - darkmatter/docs/dependencies.md
+    - docs/dependencies.md
+    - tree-hugger/docs/grammar-tiers.md
+    - darkmatter/docs/topics/blast-radius-report.md
+    - sniff/docs/sniff-library-architecture.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references/language-support.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/input-reads.md
+    - tree-hugger/docs/repository-facts.md
+    - darkmatter/docs/errors/user-events.md
+    - docs/testing-strategy.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/topics/darkmatter-expressions.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - simplified-schema/docs/topics/language-core.md
+    - simplified-schema/docs/topics/language/slots.md
+    - simplified-schema/docs/topics/selecting-schema-files.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/simplified-schema/schema-documents.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - .claude/skills/darkmatter/dmls.md
+    - claudine/README.md
+    - claudine/docs/cli/index.md
+    - claudine/docs/topics/composition.md
+    - tree-hugger/docs/cli.md
+    - prompts/_test-scope.md
+    - claudine/docs/topics/blast-radius.md
+    - .claude/skills/claudine/cli-commands.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+    - darkmatter/docs/use-skills/use-dmls/schemas.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implement repository blast radius
@@ -1037,7 +1358,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Wave 6 — Documentation and measurement
 
-- [ ] **Document supported workflow**
+- [x] **Document supported workflow**
   - Update Claudine's README and `claudine/docs/cli/index.md`. Add
     `claudine/docs/topics/blast-radius.md` with
     source report, manual review items, built listing, exits, and a declared-entry
@@ -1054,7 +1375,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
     publish from each area with `just publish-skills`. Verify composed examples
     survive with literal expression syntax. Use `docs/` as the current record.
 
-- [ ] **Measure report path**
+- [x] **Measure report path**
   - Run the one-host samples in rule 14. Record fixture, comparison base, Core
     build, cache state, report stage work, and suggestion time in `./implementation-log.md`.
     Verify indexed lookups perform no source walks and list-only measurements start
@@ -1063,7 +1384,7 @@ docs, the test-scope prompt, and published caller skills describe the landed beh
 
 ### Release checkpoint
 
-- [ ] **Verify release scope**
+- [x] **Verify release scope**
   - Apply the input matrix below. Run focused checks with each area's
     `just test-slice`, then build, lint, and run full L1 for Tree Hugger,
     SimplifiedSchema, Sniff, Darkmatter/DMLS, and Claudine serially. Run the

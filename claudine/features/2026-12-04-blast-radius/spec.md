@@ -7,10 +7,10 @@ owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
 required-rulings: []
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-06"
-review-iterations: 0
-implemented: false
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-06
+review-iterations: 3
+implemented: true
 depends-on:
     - 2026-12-04-runnable-test-dependents
     - 2026-12-06-symbol-index
@@ -38,6 +38,9 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # `claudine blast-radius`: what a change can affect
