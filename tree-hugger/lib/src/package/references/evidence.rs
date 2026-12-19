@@ -1,5 +1,6 @@
 //! The test walk of a repository report: from each origin declaration (a
-//! changed declaration, or a helper that reads a changed path), the tests
+//! changed declaration, a helper that reads a changed path, or an exported
+//! path that binds something else now), the tests
 //! it reaches within its package and, through Cargo dependency edges, in
 //! the packages that use it, to one total depth.
 //!
@@ -56,6 +57,10 @@ pub(crate) struct Origin {
     /// `seed.id` is `None` for a removed declaration.
     pub seed: ReferenceSeed,
     pub base_id: Option<SymbolId>,
+    /// Set for an exported path whose base binding no longer holds
+    /// ([`CrossPackageSeed::export`]): only other packages write that path,
+    /// so `package` itself is not searched.
+    pub export: Option<Vec<String>>,
 }
 
 /// One witness step and the package boundaries it crossed.
@@ -101,6 +106,9 @@ pub(crate) struct RootFound {
     pub tests: Vec<FoundTest>,
     pub dependents: Vec<FoundDependent>,
     pub gaps: Gaps,
+    /// The origin's own package uses it, or a helper reached from it, in a way
+    /// the search could not follow ([`super::SeedTests::callers_uncertain`]).
+    pub callers_uncertain: bool,
 }
 
 /// What limited the search of one package, on either side.
@@ -148,7 +156,8 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
     while let Some((offset, pending)) = levels.pop_first() {
         let pending: Vec<Pending> =
             pending.into_iter().filter(|item| searched.insert(origin_key(&item.origin))).collect();
-        let mut candidates: Vec<Pending> = Vec::new();
+        let (mut candidates, pending): (Vec<Pending>, Vec<Pending>) =
+            pending.into_iter().partition(|item| item.origin.export.is_some());
 
         let mut groups: BTreeMap<PathBuf, Vec<&Pending>> = BTreeMap::new();
         for item in &pending {
@@ -182,6 +191,7 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
 
             for ((item, dependents), seed_tests) in members.iter().zip(report.seeds).zip(tests.seeds) {
                 let root = &mut result.roots[item.origin.root];
+                root.callers_uncertain |= offset == 0 && seed_tests.callers_uncertain;
                 if offset < depth {
                     root.gaps.unexpanded_helpers += seed_tests.unexpanded_helpers;
                     root.gaps.name_only_helper_sites_unfollowed += seed_tests.name_only_helper_sites_unfollowed;
@@ -232,7 +242,7 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
                         });
                     }
                     candidates.push(Pending {
-                        origin: Origin { root: item.origin.root, package: package.clone(), seed, base_id: None },
+                        origin: Origin { root: item.origin.root, package: package.clone(), seed, base_id: None, export: None },
                         offset: distance,
                         tier: weakest(item.tier, Some(dependent.tier)),
                         prefix,
@@ -254,6 +264,7 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
                 provider: item.origin.package.clone(),
                 seed: item.origin.seed.clone(),
                 base_id: item.origin.base_id.clone(),
+                export: item.origin.export.clone(),
             })
             .collect();
         let cross = cross_package_references(&CrossPackageRequest {
@@ -297,6 +308,11 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
                     })
                     .collect();
                 let next = cross.dependent.owner.as_ref().filter(|owner| distance < depth || owner.is_runnable_test);
+                // Only a declaration can be searched again: the tests that
+                // reach an ownerless use are not found.
+                if cross.dependent.owner.is_none() && cross.dependent.tier != Tier::NameOnly {
+                    result.roots[item.origin.root].gaps.ownerless_sites_without_tests += cross.dependent.evidence.len();
+                }
                 // A helper in the consumer at the bound has callers nobody
                 // searched.
                 if next.is_none() && cross.dependent.owner.is_some() && cross.dependent.tier != Tier::NameOnly {
@@ -309,7 +325,7 @@ pub(crate) fn walk(request: &EvidenceWalk<'_>, origins: Vec<Origin>, roots: usiz
                     && let Some(seed) = records.seed(inventory, &cross.dependent.path, &owner.id)
                 {
                     levels.entry(distance).or_default().push(Pending {
-                        origin: Origin { root: item.origin.root, package: cross.consumer.clone(), seed, base_id: None },
+                        origin: Origin { root: item.origin.root, package: cross.consumer.clone(), seed, base_id: None, export: None },
                         offset: distance,
                         tier,
                         prefix: sites.first().cloned().unwrap_or_default(),
@@ -443,20 +459,17 @@ impl<'a> Records<'a> {
         })
     }
 
-    /// The non-local declaration of `path` with in-file qualified name
-    /// `qualified_name`, when exactly one has it.
-    pub(crate) fn seed_named(&mut self, inventory: &PackageInventory, path: &Path, qualified_name: &str) -> Option<ReferenceSeed> {
-        let index = self.index(inventory, path)?;
-        let mut found = index
+    /// The non-local declarations of `path` with in-file qualified name
+    /// `qualified_name`: several when `#[cfg]` variants share it.
+    pub(crate) fn seeds_named(&mut self, inventory: &PackageInventory, path: &Path, qualified_name: &str) -> Vec<ReferenceSeed> {
+        let Some(index) = self.index(inventory, path) else { return Vec::new() };
+        let ids: Vec<SymbolId> = index
             .symbols
             .iter()
-            .filter(|record| record.scope != crate::shared::SymbolScope::Local && record.identity.qualified_name == qualified_name);
-        let record = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
-        let id = record.id.clone();
-        self.seed(inventory, path, &id)
+            .filter(|record| record.scope != crate::shared::SymbolScope::Local && record.identity.qualified_name == qualified_name)
+            .map(|record| record.id.clone())
+            .collect();
+        ids.iter().filter_map(|id| self.seed(inventory, path, id)).collect()
     }
 }
 

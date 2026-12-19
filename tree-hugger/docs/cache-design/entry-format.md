@@ -199,8 +199,17 @@ The layout-1 tables are:
 | `section` | one row per stored section of an analysis (see [Sections](#sections)) |
 | `declared_name`, `import_name`, `export_name`, `impl_member`, `used_name` | name indexes derived from the sections (see [Name indexes](#name-indexes)) |
 | `projection` | one completion marker per name index of an analysis |
-| `package`, `file` | scope roots and the path-to-analysis mappings observed in them (**planned**: written only by a command that inventories a scope) |
+| `package`, `file` | published [scope inventories](tree-hugger/docs/cache-design.md#scope-inventories): the scope, its generation, when it was last verified, and which analysis each of its files matched |
 | `meta` | bookkeeping such as when collection last ran |
+
+`package.root` is the scope's identity in bytes. For every source file below a
+directory it is the directory's path: tag byte `0` and the native bytes on
+macOS and Linux, tag byte `1` and the UTF-16 code units on Windows. A scope
+that holds only some files (a path glob, for example) starts with tag byte
+`2`, then the length of the directory's key as eight little-endian bytes, that
+key, and a text chosen by the program that published the scope. `file.path` is
+a path in the same native form. A `generation` of `0` means the scope was
+never published.
 
 Every row that belongs to an analysis references it with a foreign key and
 is deleted with it.

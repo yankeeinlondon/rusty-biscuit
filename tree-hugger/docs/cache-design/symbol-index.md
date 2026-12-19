@@ -2,7 +2,11 @@
 
 Part of [Tree Hugger's Persistent Symbol Cache](tree-hugger/docs/cache-design.md).
 
-> **Planned.** Nothing on this page is built yet. It describes the decided
+> **Planned.** What exists today is simpler: the current database can store
+> [scope inventories](tree-hugger/docs/cache-design.md#scope-inventories)
+> (which files a directory had and the stored analysis of each), and
+> Darkmatter's `get_symbols`, `find_symbol` and `get_public_symbols` publish
+> and read them. The rest of this page is not built yet. It describes the decided
 > design of the symbol index: the commands, expression functions and
 > library calls it will offer, what its answers mean, and the database
 > layout that stores it. Every type, flag, function, error code, table and

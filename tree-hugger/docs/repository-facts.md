@@ -55,11 +55,10 @@ flowchart TD
     compare["Compare declarations where a grammar exists"]
     inputs["Attribute changed Cargo.lock and workspace manifests"]
     packages["Capture each Cargo package once<br/>(changed bytes reused, reads observed)<br/>and build both sides' dependency edges"]
-    walk["Walk from each changed declaration and each reader<br/>of a changed path to tests, across packages"]
     exports["Compare each changed package's exports"]
+    walk["Walk from each changed declaration, each reader of a<br/>changed path and each lost export to tests, across packages"]
     pin --> capture --> pair --> ledger --> compare --> inputs --> packages
-    packages --> walk
-    packages --> exports
+    packages --> exports --> walk
 ```
 
 1. **Pin once.** Git is observed a single time: the base commit is resolved,
@@ -85,10 +84,10 @@ flowchart TD
 5. **Capture packages.** Every Cargo package of the catalog is captured once
    (its sources and configuration), taking the bytes step 2 read for
    changed files. The base commit's packages are captured only where needed:
-   a package that changed, the provider of a removed declaration and its
-   base consumers, and the base owner of a path the working tree no longer
+   a package that changed, the base consumers of a removed declaration or of
+   an exported path whose old binding is gone, and the base owner of a path the working tree no longer
    has. Both sides' Cargo dependency edges come from these manifests.
-6. **Walk and compare.** See the sections below.
+6. **Compare exports, then walk.** See the sections below.
 
 No row is dropped because a later read or parse failed: the row keeps its
 paths and owners, and the failure becomes its analysis status and a
@@ -167,8 +166,8 @@ owns the manifest (if the root is also a package) is affected. When the only
 difference between the two versions is in `[workspace.dependencies]`, the
 changed entries are traced: a member whose manifest (on either side) inherits
 a changed entry with `workspace = true` is affected, a member that inherits
-none of them is cleared, and a member whose manifest could not be read on
-either side needs review. Any other edit (members, `[workspace.package]`,
+none of them is cleared, and a member whose current manifest could not be
+read needs review unless its base manifest inherits one. Any other edit (members, `[workspace.package]`,
 profiles, `[patch]`) leaves every other member under it in review.
 
 ```toml
@@ -183,9 +182,13 @@ inherits only `itoa`) is cleared.
 
 ## Rust packages and their export delta
 
-`RepositoryFacts::packages` lists every Cargo package that owns a changed row
-on either side (`changed: true`), and every in-checkout package that depends
-on one of them through the current or base edges. Each `PackageEvidence`
+`RepositoryFacts::packages` lists every Cargo package the change is in, and
+every in-checkout package that depends on one of them through the current or
+base edges. The change is in a package that owns a changed row on either
+side (`changed: true`), that compiles a changed file of another owner into
+its shipped code (`include_str!("../../shared/page.txt")`) or
+[may do so](./input-reads.md#shipped-embeds-and-test-reads), or that a changed
+[build input](#workspace-build-inputs) affects. Each `PackageEvidence`
 names the indexes of its changed declarations in `seeds`, the packages whose
 manifests depend on it directly, and, for a package with a changed Rust
 source, its **export delta**: how the paths another crate can write below
@@ -193,17 +196,38 @@ its library changed.
 
 The library's export view lists every path made of `pub mod`s ending in a
 `pub` item or a `pub use`, each with the declaration (or other crate's item)
-it binds. The base and current views are compared path by path:
+it binds. Public members of an exported type or trait (methods, fields,
+enum variants, associated items) are compared too, under the type's path
+(`geo::Point::norm`). The base and current views are compared path by path:
 
 | Kind | When | Example |
 | --- | --- | --- |
 | `added` / `removed` | an exported non-test declaration appears or disappears | `pub fn added_fn() {}` |
-| `signature_changed` | the same declaration, with a `signature` change in the ledger | a new parameter |
+| `signature_changed` | the same declaration, with a `signature` change in the ledger | a new parameter of a function or public method, a public field's new type |
 | `visibility_changed` | the declaration exists on both sides but is exported on one | `fn x` became `pub fn x` |
 | `alias_added` / `alias_removed` | a path reached through `pub use` appears or disappears | `pub use api::parse as read_input;` |
 | `alias_redirected` | the path binds another item | `read_input` now re-exports `api::other` |
 
-A body-only edit changes nothing here. `export_limits` says what could hide a
+A body-only edit changes nothing here.
+
+When a path loses its base binding (it was removed, is no longer public, or
+was redirected), the `ExportChange` also lists who wrote it:
+
+- `dependents`: the current uses in other packages that the base led through
+  the path. They are `dangling` when the path binds nothing now, and not when
+  it was redirected, since the code still compiles against something.
+- `tests`: the tests those uses lead to.
+
+```rust
+// kit/src/lib.rs                    // app/src/lib.rs
+pub use imp::second as exposed;      pub fn used() -> u8 { kit::exposed() }
+//      ^^^^^^ was `first`
+```
+
+Here `kit::exposed` is `alias_redirected` with the dependent `used`, although
+`first` itself did not change and has no use of its own. Both lists are empty
+for every other kind of change: the uses of a declaration that is still there
+are in its `SeedEvidence`. `export_limits` says what could hide a
 change: a `pub use path::*` glob (`glob_reexport`), an item macro
 (`item_macro`), an unresolved exported path (`unresolved_path`), an
 unreadable or damaged source (`incomplete_sources`), an incomplete module
@@ -250,6 +274,9 @@ flowchart LR
   proof, sites and the witness leading to them.
 - `gaps` counts helpers left unexpanded at the depth bound and the other
   test-search limits of [Reading an empty list](./blast-radius.md#reading-an-empty-list).
+  A use in another package that sits in no declaration (an `impl` header, for
+  example) is counted in `ownerless_sites_without_tests`, because the tests
+  that reach it cannot be searched for.
 
 ## Readers of changed paths
 
@@ -260,6 +287,44 @@ its package, the read's role, the tests reached from the reading
 declaration (kind `input_read`), and the whole-binary leads where a test
 target is proved but no test in it could be narrowed. See
 [From a changed file to the tests that read it](./input-reads.md#from-a-changed-file-to-the-tests-that-read-it).
+
+The tests may be in another package than the reader: if `kit::render()`
+embeds the changed file, a test of `app` that calls it is listed with
+`package` `app`. A whole-binary lead is always a target of the reader's own
+package, and only that package's tests replace it. `dependents` lists the
+uses of the reading declaration in other packages, as a changed declaration's
+does.
+
+`followed` says whether those lists were searched for. It is `false` when the
+read is in no declaration (an argument of an item macro, for example), when
+the declaration is gone from the working tree (`reader_removed`), or when the
+read is only in the base and several `#[cfg]` variants of its declaration
+remain, so nothing says which one to follow; the empty lists then mean "not
+searched".
+
+`callers_uncertain` says that the declaration was followed, but `dependents`
+may still miss other packages. A package that calls a public function which
+passes the text on is found only if each step from the reader to that function
+is proved. `callers_uncertain` is `true` when a step in the reader's own
+package is not:
+
+| Case | Example |
+| --- | --- |
+| the reader, or a helper that uses it, is used by name only | `page.text()`, where nothing writes the type of `page` |
+| it is used outside any declaration | `lazy_static! { static ref PAGE: &str = text(); }` |
+| it can be used without its name | a method of a trait implementation (`format!("{page}")` calls `fmt`), a module, or a `#[macro_export]` macro |
+
+```rust
+fn text() -> &'static str { include_str!("page.txt") }  // the reader
+pub fn render() -> &'static str { text() }              // proved: false
+```
+
+Uses in tests and imports (`pub use inner::text;`) do not count. Neither do
+helpers beyond `depth`, which the `DepthTruncated` coverage reports.
+
+`may_ship` marks an embed whose file a library or binary may compile, though
+that could not be proved (see
+[Shipped embeds and test reads](./input-reads.md#shipped-embeds-and-test-reads)).
 
 A deleted file is attributed through base ownership: its row's base owner
 is the package that owned it, and a reader found only in the base commit
@@ -286,6 +351,42 @@ A read of it becomes a `ReadEvidence` for the changed `target` (its `path`),
 with `through` holding the chain: the documents from the one the test reads
 (first) to the one that includes the target directly (last). A direct read
 has an empty `through`. `None` follows no transclusion.
+
+## Module routes
+
+A Rust declaration's qualified name is only its name inside its own file:
+the `run` of `src/api.rs` is `run`, whatever module the file is. To know
+which modules a file belongs to, ask for its routes:
+
+```rust
+use tree_hugger::blast_radius::ReadSide;
+
+// kit/src/lib.rs holds `pub mod outer { pub mod api; }`
+for route in facts.rust_module_routes(ReadSide::Current, "kit/src/outer/api.rs") {
+    for step in route {
+        println!("{}#{}", step.path, step.qualified_name);
+    }
+}
+// kit/src/lib.rs#outer
+// kit/src/lib.rs#outer::api
+```
+
+A route is the list of `mod` items from a crate root to the file, outermost
+first. Each `RustModuleStep` gives the file that writes the item and the
+item's qualified name there, without `r#`. A file that two crates mount
+(`lib.rs` and `main.rs` both writing `mod api;`) has two routes, and a file
+below it can be on only one of them.
+
+`ReadSide::Base` answers from the base commit's `mod` items, so a deleted
+file still has the routes it had. `Base` and `Current` are the same for a
+package with no changed file.
+
+The list is empty for a crate root, a file no `mod` item mounts, and a path
+outside every captured Cargo package. It also leaves out a mount that is not
+certain: a file chosen by `#[cfg_attr(…, path = "…")]`, a module name with
+both `api.rs` and `api/mod.rs`, or a module that would contain itself. A
+plain `#[cfg(test)] mod tests;` does count. Routes are worked out from the
+sources already captured, one package at a time when first asked for.
 
 ## Read admission
 
@@ -328,7 +429,7 @@ asked about.
 | `DepthTruncated` | `References` | helpers at the depth bound have callers nobody searched |
 | `ConfigLimited` | `References` | package configuration limited the resolver |
 | `DependencyEdgeLimited` | `Dependents` | a dependency declaration proves no edge; the detail is its code (`optional`, `registry`, …) and pointer |
-| `IncompleteSources`, `ProviderNotCaptured` | `Dependents` | a package on a cross-package route was damaged or not captured |
+| `IncompleteSources`, `ProviderNotCaptured` | `Dependents` | a package on a cross-package route was damaged or not captured; the detail is its manifest path |
 | `UnsupportedPackage` | `References` | the owner is not a Cargo package (or nothing owns the path), so no search runs |
 | `ExportsLimited` | `Declarations` | the package's export view is incomplete |
 

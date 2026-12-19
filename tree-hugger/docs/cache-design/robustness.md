@@ -442,6 +442,8 @@ never IDs.
 | A missing, row-edited, old-revision, other-generation or miscounted marker of each of the five name indexes: the warm blast radius equals the uncached one, the index is rebuilt from the stored sections without parsing, and the next run rebuilds nothing and excludes candidates by name; computed-empty indexes are trusted; damaged sections behind an untrusted index cause one reanalysis | `lib/tests/l1/cache_index_repair.rs` |
 | A repair rebuilds only the untrusted indexes, and only at the generation it read | `lib/src/cache/store/tests.rs` `a_repair_rebuilds_the_untrusted_projections_of_the_read_generation_only` |
 | Foreign, unknown-layout and corrupt files refused untouched; reads of the current generation only; merge outcomes; intact name indexes; batches; the busy timeout; `clear` and the read-only probe | `lib/src/cache/store/tests.rs` |
+| A scope inventory is replaced whole or not at all (a concurrent reader, a stale claim, an analysis that is not stored, a failure halfway); collection of missing and idle scopes | `lib/src/cache/store/tests.rs` |
+| An inventory's declarations equal a query's; a damaged or too narrow analysis is an unusable file; no database is created by reading | `lib/src/cache/inventory/tests.rs` |
 | The CLI over a real database: lookups, damaged data, upgrades, package boundaries | `cli/tests/symbols/cache_*.rs` |
 
 ## Related pages

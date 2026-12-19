@@ -13,10 +13,12 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 use super::RustResolver;
+use crate::blast_radius::UnplacedReason;
 use crate::file::extract::classify::text_span_for_node;
 use crate::file::extract::flags::{is_in_rust_cfg_test, rust_test_marker};
+use crate::package::manifest::CargoTargetKind;
 use crate::package::references::input_reads::{InputReadFact, ReadAnchor, ReadKind};
-use crate::package::references::resolver::PlacementKey;
+use crate::package::references::resolver::{PlacementKey, UseSite};
 
 /// Helper names that return the repository root wherever they are defined.
 /// Any other name must be bound in the same file to count as a root.
@@ -565,7 +567,53 @@ impl RustResolver {
     /// gated by exactly `#[cfg(test)]`, so its code compiles only into the
     /// unit-test build of its target.
     pub(super) fn rust_placement_test_gated(&self, key: PlacementKey) -> bool {
-        let mut module = key.module;
+        self.module_test_gated(key.module)
+    }
+
+    /// See [`PackageResolver::may_ship_unproven`](crate::package::references::resolver::PackageResolver::may_ship_unproven).
+    pub(super) fn rust_may_ship_unproven(&self, site: &UseSite<'_>) -> bool {
+        let Some(&file) = self.by_path.get(site.path) else { return false };
+        let ships = |krate: usize| {
+            self.graph.crates[krate]
+                .targets
+                .iter()
+                .any(|&target| matches!(self.graph.targets[target].kind, CargoTargetKind::Lib | CargoTargetKind::ProcMacro | CargoTargetKind::Bin))
+        };
+        let conditional =
+            self.graph.mods.iter().enumerate().any(|(module, node)| node.possible && node.file == file && ships(node.krate) && !self.module_test_gated(module));
+        let competing =
+            self.graph.limited_mounts.iter().any(|mount| mount.file == file && mount.reason == UnplacedReason::AmbiguousModuleRoute && ships(mount.krate));
+        // One item macro anywhere in the package could generate a `mod` of any
+        // file, so it counts only for a file nothing else mounts.
+        let generated = self.graph.may_reach_unmounted && !self.graph.at.keys().any(|&(at, _)| at == file);
+        conditional || competing || generated || self.graph.incomplete
+    }
+
+    /// See [`PackageResolver::used_implicitly`](crate::package::references::resolver::PackageResolver::used_implicitly).
+    pub(super) fn rust_used_implicitly(&self, site: &UseSite<'_>, byte: u32) -> bool {
+        let Some(syntax) = self.site_syntax(site) else { return false };
+        let name = syntax.tree.root_node().descendant_for_byte_range(byte as usize, byte as usize);
+        let Some(declaration) = name.and_then(|name| name.parent()) else { return false };
+        match declaration.kind() {
+            "mod_item" => true,
+            "macro_definition" => {
+                let mut before = declaration.prev_named_sibling();
+                while let Some(node) = before.filter(|node| matches!(node.kind(), "attribute_item" | "line_comment" | "block_comment")) {
+                    if node.kind() == "attribute_item" && super::facts::text(node, site.source.source()).contains("macro_export") {
+                        return true;
+                    }
+                    before = node.prev_named_sibling();
+                }
+                false
+            }
+            _ => declaration
+                .parent()
+                .and_then(|body| body.parent())
+                .is_some_and(|block| block.kind() == "impl_item" && block.child_by_field_name("trait").is_some()),
+        }
+    }
+
+    fn module_test_gated(&self, mut module: usize) -> bool {
         loop {
             let node = &self.graph.mods[module];
             let Some(parent) = node.parent else { return false };

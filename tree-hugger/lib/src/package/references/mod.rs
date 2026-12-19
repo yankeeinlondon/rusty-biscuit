@@ -77,6 +77,7 @@ use serde::Serialize;
 
 use crate::change::CachePolicy;
 use crate::error::TreeHuggerError;
+use crate::package::manifest::CargoTargetKind;
 use crate::shared::{
     FieldAccess, ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolRecord, SymbolScope, TextSpan,
 };
@@ -371,8 +372,10 @@ fn references(
         report.seeds[position] = found;
     }
     let mut memo = SearchMemo::new();
+    let mut uncertain: Vec<Vec<UncertainUse>> =
+        first.sites.iter().map(|sites| sites.iter().filter_map(|site| uncertain_use(&current, site, 1)).collect()).collect();
     if request.depth.get() > 1 {
-        deepen(&mut current, &mut report, request.seeds, &first.sites, request.depth.get(), &mut memo);
+        deepen(&mut current, &mut report, request.seeds, &first.sites, request.depth.get(), &mut memo, &mut uncertain);
     }
     for found in &mut report.seeds {
         search::order(&mut found.dependents);
@@ -401,7 +404,20 @@ fn references(
                 coverage.inaccessible.push(file);
             }
         }
-        TestsFound { seeds: walked.seeds, coverage }
+        let mut seeds = walked.seeds;
+        for (at, tests) in seeds.iter_mut().enumerate() {
+            let (seed, dependents) = (&request.seeds[at], &report.seeds[at].dependents);
+            tests.callers_uncertain = uncertain[at].iter().any(|found| !found.covered(seed, dependents))
+                || seed.id.as_ref().is_some_and(|id| used_implicitly(&current, &seed.file, id))
+                || dependents.iter().any(|dependent| {
+                    dependent.tier != Tier::NameOnly
+                        && dependent.distance < request.depth.get()
+                        && dependent.owner.as_ref().is_some_and(|owner| {
+                            !owner.is_test && !owner.is_runnable_test && used_implicitly(&current, &dependent.path, &owner.id)
+                        })
+                });
+        }
+        TestsFound { seeds, coverage }
     });
     report.config_limits = current.config_limits();
     if let Some(base) = &base {
@@ -512,6 +528,62 @@ fn absorb(report: &mut PackageReferenceReport, limited: Vec<LimitedFile>, inacce
     }
 }
 
+/// A use outside tests that [`deepen`] does not follow: by name only, or
+/// outside any declaration.
+struct UncertainUse {
+    /// The declaration around the use, when one is known.
+    owner: Option<(PathBuf, SymbolId)>,
+    distance: usize,
+}
+
+impl UncertainUse {
+    /// Whether the declaration around the use is followed anyway: it is the
+    /// seed, or a proven dependent at no greater distance.
+    fn covered(&self, seed: &ReferenceSeed, dependents: &[Dependent]) -> bool {
+        self.owner.as_ref().is_some_and(|(path, id)| {
+            (*path == seed.file && Some(id) == seed.id.as_ref())
+                || dependents.iter().any(|dependent| {
+                    dependent.tier != Tier::NameOnly
+                        && dependent.distance <= self.distance
+                        && dependent.path == *path
+                        && dependent.owner.as_ref().is_some_and(|owner| owner.id == *id)
+                })
+        })
+    }
+}
+
+/// `site` as an [`UncertainUse`]; `None` for a followed use, an import, test
+/// code, and a side that does not capture tests.
+fn uncertain_use(side: &Side<'_>, site: &search::RawSite, distance: usize) -> Option<UncertainUse> {
+    let tests = site.tests.as_deref()?;
+    if tests.import || (site.tier != Tier::NameOnly && site.owner.is_some()) {
+        return None;
+    }
+    let owner = site.owner.as_ref().or(tests.owner.as_ref().map(|(owner, ..)| owner));
+    if owner.is_some_and(|owner| owner.is_test || owner.is_runnable_test) {
+        return None;
+    }
+    let resolver = side.model(&site.path).and_then(|(_, index)| side.resolver(index.language));
+    let test_only = resolver.is_some_and(|resolver| {
+        !tests.contexts.is_empty()
+            && tests.unresolved.iter().all(|context| context.target.is_none())
+            && tests.contexts.iter().all(|&key| {
+                resolver.placement_test_gated(key)
+                    || resolver.placement_identity(key).is_some_and(|identity| identity.kind == CargoTargetKind::Test)
+            })
+    });
+    (!test_only).then(|| UncertainUse { owner: owner.map(|owner| (site.path.clone(), owner.id.clone())), distance })
+}
+
+/// [`PackageResolver::used_implicitly`](resolver::PackageResolver::used_implicitly)
+/// for the declaration `id` of `path`.
+fn used_implicitly(side: &Side<'_>, path: &std::path::Path, id: &SymbolId) -> bool {
+    let Some((file, index)) = side.model(path) else { return false };
+    let name = index.symbols.iter().find(|record| record.id == *id).and_then(|record| record.source.name_span.as_ref());
+    name.zip(side.resolver(index.language))
+        .is_some_and(|(name, resolver)| resolver.used_implicitly(&resolver::UseSite { path, source: &file.source, index }, name.start_byte))
+}
+
 /// One owner reached at a search level.
 struct Reached {
     tier: Tier,
@@ -529,10 +601,11 @@ struct Reached {
 /// edge back to the seed is not followed again.
 ///
 /// Each level searches a declaration once, however many walks reach it,
-/// and records its sites in `memo` for the test walk.
+/// and records its sites in `memo` for the test walk. The uses it does not
+/// follow are added to `uncertain`, by seed.
 fn deepen(
     current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[ReferenceSeed], first: &[Vec<search::RawSite>],
-    depth: usize, memo: &mut SearchMemo,
+    depth: usize, memo: &mut SearchMemo, uncertain: &mut [Vec<UncertainUse>],
 ) {
     struct Walk {
         root: search::OwnerKey,
@@ -595,6 +668,7 @@ fn deepen(
         let mut reached: Vec<BTreeMap<search::OwnerKey, Reached>> = (0..walks.len()).map(|_| BTreeMap::new()).collect();
         for (walk_at, parent_tier, at) in owners {
             let walk = &walks[walk_at];
+            uncertain[walk_at].extend(found[at].iter().filter_map(|site| uncertain_use(current, site, distance)));
             for site in found[at].iter().filter(|site| site.tier != Tier::NameOnly) {
                 let key = search::owner_key(&site.path, site.owner.as_ref(), &site.region);
                 if key == walk.root || walk.visited.get(&key).is_some_and(|&at| at < distance) {

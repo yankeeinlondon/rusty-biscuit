@@ -16,6 +16,11 @@
 //! A removed declaration is traced as in a single package: a current use
 //! is dangling when nothing in the current provider binds its path and the
 //! base side's edges and provider bound it to the removed declaration.
+//!
+//! A changed *export* is traced by the path consumers write, not by a
+//! declaration: a current use belongs to it when the base side's edges and
+//! providers led that use through the exported path. It dangles when the
+//! path binds nothing now, and not when the path was redirected.
 //! User contract: `tree-hugger/docs/blast-radius.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -35,7 +40,7 @@ use crate::package::references::inventory::{InventoryFile, PackageInventory};
 use crate::package::references::resolver::{Lookup, ResolutionLimit, ResolverFamily, RouteStep, Target, UseSite};
 use crate::package::references::search::{Side, in_file_name};
 use crate::package::references::{Dependent, DependentOwner, EvidenceKind, EvidenceSite, ReferenceSeed, Tier};
-use crate::shared::{FileSymbolIndex, Occurrence, OccurrenceKind, ProgrammingLanguage, SymbolId, SymbolRecord, SymbolScope, SymbolKindV2, TextSpan};
+use crate::shared::{FileSymbolIndex, Occurrence, OccurrenceKind, ProgrammingLanguage, SymbolId, SymbolRecord, SymbolScope, SymbolKindV2, TextSpan, VisibilityLevel};
 
 /// Package hops one route may cross before it is given up.
 const MAX_HOPS: usize = 16;
@@ -59,6 +64,10 @@ pub(crate) struct CrossPackageSeed {
     pub seed: ReferenceSeed,
     /// The removed declaration's base ID, when known.
     pub base_id: Option<SymbolId>,
+    /// The exported path below the provider's library whose base binding no
+    /// longer holds, when that is what is traced: `seed` then only names it
+    /// (`seed.name` is the path's last segment) and `seed.id` is `None`.
+    pub export: Option<Vec<String>>,
 }
 
 /// One cross-package search.
@@ -82,6 +91,8 @@ pub(crate) struct PackageHop {
     pub dependency: CargoDependencyKind,
     /// The dependency declaration in the consumer's manifest.
     pub pointer: String,
+    /// The path followed below the provider's library.
+    pub path: Vec<String>,
     /// The `pub use` and module steps followed inside the provider.
     pub route: Vec<RouteStep>,
 }
@@ -189,12 +200,29 @@ struct World<'a> {
 
 /// Where a crate path written in a consumer leads.
 enum Followed {
-    Target { target: Target, hops: Vec<PackageHop>, condition: Option<EdgeLimitKind>, clean: bool },
+    Target(Target),
     /// The provider binds nothing at the path.
     Missing,
     /// The path's root is no dependency of the use's target kind.
     NotDependency,
-    Limited { limit: ResolutionLimit, edge: Option<EdgeLimitKind> },
+    Limited(ResolutionLimit),
+}
+
+/// One crate path followed from a consumer.
+struct Trail {
+    end: Followed,
+    /// The boundaries crossed before `end`, the one that bound the target or
+    /// re-exported another package's item included.
+    hops: Vec<PackageHop>,
+    condition: Option<EdgeLimitKind>,
+    /// Every package on the way was read and parsed cleanly.
+    clean: bool,
+}
+
+impl Trail {
+    fn crosses(&self, provider: &Path, export: &[String]) -> bool {
+        self.hops.iter().any(|hop| hop.provider == provider && hop.path == export)
+    }
 }
 
 impl<'a> World<'a> {
@@ -219,17 +247,25 @@ impl<'a> World<'a> {
 
     /// Follows `path`, written in a crate of `consumer` that may use the
     /// dependency `kinds`, through provider libraries to a declaration.
-    fn follow(&self, consumer: &Path, kinds: &[CargoDependencyKind], path: ExternPath) -> Followed {
+    fn follow(&self, consumer: &Path, kinds: &[CargoDependencyKind], path: ExternPath) -> Trail {
+        let mut trail = Trail {
+            end: Followed::NotDependency,
+            hops: Vec::new(),
+            condition: None,
+            clean: self.packages.get(consumer).is_some_and(|package| package.clean),
+        };
+        trail.end = self.follow_into(consumer, kinds, path, &mut trail);
+        trail
+    }
+
+    fn follow_into(&self, consumer: &Path, kinds: &[CargoDependencyKind], path: ExternPath, trail: &mut Trail) -> Followed {
         let mut consumer = consumer.to_path_buf();
         let mut kinds = kinds.to_vec();
         let mut path = path;
-        let mut hops = Vec::new();
         let mut visited = BTreeSet::new();
-        let mut condition = None;
-        let mut clean = self.packages.get(&consumer).is_some_and(|package| package.clean);
         loop {
-            if hops.len() >= MAX_HOPS || !visited.insert((consumer.clone(), path.clone())) {
-                return Followed::Limited { limit: ResolutionLimit::UnsupportedForm, edge: condition };
+            if trail.hops.len() >= MAX_HOPS || !visited.insert((consumer.clone(), path.clone())) {
+                return Followed::Limited(ResolutionLimit::UnsupportedForm);
             }
             let matching: Vec<&DependencyEdge> = self
                 .edges
@@ -246,23 +282,24 @@ impl<'a> World<'a> {
                         && limit.package.as_deref().is_some_and(|package| crate_spelling(package) == path.root)
                 });
                 return if unresolved {
-                    Followed::Limited { limit: ResolutionLimit::UnsupportedConfig, edge: Some(EdgeLimitKind::MissingWorkspaceEntry) }
+                    trail.condition = Some(EdgeLimitKind::MissingWorkspaceEntry);
+                    Followed::Limited(ResolutionLimit::UnsupportedConfig)
                 } else {
                     Followed::NotDependency
                 };
             }
             let providers: BTreeSet<&Path> = matching.iter().map(|edge| edge.provider.as_path()).collect();
             let edge = matching.iter().find(|edge| edge.condition().is_none()).unwrap_or(&matching[0]);
-            condition = condition.or(edge.condition());
+            trail.condition = trail.condition.or(edge.condition());
             if providers.len() > 1 {
-                return Followed::Limited { limit: ResolutionLimit::AmbiguousBinding, edge: condition };
+                return Followed::Limited(ResolutionLimit::AmbiguousBinding);
             }
             let Some(provider) = self.packages.get(&edge.provider) else {
-                return Followed::Limited { limit: ResolutionLimit::OutsideScope, edge: condition };
+                return Followed::Limited(ResolutionLimit::OutsideScope);
             };
-            clean &= provider.clean;
+            trail.clean &= provider.clean;
             let Some(resolver) = provider.resolver() else {
-                return Followed::Limited { limit: ResolutionLimit::UnsupportedConfig, edge: condition };
+                return Followed::Limited(ResolutionLimit::UnsupportedConfig);
             };
             let (lookup, next) = resolver.resolve_exported(&path.segments);
             let mut hop = PackageHop {
@@ -271,27 +308,28 @@ impl<'a> World<'a> {
                 provider: edge.provider.clone(),
                 dependency: edge.kind,
                 pointer: edge.pointer.clone(),
+                path: path.segments.clone(),
                 route: Vec::new(),
             };
             match (lookup, next) {
                 (Lookup::Unique { target, route }, _) => {
                     hop.route = route;
-                    hops.push(hop);
-                    return Followed::Target { target, hops, condition, clean };
+                    trail.hops.push(hop);
+                    return Followed::Target(target);
                 }
                 (Lookup::Outside, Some((next, route))) => {
                     hop.route = route;
-                    hops.push(hop);
+                    trail.hops.push(hop);
                     consumer = edge.provider.clone();
                     // A library's re-export is compiled in its library crate.
                     kinds = vec![CargoDependencyKind::Normal];
                     path = next;
                 }
                 (Lookup::Missing | Lookup::Local, _) => return Followed::Missing,
-                (Lookup::Limited(limit), _) => return Followed::Limited { limit, edge: condition },
-                (Lookup::Outside, None) => return Followed::Limited { limit: ResolutionLimit::OutsideScope, edge: condition },
+                (Lookup::Limited(limit), _) => return Followed::Limited(limit),
+                (Lookup::Outside, None) => return Followed::Limited(ResolutionLimit::OutsideScope),
                 (Lookup::AgreedModuleTarget { .. } | Lookup::CompetingModuleTargets(_), _) => {
-                    return Followed::Limited { limit: ResolutionLimit::AmbiguousModuleRoute, edge: condition };
+                    return Followed::Limited(ResolutionLimit::AmbiguousModuleRoute);
                 }
             }
         }
@@ -364,7 +402,15 @@ fn search_seed(current: &World<'_>, base: Option<&World<'_>>, seed: &CrossPackag
     target.id = seed.seed.id.as_ref().or(seed.base_id.as_ref()).map(|id| id.0.clone())
         .or_else(|| provider.side.record(&target).map(|record| record.id.0.clone()));
     let home = home.expect("the provider came from it");
-    let names = search_names(current, home, provider, &target, &seed.seed.name);
+    let names = match &seed.export {
+        Some(export) => {
+            let name = name_identity::key(ProgrammingLanguage::Rust, &seed.seed.name).into_owned();
+            let mut names = BTreeSet::from([name]);
+            renamed_imports(&mut names, current, home, |trail| trail.crosses(&seed.provider, export));
+            names
+        }
+        None => search_names(current, home, provider, &target, &seed.seed.name),
+    };
 
     let mut consumers = closure(current.edges, std::iter::once(seed.provider.clone()));
     if let Some(base) = base.filter(|_| removed) {
@@ -374,6 +420,11 @@ fn search_seed(current: &World<'_>, base: Option<&World<'_>>, seed: &CrossPackag
     seed_limits(&mut found, current, &consumers, seed, provider.inventory.scope.name.as_deref());
     if removed && let Some(base) = base {
         seed_limits(&mut found, base, &consumers, seed, provider.inventory.scope.name.as_deref());
+    }
+    // Without this, any use of the same name that cannot be resolved, such as
+    // a method call, would be a lead to a private function.
+    if seed.export.is_none() && provider.side.record(&target).is_some_and(private_item) {
+        return found;
     }
 
     let mut kept: Vec<Found> = Vec::new();
@@ -404,6 +455,12 @@ fn search_seed(current: &World<'_>, base: Option<&World<'_>>, seed: &CrossPackag
     found
 }
 
+/// Whether no other package can name `record`: an item, not a member, that
+/// is not `pub`. An exported macro needs no `pub`.
+fn private_item(record: &SymbolRecord) -> bool {
+    record.scope == SymbolScope::Item && record.kind != SymbolKindV2::Macro && !matches!(record.visibility.level, VisibilityLevel::Public | VisibilityLevel::Unknown)
+}
+
 /// The normalized names a use of `target` can be written with: the seed's
 /// own, its provider's re-export aliases, and every renaming import in the
 /// searched packages that leads to it.
@@ -412,6 +469,13 @@ fn search_names(current: &World<'_>, home: &World<'_>, provider: &Package<'_>, t
     if let Some(resolver) = provider.side.resolver(ProgrammingLanguage::Rust) {
         names.extend(resolver.exposed_names(target));
     }
+    renamed_imports(&mut names, current, home, |trail| matches!(&trail.end, Followed::Target(reached) if reached == target));
+    names
+}
+
+/// Adds the bound name of every renaming import in the searched packages
+/// whose path, followed on the `home` side, `leads` to what is searched.
+fn renamed_imports(names: &mut BTreeSet<String>, current: &World<'_>, home: &World<'_>, leads: impl Fn(&Trail) -> bool) {
     let every = [CargoDependencyKind::Normal, CargoDependencyKind::Dev, CargoDependencyKind::Build];
     let mut importers: Vec<(&PathBuf, &Package<'_>)> = home.packages.iter().collect();
     importers.extend(current.packages.iter().filter(|(manifest, _)| !home.packages.contains_key(*manifest)));
@@ -421,14 +485,11 @@ fn search_names(current: &World<'_>, home: &World<'_>, provider: &Package<'_>, t
             if names.contains(&bound) {
                 continue;
             }
-            if let Followed::Target { target: reached, .. } = home.follow(manifest, &every, path)
-                && reached == *target
-            {
+            if leads(&home.follow(manifest, &every, path)) {
                 names.insert(bound);
             }
         }
     }
-    names
 }
 
 fn push_limit(limits: &mut Vec<CrossLimit>, limit: CrossLimit) {
@@ -485,7 +546,6 @@ impl SiteCx<'_, '_> {
         let (lookup, extern_path) = self.resolver.resolve_extern(self.site, occurrence);
         let (owner_record, region) = attribute(self.site.index, occurrence);
         let is_test = owner_record.is_some_and(|record| record.visibility.is_test);
-        let removed = self.seed.seed.id.is_none();
         let mut witness = Witness { span: occurrence.span.clone(), hops: Vec::new(), edge_limit: None };
         let mut route = Vec::new();
         let (tier, dangling, limit) = match (lookup, extern_path) {
@@ -495,43 +555,21 @@ impl SiteCx<'_, '_> {
                     Err(limit) => return self.lead(occurrence, owner_record, region, limit, witness),
                 };
                 route = consumer_route;
-                match self.world.follow(self.consumer, &kinds, path.clone()) {
-                    Followed::Target { target, hops, condition, clean } => {
-                        if removed || target != *self.target {
-                            return None;
-                        }
-                        route.extend(hops.iter().flat_map(|hop| hop.route.iter().cloned()));
-                        witness.hops = hops;
-                        witness.edge_limit = condition;
-                        match (condition, clean && self.package_clean) {
-                            (Some(_), _) => (Tier::NameOnly, false, Some(ResolutionLimit::ConditionalDeclaration)),
-                            (None, false) => (Tier::NameOnly, false, Some(ResolutionLimit::IncompleteSources)),
-                            (None, true) => (Tier::Resolved, false, None),
-                        }
-                    }
-                    Followed::Limited { limit, edge } => {
-                        witness.edge_limit = edge;
-                        (Tier::NameOnly, false, Some(limit))
-                    }
-                    Followed::Missing | Followed::NotDependency if removed => {
-                        let base = self.base?;
-                        let Followed::Target { target, hops, condition, clean } = base.follow(self.consumer, &kinds, path) else {
-                            return None;
-                        };
-                        if target != *self.target {
-                            return None;
-                        }
-                        route.extend(hops.iter().flat_map(|hop| hop.route.iter().cloned()));
-                        witness.hops = hops;
-                        witness.edge_limit = condition;
-                        let current_clean = self.world.packages.get(&self.seed.provider).is_none_or(|package| package.clean);
-                        match (condition, clean && self.package_clean && current_clean) {
-                            (Some(_), _) => (Tier::NameOnly, false, Some(ResolutionLimit::ConditionalDeclaration)),
-                            (None, false) => (Tier::NameOnly, false, Some(ResolutionLimit::IncompleteSources)),
-                            (None, true) => (Tier::Resolved, true, None),
-                        }
-                    }
-                    Followed::Missing | Followed::NotDependency => return None,
+                let (trail, dangling) = match &self.seed.export {
+                    Some(export) => self.through_export(export, &kinds, path)?,
+                    None => self.to_declaration(&kinds, path)?,
+                };
+                route.extend(trail.hops.iter().flat_map(|hop| hop.route.iter().cloned()));
+                witness.edge_limit = trail.condition;
+                let limited = match (&trail.end, trail.condition) {
+                    (Followed::Limited(limit), _) => Some(*limit),
+                    (_, Some(_)) => Some(ResolutionLimit::ConditionalDeclaration),
+                    (_, None) => (!trail.clean || !self.package_clean).then_some(ResolutionLimit::IncompleteSources),
+                };
+                witness.hops = trail.hops;
+                match limited {
+                    Some(limit) => (Tier::NameOnly, false, Some(limit)),
+                    None => (Tier::Resolved, dangling, None),
                 }
             }
             (Lookup::Limited(limit), _) => (Tier::NameOnly, false, Some(limit)),
@@ -550,6 +588,54 @@ impl SiteCx<'_, '_> {
             site,
             witness,
         })
+    }
+
+    /// The trail of a use that binds to the seed's declaration, or whose
+    /// binding could not be decided, and whether the use dangles.
+    fn to_declaration(&self, kinds: &[CargoDependencyKind], path: ExternPath) -> Option<(Trail, bool)> {
+        let removed = self.seed.seed.id.is_none();
+        let mut trail = self.world.follow(self.consumer, kinds, path.clone());
+        match &trail.end {
+            Followed::Target(target) => (!removed && target == self.target).then_some((trail, false)),
+            Followed::Limited(_) => {
+                trail.hops.clear();
+                Some((trail, false))
+            }
+            Followed::Missing | Followed::NotDependency if removed => {
+                let mut trail = self.base?.follow(self.consumer, kinds, path);
+                trail.clean &= self.provider_clean();
+                matches!(&trail.end, Followed::Target(target) if target == self.target).then_some((trail, true))
+            }
+            Followed::Missing | Followed::NotDependency => None,
+        }
+    }
+
+    /// The trail of a use that the base led through `export`, or that the
+    /// base could not follow, and whether the path now binds nothing.
+    fn through_export(&self, export: &[String], kinds: &[CargoDependencyKind], path: ExternPath) -> Option<(Trail, bool)> {
+        let mut trail = self.base?.follow(self.consumer, kinds, path.clone());
+        if !trail.crosses(&self.seed.provider, export) {
+            trail.hops.clear();
+            return matches!(trail.end, Followed::Limited(_)).then_some((trail, false));
+        }
+        let now = self.world.follow(self.consumer, kinds, path);
+        // What the export bound to on the far side does not matter; only
+        // whether the path through it can still be followed does.
+        trail.end = match now.end {
+            Followed::Limited(limit) => Followed::Limited(limit),
+            _ => Followed::Missing,
+        };
+        let dangling = match now.end {
+            Followed::Missing => true,
+            Followed::NotDependency => !now.crosses(&self.seed.provider, export),
+            Followed::Target(_) | Followed::Limited(_) => false,
+        };
+        trail.clean &= self.provider_clean();
+        Some((trail, dangling))
+    }
+
+    fn provider_clean(&self) -> bool {
+        self.world.packages.get(&self.seed.provider).is_none_or(|package| package.clean)
     }
 
     fn lead(&self, occurrence: &Occurrence, owner: Option<&SymbolRecord>, region: TextSpan, limit: ResolutionLimit, witness: Witness) -> Option<Found> {

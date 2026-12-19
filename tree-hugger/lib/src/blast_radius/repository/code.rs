@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use sniff::filesystem::repo::{PackageEcosystem, RepoInfo};
 
+use super::modules::ModuleRoutes;
 use super::{
     BuildInputChange, BuildInputKind, CoverageEntry, CoverageReason, CoverageScope, CoverageStage, CoverageStatus,
     CurrentRead, LedgerChangeKind, LedgerRow, Owners, PackageOwner, Transclusion, area_of, base_path, catalog_owner,
@@ -17,11 +18,11 @@ use crate::blast_radius::witnesses::{
     ReadEvidence, ReadSide, SearchGaps, SeedEvidence, WitnessKind, WitnessStep, WitnessedTest,
 };
 use crate::blast_radius::{RunnerPlacement, TestPlacement, TestSelection};
-use crate::change::{CachePolicy, ChangeClass, ChangeKind, SymbolChange};
+use crate::change::{CachePolicy, ChangeClass, ChangeKind, ChangeSide, SymbolChange};
 use crate::package::capture::{BaseTree, LocalProbe, LocalReadObserver, LocalReadOutcome};
 use crate::package::checkout::{CommittedEntry, GitPath};
 use crate::package::manifest::{CargoDependency, CargoDependencySource, CargoManifest, CargoTargetKind, load_cargo_manifest};
-use crate::package::references::evidence::{self, EvidenceWalk, FoundTest, Origin, Records, Step, WalkSide};
+use crate::package::references::evidence::{self, EvidenceWalk, FoundTest, Origin, Records, RootFound, Step, WalkSide};
 use crate::package::references::input_reads::{InputRead, ReadRole, package_input_reads};
 use crate::package::references::inventory::{CapturedSource, PackageInventory, PackageScope, ScopeKind};
 use crate::package::references::rust::dependencies::{
@@ -31,8 +32,8 @@ use crate::package::references::rust::exports::{ExportEntry, ExportView, Exporte
 use crate::package::references::rust::placement::nextest_binary_filter;
 use crate::package::references::rust::reads::may_read;
 use crate::package::references::rust::workspace::CrossLimit;
-use crate::package::references::Tier;
-use crate::shared::ProgrammingLanguage;
+use crate::package::references::{ReferenceSeed, Tier};
+use crate::shared::{ProgrammingLanguage, SymbolKindV2, SymbolScope};
 
 /// What the code stage reads from the earlier stages.
 pub(super) struct CodeRequest<'r, 'a> {
@@ -54,6 +55,7 @@ pub(super) struct CodeEvidence {
     pub packages: Vec<PackageEvidence>,
     pub seeds: Vec<SeedEvidence>,
     pub reads: Vec<ReadEvidence>,
+    pub modules: ModuleRoutes,
 }
 
 /// One side's captured Rust packages.
@@ -188,6 +190,7 @@ pub(super) fn code_evidence(
                 package: manifest,
                 seed: super::super::seed_of(language, change),
                 base_id: if removed { change.base.as_ref().map(|base| base.id.clone()) } else { None },
+                export: None,
             });
             seeds.push(SeedEvidence {
                 package: owner,
@@ -209,17 +212,14 @@ pub(super) fn code_evidence(
     // consumers, changed packages (for the export delta), and the base
     // owners of paths the working tree no longer has (for their readers).
     let mut base = SideInventories::default();
-    if let Some(tree) = request.base_tree {
-        let removed_providers: BTreeSet<PathBuf> =
-            origins.iter().filter(|origin| origin.seed.id.is_none()).map(|origin| origin.package.clone()).collect();
-        let mut wanted: BTreeSet<PathBuf> = evidence::dependents_of(&base_edges, &removed_providers);
-        wanted.extend(removed_providers);
-        wanted.extend(changed.iter().cloned());
-        let blobs: HashMap<PathBuf, Vec<u8>> =
-            request.base_blobs.iter().map(|(path, bytes)| (base_path(root, path), bytes.clone())).collect();
+    let mut attempted: BTreeSet<PathBuf> = BTreeSet::new();
+    let blobs: HashMap<PathBuf, Vec<u8>> =
+        request.base_blobs.iter().map(|(path, bytes)| (base_path(root, path), bytes.clone())).collect();
+    let mut capture_base = |stage: &mut Stage<'_>, base: &mut SideInventories, wanted: &BTreeSet<PathBuf>| {
+        let Some(tree) = request.base_tree else { return };
         for (dir, manifest) in &base_manifests {
             let path = &base_paths[dir];
-            if !wanted.contains(path) || manifest.package.is_none() {
+            if !wanted.contains(path) || manifest.package.is_none() || !attempted.insert(path.clone()) {
                 continue;
             }
             let owner = base_owner_of.get(path).cloned().or_else(|| current.owners.get(path).cloned()).unwrap_or_else(|| PackageOwner {
@@ -238,7 +238,69 @@ pub(super) fn code_evidence(
                 Err(error) => stage.skipped(CoverageStage::References, dir, CoverageReason::ReadFailed, error.to_string()),
             }
         }
+    };
+    let removed_providers: BTreeSet<PathBuf> =
+        origins.iter().filter(|origin| origin.seed.id.is_none()).map(|origin| origin.package.clone()).collect();
+    let mut wanted: BTreeSet<PathBuf> = evidence::dependents_of(&base_edges, &removed_providers);
+    wanted.extend(removed_providers);
+    wanted.extend(changed.iter().cloned());
+    capture_base(&mut stage, &mut base, &wanted);
+
+    // Export deltas of changed packages with a changed Rust source.
+    let rust_changed: BTreeSet<PathBuf> = request
+        .rows
+        .iter()
+        .filter(|row| row.language == Some(ProgrammingLanguage::Rust))
+        .flat_map(|row| [&row.base, &row.current])
+        .flatten()
+        .filter_map(|side| side.owner.as_ref()?.manifest.as_ref().filter(|manifest| manifest.ends_with("Cargo.toml")).map(|manifest| root.join(manifest)))
+        .collect();
+    let changes: Vec<&SymbolChange> = request.rows.iter().flat_map(|row| &row.declarations).collect();
+    let mut deltas: BTreeMap<PathBuf, ExportDelta> = BTreeMap::new();
+    for manifest in &rust_changed {
+        let Some(owner) = current.owners.get(manifest).or_else(|| base.owners.get(manifest)).or_else(|| base_owner_of.get(manifest)) else { continue };
+        let current_view = current.inventories.get(manifest).map(|inventory| export_view(inventory, request.cache)).unwrap_or_default();
+        let base_view = base.inventories.get(manifest).map(|inventory| export_view(inventory, request.cache)).unwrap_or_default();
+        let mut limits: BTreeSet<_> = current_view.limits.clone();
+        if base.inventories.contains_key(manifest) {
+            limits.extend(base_view.limits.iter().copied());
+        }
+        // A package without a library on both sides exports nothing.
+        let no_library = |view: &ExportView| view.limits.contains(&crate::blast_radius::ExportLimit::NoLibrary);
+        if no_library(&current_view) && (no_library(&base_view) || !base.inventories.contains_key(manifest)) {
+            limits.remove(&crate::blast_radius::ExportLimit::NoLibrary);
+        }
+        if !limits.is_empty() {
+            let detail = limits.iter().map(|limit| format!("{limit:?}")).collect::<Vec<_>>().join(", ");
+            stage.limit(CoverageStage::Declarations, CoverageScope::Package { dir: owner.dir.clone() }, CoverageReason::ExportsLimited, Some(detail));
+        }
+        let changes = export_delta(root, &base_view, &current_view, &changes);
+        deltas.insert(manifest.clone(), ExportDelta { changes, limits: limits.into_iter().collect() });
     }
+    // A path whose base binding is gone or different is traced through the
+    // base: its providers are captured above, its consumers here.
+    let mut export_origins: Vec<(PathBuf, usize, Origin)> = Vec::new();
+    for (manifest, delta) in &deltas {
+        for (at, (change, path)) in delta.changes.iter().enumerate() {
+            let lost = change.base.is_some()
+                && (change.current.is_none() || change.kind == ExportChangeKind::AliasRedirected);
+            let Some(name) = path.last().filter(|_| lost) else { continue };
+            let seed = ReferenceSeed {
+                file: manifest.clone(),
+                language: ProgrammingLanguage::Rust,
+                id: None,
+                name: name.clone(),
+                qualified_name: change.path.clone(),
+                kind: SymbolKindV2::Unknown,
+                scope: SymbolScope::Item,
+                container_name: None,
+            };
+            let origin = Origin { root: 0, package: manifest.clone(), seed, base_id: None, export: Some(path.clone()) };
+            export_origins.push((manifest.clone(), at, origin));
+        }
+    }
+    let export_providers: BTreeSet<PathBuf> = export_origins.iter().map(|(manifest, ..)| manifest.clone()).collect();
+    capture_base(&mut stage, &mut base, &evidence::dependents_of(&base_edges, &export_providers));
 
     // Reads of every changed path, on the current side and, for paths the
     // working tree no longer has, in their base owner.
@@ -265,11 +327,13 @@ pub(super) fn code_evidence(
                         continue;
                     }
                     let origin = read.owner.as_ref().and_then(|reader| records.seed(inventory, &read.reader, &reader.id));
+                    let mut followed = false;
                     if let Some(seed) = origin {
-                        read_origins.push((reads.len(), Origin { root: 0, package: manifest.clone(), seed, base_id: None }));
+                        followed = true;
+                        read_origins.push((reads.len(), Origin { root: 0, package: manifest.clone(), seed, base_id: None, export: None }));
                     }
                     reader_targets.push(read.targets.clone());
-                    reads.push(read_evidence(root, target, ReadSide::Current, Some(owner.clone()), read, false));
+                    reads.push(read_evidence(root, target, ReadSide::Current, Some(owner.clone()), read, followed, false));
                 }
             }
         }
@@ -296,25 +360,37 @@ pub(super) fn code_evidence(
                     }
                     // A base reader is placed through the same declaration
                     // in the working tree, when it survives there.
-                    let surviving = read.owner.as_ref().and_then(|reader| {
-                        let inventory = current.inventories.get(manifest)?;
-                        records.seed_named(inventory, &read.reader, &reader.qualified_name)
-                    });
-                    let removed = read.owner.is_some() && surviving.is_none();
-                    if let Some(seed) = surviving {
-                        read_origins.push((reads.len(), Origin { root: 0, package: manifest.clone(), seed, base_id: None }));
+                    let mut surviving = match (&read.owner, current.inventories.get(manifest)) {
+                        (Some(reader), Some(inventory)) => records.seeds_named(inventory, &read.reader, &reader.qualified_name),
+                        _ => Vec::new(),
+                    };
+                    let removed = read.owner.is_some() && surviving.is_empty();
+                    let mut followed = false;
+                    // Of several variants, nothing says which one read the path.
+                    if surviving.len() == 1
+                        && let Some(seed) = surviving.pop()
+                    {
+                        followed = true;
+                        read_origins.push((reads.len(), Origin { root: 0, package: manifest.clone(), seed, base_id: None, export: None }));
                     }
                     reader_targets.push(Vec::new());
-                    reads.push(read_evidence(root, target, ReadSide::Base, owner.clone(), read, removed));
+                    reads.push(read_evidence(root, target, ReadSide::Base, owner.clone(), read, followed, removed));
                 }
             }
         }
     }
 
-    // One walk for every changed declaration and every reader.
+    // One walk for every changed declaration, reader and lost export.
     let seed_count = seeds.len();
+    let export_start = seed_count + reads.len();
     origins.extend(read_origins.into_iter().map(|(at, mut origin)| {
         origin.root = seed_count + at;
+        origin
+    }));
+    let roots = export_start + export_origins.len();
+    let export_slots: Vec<(PathBuf, usize)> = export_origins.iter().map(|(manifest, at, _)| (manifest.clone(), *at)).collect();
+    origins.extend(export_origins.into_iter().enumerate().map(|(at, (_, _, mut origin))| {
+        origin.root = export_start + at;
         origin
     }));
     let walk = evidence::walk(
@@ -328,31 +404,31 @@ pub(super) fn code_evidence(
             cache: request.cache,
         },
         origins,
-        seed_count + reads.len(),
+        roots,
     );
     let convert = Convert { root, current: &current.owners, base: &base.owners };
     for (at, found) in walk.roots.iter().enumerate() {
         if at < seed_count {
             let seed = &mut seeds[at];
-            seed.tests = found.tests.iter().map(|test| convert.test(test, false)).collect();
-            order_tests(&mut seed.tests);
-            seed.dependents = found.dependents.iter().map(|dependent| convert.dependent(dependent)).collect();
-            seed.dependents.sort_by(|left, right| {
-                let key = |dependent: &PackageDependent| {
-                    (dependent.distance, dependent.package.as_ref().and_then(|owner| owner.manifest.clone()), dependent.path.clone(), dependent.span.start_byte)
-                };
-                key(left).cmp(&key(right))
-            });
+            seed.tests = convert.tests(found, false);
+            seed.dependents = convert.dependents(found);
             seed.gaps = SearchGaps {
                 unexpanded_helpers: found.gaps.unexpanded_helpers,
                 name_only_helper_sites_unfollowed: found.gaps.name_only_helper_sites_unfollowed,
                 ownerless_sites_without_tests: found.gaps.ownerless_sites_without_tests,
                 unresolved_placement_sites: found.gaps.unresolved_placement_sites,
             };
-        } else {
+        } else if at < export_start {
             let read = &mut reads[at - seed_count];
-            read.tests = found.tests.iter().map(|test| convert.test(test, true)).collect();
-            order_tests(&mut read.tests);
+            read.tests = convert.tests(found, true);
+            read.dependents = convert.dependents(found);
+            read.callers_uncertain = found.callers_uncertain;
+        } else {
+            let (manifest, change) = &export_slots[at - export_start];
+            if let Some((change, _)) = deltas.get_mut(manifest).and_then(|delta| delta.changes.get_mut(*change)) {
+                change.tests = convert.tests(found, false);
+                change.dependents = convert.dependents(found);
+            }
         }
     }
     for (read, targets) in reads.iter_mut().zip(&reader_targets) {
@@ -363,11 +439,19 @@ pub(super) fn code_evidence(
             .cmp(&(&right.path, right.side, &right.reader, right.span.start_byte, &right.through))
     });
 
-    // Packages: the changed ones and every in-checkout dependent of them.
+    refine_workspace_inputs(build_inputs, request, &current, &base_manifests);
+
+    // Packages: the ones the change is in (they own a changed row, ship or may
+    // ship a changed file another package owns, or inherit a changed build input)
+    // and every in-checkout dependent of them.
     let mut packages: BTreeMap<PathBuf, PackageEvidence> = BTreeMap::new();
+    let embedders = reads.iter().filter(|read| read.role == ReadRole::ShippedEmbed || read.may_ship).filter_map(|read| read.package.as_ref());
+    let affected = build_inputs.iter().flat_map(|input| &input.affected);
     let mut listed: BTreeSet<PathBuf> = changed.clone();
-    listed.extend(evidence::dependents_of(&current_edges, &changed));
-    listed.extend(evidence::dependents_of(&base_edges, &changed));
+    listed.extend(embedders.chain(affected).filter_map(|owner| owner.manifest.as_deref()).filter(|manifest| manifest.ends_with("Cargo.toml")).map(|manifest| root.join(manifest)));
+    let sources = listed.clone();
+    listed.extend(evidence::dependents_of(&current_edges, &sources));
+    listed.extend(evidence::dependents_of(&base_edges, &sources));
     for manifest in &listed {
         let Some(owner) = current.owners.get(manifest).or_else(|| base.owners.get(manifest)).or_else(|| base_owner_of.get(manifest)).cloned() else { continue };
         let mut dependents: BTreeSet<PathBuf> = BTreeSet::new();
@@ -383,45 +467,15 @@ pub(super) fn code_evidence(
             .filter_map(|consumer| current.owners.get(consumer).or_else(|| base.owners.get(consumer)).cloned())
             .collect();
         let package_seeds: Vec<usize> = seeds.iter().enumerate().filter(|(_, seed)| manifest_path(root, &seed.package.dir) == *manifest).map(|(at, _)| at).collect();
+        let delta = deltas.remove(manifest).unwrap_or_default();
         packages.insert(manifest.clone(), PackageEvidence {
             owner,
             changed: changed.contains(manifest),
             seeds: package_seeds,
-            exports: Vec::new(),
-            export_limits: Vec::new(),
+            exports: delta.changes.into_iter().map(|(change, _)| change).collect(),
+            export_limits: delta.limits,
             dependents,
         });
-    }
-
-    // Export deltas of changed packages with a changed Rust source.
-    let rust_changed: BTreeSet<PathBuf> = request
-        .rows
-        .iter()
-        .filter(|row| row.language == Some(ProgrammingLanguage::Rust))
-        .flat_map(|row| [&row.base, &row.current])
-        .flatten()
-        .filter_map(|side| side.owner.as_ref()?.manifest.as_ref().filter(|manifest| manifest.ends_with("Cargo.toml")).map(|manifest| root.join(manifest)))
-        .collect();
-    let changes: Vec<&SymbolChange> = request.rows.iter().flat_map(|row| &row.declarations).collect();
-    for manifest in &rust_changed {
-        let Some(package) = packages.get_mut(manifest) else { continue };
-        let current_view = current.inventories.get(manifest).map(|inventory| export_view(inventory, request.cache)).unwrap_or_default();
-        let base_view = base.inventories.get(manifest).map(|inventory| export_view(inventory, request.cache)).unwrap_or_default();
-        package.exports = export_delta(root, &base_view, &current_view, &changes);
-        let mut limits: BTreeSet<_> = current_view.limits.clone();
-        if base.inventories.contains_key(manifest) {
-            limits.extend(base_view.limits.iter().copied());
-        }
-        // A package without a library on both sides exports nothing.
-        let no_library = |view: &ExportView| view.limits.contains(&crate::blast_radius::ExportLimit::NoLibrary);
-        if no_library(&current_view) && (no_library(&base_view) || !base.inventories.contains_key(manifest)) {
-            limits.remove(&crate::blast_radius::ExportLimit::NoLibrary);
-        }
-        package.export_limits = limits.into_iter().collect();
-        if !package.export_limits.is_empty() {
-            let detail = package.export_limits.iter().map(|limit| format!("{limit:?}")).collect::<Vec<_>>().join(", ");
-            stage.limit(CoverageStage::Declarations, CoverageScope::Package { dir: package.owner.dir.clone() }, CoverageReason::ExportsLimited, Some(detail));
-        }
     }
 
     // Coverage of the searches, per package.
@@ -474,9 +528,15 @@ pub(super) fn code_evidence(
         stage.coverage.insert(CoverageEntry { stage: stage_kind, scope: CoverageScope::Repository, status: CoverageStatus::Searched, reason: None, detail: None });
     }
 
-    refine_workspace_inputs(build_inputs, request, &current, &base_manifests);
+    let modules = ModuleRoutes::new(root, current.inventories, base.inventories, &changed);
+    CodeEvidence { packages: packages.into_values().collect(), seeds, reads, modules }
+}
 
-    CodeEvidence { packages: packages.into_values().collect(), seeds, reads }
+/// One package's export delta, each change with the path below its library.
+#[derive(Default)]
+struct ExportDelta {
+    changes: Vec<(ExportChange, Vec<String>)>,
+    limits: Vec<crate::blast_radius::ExportLimit>,
 }
 
 /// Coverage writes of this stage.
@@ -594,6 +654,7 @@ fn read_evidence(
     side: ReadSide,
     package: Option<PackageOwner>,
     read: &InputRead,
+    followed: bool,
     reader_removed: bool,
 ) -> ReadEvidence {
     ReadEvidence {
@@ -608,9 +669,13 @@ fn read_evidence(
         directory_prefix: read.directory_prefix,
         targets: read.targets.clone(),
         role: read.role,
+        followed,
+        callers_uncertain: false,
         tests: Vec::new(),
+        dependents: Vec::new(),
         binary_leads: Vec::new(),
         reader_removed,
+        may_ship: read.may_ship,
         through: target.through.clone(),
     }
 }
@@ -624,7 +689,8 @@ fn finish_read(read: &mut ReadEvidence, targets: &[crate::package::references::i
         if !target.test_context || !testable {
             continue;
         }
-        let narrowed = read.tests.iter().any(|test| match &test.placement {
+        let local = read.tests.iter().filter(|test| test.package.as_ref().map(|owner| &owner.dir) == read.package.as_ref().map(|owner| &owner.dir));
+        let narrowed = local.into_iter().any(|test| match &test.placement {
             TestPlacement::Placed(RunnerPlacement::Nextest(nextest)) => {
                 nextest.target.as_ref().is_some_and(|placed| placed.kind == target.kind && placed.name == target.name)
             }
@@ -653,6 +719,23 @@ struct Convert<'c> {
 impl Convert<'_> {
     fn owner(&self, manifest: &Path) -> Option<PackageOwner> {
         self.current.get(manifest).or_else(|| self.base.get(manifest)).cloned()
+    }
+
+    fn tests(&self, found: &RootFound, read: bool) -> Vec<WitnessedTest> {
+        let mut tests = found.tests.iter().map(|test| self.test(test, read)).collect::<Vec<_>>();
+        order_tests(&mut tests);
+        tests
+    }
+
+    fn dependents(&self, found: &RootFound) -> Vec<PackageDependent> {
+        let mut dependents = found.dependents.iter().map(|dependent| self.dependent(dependent)).collect::<Vec<_>>();
+        dependents.sort_by(|left, right| {
+            let key = |dependent: &PackageDependent| {
+                (dependent.distance, dependent.package.as_ref().and_then(|owner| owner.manifest.clone()), dependent.path.clone(), dependent.span.start_byte)
+            };
+            key(left).cmp(&key(right))
+        });
+        dependents
     }
 
     fn test(&self, found: &FoundTest, read: bool) -> WitnessedTest {
@@ -753,8 +836,9 @@ fn order_tests(tests: &mut [WitnessedTest]) {
     });
 }
 
-/// The export changes between two views of one package.
-fn export_delta(root: &Path, base: &ExportView, current: &ExportView, changes: &[&SymbolChange]) -> Vec<ExportChange> {
+/// The export changes between two views of one package, each with its path
+/// below the library.
+fn export_delta(root: &Path, base: &ExportView, current: &ExportView, changes: &[&SymbolChange]) -> Vec<(ExportChange, Vec<String>)> {
     let crate_name = current.crate_name.as_deref().or(base.crate_name.as_deref()).unwrap_or("crate");
     let modified = |path: &Path, qualified_name: &str, base_side: bool| {
         changes.iter().find(|change| {
@@ -817,17 +901,51 @@ fn export_delta(root: &Path, base: &ExportView, current: &ExportView, changes: &
             },
             (None, None) => continue,
         };
-        let mut written = vec![crate_name.to_owned()];
-        written.extend(path.iter().cloned());
-        found.push(ExportChange { kind, path: written.join("::"), base: old.map(binding), current: new.map(binding) });
+        found.push((kind, path.clone(), old.map(binding), new.map(binding)));
     }
+    for change in changes {
+        let types = |view: &ExportView, side: Option<&ChangeSide>| -> BTreeSet<Vec<String>> {
+            side.map(|side| view.member_types(&side.path, &side.id).into_iter().cloned().collect()).unwrap_or_default()
+        };
+        let (was, is) = (types(base, change.base.as_ref()), types(current, change.current.as_ref()));
+        for path in was.union(&is) {
+            // A type that appears or disappears is itself the change.
+            if !base.entries.contains_key(path) || !current.entries.contains_key(path) {
+                continue;
+            }
+            let (old, new) = (was.contains(path), is.contains(path));
+            let kind = match change.kind {
+                ChangeKind::Added => ExportChangeKind::Added,
+                ChangeKind::Removed => ExportChangeKind::Removed,
+                ChangeKind::Modified if old != new => ExportChangeKind::VisibilityChanged,
+                ChangeKind::Modified if change.classes.contains(&ChangeClass::Signature) => ExportChangeKind::SignatureChanged,
+                ChangeKind::Modified => continue,
+            };
+            let binding = |side: &ChangeSide| ExportBinding::Declaration {
+                path: report_path(root, &side.path),
+                qualified_name: change.qualified_name.clone(),
+                kind: change.symbol_kind,
+                span: side.span.clone(),
+            };
+            let mut member = path.clone();
+            member.push(change.name.clone());
+            found.push((kind, member, change.base.as_ref().filter(|_| old).map(binding), change.current.as_ref().filter(|_| new).map(binding)));
+        }
+    }
+    found.sort_by(|left, right| (&left.1, left.0).cmp(&(&right.1, right.0)));
     found
+        .into_iter()
+        .map(|(kind, path, base, current)| {
+            let written = std::iter::once(crate_name).chain(path.iter().map(String::as_str)).collect::<Vec<_>>().join("::");
+            (ExportChange { kind, path: written, base, current, tests: Vec::new(), dependents: Vec::new() }, path)
+        })
+        .collect()
 }
 
 /// Narrows a changed workspace manifest's `needs_review` when the only
 /// change is to `[workspace.dependencies]`: a member that inherits a
-/// changed entry (on either side) is affected, one whose manifests do not
-/// is cleared, and one whose manifest could not be read stays for review.
+/// changed entry (on either side) is affected, one whose current manifest
+/// could not be read stays for review, and any other is cleared.
 fn refine_workspace_inputs(
     inputs: &mut [BuildInputChange],
     request: &CodeRequest<'_, '_>,
@@ -849,11 +967,10 @@ fn refine_workspace_inputs(
                 .get(&manifest)
                 .and_then(|inventory| inventory.config.files.get("Cargo.toml"))
                 .and_then(|file| load_cargo_manifest(&file.path, &file.bytes).ok());
-            let then = base_manifests.get(&member.dir);
-            match (now.as_ref(), then) {
-                (None, None) => review.push(member),
-                (now, then) if now.is_some_and(uses) || then.is_some_and(uses) => input.affected.push(member),
-                _ => {}
+            if now.as_ref().is_some_and(uses) || base_manifests.get(&member.dir).is_some_and(uses) {
+                input.affected.push(member);
+            } else if now.is_none() {
+                review.push(member);
             }
         }
         input.needs_review = review;
@@ -1011,7 +1128,7 @@ fn fallback_path(path: &Path) -> GitPath {
 }
 
 /// `path` below `root` with `/` separators.
-fn rel(root: &Path, path: &Path) -> String {
+pub(super) fn rel(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
         Ok(relative) => relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"),
         Err(_) => path.display().to_string(),

@@ -33,8 +33,9 @@ of them planned:
 - [Damaged Stored Analyses](./cache-design/robustness.md): exactly which
   damaged, foreign or outdated data is refused, and what happens instead.
 - [The Symbol Index](./cache-design/symbol-index.md) (planned): multi-file
-  declaration and relationship queries (`hug index`, `get_symbols`), what
-  their answers mean, and the layout-2 database that stores them.
+  declaration and relationship queries (`hug index`), what their answers
+  mean, and the layout-2 database that stores them. The simpler
+  [scope inventories](#scope-inventories) below exist today.
 
 ## Using the cache
 
@@ -175,9 +176,79 @@ exit status.
 
 The database grows as files change, because the analysis of a file's old
 bytes stays stored. Clearing it is always safe; the next run parses again.
-Automatic removal of analyses no checkout has used for 30 days is
-**planned**: the database already records when each analysis was last used,
-but no command removes anything yet.
+
+Removal is also automatic. Publishing a [scope inventory](#scope-inventories)
+runs a **collection** when none ran in the last 24 hours. It removes:
+
+- an inventory whose root directory no longer exists, or that nothing has
+  published or confirmed for 30 days;
+- an analysis that no inventory lists and no run has used for 30 days.
+
+An unused analysis is never needed for a correct answer, so removing one only
+means its file is parsed again. `hug` itself publishes no inventory; a
+database only `hug` uses grows until you clear it.
+
+## Scope inventories
+
+Each stored analysis describes one file. A **scope inventory** adds the piece
+that is missing to answer for a whole directory: which source files it had,
+and which stored analysis each one matched. With it, a caller gets every
+declaration of a package without listing a folder or opening a source file.
+Darkmatter's symbol functions use inventories for editor suggestions, where a
+fast answer that may be a little old is better than a slow current one.
+
+Suppose a package holds `src/lib.rs` and `src/io.rs`. A program that indexes
+it does three things:
+
+```rust
+use tree_hugger::cache::{ScopeName, SymbolCache};
+use tree_hugger::{SourceFile, SymbolQuery, SymbolScope};
+
+let cache = SymbolCache::configured()?;
+let query = SymbolQuery::new().scopes([SymbolScope::Item, SymbolScope::Member]);
+
+// 1. Claim the scope before listing it.
+let claim = cache.begin_scope(ScopeName::directory("/work/demo"))?;
+// 2. Analyze every file, through the cache.
+let mut files = Vec::new();
+for path in ["/work/demo/src/lib.rs", "/work/demo/src/io.rs"] {
+    files.push((path.into(), cache.query(SourceFile::read(path)?, &query)?.analysis));
+}
+// 3. Publish the whole list at once.
+cache.publish_scope(&claim, files)?;
+
+// Later, or in another process: no listing and no source read.
+let stored = cache.stored_scope(&ScopeName::directory("/work/demo"), &query)?;
+```
+
+Two programs may index the same scope at the same time, and a file may
+change while one of them works. These rules keep every reader's answer
+consistent:
+
+- **A reader sees one whole inventory**, the previous one or the new one,
+  never a mixture. Publishing is one transaction, and a reader takes the list
+  and the declarations in one transaction too.
+- **A slow publisher cannot replace a newer inventory.** Each inventory has a
+  **generation** that goes up by one when the list changes. A claim remembers
+  the generation it saw, and a publication whose claim is out of date changes
+  nothing.
+- **An inventory is complete or not published.** If any listed analysis is
+  not in the database, nothing changes.
+- **Confirming an unchanged scope keeps its generation** and moves only the
+  time it was last verified, so a reader can tell how old its answer may be.
+
+| `publish_scope` returns | Meaning |
+| --- | --- |
+| `Published { generation }` | the inventory is now exactly your files |
+| `Unchanged { generation }` | it already was; it now counts as verified just now |
+| `Superseded` | someone else published after your claim; read theirs |
+| `Incomplete { missing }` | that many of your files have no stored analysis |
+
+A reader gets `None` for a scope nobody has published, which is different
+from an empty inventory: that one says the scope holds no source file. A
+stored file whose analysis is damaged, or lacks something the query asks for,
+is reported as unusable (`UnusableFile`) instead of as a file without
+declarations.
 
 ## One analysis per file content
 
@@ -384,7 +455,8 @@ cache: src/shapes.rs: inconsistent stored analysis: <what disagreed>
   such as Oxlint.
 - Lint policy (`--deny`, `--warn`, `--allow`, `--strict`), which is applied
   after the cache.
-- Anything across files: each stored analysis describes one file's bytes.
+- Relationships across files: each stored analysis describes one file's
+  bytes, and a [scope inventory](#scope-inventories) only lists files.
 
 `InProcessCache` and `InMemorySymbolCache` remain in the library for callers
 that want an in-memory map, but `hug` does not use them: each file is visited

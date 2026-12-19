@@ -10,12 +10,12 @@ use rusqlite::types::ValueRef;
 
 use super::schema::{self, PROJECTION_REVISION, Projection};
 use super::{
-    AnalysisKey, BATCH_LIMIT, Coverage, Finisher, NameMatch, ReadAnalysis, Reply, SectionKind, StoreError, finisher,
+    AnalysisKey, BATCH_LIMIT, Coverage, Finisher, NameMatch, PathKey, ReadAnalysis, ReadScope, ReadScopeFile, Reply, SectionKind,
+    StoreError, finisher,
 };
 use crate::cache::storage::Frame;
 use crate::file::query::Capability;
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) enum ReadJob {
     Read {
         key: AnalysisKey,
@@ -29,6 +29,15 @@ pub(super) enum ReadJob {
         names: Vec<String>,
         reply: Reply<Vec<(AnalysisKey, NameMatch)>>,
     },
+    /// A scope's published generation, `0` for none.
+    ScopeGeneration(PathKey, Reply<i64>),
+    /// A published scope's mapping with `sections` of each analysis.
+    Scope {
+        scope: PathKey,
+        sections: Vec<SectionKind>,
+        reply: Reply<Option<ReadScope>>,
+    },
+    #[cfg(test)]
     Keys(Reply<Vec<AnalysisKey>>),
 }
 
@@ -47,6 +56,14 @@ impl ReadJob {
                 reply,
                 lookup(connection, projections.projections(), &keys, &names).map_err(schema::classify),
             ),
+            ReadJob::ScopeGeneration(scope, reply) => finisher(
+                reply,
+                scope_row(connection, &scope).map(|row| row.map_or(0, |(_, generation, _)| generation)).map_err(schema::classify),
+            ),
+            ReadJob::Scope { scope, sections, reply } => {
+                finisher(reply, read_scope(connection, &scope, &sections).map_err(schema::classify))
+            }
+            #[cfg(test)]
             ReadJob::Keys(reply) => finisher(reply, all_keys(connection).map_err(schema::classify)),
         }
     }
@@ -55,6 +72,9 @@ impl ReadJob {
         let finish = match self {
             ReadJob::Read { reply, .. } => finisher(reply, Err(error)),
             ReadJob::Lookup { reply, .. } => finisher(reply, Err(error)),
+            ReadJob::ScopeGeneration(_, reply) => finisher(reply, Err(error)),
+            ReadJob::Scope { reply, .. } => finisher(reply, Err(error)),
+            #[cfg(test)]
             ReadJob::Keys(reply) => finisher(reply, Err(error)),
         };
         finish(None);
@@ -117,6 +137,35 @@ fn serve(connection: &mut Connection, batch: Vec<ReadJob>) {
     for finish in finishers {
         finish(end_error.clone());
     }
+}
+
+/// `(id, generation, last_used)` of `scope`'s row.
+fn scope_row(connection: &Connection, scope: &PathKey) -> rusqlite::Result<Option<(i64, i64, i64)>> {
+    connection
+        .prepare_cached("SELECT id, generation, last_used FROM package WHERE root = ?1")?
+        .query_row([&scope.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
+}
+
+pub(super) fn read_scope(connection: &Connection, scope: &PathKey, sections: &[SectionKind]) -> rusqlite::Result<Option<ReadScope>> {
+    let Some((id, generation, last_used)) = scope_row(connection, scope)?.filter(|(_, generation, _)| *generation > 0) else {
+        return Ok(None);
+    };
+    let mut mapped = connection.prepare_cached(
+        "SELECT file.path, file.analysis_key, analysis.language FROM file \
+         LEFT JOIN analysis ON analysis.key = file.analysis_key WHERE file.package_id = ?1 ORDER BY file.path",
+    )?;
+    let rows = mapped.query_map([id], |row| {
+        // A language of another type is damage the caller reports per file.
+        let language = row.get_ref(2)?.as_str().unwrap_or_default().to_owned();
+        Ok((PathKey(row.get(0)?), AnalysisKey(row.get(1)?), language))
+    })?;
+    let mut files = Vec::new();
+    for row in rows {
+        let (path, key, language) = row?;
+        files.push(ReadScopeFile { path, key, language, analysis: read_analysis(connection, key, sections)? });
+    }
+    Ok(Some(ReadScope { generation, last_used, files }))
 }
 
 /// Reads `sections` (in canonical order, each once) of `key` at its stored
@@ -351,6 +400,7 @@ fn placeholders(count: usize) -> String {
     text
 }
 
+#[cfg(test)]
 fn all_keys(connection: &Connection) -> rusqlite::Result<Vec<AnalysisKey>> {
     let mut statement = connection.prepare_cached("SELECT key FROM analysis ORDER BY key")?;
     let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;

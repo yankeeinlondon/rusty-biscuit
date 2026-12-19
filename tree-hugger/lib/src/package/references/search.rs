@@ -394,6 +394,14 @@ impl<'a> Side<'a> {
         Some((file, &analyzed.index))
     }
 
+    /// Every modeled declaration with its file.
+    pub(super) fn records(&self) -> impl Iterator<Item = (&Path, &SymbolRecord)> {
+        self.models
+            .iter()
+            .filter_map(|(path, analyzed)| Some((path.as_path(), analyzed.as_ref().as_ref().ok()?)))
+            .flat_map(|(path, analyzed)| analyzed.index.symbols.iter().map(move |record| (path, record)))
+    }
+
     pub(super) fn resolver(&self, language: ProgrammingLanguage) -> Option<&dyn PackageResolver> {
         self.resolvers.get(&ResolverFamily::of(language)).map(|resolver| resolver.as_ref())
     }

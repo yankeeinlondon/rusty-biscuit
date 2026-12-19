@@ -109,7 +109,8 @@ pub struct SearchGaps {
     pub unexpanded_helpers: usize,
     /// Name-only helper sites the walk did not follow.
     pub name_only_helper_sites_unfollowed: usize,
-    /// Ownerless sites with no recognized test in their file and placement.
+    /// Ownerless sites whose tests were not found: no recognized test is in
+    /// their file and placement, or the site is in another package.
     pub ownerless_sites_without_tests: usize,
     /// Reference sites whose module placement could not be proved.
     pub unresolved_placement_sites: usize,
@@ -190,14 +191,23 @@ pub enum ExportBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportChange {
     pub kind: ExportChangeKind,
-    /// The path another crate writes, crate name first (`geo::Point`).
+    /// The path another crate writes, crate name first (`geo::Point`, or
+    /// `geo::Point::norm` for a public member of an exported type).
     pub path: String,
     pub base: Option<ExportBinding>,
     pub current: Option<ExportBinding>,
+    /// The tests reached through uses of the path, when its base binding no
+    /// longer holds; empty for any other change, whose uses are those of
+    /// the declaration's [`SeedEvidence`]. Ordered as [`SeedEvidence::tests`].
+    pub tests: Vec<WitnessedTest>,
+    /// The current uses, in other packages, that the base bound through the
+    /// path, when its base binding no longer holds. `dangling` when the path
+    /// binds nothing now; a redirected path still resolves, elsewhere.
+    pub dependents: Vec<PackageDependent>,
 }
 
-/// One Rust package with a changed row, or a dependent the edge map
-/// reached.
+/// One Rust package with a changed row, one that embeds (or may embed) a
+/// changed file in shipped code, one a build input affects, or a dependent of those.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageEvidence {
     pub owner: PackageOwner,
@@ -257,12 +267,32 @@ pub struct ReadEvidence {
     /// `test_read` when a placed test reads it, itself or through a helper,
     /// or a test target is proved; else the read's own role.
     pub role: ReadRole,
-    /// Tests that read it, each with kind [`WitnessKind::InputRead`].
+    /// Whether the reading declaration's callers were searched. `false` for
+    /// a read outside any declaration, and for one whose declaration is gone
+    /// ([`Self::reader_removed`]): `tests` and `dependents` are then empty
+    /// without having been looked for.
+    pub followed: bool,
+    /// The declaration was followed, but `dependents` may miss other
+    /// packages: the reader's own package uses it, or a helper reached from
+    /// it, by name only or outside any declaration, or one of them can be used
+    /// without its name being written (a trait implementation's method, a
+    /// module, an exported macro). Uses from tests and imports do not count,
+    /// nor does the depth bound.
+    pub callers_uncertain: bool,
+    /// Tests that read it, each with kind [`WitnessKind::InputRead`]. A test
+    /// may be in another package than the reader.
     pub tests: Vec<WitnessedTest>,
+    /// Uses of the reading declaration in other packages, as
+    /// [`SeedEvidence::dependents`].
+    pub dependents: Vec<PackageDependent>,
     pub binary_leads: Vec<BinaryLead>,
     /// A base reader whose declaration is gone from the working tree: no
-    /// test can be placed for it.
+    /// test can be placed for it. `false`, with [`Self::followed`] `false`
+    /// too, when several declarations there have its name (`#[cfg]` variants).
     pub reader_removed: bool,
+    /// An embed that may be part of the shipped product: see
+    /// [`InputRead::may_ship`](crate::package::references::input_reads::InputRead::may_ship).
+    pub may_ship: bool,
     /// For a read of a document that transcludes [`Self::path`], the
     /// transclusion chain from that document (first) to the one including
     /// the path directly (last); empty for a direct read.

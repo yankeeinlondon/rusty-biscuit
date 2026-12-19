@@ -23,7 +23,7 @@ mod witnesses;
 pub use repository::{
     BuildInputChange, BuildInputKind, CoverageEntry, CoverageReason, CoverageScope, CoverageStage, CoverageStatus,
     CurrentRead, FileAnalysisStatus, LedgerChangeKind, LedgerRow, LedgerSide, PackageOwner, RepositoryFacts,
-    RepositoryRequest, Transclusion, TransclusionLookup, repository_facts,
+    RepositoryRequest, RustModuleStep, Transclusion, TransclusionLookup, repository_facts,
 };
 pub use crate::package::capture::{AdmitAll, LocalProbe, LocalReadObserver, LocalReadOutcome};
 pub use witnesses::{

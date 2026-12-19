@@ -387,10 +387,12 @@ rule over the captured `TREE_HUGGER_DB` value, launch directory, and home, so
 nothing is read from the process (`database::configured_db_path_from` gives
 just the path).
 
-`cache.query_stored(source, &query)` answers only from stored rows: it returns
-`Ok(Some(result))` when a stored analysis of those bytes covers the query, and
-`Ok(None)` otherwise, and it never parses, analyzes, or writes. A caller that
-must not wait on analysis (an editor) uses it.
+A caller that must not wait on analysis, or even on reading the files (an
+editor), can keep a list of a directory's files and their analyses in the
+database and read every declaration back from it:
+`cache.begin_scope`, `cache.publish_scope`, and `cache.stored_scope`. See
+[Scope inventories](./cache-design.md#scope-inventories) for a full example.
+`cached.analysis` identifies a query's stored analysis for that list.
 
 `cached.result` is exactly what `SourceFile::query` returns for the same
 query, so the cache never changes an answer. Cache trouble is never an

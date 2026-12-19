@@ -416,6 +416,24 @@ Modified (signature)
 1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
 ```
 
+`hug blast-radius` reports one package. For the whole checkout, run
+`claudine blast-radius` (see `claudine/docs/topics/blast-radius.md`): it
+compares every changed file in every package, follows Cargo dependencies
+into the packages that consume a changed interface, finds the tests that
+read a changed file, lists documents that may need an edit, and proposes
+test runs in three brackets. Two things decide how complete its answer is:
+
+- **Grammar tiers.** `hug` carries every grammar (the `extended` tier), but
+  Claudine and `md` carry only the `core` tier (Rust, Python, Bash,
+  JavaScript, TypeScript, Lua, Go). A changed Java or C++ file is still
+  listed there, with its analysis marked `grammar_unavailable` instead of
+  compared; see [Grammar Tiers](./grammar-tiers.md).
+- **Scope coverage.** Each stage of the repository report records which
+  scopes (the repository, a package, a path, a document root) it searched
+  in full, skipped, or searched only partly, with a reason such as
+  `depth_truncated` or `grammar_unavailable`. An empty result means
+  "nothing found" only where the scope is recorded as searched.
+
 `established` dependents are bound to the declaration in its own file;
 `resolved` ones are proven from another file by import, path or written
 receiver-type resolution, by the declaration's language
@@ -783,6 +801,7 @@ exact rules for the declaration commands.
 - [Symbol Reports](./symbol-reports.md): the declaration commands' full contract
 - [Scope-Aware References](./references.md): occurrences, confidence and `hug refs`
 - [Blast Radius](./blast-radius.md): changed declarations and their dependents, `hug blast-radius`
+- `claudine/docs/topics/blast-radius.md`: the repository-wide report, `claudine blast-radius`
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language kinds and visibility
 - [Symbol Records](./symbol-records.md): the JSON record fields
 - [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database behind `--no-cache` and `hug cache`

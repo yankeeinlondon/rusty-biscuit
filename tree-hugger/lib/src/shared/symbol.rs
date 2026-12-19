@@ -41,6 +41,26 @@ pub enum ProgrammingLanguage {
 }
 
 impl ProgrammingLanguage {
+    /// Every language, in the order extensions are matched.
+    pub const ALL: &[Self] = &[
+        Self::Rust,
+        Self::JavaScript,
+        Self::TypeScript,
+        Self::Go,
+        Self::Python,
+        Self::Java,
+        Self::Php,
+        Self::Perl,
+        Self::Bash,
+        Self::Zsh,
+        Self::C,
+        Self::Cpp,
+        Self::CSharp,
+        Self::Swift,
+        Self::Scala,
+        Self::Lua,
+    ];
+
     /// Returns a human-readable name for the language.
     pub fn name(&self) -> &'static str {
         match self {
@@ -111,26 +131,7 @@ impl ProgrammingLanguage {
     pub fn from_extension(extension: &str) -> Option<Self> {
         let ext = extension.to_ascii_lowercase();
 
-        [
-            Self::Rust,
-            Self::JavaScript,
-            Self::TypeScript,
-            Self::Go,
-            Self::Python,
-            Self::Java,
-            Self::Php,
-            Self::Perl,
-            Self::Bash,
-            Self::Zsh,
-            Self::C,
-            Self::Cpp,
-            Self::CSharp,
-            Self::Swift,
-            Self::Scala,
-            Self::Lua,
-        ]
-        .into_iter()
-        .find(|language| {
+        Self::ALL.iter().copied().find(|language| {
             language
                 .extensions()
                 .iter()

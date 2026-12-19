@@ -59,8 +59,14 @@ types, so a dependent is never claimed with more certainty than the source
 proves. [What is not covered yet](#what-is-not-covered-yet) lists the known
 gaps.
 
-For a report over a whole checkout rather than one package, including
-documents, manifests and files without a grammar, see
+For a report over a whole checkout rather than one package, run
+`claudine blast-radius` (see `claudine/docs/topics/blast-radius.md`). It
+compares every changed file, including documents, manifests and files
+whose grammar this build leaves out (see
+[Grammar Tiers](./grammar-tiers.md)), searches every package of the
+checkout, proposes test runs in three brackets, lists the documents that
+may need an edit, and records for each stage which scopes it searched in
+full and which it could not. The facts behind it are described in
 [Repository Facts](./repository-facts.md).
 
 ## How a report is built
@@ -779,9 +785,11 @@ dependent with `"dangling": true`.
 `hug blast-radius` reports one package, so it does not list these. The
 repository-wide [`repository_facts`](./repository-facts.md#tests-and-dependents-of-each-changed-declaration)
 does: each changed declaration lists its dependents in other packages and
-the consumer tests they lead to, at their total distance. **Planned:** the
-repository blast-radius report built on those facts carries them in its
-JSON; `hug blast-radius` stays a one-package report.
+the consumer tests they lead to, at their total distance. The repository
+blast-radius report built on those facts (`claudine blast-radius`, or
+Darkmatter's `blast_radius()`) proposes them as bracket 3 runs; see
+`darkmatter/docs/topics/blast-radius-report.md`. `hug blast-radius` stays a
+one-package report.
 
 In a Cargo workspace, a change to one package (the **provider**) can break
 code in another package that depends on it (a **consumer**). A consumer's
@@ -851,6 +859,12 @@ flowchart LR
   base commit's manifests and provider bound it to the removed
   declaration. A use the current provider now binds to something else is
   not a dependent.
+  [Repository facts](./repository-facts.md#rust-packages-and-their-export-delta)
+  also trace the exported path itself, so a use that a changed `pub use` now
+  sends elsewhere is listed there, under the export.
+- **Items that are not `pub`.** Another package cannot name them, so they
+  have no dependents there, not even a same-named method call that could not
+  be resolved.
 
 What stays a `name_only` lead, with its reason:
 

@@ -405,6 +405,13 @@ pub(crate) trait PackageResolver: Send + Sync {
         false
     }
 
+    /// Whether a library, proc-macro or binary target may compile the file
+    /// of `site` outside `#[cfg(test)]` through a module route that could not
+    /// be proved. `false` for a file no such route could reach.
+    fn may_ship_unproven(&self, _site: &UseSite<'_>) -> bool {
+        false
+    }
+
     /// Whether two placements of code in one file are the same authored
     /// route into that file in the same target (their modules may differ
     /// by the file's inline modules).
@@ -415,6 +422,14 @@ pub(crate) trait PackageResolver: Send + Sync {
     /// Whether the code at `byte` of `site` is inside an import declaration
     /// (`use …;`).
     fn in_import(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
+        false
+    }
+
+    /// Whether the declaration named at `byte` of `site` can be used by code
+    /// that never writes its name where the search looks: a trait
+    /// implementation's method (`format!("{page}")` calls `fmt`), a module
+    /// (an import reaches into it), an exported macro.
+    fn used_implicitly(&self, _site: &UseSite<'_>, _byte: u32) -> bool {
         false
     }
 

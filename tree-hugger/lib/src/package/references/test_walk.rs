@@ -42,6 +42,10 @@ pub(crate) struct SeedTests {
     pub unexpanded_helpers: usize,
     pub ownerless_sites_without_tests: usize,
     pub unresolved_placement_sites: usize,
+    /// The ordinary search met a use outside tests that it could not follow
+    /// to a caller, or a declaration used without its name; set by the
+    /// search, not by this walk.
+    pub callers_uncertain: bool,
 }
 
 /// Where a walk state's declaration is placed.
@@ -642,6 +646,7 @@ fn finish(walk: Walk) -> SeedTests {
         unexpanded_helpers: walk.unexpanded,
         ownerless_sites_without_tests: walk.ownerless.len(),
         unresolved_placement_sites: walk.unresolved.len(),
+        callers_uncertain: false,
     }
 }
 

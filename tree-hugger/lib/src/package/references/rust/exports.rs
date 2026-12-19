@@ -1,11 +1,12 @@
 //! The export view of a package's library: every path another crate can
 //! write below the library root (`pub` items, `pub mod` children and
-//! `pub use` re-exports), each with what it binds. Comparing the base and
+//! `pub use` re-exports), each with what it binds, and the members written
+//! below an exported type. Comparing the base and
 //! current views of a package gives its export delta. User contract:
 //! `tree-hugger/docs/repository-facts.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -16,7 +17,7 @@ use crate::change::CachePolicy;
 use crate::package::references::inventory::PackageInventory;
 use crate::package::references::resolver::{Lookup, ResolverFamily, RouteKind, RouteStep, Target};
 use crate::package::references::search::Side;
-use crate::shared::{ProgrammingLanguage, SymbolKindV2, TextSpan};
+use crate::shared::{ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolScope, TextSpan, VisibilityLevel};
 
 /// Export paths one view lists before it stops and says so.
 const MAX_ENTRIES: usize = 10_000;
@@ -69,6 +70,20 @@ pub(crate) struct ExportEntry {
     pub route: Vec<RouteStep>,
 }
 
+/// A method, field, variant or associated item and what decides whether
+/// other crates can use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExportedMember {
+    /// The in-file qualified name of the type or trait it belongs to.
+    container: String,
+    /// The member's own file declares that type or trait.
+    beside_type: bool,
+    /// Written `pub`. A trait's items and an enum's variants need no `pub`.
+    public: bool,
+    variant: bool,
+    is_test: bool,
+}
+
 /// The exported paths of one package's library.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ExportView {
@@ -76,6 +91,9 @@ pub(crate) struct ExportView {
     pub crate_name: Option<String>,
     /// By path below the library root.
     pub entries: BTreeMap<Vec<String>, ExportEntry>,
+    /// The package's type members, by file and ID; a member is written below
+    /// its type's path, so it has no entry of its own.
+    pub members: HashMap<(PathBuf, SymbolId), ExportedMember>,
     pub limits: BTreeSet<ExportLimit>,
 }
 
@@ -92,7 +110,56 @@ pub(crate) fn export_view(inventory: &PackageInventory, cache: CachePolicy<'_>) 
         return view;
     };
     resolver.collect_exports(&side, &mut view);
+    let types: HashSet<(&Path, &str)> = side
+        .records()
+        .filter(|(_, record)| matches!(record.kind, SymbolKindV2::Type | SymbolKindV2::Class | SymbolKindV2::Enum | SymbolKindV2::Trait))
+        .map(|(path, record)| (path, record.identity.qualified_name.as_str()))
+        .collect();
+    view.members = side
+        .records()
+        .filter(|(_, record)| record.scope == SymbolScope::Member)
+        .filter_map(|(path, record)| {
+            let (container, _) = record.identity.qualified_name.rsplit_once("::")?;
+            let member = ExportedMember {
+                container: container.to_owned(),
+                beside_type: types.contains(&(path, container)),
+                public: record.visibility.level == VisibilityLevel::Public,
+                variant: record.kind == SymbolKindV2::EnumVariant,
+                is_test: record.visibility.is_test,
+            };
+            Some(((path.to_path_buf(), record.id.clone()), member))
+        })
+        .collect();
     view
+}
+
+impl ExportView {
+    /// The exported paths of the type or trait through which other crates
+    /// can use the member `id` of `file`; empty when they cannot.
+    pub(crate) fn member_types(&self, file: &Path, id: &SymbolId) -> BTreeSet<&Vec<String>> {
+        let Some(member) = self.members.get(&(file.to_path_buf(), id.clone())).filter(|member| !member.is_test) else {
+            return BTreeSet::new();
+        };
+        let last = |name: &str| name.rsplit("::").next().unwrap_or(name).to_owned();
+        let types = |same: &dyn Fn(&Path, &str) -> bool| -> BTreeSet<&Vec<String>> {
+            self.entries
+                .iter()
+                .filter(|(_, entry)| match &entry.target {
+                    ExportedTarget::Declaration { path, qualified_name, kind, .. } => {
+                        same(path, qualified_name) && (member.public || member.variant || *kind == SymbolKindV2::Trait)
+                    }
+                    ExportedTarget::External { .. } => false,
+                })
+                .map(|(path, _)| path)
+                .collect()
+        };
+        if member.beside_type {
+            return types(&|path, name| path == file && name == member.container);
+        }
+        // An `impl` may be in another file than its type; its in-file name
+        // is then only the type's last segment.
+        types(&|path, name| path != file && last(name) == last(&member.container))
+    }
 }
 
 impl RustResolver {

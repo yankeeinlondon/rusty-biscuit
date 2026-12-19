@@ -135,6 +135,11 @@ pub struct InputRead {
     pub directory_prefix: bool,
     pub targets: Vec<ReadTarget>,
     pub role: ReadRole,
+    /// An embed outside test code that is no [`ReadRole::ShippedEmbed`], in a
+    /// file a library, proc-macro or binary may compile through a route that
+    /// could not be proved (a conditional or competing module declaration, or
+    /// a module a macro may generate).
+    pub may_ship: bool,
 }
 
 impl InputRead {
@@ -218,8 +223,8 @@ pub fn package_input_reads(inventory: &PackageInventory, repo_root: &Path, cache
             if paths.is_empty() {
                 continue;
             }
-            let (targets, role) = match &placements {
-                None => (Vec::new(), ReadRole::Unplaced(UnplacedReason::NoCargoPackage)),
+            let (targets, role, may_ship) = match &placements {
+                None => (Vec::new(), ReadRole::Unplaced(UnplacedReason::NoCargoPackage), false),
                 Some(resolver) => {
                     let (keys, unresolved) = resolver.site_placements(&site, fact.span.start_byte);
                     let targets: Vec<ReadTarget> = keys
@@ -234,7 +239,11 @@ pub fn package_input_reads(inventory: &PackageInventory, repo_root: &Path, cache
                         .collect();
                     let reason = unresolved.first().map_or(UnplacedReason::NoCrateRoot, |context| context.reason);
                     let role = role(fact.kind, &targets, reason);
-                    (targets, role)
+                    let may_ship = fact.kind == ReadKind::Embed
+                        && !fact.test_context
+                        && role != ReadRole::ShippedEmbed
+                        && resolver.may_ship_unproven(&site);
+                    (targets, role, may_ship)
                 }
             };
             report.reads.push(InputRead {
@@ -245,6 +254,7 @@ pub fn package_input_reads(inventory: &PackageInventory, repo_root: &Path, cache
                 directory_prefix,
                 targets,
                 role,
+                may_ship,
             });
         }
     }

@@ -14,6 +14,7 @@ mod facts;
 mod generics;
 mod lookup;
 mod members;
+pub(crate) mod modules;
 pub(crate) mod placement;
 pub(crate) mod reads;
 pub(crate) mod workspace;
@@ -27,10 +28,12 @@ use rayon::prelude::*;
 use tree_sitter::Tree;
 
 use super::config::ConfigLimit;
+use super::inventory::PackageInventory;
 use super::resolver::{
     ImplClause, Lookup, LookupResult, PackageResolver, PlacementIdentity, PlacementKey, ResolutionLimit, ResolverContext, RouteStep, Target,
     TestPlacementFact, UnresolvedContext, UseSite,
 };
+use crate::package::manifest::{CargoManifest, RustEdition};
 use crate::shared::{Occurrence, SymbolRecord, SymbolRef, SymbolScope};
 use lookup::SiteScope;
 use crates::Graph;
@@ -279,6 +282,25 @@ pub(crate) struct RustResolver {
     memo: Mutex<lookup::Memo>,
 }
 
+/// The facts of one source; empty when it does not parse.
+fn source_facts(source: &str) -> Arc<FileFacts> {
+    Arc::new(facts::parse(source).map(|tree| facts::extract(&tree, source, None)).unwrap_or_default())
+}
+
+/// The module graph of `inventory` over the sources at `paths`, whose facts
+/// are `facts`, under its manifest and effective edition.
+fn module_graph(
+    inventory: &PackageInventory,
+    (manifest, edition): &(CargoManifest, RustEdition),
+    paths: &[&Path],
+    facts: &[Arc<FileFacts>],
+) -> Graph {
+    let listed = inventory.files.iter().map(|file| &file.path)
+        .chain(inventory.inaccessible.iter().map(|file| &file.path))
+        .chain(&inventory.config.cargo_target_paths);
+    crates::build(manifest, *edition, &inventory.scope.root, paths, facts, listed)
+}
+
 pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
     let (manifest, config_limit) = match cx.config.cargo_manifest() {
         Ok(manifest) => (manifest, None),
@@ -287,10 +309,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
     let facts: Vec<Arc<FileFacts>> = cx
         .files
         .par_iter()
-        .map(|input| {
-            let source = input.source.source();
-            Arc::new(facts::parse(source).map(|tree| facts::extract(&tree, source, None)).unwrap_or_default())
-        })
+        .map(|input| source_facts(input.source.source()))
         .collect();
     let records = cx
         .files
@@ -311,12 +330,7 @@ pub(crate) fn build(cx: &ResolverContext<'_>) -> Box<dyn PackageResolver> {
     let paths: Vec<PathBuf> = cx.files.iter().map(|input| input.path.to_path_buf()).collect();
     let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let graph = match &manifest {
-        Some((manifest, edition)) => {
-            let listed = cx.inventory.files.iter().map(|file| &file.path)
-                .chain(cx.inventory.inaccessible.iter().map(|file| &file.path))
-                .chain(&cx.config.cargo_target_paths);
-            crates::build(manifest, *edition, &cx.scope.root, &path_refs, &facts, listed)
-        }
+        Some(manifest) => module_graph(cx.inventory, manifest, &path_refs, &facts),
         None => Graph::default(),
     };
     let cargo_package = manifest.as_ref().is_some_and(|(manifest, _)| manifest.package.is_some());
@@ -1008,6 +1022,10 @@ impl PackageResolver for RustResolver {
         self.rust_placement_test_gated(key)
     }
 
+    fn may_ship_unproven(&self, site: &UseSite<'_>) -> bool {
+        self.rust_may_ship_unproven(site)
+    }
+
     fn site_placements(&self, site: &UseSite<'_>, byte: u32) -> (Vec<PlacementKey>, Vec<UnresolvedContext>) {
         self.rust_site_placements(site, byte)
     }
@@ -1037,6 +1055,10 @@ impl PackageResolver for RustResolver {
             }
             false
         })
+    }
+
+    fn used_implicitly(&self, site: &UseSite<'_>, byte: u32) -> bool {
+        self.rust_used_implicitly(site, byte)
     }
 
     fn resolve_relation(&self, site: &UseSite<'_>, record: &SymbolRecord, target: &SymbolRef) -> Lookup {

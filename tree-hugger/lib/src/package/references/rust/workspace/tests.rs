@@ -159,6 +159,7 @@ impl Checkout {
                 container_name: record.identity.container_name.clone(),
             },
             base_id: None,
+            export: None,
         }
     }
 
@@ -323,4 +324,87 @@ fn a_removed_export_keeps_only_unrebound_current_uses_as_dangling() {
     checkout.write("prov/src/imp.rs", &format!("{PROV_IMP}\npub fn gone() -> u8 {{\n    5\n}}\n"));
     let rebound = checkout.capture();
     assert!(run(&rebound, Some(&base), std::slice::from_ref(&seed))[0].dependents.is_empty());
+}
+
+const HELPER: &str = "pub fn helper() -> u8 {\n    1\n}\n";
+
+/// The trace of the export `prov::<name>`, whatever it bound.
+fn export_seed(checkout: &Checkout, name: &str) -> CrossPackageSeed {
+    let manifest = checkout.manifest("prov");
+    CrossPackageSeed {
+        seed: ReferenceSeed {
+            file: manifest.clone(),
+            language: ProgrammingLanguage::Rust,
+            id: None,
+            name: name.to_owned(),
+            qualified_name: format!("prov::{name}"),
+            kind: crate::shared::SymbolKindV2::Unknown,
+            scope: crate::shared::SymbolScope::Item,
+            container_name: None,
+        },
+        provider: manifest,
+        base_id: None,
+        export: Some(vec![name.to_owned()]),
+    }
+}
+
+#[test]
+fn a_redirected_export_keeps_every_use_that_the_base_led_through_it() {
+    let checkout = Checkout::new();
+    let base = checkout.capture();
+    let mut declaration = checkout.seed(&base, "prov", "src/lib.rs", "helper");
+    declaration.base_id = declaration.seed.id.take();
+    checkout.write("prov/src/lib.rs", &PROV_LIB.replace(HELPER, "pub use imp::other as helper;\n"));
+    checkout.write("prov/src/imp.rs", &format!("{PROV_IMP}\npub fn other() -> u8 {{\n    5\n}}\n"));
+    let current = checkout.capture();
+    let found = run(&current, Some(&base), &[export_seed(&checkout, "helper"), declaration, export_seed(&checkout, "gone")]);
+
+    let lines = checkout.render(&found[0]);
+    assert_eq!(in_package(&lines, "app"), ["Resolved app/src/lib.rs#run: helper via [p>prov]; p::helper via [p>prov]"]);
+    assert_eq!(in_package(&lines, "inherit"), ["Resolved inherit/src/lib.rs#go: prov::helper via [prov>prov]"]);
+    assert_eq!(in_package(&lines, "top"), ["Resolved top/src/lib.rs#twice: mid::helper via [mid>mid,prov>prov]; mid::assist via [mid>mid,prov>prov]"]);
+    assert_eq!(in_package(&lines, "opt"), ["NameOnly opt/src/lib.rs#maybe: prov::helper via [prov>prov] !ConditionalDeclaration ~Optional"]);
+    assert!(in_package(&lines, "other").is_empty() && in_package(&lines, "fake").is_empty(), "{lines:?}");
+
+    // The removed declaration itself has no current use: every path that led
+    // to it binds something else.
+    assert!(found[1].dependents.is_empty(), "{:?}", checkout.render(&found[1]));
+    // Another export of the same library has its own uses only.
+    assert_eq!(checkout.render(&found[2]), ["Resolved app/src/lib.rs#old: p::gone via [p>prov]"]);
+}
+
+#[test]
+fn a_removed_export_leaves_its_uses_dangling_through_reexports() {
+    let checkout = Checkout::new();
+    let base = checkout.capture();
+    checkout.write("prov/src/lib.rs", &PROV_LIB.replace(HELPER, "fn helper() -> u8 {\n    1\n}\n"));
+    let current = checkout.capture();
+    let lines = checkout.render(&run(&current, Some(&base), &[export_seed(&checkout, "helper")])[0]);
+    assert_eq!(in_package(&lines, "app"), ["Resolved dangling app/src/lib.rs#run: helper via [p>prov]; p::helper via [p>prov]"]);
+    assert_eq!(in_package(&lines, "top"), ["Resolved dangling top/src/lib.rs#twice: mid::helper via [mid>mid,prov>prov]; mid::assist via [mid>mid,prov>prov]"]);
+}
+
+#[test]
+fn a_redirected_export_is_followed_through_a_renaming_import() {
+    let checkout = Checkout::new();
+    checkout.write("app/src/lib.rs", "use p::helper as assistant;\n\npub fn run() -> u8 {\n    assistant()\n}\n");
+    let base = checkout.capture();
+    checkout.write("prov/src/lib.rs", &PROV_LIB.replace(HELPER, "pub use gone as helper;\n"));
+    let current = checkout.capture();
+    let lines = checkout.render(&run(&current, Some(&base), &[export_seed(&checkout, "helper")])[0]);
+    assert_eq!(in_package(&lines, "app"), ["Resolved app/src/lib.rs#run: assistant via [p>prov]"]);
+}
+
+/// `map.helper()` cannot be resolved, so it may be a use of a public item of
+/// that name, never of a private one.
+#[test]
+fn an_unresolved_use_is_no_lead_to_an_item_other_packages_cannot_name() {
+    let checkout = Checkout::new();
+    checkout.write("app/src/lib.rs", "pub fn run(map: &p::Thing) -> u8 {\n    map.helper() + map.internal()\n}\n");
+    let current = checkout.capture();
+    let public = checkout.seed(&current, "prov", "src/lib.rs", "helper");
+    let private = checkout.seed(&current, "prov", "src/lib.rs", "internal");
+    let found = run(&current, None, &[public, private]);
+    assert_eq!(in_package(&checkout.render(&found[0]), "app").len(), 1, "control: {:?}", checkout.render(&found[0]));
+    assert!(found[1].dependents.is_empty(), "{:?}", checkout.render(&found[1]));
 }

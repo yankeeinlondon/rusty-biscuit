@@ -14,7 +14,7 @@ use sniff::filesystem::repo::{Package, PackageEcosystem, RepoInfo};
 use tempfile::TempDir;
 use tree_hugger::blast_radius::{
     AdmitAll, BuildInputKind, CoverageReason, CoverageScope, CoverageStatus, CurrentRead, FileAnalysisStatus,
-    LedgerChangeKind, LedgerRow, LocalProbe, LocalReadObserver, LocalReadOutcome, RepositoryFacts, RepositoryRequest,
+    LedgerChangeKind, LedgerRow, LocalProbe, LocalReadObserver, LocalReadOutcome, ReadSide, RepositoryFacts, RepositoryRequest,
     repository_facts,
 };
 use tree_hugger::change::{CachePolicy, ChangeKind};
@@ -428,4 +428,52 @@ fn a_refused_path_is_never_probed_and_keeps_its_row() {
     assert!(facts.coverage.iter().any(|entry| entry.scope == CoverageScope::Path { path: secret.clone() }
         && entry.status == CoverageStatus::Limited
         && entry.reason == Some(CoverageReason::ReadDenied)));
+}
+
+/// `path`'s routes on `side`, each as its steps' `file#name`.
+fn module_routes(facts: &RepositoryFacts, side: ReadSide, path: &str) -> Vec<Vec<String>> {
+    facts
+        .rust_module_routes(side, path)
+        .iter()
+        .map(|route| route.iter().map(|step| format!("{}#{}", step.path, step.qualified_name)).collect())
+        .collect()
+}
+
+#[test]
+fn module_routes_follow_each_side_of_the_change() {
+    let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let (edited, same, added) = (manifest("edited"), manifest("same"), manifest("added"));
+    let repo = committed(&[
+        ("edited/Cargo.toml", &edited),
+        ("edited/src/lib.rs", "pub mod old;\npub mod outer {\n    pub mod api;\n}\n"),
+        ("edited/src/old.rs", "pub fn run() {}\n"),
+        ("edited/src/outer/api.rs", "pub fn run() {}\n"),
+        ("same/Cargo.toml", &same),
+        ("same/src/lib.rs", "pub mod api;\n"),
+        ("same/src/api.rs", "pub fn run() {}\n"),
+    ]);
+    let root = repo.path();
+    std::fs::remove_file(root.join("edited/src/old.rs")).unwrap();
+    write(root, "edited/src/lib.rs", "pub mod new;\npub mod outer {\n    pub mod api;\n}\n");
+    write(root, "edited/src/new.rs", "pub fn run() {}\n");
+    write(root, "added/Cargo.toml", &added);
+    write(root, "added/src/lib.rs", "pub mod api;\n");
+    write(root, "added/src/api.rs", "pub fn run() {}\n");
+    let packages = ["edited", "same", "added"].map(|name| cargo_package(name, name, Some("0.1.0")));
+    let facts = facts(root, &catalog(root, packages.to_vec()), &AdmitAll);
+    let none: [[&str; 0]; 0] = [];
+
+    let outer = [["edited/src/lib.rs#outer", "edited/src/lib.rs#outer::api"]];
+    for side in [ReadSide::Current, ReadSide::Base] {
+        assert_eq!(module_routes(&facts, side, "edited/src/outer/api.rs"), outer);
+        assert_eq!(module_routes(&facts, side, "same/src/api.rs"), [["same/src/lib.rs#api"]]);
+        assert_eq!(module_routes(&facts, side, "edited/src/lib.rs"), none, "a crate root has no route");
+        assert_eq!(module_routes(&facts, side, "elsewhere/src/api.rs"), none);
+    }
+    assert_eq!(module_routes(&facts, ReadSide::Base, "edited/src/old.rs"), [["edited/src/lib.rs#old"]]);
+    assert_eq!(module_routes(&facts, ReadSide::Current, "edited/src/old.rs"), none);
+    assert_eq!(module_routes(&facts, ReadSide::Current, "edited/src/new.rs"), [["edited/src/lib.rs#new"]]);
+    assert_eq!(module_routes(&facts, ReadSide::Base, "edited/src/new.rs"), none);
+    assert_eq!(module_routes(&facts, ReadSide::Current, "added/src/api.rs"), [["added/src/lib.rs#api"]]);
+    assert_eq!(module_routes(&facts, ReadSide::Base, "added/src/api.rs"), none, "the base has no such package");
 }

@@ -35,9 +35,12 @@ use crate::package::manifest::load_cargo_manifest;
 use crate::package::tree_package::MANIFESTS;
 use crate::shared::ProgrammingLanguage;
 
-use super::witnesses::{PackageEvidence, ReadEvidence, SeedEvidence};
+use super::witnesses::{PackageEvidence, ReadEvidence, ReadSide, SeedEvidence};
 
 mod code;
+mod modules;
+
+pub use modules::RustModuleStep;
 
 /// One repository-facts request.
 #[derive(Clone)]
@@ -330,9 +333,24 @@ pub struct RepositoryFacts {
     /// position.
     pub reads: Vec<ReadEvidence>,
     base_tree: Option<BaseTree>,
+    modules: modules::ModuleRoutes,
 }
 
 impl RepositoryFacts {
+    /// Every route from a crate root to the Rust file `path`
+    /// (repository-relative, `/`-separated) on `side`: the `mod` items that
+    /// mount it, outermost first. A file belongs to each module on each of
+    /// its routes.
+    ///
+    /// Empty for a crate root, a file no `mod` item mounts for certain (a
+    /// `cfg_attr` path, or a name with two files), one outside every captured
+    /// Cargo package, and one the read observer refused. The routes of a
+    /// package are worked out on the first question about it, from the
+    /// sources already captured; nothing is read.
+    pub fn rust_module_routes(&self, side: ReadSide, path: &str) -> &[Vec<RustModuleStep>] {
+        self.modules.of(side, path)
+    }
+
     /// The pinned base tree, kept open for later stages; `None` for an
     /// unborn base.
     pub fn base_tree(&self) -> Option<&BaseTree> {
@@ -496,6 +514,7 @@ pub fn repository_facts(request: RepositoryRequest<'_>) -> Result<RepositoryFact
         seeds: evidence.seeds,
         reads: evidence.reads,
         base_tree,
+        modules: evidence.modules,
     })
 }
 

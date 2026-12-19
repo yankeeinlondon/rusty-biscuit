@@ -247,6 +247,10 @@ pub struct CachedQueryResult {
     /// Exactly what an uncached [`SourceFile::query`] returns.
     pub result: SymbolQueryResult,
     pub lookup: CacheLookup,
+    /// The analysis the source is stored under (or would be, when
+    /// [`write_error`](Self::write_error) is set or the database could not
+    /// serve), for a [`SymbolCache::publish_scope`] mapping.
+    pub analysis: AnalysisKey,
     /// Why storing the analysis failed, if it did. The result is complete
     /// either way.
     pub write_error: Option<CacheError>,
@@ -351,7 +355,7 @@ impl SymbolCache {
         self.unavailable.get().map(String::as_str)
     }
 
-    fn note_unavailable(&self, reason: &str) {
+    pub(super) fn note_unavailable(&self, reason: &str) {
         let _ = self.unavailable.get_or_init(|| reason.to_owned());
     }
 
@@ -430,6 +434,7 @@ impl SymbolCache {
                 let result = CachedQueryResult {
                     result: project(analyzed.index, query).finish(query, is_test_file),
                     lookup: CacheLookup::Miss(CacheMiss::Unavailable(error.to_string())),
+                    analysis: key,
                     write_error: None,
                 };
                 return Ok((result, source));
@@ -469,6 +474,7 @@ impl SymbolCache {
                     let hit = CachedQueryResult {
                         result: project(stored.index, query).finish(query, is_test_file),
                         lookup: CacheLookup::Hit,
+                        analysis: key,
                         write_error: None,
                     };
                     let source = if untrusted.is_empty() {
@@ -507,58 +513,10 @@ impl SymbolCache {
         let result = CachedQueryResult {
             result: project(index, query).finish(query, is_test_file),
             lookup,
+            analysis: key,
             write_error,
         };
         Ok((result, source))
-    }
-
-    /// `query` over `source` answered from a stored analysis alone, or
-    /// `None` when the store holds none that covers it (or cannot be read).
-    /// Nothing is parsed, analyzed, or written, so an answer never waits on
-    /// analysis; an editor serves what is stored and leaves the rest to a
-    /// background refresh.
-    ///
-    /// ## Errors
-    ///
-    /// As [`FingerprintInputs::shipped`].
-    pub fn query_stored(
-        &self,
-        source: &SourceFile,
-        query: &SymbolQuery,
-    ) -> Result<Option<SymbolQueryResult>, TreeHuggerError> {
-        let fingerprints = self.fingerprints(source)?;
-        let key = analysis_key(source, &fingerprints.records);
-        let is_test_file = source.is_test_file();
-        let diagnostics_fingerprint =
-            fingerprints.diagnostics[usize::from(source.uses_experimental_semantics())].as_str();
-        let store = match self.store() {
-            Ok(store) => store,
-            Err(error) => {
-                self.note_unavailable(&error.to_string());
-                return Ok(None);
-            }
-        };
-        let mut stored = match read_stored(store, key, source, &sections_for(query)) {
-            Ok(stored) => stored,
-            Err((miss, _)) => {
-                if let CacheMiss::Unavailable(reason) = &miss {
-                    self.note_unavailable(reason);
-                }
-                return Ok(None);
-            }
-        };
-        let mut coverage = stored.coverage_query();
-        if coverage.requires(Capability::Diagnostics)
-            && stored.coverage.diagnostics_fingerprint.as_deref() != Some(diagnostics_fingerprint)
-        {
-            coverage = coverage.without(Capability::Diagnostics);
-            stored.index.diagnostics.clear();
-        }
-        if !coverage.selects_all_of(query) || !coverage.capabilities_missing_for(query).is_empty() {
-            return Ok(None);
-        }
-        self.touch(key);
-        Ok(Some(project(stored.index, query).finish(query, is_test_file)))
     }
 
     /// Stores `index`, a result of `publication.coverage`. When a concurrent
@@ -696,7 +654,7 @@ impl SymbolCache {
         )
     }
 
-    fn store(&self) -> Result<&Store, &StoreError> {
+    pub(super) fn store(&self) -> Result<&Store, &StoreError> {
         self.store.get_or_init(|| Store::open(&self.path)).as_ref()
     }
 
@@ -899,6 +857,15 @@ fn coverage_query(coverage: &Coverage, diagnostics_fingerprint: &str) -> SymbolQ
     }
 }
 
+/// The query `coverage` answers, diagnostics of any fingerprint included.
+pub(super) fn covered_query(coverage: &Coverage) -> SymbolQuery {
+    let query = SymbolQuery::new().capabilities(coverage.capabilities.iter().copied());
+    match &coverage.kinds {
+        Some(kinds) => query.kinds(kinds.iter().copied()),
+        None => query,
+    }
+}
+
 /// A stored analysis as read, decoded, validated and rebound.
 pub(super) struct Stored {
     pub(super) generation: i64,
@@ -914,11 +881,7 @@ pub(super) struct Stored {
 
 impl Stored {
     fn coverage_query(&self) -> SymbolQuery {
-        let query = SymbolQuery::new().capabilities(self.coverage.capabilities.iter().copied());
-        match &self.coverage.kinds {
-            Some(kinds) => query.kinds(kinds.iter().copied()),
-            None => query,
-        }
+        covered_query(&self.coverage)
     }
 
     /// This analysis with every section its coverage implies, reading the
@@ -966,9 +929,35 @@ pub(super) fn decode_stored(
     source: &SourceFile,
     requested: &[SectionKind],
 ) -> Result<Stored, CacheMiss> {
+    let DecodedAnalysis { generation, coverage, loaded, sections, links, untrusted_projections } =
+        decode_sections(read, source.language(), source.path(), requested)?;
+    let index = assemble(&coverage, sections, source)?;
+    Ok(Stored { generation, coverage, loaded, index, links, untrusted_projections })
+}
+
+/// A read analysis whose sections decoded and agree with its coverage, not
+/// yet checked against a source.
+pub(super) struct DecodedAnalysis {
+    generation: i64,
+    pub(super) coverage: Coverage,
+    loaded: BTreeSet<SectionKind>,
+    pub(super) sections: DecodedSections,
+    links: Vec<(SymbolId, Locator)>,
+    untrusted_projections: Vec<Projection>,
+}
+
+/// Decodes the sections of one read analysis, rebound to a file of
+/// `language` at `path`. A requested section the coverage implies but the
+/// read lacks is a miss.
+pub(super) fn decode_sections(
+    read: ReadAnalysis,
+    language: ProgrammingLanguage,
+    path: &Path,
+    requested: &[SectionKind],
+) -> Result<DecodedAnalysis, CacheMiss> {
     let coverage = read.coverage.map_err(|error| CacheMiss::Malformed(format!("coverage: {error}")))?;
     let implied = implied_sections(&coverage);
-    let mut binding = Binding::new(source.language(), source.path());
+    let mut binding = Binding::new(language, path);
     let mut decoded = DecodedSections::default();
     let mut loaded = BTreeSet::new();
     for (kind, wire_version, frame) in &read.sections {
@@ -985,29 +974,30 @@ pub(super) fn decode_stored(
     if requested.iter().any(|kind| implied.contains(kind) && !loaded.contains(kind)) {
         return Err(CacheMiss::Inconsistent("a section its coverage implies is missing"));
     }
-    let index = assemble(&coverage, decoded, source)?;
-    Ok(Stored {
+    Ok(DecodedAnalysis {
         generation: read.generation,
         coverage,
         loaded,
-        index,
+        sections: decoded,
         links: binding.into_links().collect(),
         untrusted_projections: read.untrusted_projections,
     })
 }
 
-/// The index of `source` the decoded sections hold, after every check a
-/// stored analysis must pass.
-fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) -> Result<FileSymbolIndex, CacheMiss> {
-    let DecodedSections { items, parsed_with_recovery, locals, imports, evidence, diagnostics, comparison, input_reads, docs, metrics } =
-        decoded;
-    let (mut items, slots) = items.ok_or(CacheMiss::Inconsistent("no items section"))?;
-    let mut locals = locals;
-    if let Some(docs) = docs {
+/// Takes the records of a decoded analysis, in analysis order, after every
+/// check that needs no source text: its own sections agree with each other
+/// and with its coverage.
+pub(super) fn checked_records(
+    coverage: &Coverage,
+    decoded: &mut DecodedSections,
+) -> Result<Vec<SymbolRecord>, CacheMiss> {
+    let (mut items, slots) = decoded.items.take().ok_or(CacheMiss::Inconsistent("no items section"))?;
+    let mut locals = decoded.locals.take();
+    if let Some(docs) = decoded.docs.take() {
         docs.apply(&mut items, slots.len(), locals.as_deref_mut(), |record, entry| entry.apply(record))
             .map_err(CacheMiss::Inconsistent)?;
     }
-    if let Some(metrics) = metrics {
+    if let Some(metrics) = decoded.metrics.take() {
         metrics
             .apply(&mut items, slots.len(), locals.as_deref_mut(), |record, entry| {
                 let metrics = entry.ok_or("a record without metrics under the metrics capability")?;
@@ -1016,8 +1006,32 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
             })
             .map_err(CacheMiss::Inconsistent)?;
     }
-    let full_records = locals.is_some();
     let records = sections::merge_records(items, &slots, locals).map_err(CacheMiss::Inconsistent)?;
+    // Without its capability a record holds no set flag; a stored one would
+    // be served as computed when it was not. Metrics are their own section,
+    // which exists exactly under their capability and holds a facet per
+    // record.
+    if !coverage.capabilities.contains(&Capability::Flags)
+        && records.iter().any(|record| {
+            record.visibility.is_test || record.visibility.is_deprecated || record.visibility.is_runnable_test
+        })
+    {
+        return Err(CacheMiss::Inconsistent("a flag set without the flags capability"));
+    }
+    if let Some(kinds) = &coverage.kinds
+        && records.iter().any(|record| !kinds.contains(&record.kind))
+    {
+        return Err(CacheMiss::Inconsistent("a record of a kind the analysis does not cover"));
+    }
+    Ok(records)
+}
+
+/// The index of `source` the decoded sections hold, after every check a
+/// stored analysis must pass.
+fn assemble(coverage: &Coverage, mut decoded: DecodedSections, source: &SourceFile) -> Result<FileSymbolIndex, CacheMiss> {
+    let full_records = decoded.locals.is_some();
+    let records = checked_records(coverage, &mut decoded)?;
+    let DecodedSections { parsed_with_recovery, imports, evidence, diagnostics, comparison, input_reads, .. } = decoded;
     let capabilities = &coverage.capabilities;
     let language = source.language();
 
@@ -1030,22 +1044,6 @@ fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) 
         }
         None => Vec::new(),
     };
-    // Without its capability a record holds no set flag; a stored one would
-    // be served as computed when it was not. Metrics are their own section,
-    // which exists exactly under their capability and holds a facet per
-    // record.
-    if !capabilities.contains(&Capability::Flags)
-        && records.iter().any(|record| {
-            record.visibility.is_test || record.visibility.is_deprecated || record.visibility.is_runnable_test
-        })
-    {
-        return Err(CacheMiss::Inconsistent("a flag set without the flags capability"));
-    }
-    if let Some(kinds) = &coverage.kinds
-        && records.iter().any(|record| !kinds.contains(&record.kind))
-    {
-        return Err(CacheMiss::Inconsistent("a record of a kind the analysis does not cover"));
-    }
     let lines = LineStarts::new(source.source());
     if let Some(imports) = &imports {
         let has_reexports = capabilities.contains(&Capability::Reexports);

@@ -162,6 +162,22 @@ flowchart TD
 | `NonTestRead` | only non-test code of a library or binary reads it, or only an example or benchmark compiles it | `manifest_dir!().join("config/default.toml")` in a library function |
 | `Unplaced(reason)` | no target is known for the code; the reason is one of the [unplaced reasons](./blast-radius.md) (`no_cargo_package`, `no_crate_root`, …) | a file no crate root reaches |
 
+**An embed that may ship.** `InputRead::may_ship` is `true` for an embed
+outside test code that is not a `ShippedEmbed`, when a library, proc-macro or
+binary may compile its file but the module route could not be proved:
+
+| Route to the file | `may_ship` |
+|---|---|
+| `#[cfg_attr(unix, path = "unix.rs")] mod page;`: the path depends on a condition | `true` for `unix.rs`, even when a test target also loads it |
+| `mod page;` with both `page.rs` and `page/mod.rs` present | `true` for both |
+| no module names the file, but an item macro of the package could generate one that does | `true` |
+| no module names the file, and nothing could generate one | `false` |
+| the conditional module is under `#[cfg(test)]` | `false` |
+
+The role stays what the proven routes give (`Unplaced` or `TestRead`), so
+check `may_ship` as well before treating a changed file as no part of the
+product.
+
 A `NonTestRead` in a helper may still be reached by a test that calls the
 helper. The owner (`owner.is_runnable_test`, `owner.is_test`) says whether
 the read sits in a test itself. `package_input_reads` does not follow
@@ -203,8 +219,9 @@ flowchart TD
   looked up in the current sources first (a reader that still names it),
   then in the base commit's sources of the package that owned the path. A
   base reader is placed through the same declaration in the working tree
-  when it still exists there; otherwise it is reported with
-  `reader_removed` and no test.
+  when exactly one declaration there has its name. When none has, it is
+  reported with `reader_removed` and no test; when several `#[cfg]` variants
+  have, with neither.
 
 ## Reading the facts of one file
 

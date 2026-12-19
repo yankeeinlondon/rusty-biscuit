@@ -209,13 +209,28 @@ file is the implementation map and the invariants.
   `dump` uses `store::probe` (read-only connection, no create, no touch, no
   parse). Old JSON cache files under `<temp>/tree-hugger/cache/` are never
   read, changed or deleted.
-- **Planned, unwired**: `begin_scope`/`reconcile_scope` (path mappings in
-  `package`/`file`), `collect_if_due` (24 h claim, 1 h lease, 30-day idle
-  roots and unreferenced analyses), the single-projection lookups and
-  `keys` are exercised only by `store/tests.rs`
-  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_reference_names` is
-  wired: `SymbolCache::indexed_name_matches` serves the package search.
-  Docs mark collection **planned**.
+- **Scope inventories** (`cache/inventory.rs`, layout 1's `package`/`file`):
+  `SymbolCache::{begin_scope, publish_scope, stored_scope}` over a
+  `ScopeName { root, selector }`. `begin_scope` only reads the generation
+  (no row, no database created), so `package.last_used` means "last published
+  or confirmed unchanged". `writer.rs::publish_scope` is all-or-nothing in one
+  savepoint: `Superseded` (generation moved), `Unchanged` (same mapping, only
+  `last_used` moves), `Incomplete` (an unstored key), else replace and
+  generation + 1; generation 0 reads as unpublished. `reader.rs::read_scope`
+  takes mapping and `Items` sections in one read transaction;
+  `inventory.rs` decodes without source text through
+  `symbol_cache.rs::{decode_sections, checked_records}` (shared with
+  `decode_stored`), and a damaged or uncovered file is `UnusableFile`, never
+  an empty list. A selected scope's key is tag `2` + length-prefixed root key
+  + selector; `scope_root` decodes it, so collection can see a missing root.
+  Darkmatter's `blast_radius/symbols.rs` is the only publisher; `hug` has
+  none.
+- **Collection** (`collect_if_due`: 24 h claim, 1 h lease, 30-day idle roots
+  and unreferenced analyses) runs after a `Published` or `Unchanged`
+  publication, its errors ignored.
+- The single-projection lookups exist for `store/tests.rs`
+  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_reference_names`
+  serves the package search through `SymbolCache::indexed_name_matches`.
 - **Only source facts are stored.** A record's `is_runnable_test` Boolean
   (positional, next to `is_test` in `StoredVisibility`) is stored; the Rust
   test marker kind, Cargo target placement, runtime test names, nextest
