@@ -8,7 +8,7 @@ use darkmatter::effects::{effect_descriptors, EffectSafety};
 
 use crate::commands::context_render::{
     configure_shared_table, example_column_floor, function_first_column_width, inline_code_text,
-    render_table_resilient, render_unordered_list, report_column, TableLayout,
+    render_paragraph, render_table_resilient, render_unordered_list, report_column, TableLayout,
 };
 use crate::log;
 
@@ -95,7 +95,7 @@ pub(super) fn render_side_effects_report() {
     let intro = Prose::new(
         "This report documents Darkmatter's side-effect capabilities and the lifecycle shell action. It is documentation-only and does not invoke any side effects. Capability signatures use placeholder names for their parameters; the examples show how to write each one as a call in a lifecycle event's list.",
     );
-    log::data(&intro.render(&term));
+    log::data(&render_paragraph(intro, &term));
 
     let constraint_items = [
         "this report is documentation only and does not invoke side effects",
