@@ -869,7 +869,8 @@ class RosterOutputTests(unittest.TestCase):
             )
             (package / "tests/layout.rs").write_text("#[test] fn exists() {}\n", encoding="utf-8")
             target = workspace / "outputs with space"
-            env = {**os.environ, "CARGO_TARGET_DIR": str(target)}
+            # This scratch workspace has no repository-specific nextest profiles.
+            env = {**os.environ, "CARGO_TARGET_DIR": str(target), "NEXTEST_PROFILE": "default"}
             env.pop("BISCUIT_TEST_FILTER", None)
             env.pop("CARGO_BUILD_BUILD_DIR", None)
             exe = "tier-probe.exe" if os.name == "nt" else "tier-probe"

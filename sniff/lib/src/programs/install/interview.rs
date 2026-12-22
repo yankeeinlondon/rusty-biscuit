@@ -655,10 +655,18 @@ mod runner_tests {
         opts.install.approve_remote_bash = true;
         let mut d = RecordingDelegate::new();
         d.consent_answer = false;
-        // The method will actually execute; we don't assert on final outcome
-        // because whether the command succeeds depends on the host. We only
-        // assert that no ConsentWarning event was emitted.
-        let _ = run_install_interview(&input, &opts, &mut d);
+        let method = input.plan.chosen().unwrap().kind.clone();
+        let outcome = run_attempt(
+            &input,
+            &opts,
+            &mut d,
+            &failing_executor(false),
+            method,
+            Vec::new(),
+        )
+        .unwrap();
+
+        assert!(matches!(outcome, InstallInterviewOutcome::Failed { .. }));
         assert!(
             !d.events
                 .iter()
