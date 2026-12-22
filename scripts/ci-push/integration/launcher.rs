@@ -280,10 +280,11 @@ impl HookRepository {
     }
 
     /// `PATH` for a push that reaches the real `ci-push`, which needs the
-    /// host's Python: `bin` and the real Git first, then the inherited `PATH`.
+    /// host's Python: `bin`, then the inherited `PATH` in its own order.
+    /// Moving the real Git's directory forward would let macOS's `/usr/bin`
+    /// hide a newer Python behind Apple's 3.9.
     pub(crate) fn host_path(&self, bin: &[PathBuf]) -> OsString {
         let mut path = bin.to_vec();
-        path.push(real_git().parent().unwrap().to_path_buf());
         path.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));

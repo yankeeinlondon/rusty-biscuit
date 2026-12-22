@@ -4128,6 +4128,11 @@ fn level2_lifecycle_initialize_proxy_cycle_guarded() {
     let pane = run_compose_await_exit(&staged);
 
     let lines = event_lines(&staged);
+    // A long temp directory (macOS) splits a chain path across rows with a hyphen.
+    let unwrapped: String = common::report_words(&pane)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
 
     assert!(
         lines.iter().any(|l| l == "target-init"),
@@ -4137,8 +4142,8 @@ fn level2_lifecycle_initialize_proxy_cycle_guarded() {
         pane.contains("(sequence/conflict)")
             && pane.contains("The `proxy` to `@doc.md` would re-enter a document that is still running")
             && pane.contains("The active chain, in order:")
-            && pane.contains("/doc.md`")
-            && pane.contains("/target.md`")
+            && unwrapped.contains("/doc.md`")
+            && unwrapped.contains("/target.md`")
             && pane.contains("more than 16 hops"),
         "the typed cycle diagnostic must surface its reason, active chain, and bound; pane:\n{pane}"
     );
