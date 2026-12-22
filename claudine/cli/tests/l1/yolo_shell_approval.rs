@@ -192,37 +192,37 @@ fn assert_reproduction_ran((code, output): (Option<i32>, String)) {
 
 #[test]
 fn reproduction_without_a_flag_is_refused() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_refused(reproduce("yolo-repro-none", sequence, Request::None, ""));
 }
 
 #[test]
 fn reproduction_with_the_flag_is_refused() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_refused(reproduce("yolo-repro-flag", sequence, Request::Flag("--yolo"), ""));
 }
 
 #[test]
 fn reproduction_with_the_environment_is_refused() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_refused(reproduce("yolo-repro-env", sequence, Request::Env, ""));
 }
 
 #[test]
 fn reproduction_without_a_flag_runs_an_approved_command() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_ran(reproduce("yolo-repro-none-ok", sequence, Request::None, "exact git --version"));
 }
 
 #[test]
 fn reproduction_with_the_flag_runs_an_approved_command() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_ran(reproduce("yolo-repro-flag-ok", sequence, Request::Flag("--yolo"), "exact git --version"));
 }
 
 #[test]
 fn reproduction_with_the_environment_runs_an_approved_command() {
-    let sequence = include_str!("../../../fixes/2026-12-07-yolo-approves-no-shell-command/reproduction/sequence.yaml");
+    let sequence = include_str!("../fixtures/yolo_shell_step.yaml");
     assert_reproduction_ran(reproduce("yolo-repro-env-ok", sequence, Request::Env, "exact git --version"));
 }
 

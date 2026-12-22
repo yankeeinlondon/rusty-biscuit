@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use biscuit_test_harness::manifest_dir;
 use guppy::graph::cargo::BuildPlatform;
 use guppy::graph::PackageGraph;
 use nextest_filtering::{BinaryQuery, CompiledExpr, EvalContext, Filterset, FiltersetKind, KnownGroups, ParseContext, TestQuery};
@@ -47,7 +48,7 @@ pub(crate) struct Oracle {
 /// test includes that file itself, so a change to it selects the test.
 pub(crate) fn oracle(listing: &str) -> Oracle {
     let listing: Listing = serde_json::from_str(listing).expect("frozen listing parses");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runnable_nextest");
+    let root = manifest_dir!().join("tests/fixtures/runnable_nextest");
     let graph = PackageGraph::from_json(metadata(&root).to_string()).expect("the fixture graph is valid metadata");
     Oracle { listing, graph }
 }
