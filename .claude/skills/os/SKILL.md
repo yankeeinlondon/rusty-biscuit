@@ -114,6 +114,8 @@ environment's cell and how to record an execution ban.
 | A test or loop that flushes files is 10–100× slower on macOS than on Linux | std's `sync_all`/`sync_data` issue `F_FULLFSYNC` on Apple platforms (~25 ms each) | [macos.md](macos.md#file-flushes-cost-25-ms-each) |
 | Green gates that did not test your worktree | Bash `cd <area>` followed `CDPATH` into the main checkout | [macos.md](macos.md) |
 | WezTerm L2 tests time out at spawn or capture, or report `WezTerm not available`, a different set each run | too many concurrent `wezterm cli` clients for the GUI's main thread; the harness lets two run at a time | [macos.md](macos.md) |
+| An L2 test that types `│` or another non-ASCII character is red only on macOS, the typed line garbled in the pane | bash 3.2 outside a UTF-8 locale; SSH from Linux forwards `LANG=C.utf8`, which macOS lacks. Type octal escapes (`\342\224\202`) through `printf` | this row |
+| `no Python 3.10 or newer could be run` only on macOS, though a newer one is installed | something put `/usr/bin` (Apple's Python 3.9) ahead of Homebrew on `PATH`; keep the inherited order | this row |
 | macOS host L2 red with a shell prompt in the captured frame | a host shell-startup prompt swallowed the input; not a repo defect | [macos.md](macos.md) |
 | Slow on one leg only, or a timing delta under 15% | runner size and per-leg profile; noise is 5–15% per leg | [ci-runners.md](ci-runners.md) |
 

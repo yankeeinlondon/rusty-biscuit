@@ -547,14 +547,16 @@ fn level2_gutter_color_follows_foreground_changes_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
+    // `│` is typed as octal escapes: macOS bash 3.2 garbles typed multibyte input
+    // outside a UTF-8 locale.
     harness.send_text(concat!(
-        "printf '\\033[1;38;5;45m│indexed\\033[0m\\n",
-        "\\033[38;2;3;4;5m│rgb\\033[0m\\n",
-        "\\033[38;5;45mprefix\\033[39m│default\\033[0m\\n",
-        "\\033[38;2;3;4;5mprefix\\033[0m│reset\\n",
-        "\\033[38;5;45;48;2;39;0;0m│background\\033[0m\\n",
-        "\\033[48;5;45m│background-only\\033[0m\\n",
-        "\\033[31m│basic\\033[0m\\n\\033[93m│bright\\033[0m\\n'; echo claudine_rc:$?\n",
+        "printf '\\033[1;38;5;45m\\342\\224\\202indexed\\033[0m\\n",
+        "\\033[38;2;3;4;5m\\342\\224\\202rgb\\033[0m\\n",
+        "\\033[38;5;45mprefix\\033[39m\\342\\224\\202default\\033[0m\\n",
+        "\\033[38;2;3;4;5mprefix\\033[0m\\342\\224\\202reset\\n",
+        "\\033[38;5;45;48;2;39;0;0m\\342\\224\\202background\\033[0m\\n",
+        "\\033[48;5;45m\\342\\224\\202background-only\\033[0m\\n",
+        "\\033[31m\\342\\224\\202basic\\033[0m\\n\\033[93m\\342\\224\\202bright\\033[0m\\n'; echo claudine_rc:$?\n",
     ).as_bytes()).expect("paint sample gutters");
     let capture = wait_for_exit_marker(&mut harness, Duration::from_secs(10));
     assert_eq!(capture.exit_code, 0);
