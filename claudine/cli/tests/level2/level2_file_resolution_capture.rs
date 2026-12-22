@@ -541,12 +541,11 @@ fn level2_proxy_keeps_caller_file_parameter_anchored_to_launch_directory_in_tmux
     let capture = run_surface_command(&mut harness, &staged, &launch_dir, &command);
 
     assert_eq!(capture.exit_code, 0, "plain:\n{}", capture.frame.plain);
-    let expected = biscuit_file::to_forward_slash_string(
-        &launch_spec.canonicalize().expect("canonical launch spec"),
-    );
     let prompt = fs::read_to_string(&staged.provider_log).unwrap_or_default();
+    // A bound file value is spelled from the repository root, so the decoy
+    // would read `spec.md`.
     assert!(
-        prompt.contains(&format!("TARGET SPEC={expected}")),
+        prompt.lines().any(|line| line.trim_end() == "TARGET SPEC=alpha/lib/spec.md"),
         "the proxy target must receive the launch-anchored value; prompt:\n{prompt}"
     );
     assert!(
@@ -587,10 +586,10 @@ fn level2_sequence_task_file_parameter_is_anchored_to_sequence_document_in_tmux(
     let actual = prompt
         .lines()
         .find_map(|line| line.strip_prefix("TASK SPEC="))
-        .map(PathBuf::from)
         .expect("provider prompt must contain the task spec path");
+    // The value is spelled from the repository root.
     assert_eq!(
-        actual.canonicalize().expect("canonical provider task spec"),
+        root.join(actual).canonicalize().expect("canonical provider task spec"),
         authored_spec
             .canonicalize()
             .expect("canonical sequence-authored spec"),

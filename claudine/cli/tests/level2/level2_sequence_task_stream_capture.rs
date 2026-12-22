@@ -166,7 +166,7 @@ sequence:
 
 /// A parallel group whose prompt documents both hand off through `proxy`.
 ///
-/// The first target fails schema validation before provider launch. The second
+/// The first target refuses from `initialize`, before provider launch. The second
 /// target succeeds, and the later reader proves that the tolerant group settled
 /// before the sequence continued and that declaration-ordered state merge
 /// remained sequence-owned across both handoffs.
@@ -1019,7 +1019,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     );
     write(
         &root.join("failed-target.md"),
-        "---\n$schema:\n  count: 'number(required)'\n---\n\nThis target must not launch.\n",
+        "---\ninitialize:\n  - {error: 'the target refuses to run'}\n---\n\nThis target must not launch.\n",
     );
     write(
         &root.join("success-target.md"),
@@ -1057,7 +1057,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
         plain.matches("body-payload").count(),
         2,
         "only the surviving proxy target and the post-group reader may launch; \
-         the schema-invalid target must not.\nregion:\n{plain}"
+         the refused target must not.\nregion:\n{plain}"
     );
 
     let raw_lines = framed_region_raw(&capture.frame.raw, PREFLIGHT_DONE_MARKER);
