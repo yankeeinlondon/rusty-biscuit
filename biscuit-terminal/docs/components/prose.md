@@ -597,7 +597,7 @@ hint records `kind == "styled_inline_prose"` with a null `raw_value`.
 | `.to_render_nodes()` | `InlineProse` | The parsed inline `RenderNode` sequence |
 | `.with_tag(ProseTag)` | `Prose` | HTML element for each paragraph |
 | `.with_word_wrap(WordWrap)` | `Prose` | Word-wrap strategy |
-| `.with_left_margin(..)` / `.with_right_margin(..)` | `Prose` | Horizontal margins |
+| `.with_left_margin(..)` / `.with_right_margin(..)` | `Prose` | Horizontal margins; word wrapping stops at the right margin |
 | `.with_layout(Layout)` / `.alignment(..)` | `Prose` | Full layout, alignment |
 | `.render(&term)` | both | Terminal output |
 | `.render_html_fragment()` | both | `Prose`: block HTML (one element per paragraph, code blocks, layout CSS); `InlineProse`: phrasing HTML |
