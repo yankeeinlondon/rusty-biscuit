@@ -1,6 +1,6 @@
 ---
 name: darkmatter-errors
-description: Conventions for implementing rich, source-aware diagnostics in darkmatter using `BlockError`, `Vec<Prose>` bodies, and `SourceContext`. Use when adding a new error variant, modifying `status_block` impls, or fixing markup-leak regressions.
+description: Conventions for implementing rich, source-aware diagnostics in darkmatter — coded findings drawn as `DiagnosticEntry` log entries (display metadata, authored-line excerpts, CLI routing) and typed `BlockError` blocks with `Vec<Prose>` bodies and `SourceContext`. Use when adding a new error variant or finding, changing how `md` shows a finding on a terminal, modifying `status_block` impls, or fixing markup-leak regressions.
 ---
 
 # darkmatter Error Conventions
@@ -12,6 +12,7 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 - SourceContext for File-Origin Errors
 - Origin Attribution
 - Findings and the Message Standard
+- Log Entries (`DiagnosticEntry`)
 - Standard Structural Layout
 - Snapshot Tests
 - Adding a New Error Variant
@@ -21,10 +22,15 @@ description: Conventions for implementing rich, source-aware diagnostics in dark
 Use heading search to jump to the listed subsystem.
 
 
-User-facing diagnostics in darkmatter are rendered through the `BlockError`
-trait from `biscuit-terminal`. Every variant follows the structural rules
-below so that rendered errors are consistently rich, actionable, and
-visually reviewable.
+A classified finding (`findings::Diagnostic`) that `md` shows on a terminal or
+in plain text is drawn from its captured occurrence by
+`user_events::presentation::LogEntry` (see "Log Entries" below). Routine
+unclassified findings use `findings::DiagnosticEntry`. Library callers can
+still request typed native reports through the `BlockError` trait from
+`biscuit-terminal`. Every variant follows the
+structural rules below so that rendered errors are consistently rich,
+actionable, and visually reviewable. The author-facing layout is
+`darkmatter/docs/errors/README.md`.
 
 ## Body Contract: `Vec<Prose>`
 
@@ -108,7 +114,7 @@ A value the document did not author must not be blamed on the document.
 - The pipeline's `attribute_frontmatter_failure` rewrites a frontmatter
   interpolation failure on a setter's value, or on a key a supplier won
   (`Markdown::value_supplier`: `--set`, data override, `--state`, directive
-  `set`), with `MarkdownError::with_supplier(<its noun>)`. Other failures are
+  `set`), with `MarkdownError::with_supplier(<its SupplyFacts>)`. Other failures are
   anchored to the document (`into_anchored`, then `with_on_disk_source`,
   which passes a `Supplied` source through unchanged).
 - A value filled below a mapping the document wrote (`--state` or an
@@ -129,10 +135,13 @@ A value the document did not author must not be blamed on the document.
 - A host that lays values over a document (Claudine) applies the same rule to
   its own locators and excerpts
   (`CompositionError::enrich_supplied_frontmatter`,
-  `Check::supplied_value_source`, `caller_supplier` with the proxy and retry
-  overlay, whose `AnchoredOverlay::supplier` names the action).
-- `supplier` is a noun phrase that completes "The value came from …". The
-  variant is generic, so a consumer can name another supplier (Claudine names
+  `Check::supplied_value_source`, `caller_supplier` with a handoff's `with:`
+  and a `retry.with`, whose `Supplier` names the action:
+  `Supplier::lifecycle_action`, `RetryOverlay::supplier`).
+- `supplier` is a `SupplyFacts`: the `SupplySite` token and the action, key,
+  event, or setter argument it proves. Events send those facts; the noun
+  phrase that completes "The value came from …" is display text only. A
+  consumer names another supplier with `SupplyFacts::caller` (Claudine names
   the agent).
 - Data (a data override, an expression result, a decoded token) is never
   scanned, so it cannot produce an authoring error. Do not add a diagnostic
@@ -150,10 +159,9 @@ Claudine's `--dry-run` and preflight reports) is built from `findings::*`,
 not from `BlockError`s:
 
 - **Record.** `Diagnostic` (re-exported as `findings::Diagnostic`) with the
-  additive `hint`, `related`, `notes`, and `trail` fields. `iteration_path`
-  and `included_via` are JSON projections of the `Trail`
-  (`Included`/`Iteration`/`Host` frames); keep their existing shape (`[]`
-  versus omitted).
+  internal `hint`, `related`, `notes`, and `trail` fields. When a classified
+  occurrence is attached, serialization uses its `location`, `trail`, and
+  typed `detail`. Routine records still use their own projections.
 - **Builder.** `Diagnostic::actionable(code, severity, message, hint)` for a
   new finding (hint required); `Diagnostic::projected(…, Option<hint>)` only
   for projecting an older diagnostic. Add context with `with_source`,
@@ -183,33 +191,142 @@ not from `BlockError`s:
   - A hint is offered only when it works: `UnsupportedFileType` suggests
     `::code` only for a UTF-8 target, and the missing-target builder never
     asks to create a directory.
-  - A host shows these warnings through `ComposeWarning::terminal_markup`
-    (`md compose`, `md render`, Claudine's `emit_compose_warnings`), never
-    `warning.message` alone.
+  - `md compose` and `md render` show these warnings as log entries from
+    `report_diagnostics::warning_diagnostics`; Claudine's real and dry document
+    runs use its shared `composition::report_diagnostics` mapping and the same
+    `DiagnosticEntry`. Never show `warning.message` alone.
   - Guard: `lib/tests/l1/remedy_guard.rs`.
 - **Reference identity.** `findings::reference::missing_document` returns an
   `UnidentifiedReference`. It reaches a sink only through
   `identified_by_reference()` or `identified_by(key)`, and the sink
-  debug-asserts that every `dm.reference.*` record has an identity.
+  debug-asserts that a record requiring reference identity carries it.
 - **Sink.** `FindingSink::register_subject` (authored order), `push`
   (dedups equivalent findings per subject), `not_checked` (one
   `dm.check.not_checked` info row, `related` = the blocking finding when
-  located), `finish` → `FindingReport` (`counts`, `has_problems`,
+  located; its message is the blocker's legacy `detail.reason` sentence, or,
+  for a migrated template whose `reason` is a token, the first paragraph of
+  the rendered message (`sink.rs::blocking_reason`)), `finish` → `FindingReport` (`counts`, `has_problems`,
   `render_human`, `presentation`). Severity is the producer's; policy and
   exit codes read it and never rewrite it.
 - **Codes.** A code `md compose` emits goes in `COMPOSE_DIAGNOSTIC_CODES`; a
-  host-only code (`dm.reference.missing_document`) in `findings::FINDING_CODES`;
+  host-only code (`sequence/missing-file`) in `findings::FINDING_CODES`;
   `findings.rs::every_finding_code_is_declared_once_across_the_two_catalogs`
   guards it. A new or changed report code also joins
   `findings::REPORTED_FINDING_CODES`: `findings.rs::reported_codes` then
   requires its `lib/tests/fixtures/findings/<code>/{finding,control}/` pair
   and its plain (width 80, no color) and JSON report snapshots (an internal
-  fallback, such as `dm.compose.warning`, through a projection seam). Empty
+  fallback, such as `internal/bug`, through a projection seam). Empty
   bodies carry `EmptyBodyCause` and render only that cause.
 - **Message.** Every new message follows `docs/errors/message-standard.md`:
   what (the author's construct noun, supplied by the construct's owner),
   where (`SourceRef::OnDiskSpan` only when proven, else the file), why (only
   the established cause), fix (the hint).
+
+## Log Entries (`DiagnosticEntry`)
+
+`user_events::document::refresh` retains the producer's supporting locations
+and appends newly proven `related` sites without duplication. Enclosing
+placement must preserve the captured time, cause and shared delivery claim;
+repeating an unchanged placement keeps its finished entry.
+
+`findings/presentation/entry.rs::DiagnosticEntry::new(&Diagnostic, launch_dir)`
+is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
+`with_rectangle_marker()` and `body_nodes(…)`. `LogEntry` takes its body from
+the finished event's retained `PresentationPlan` (`UserEvent::plan`; prose
+blocks, and each `::code` placement cut by `EventOccurrence::source_for` into
+an `entry.rs::PlacedExcerpt`: no gutter, `▶` on marked lines, the site's link
+once) and reuses `DiagnosticEntry` for captured evidence. `LogEntry` always
+drops the one-line excerpt (`without_excerpt`), so a classified entry shows
+source only where its template places `::code`; a rendered placement also
+drops the evidence link of each placed site (`without_location`,
+`without_related_location`). A classified entry has no `hint:` row and no
+producer notes (`user_events::document::evidence` clears them). A fallback
+event has no plan and shows its message as literal text. Its header includes severity, title and classification; timestamp
+display follows the command's policy. Routine entries retain their header
+(severity as recorded, even when `--deny` made it blocking); body: message,
+evidence (`notes`, then `display.notes`, then `reference_evidence`: the
+construct and reference as written, `resolved to …`, `failure: <class>`,
+suggestions), the location (launch-relative label; OSC 8 link only for a
+location the record names by an absolute path), the excerpt, `related`,
+inclusion context from the `Trail` (`included from a.md:3 → b.md`), and the
+hint. Every authored token is a literal `RenderNode::text`/`inline_code`,
+never Prose markup. The entry has no outer margins; the report indents it.
+
+- **Display metadata.** `Diagnostic::display: DiagnosticDisplay` holds an
+  optional `DiagnosticExcerpt` and display-only notes (`with_display_note`,
+  for a failure class or supplier a terminal path used to print). It is
+  never serialized and its `PartialEq` is always true, so it never changes
+  equality, identity, or dedup; `FindingSink` fills it, never replaces it,
+  when merging two reports of one problem. `Diagnostic::excerpt()` returns
+  the excerpt only while `source` still names its file, line, and column and
+  is not `inserted`; `set_location` drops it. Never read a file to build
+  one: build it from text the producer already held when it proved the
+  position. A producer holding the whole loaded file as an `Arc<str>` keeps
+  it (`DiagnosticExcerpt::anchored` for a byte span, `anchored_line` for a
+  line-only position, `AuthoredSpan::excerpt` for a directive opener located
+  by `site_scope::authored_opener`, `AuthoredReferenceLocation::excerpt` for a
+  reference), so a placed `::code` can show the neighboring lines; the
+  retained `CapturedSite` is dropped if it is not on the excerpt's line.
+  `at_offset`/`of_line` are for a caller that holds only the one line
+  (biscuit-file `SourcePositions::line(n)`), and yield the marked line alone.
+- **Where excerpts are captured.** `report_diagnostics.rs`: `located` (an
+  `OnDiskSpan` source), `condition_source` (a `when=` opener), and
+  `parse_failure_source` (a directive or `prologue`/`epilogue` key line);
+  the inclusion site's excerpt (`InclusionSite::excerpt`, carried into
+  reference locations as `AuthoredReferenceLocation::line_text`, which an
+  `inserted` location never shows); undeclared-property warnings
+  (`unknown_identifiers.rs`, line only, no caret); schema problems through
+  `ProblemOrigins::located_in` (the loaded text their positions index). A
+  supplied value (`SourceRef::Supplied`), an inserted construct, or a
+  position proven only in rewritten text gets none. A template-placed
+  excerpt (`::code`) comes from an anchored `CapturedSite`
+  (`source::excerpt` → `CapturedExcerpt { link_line, lines }`): the site a
+  `DiagnosticExcerpt` retained (body expressions, substitutions, directive
+  openers, inclusions, links, images, unknown directive options, the block
+  that emptied a body via `ExcludedBlock::excerpt`, call advisories and a
+  recovered untyped `::map`/`::filter` source through
+  `call_precheck.rs::Locator::excerpt`, lifecycle call findings in
+  `lifecycle/validate.rs::reject_incompatible_calls`, a shell block's parse
+  failure in `shell_block_source`), or one captured at
+  schema-problem seams, near-miss key advice (`key_advice_diagnostic`, from
+  the text of the document being validated, so a transcluded child shows its
+  own), transcluded children's own values, `md compose`
+  lifecycle refusals (`report_diagnostics::WithAuthoredSource`), a style
+  key in the document or a `--style` file
+  (`cli/src/render_style.rs::CliStyleInputs::captured_of`), and
+  Claudine single-property frontmatter refusals. See
+  [user-events.md](./user-events.md) for the source types.
+- **Drawing rules.** Tabs expand to four-cell stops, control characters
+  show as escapes (`\e`, `\x07`), the caret aligns to shown cells, and a
+  line wider than the entry shows one slice holding the caret with `…` at
+  clipped edges.
+- **Retained host source.** `FindingReport::filling_excerpts` accepts a callback
+  returning a `DiagnosticExcerpt` from the text that proved the location. It
+  fills only missing excerpts, performs no file reads, and leaves serialized
+  records and equality unchanged.
+- **Reports.** `FindingReport::render_human` (Claudine's dry-run and
+  preflight reports, `md compose`'s combined report) draws each finding as
+  an entry under its bold subject heading, two cells in, one blank line
+  apart, and keeps grouped `ℹ not checked: …` rows and the tally as report
+  context. `ReferencePresentation`'s terminal fold does the same under the
+  inclusion group headings; `ReferenceRecords::Standalone` (default; `md
+  validate refs`, `md graph --validate`, the legacy record plus its detail,
+  supplier, and remedy) or `ReferenceRecords::Compose` (`md compose`'s
+  record) picks the record via `ValidationReportView::with_records`.
+  Markdown/HTML keep the table.
+- **CLI routing.** `cli/src/output/report.rs::document_failure_records(error,
+  document)` returns the records a terminal shows as entries, or `None` for
+  a usage error, an already reported exit, a configuration failure, or an
+  error no typed document failure explains (those keep their own
+  rendering). A `ClassifiedFailure` is admitted only when tagged
+  `ClassifiedFailure::about_document`. `output::emit_document_entries`
+  writes records to stderr by stderr's own detection (width, color, links;
+  plain on a pipe or `NO_COLOR`). `md compose` routes every batch through
+  `commands/compose.rs::StderrEntries`, one `FindingSink` per run, so a
+  record already shown (a policy stop's earlier warnings, a skipped trigger)
+  is not shown twice. Data outputs never draw entries.
+- **Tests.** A piped stderr never wraps; a `test-fixtures` build reads
+  `MD_TEST_STDERR_COLUMNS` to pin its width in process tests.
 
 ## Standard Structural Layout
 
@@ -279,10 +396,30 @@ output fails the build.
   testing for `*`/`?`/`[` yourself. Build the message with
   `errors::with_glob_hint(message, failure, reference)` (or push
   `failure.glob_hint(reference)` as a `hint:` row in a block); the hint is
-  biscuit-file's and appears only for `NoMatch`.
+  biscuit-file's and appears only for `NoMatch`. On the strict
+  `parameters/missing-file` and `schema/missing-file` templates the hint is
+  the boolean fact `detail.literal_glob` (set from `glob_hint(..).is_some()`
+  in `user_events/document_schema.rs`, `findings/reference.rs`, and the CLI's
+  `io/mod.rs` file-argument event), and the template writes the sentence.
 - ❌ Adding ad-hoc fenced code in error bodies — use
   `SourceContext::excerpt_prose` or `frontmatter_prose` so the gutter and
   frontmatter framing stay consistent.
+
+## Retained execution context
+
+- Transparent loop/guard wrappers must project the actual typed inner error;
+  walking `source()` can skip the wrapped diagnostic.
+- `EventOccurrence::with_detail_fields` preserves time, cause, evidence and
+  delivery while adding only fields the selected template admits. Do not add
+  generic wrapper objects to closed expression detail schemas; use the
+  canonical trail and display evidence for enclosing call identity.
+- `document_schema::validation_problems` retains every remaining validator
+  problem in an aggregate entry. The first problem selects its code/property;
+  narrowing to a subset must retain that subset's typed verdicts. Each entry's
+  `reason` is a problem-kind token (`missing_required`, `type_mismatch`,
+  `unknown_key`, `near_miss_key`, …) with typed operands and, where no operand
+  fits, a quoted `validator_message`; entries carry no `hint` or `message`,
+  and `description` is report-only.
 
 ## See Also
 

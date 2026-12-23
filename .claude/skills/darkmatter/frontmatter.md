@@ -277,6 +277,17 @@ paths (`Markdown`, read-only hashing, `--diff`) accept it; the remedy is
 Biscuit File's `yaml.root-indentation` repair through cleanup. Claudine
 rehearses this gate at inline launch (`rehearse_inline_baseline`).
 
+`FrontmatterTextEdit` also carries `refusal: Option<TextEditRefusal>` (in
+`markdown/types.rs`): `IndentedRoot { indent }`, `UnmanagedValueChanged
+{ key }`, `UnsupportedValueForm { key }`, `RepeatedKey { key }`, built in
+`hash/write.rs` beside the prose `reason`. Read the indent with
+`MarkdownError::frontmatter_root_indent()`, never by parsing `reason`. The
+`frontmatter/malformed` (`unsafe_text_edit`) event sends `indent`, or `cause`
+(`unmanaged_value_changed` | `unsupported_value_form` | `repeated_key`) plus
+`key` (`report_diagnostics/document_events.rs`); a new refusal site that
+names a key must set the typed `refusal`, or the template falls back to its
+generic sentence.
+
 ## Literal Tokens
 
 A frontmatter string an operation produced (agent output, an effect write) is

@@ -128,7 +128,7 @@ fn level1_pty_schema_prompt_collects_string_and_launches_provider() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  topic: 'string(required)'\n---\nPlan for {{topic}}.\n",
+        "---\n$schema:\n  topic: 'string(required; eager)'\n---\nPlan for {{topic}}.\n",
     );
 
     let cmd = compose_command(&fixture, &md_file);
@@ -165,7 +165,7 @@ fn level1_pty_schema_prompt_collects_enum_selection() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  tier: 'enum(small, medium, large; required)'\n---\nPlan with {{tier}}.\n",
+        "---\n$schema:\n  tier: 'enum(small, medium, large; required; eager)'\n---\nPlan with {{tier}}.\n",
     );
 
     let cmd = compose_command(&fixture, &md_file);
@@ -200,7 +200,7 @@ fn level1_pty_schema_prompt_collects_boolean() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  ready: 'boolean(required)'\n---\nReady = {{ready}}.\n",
+        "---\n$schema:\n  ready: 'boolean(required; eager)'\n---\nReady = {{ready}}.\n",
     );
 
     let cmd = compose_command(&fixture, &md_file);
@@ -234,7 +234,7 @@ fn level1_pty_schema_prompt_number_retries_on_invalid_input() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  count: 'number(required; integer)'\n---\nCount = {{count}}.\n",
+        "---\n$schema:\n  count: 'number(required; integer; eager)'\n---\nCount = {{count}}.\n",
     );
 
     let cmd = compose_command(&fixture, &md_file);
@@ -288,7 +288,7 @@ fn level1_pty_schema_silent_suppresses_prompt_under_tty() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  topic: 'string(required)'\n---\nPlan for {{topic}}.\n",
+        "---\n$schema:\n  topic: 'string(required; eager)'\n---\nPlan for {{topic}}.\n",
     );
 
     // With both stdin and stderr as TTYs, the prompt would normally fire;
@@ -339,8 +339,8 @@ fn level1_pty_schema_status_does_not_report_templated_enum_as_invalid() {
         concat!(
             "---\n",
             "$schema:\n",
-            "  runtime_agent: 'enum(goose; required)'\n",
-            "  topic: 'string(required)'\n",
+            "  runtime_agent: 'enum(goose; required; eager)'\n",
+            "  topic: 'string(required; eager)'\n",
             "runtime_agent: '{{ env.AGENT }}'\n",
             "---\n",
             "Plan for {{topic}} via {{runtime_agent}}.\n",
@@ -402,7 +402,7 @@ fn level1_pty_schema_prompt_precedes_provider_launch_with_interactive_flag() {
     let (fixture, marker) = staged_fixture();
     let md_file = write_plan(
         &fixture,
-        "---\n$schema:\n  topic: 'string(required)'\n---\nPlan for {{topic}}.\n",
+        "---\n$schema:\n  topic: 'string(required; eager)'\n---\nPlan for {{topic}}.\n",
     );
 
     let cmd = claudine_command(
@@ -453,7 +453,7 @@ fn level1_pty_schema_prompt_precedes_provider_launch_with_frontmatter_interactiv
         concat!(
             "---\n",
             "$schema:\n",
-            "  topic: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
             "interactive: true\n",
             "---\n",
             "Plan for {{topic}}.\n",
@@ -505,7 +505,7 @@ fn level1_pty_schema_prompt_appears_even_when_no_interactive_overrides_frontmatt
         concat!(
             "---\n",
             "$schema:\n",
-            "  topic: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
             "interactive: true\n",
             "---\n",
             "Plan for {{topic}}.\n",
@@ -671,6 +671,71 @@ fn level1_pty_inline_compose_frontmatter_interactive_collects_before_launch() {
         &fixture,
         &["inline-compose", "--codex", md_file.to_str().unwrap()],
     );
+
+    drive_inline_compose_collection(cmd, &marker);
+}
+
+/// The collector asks for a `required; eager` property and never for a
+/// plain `required` one, which is due at completion: one submitted value is
+/// enough for the provider to launch. `start` supplies `notes` so the
+/// admission check has nothing to refuse.
+#[test]
+fn level1_pty_compose_schema_prompt_collects_only_eager_required() {
+    expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
+
+    let (fixture, marker) = staged_fixture();
+    let md_file = write_plan(
+        &fixture,
+        concat!(
+            "---\n",
+            "$schema:\n",
+            "  topic: 'string(required; eager)'\n",
+            "  notes: 'string(required)'\n",
+            "start:\n",
+            "  - set: {notes: from start}\n",
+            "---\n",
+            "Plan for {{topic}}.\n",
+        ),
+    );
+
+    let mut session: OsSession = Session::spawn(compose_command(&fixture, &md_file)).expect("spawn PTY session");
+    let pre = wait_for_marker(&mut session, "topic", Duration::from_secs(10));
+    let pre = wait_for_raw_mode(&mut session, pre, Duration::from_secs(10));
+    session.write_all(b"async\r").expect("write topic value");
+    session.flush().ok();
+    let transcript = drain_until_marker(&mut session, &marker, pre, Duration::from_secs(15));
+
+    assert!(
+        marker.exists(),
+        "the provider launches after `topic` alone; a prompt for the deferred \
+         `notes` would hold the run.\ntranscript:\n{}",
+        common::strip_ansi(&transcript)
+    );
+}
+
+/// The inline counterpart: `topic` is collected before launch, and `notes`,
+/// which the agent may write, is not asked for.
+#[test]
+fn level1_pty_inline_compose_schema_prompt_collects_only_eager_required() {
+    expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
+
+    let fixture = CliProcessFixture::named("level1-schema-prompt-pty");
+    let marker = fixture.cwd().join("launched.flag");
+    stage_codex_inline_stub(fixture.bin_dir(), &marker);
+    let md_file = write_plan(
+        &fixture,
+        concat!(
+            "---\n",
+            "$schema:\n",
+            "  topic: 'string(required;eager)'\n",
+            "  notes: 'string(required)'\n",
+            "prompt: Generate notes about {{topic}}.\n",
+            "---\n",
+            "Original body.\n",
+        ),
+    );
+
+    let cmd = claudine_command(&fixture, &["inline-compose", "-i", "--codex", md_file.to_str().unwrap()]);
 
     drive_inline_compose_collection(cmd, &marker);
 }

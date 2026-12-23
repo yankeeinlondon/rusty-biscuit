@@ -54,7 +54,7 @@ adapters:
 # Codex 0.157.1 on macOS, Claudine's managed non-interactive app-server
 # launch, verified through the production session and adapter against the
 # installed Codex (`just test-real real_codex_protocol`; evidence
-# `features/2026-09-08-steering/verification/codex-macos-0.157.1.json`).
+# `claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json`).
 # `turn/steer` carries Codex's own atomic guard (`expectedTurnId`), and only
 # this owner can move the thread, so no profile block applies.
 grants:

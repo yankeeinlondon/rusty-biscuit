@@ -167,6 +167,24 @@ names another file, or different defaults for one property across union
 arms) fails every validation with `ValidationFailure::Unprepared`, carrying
 the one shared error.
 
+By default the preparation compiles its validators through the process-wide
+validator cache. That cache is bounded (`DEFAULT_CACHE_SIZE`, 64 entries,
+unless `DARKMATTER_SCHEMA_CACHE_SIZE` sets another; see the validator cache in
+`darkmatter/docs/topics/schemas/definition.md`), so a host can evict and
+recompile document schemas as they change. A schema
+compiled into a program, which lives as long as the process, should not take
+those entries: `with_private_validator_cache()` returns the schema with its
+validators compiled into a private cache of its own instead. Darkmatter does
+this for its ~150 user-event template schemas, so preparing them never evicts
+a document's validator:
+
+```rust
+let schema = SimplifiedSchema::try_from(text)?.with_private_validator_cache();
+schema.validate_strict(&detail)?; // compiles outside the shared cache
+```
+
+Clones keep the choice, and nothing else about validation changes.
+
 A [template](./language/slots.md), a schema holding `{{ … }}` slots, is
 accepted by every factory and inspected and exported as authored, but it is
 not concrete: `is_resolved()` is `false`, `pending_slots()` lists its slots,

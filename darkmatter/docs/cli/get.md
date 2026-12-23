@@ -108,7 +108,7 @@ count: 3
 $ md get doc.md title --width 72.9
 {
   "outcome": "success",
-  "diagnostics": [{ "code": "dm.output.fractional_width", "...": "..." }],
+  "diagnostics": [{ "code": "command/invalid-value", "...": "..." }],
   "value": "Notes"
 }
 ```

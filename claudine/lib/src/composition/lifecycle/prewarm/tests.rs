@@ -226,7 +226,7 @@ mod entry {
                 { "say": "computed {{ fm[key_name] }}" },
                 { "say": "output {{ seq.outputs.summary }}" },
                 { "say": "iteration {{ loop.count }}" },
-                { "say": "error {{ err.msg }}" },
+                { "say": "error {{ err.message }}" },
             ],
         });
 

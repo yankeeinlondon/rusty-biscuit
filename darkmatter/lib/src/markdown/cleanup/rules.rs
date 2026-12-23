@@ -436,6 +436,20 @@ pub fn bind_document_rules(value: &Value) -> Value {
     }
 }
 
+/// The values the rule `name` accepts, as an author writes them; `None`
+/// for a name that is no rule. Kept beside [`read_leaf`], which judges them.
+pub(crate) fn accepted_values(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "frontmatter" | "table-layout" | "unwrap" | "ordered-lists" | "list-padding" => &["true", "false"],
+        "fixed-width" => &["1..1000", "true", "false"],
+        "indentation" => &["2", "4", "8", "preserve"],
+        "list-item-padding" => &["preserve", "none", "one"],
+        "list-interior-padding" => &["preserve", "none", "except-nested-lists", "all"],
+        "default-language" => &["<language>"],
+        _ => return None,
+    })
+}
+
 fn read_leaf(overrides: &mut MarkdownRuleOverrides, name: &str, value: &Value) -> Result<(), String> {
     match name {
         "frontmatter" => overrides.frontmatter = leaf(value, boolean)?,
@@ -465,7 +479,7 @@ fn read_leaf(overrides: &mut MarkdownRuleOverrides, name: &str, value: &Value) -
 static RULE_SHAPES: LazyLock<HashMap<String, Shape>> = LazyLock::new(|| {
     let document = crate::markdown::schemas::embedded::find(
         crate::markdown::schemas::embedded::SHIPPED,
-        "darkmatter/schemas/partials/style.yaml",
+        "darkmatter/registration/partials/style.yaml",
     )
     .expect("the style partial is embedded");
     let yaml: serde_yaml_ng::Value =

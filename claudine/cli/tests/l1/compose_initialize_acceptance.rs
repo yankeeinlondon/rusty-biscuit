@@ -237,8 +237,8 @@ fn a_shell_directive_initialize_writes_into_an_include_is_audited_before_it_runs
     assert_eq!(accept.count("provider-ran"), 0, "{output}");
 }
 
-/// The approved counterpart: with `-y` the generated include's command runs and
-/// its output reaches the prompt.
+/// The approved counterpart: with a rule for it, the generated include's
+/// command runs and its output reaches the prompt.
 #[test]
 fn an_approved_shell_directive_initialize_writes_into_an_include_runs() {
     let accept = Acceptance::new("init-accept-shell-include-approved");
@@ -253,6 +253,7 @@ fn an_approved_shell_directive_initialize_writes_into_an_include_runs() {
         ),
     );
 
+    common::write_shell_permissions(accept.fixture.home(), "exact echo GENERATED-SHELL-OUTPUT\n");
     let (success, output) = accept.run(&["compose", doc.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(success, "{output}");
@@ -288,6 +289,7 @@ fn a_false_condition_include_still_contributes_its_command_to_the_approval_set()
     assert_no_early_discovery(&refused_output);
     assert_eq!(accept.count("provider-ran"), 0, "{refused_output}");
 
+    common::write_shell_permissions(accept.fixture.home(), &format!("exact touch {}\n", effect.display()));
     let (approved, approved_output) =
         accept.run(&["compose", doc.to_str().unwrap(), "-y", "--claude"]);
 
@@ -856,7 +858,10 @@ fn a_repository_escape_is_rejected_before_any_file_or_provider_effect() {
     let (success, output) = accept.run(&["compose", doc.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains("lifecycle initialize failed"), "{output}");
+    assert!(output.contains("(lifecycle/failed)"), "{output}");
+    assert!(output.contains("lifecycle initialize failed"), "the failed phase remains visible: {output}");
+    assert!(output.contains("cannot use the file reference `&../outside.md`") && output.contains("The reference leaves the file tree the run may reach."), "{output}");
+    assert_eq!(output.matches("(lifecycle/failed)").count(), 1, "{output}");
     assert_eq!(accept.count("provider-ran"), 0, "{output}");
     assert!(!accept.fixture.workspace_path().join("outside.md").exists());
 }

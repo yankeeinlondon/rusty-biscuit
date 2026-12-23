@@ -75,6 +75,9 @@ impl Subject {
 /// different keys stay apart even when they render alike (two entries of a
 /// list naming one file).
 ///
+/// An attached event retains its observation time and cause while following
+/// the collector's final location, trail, related positions, and evidence.
+///
 /// A finding without an identity, or held beside one without, is compared by
 /// what it renders: pushing one equivalent to a held finding (same code,
 /// severity, location, message, and trail) stores nothing. Two producers that
@@ -109,8 +112,9 @@ impl FindingSink {
     /// also when `finding` is a `dm.reference.*` record with no identity:
     /// every producer of one identifies it where it places it
     /// ([`UnidentifiedReference`](super::reference::UnidentifiedReference)).
-    pub fn push(&mut self, subject: SubjectId, finding: Diagnostic) -> FindingId {
+    pub fn push(&mut self, subject: SubjectId, mut finding: Diagnostic) -> FindingId {
         assert!(subject.0 < self.subjects.len(), "finding pushed for an unregistered subject");
+        crate::user_events::document::refresh(&mut finding);
         debug_assert!(
             !finding.code.starts_with(crate::markdown::compose::report_diagnostics::REFERENCE_CODE_PREFIX)
                 || finding.identity.is_some(),
@@ -126,11 +130,16 @@ impl FindingSink {
             entry.subject == subject && unidentified(&entry.diagnostic, &finding) && located_in(&finding, &entry.diagnostic)
         }) {
             let held = &mut self.entries[index].diagnostic;
+            if held.event.occurrence().is_none() { held.event = finding.event.clone(); }
             held.source = finding.source;
             held.span = finding.span;
+            // The excerpt moves with the location it proves.
+            held.display.excerpt = finding.display.excerpt;
+            fill_display_text(held, finding.display.notes, finding.display.descriptions);
             if !held.identity.is_some() {
                 held.identity = finding.identity;
             }
+            crate::user_events::document::refresh(held);
             return FindingId(index);
         }
         self.entries.push(ReportEntry { subject, diagnostic: finding, check: None });
@@ -160,7 +169,7 @@ impl FindingSink {
     /// Records that `check` could not run for `subject` because of `reason`,
     /// as one `info` [`NOT_CHECKED_CODE`] finding. `blocked_by` names the
     /// finding that stopped it; its location becomes the record's related
-    /// location when it has one.
+    /// location when it has one, retaining the captured cause's reason.
     pub fn not_checked(
         &mut self,
         subject: SubjectId,
@@ -191,7 +200,12 @@ impl FindingSink {
         .with_trail(trail);
         if let Some(source) = blocked_by
             .and_then(|id| self.entries.get(id.0))
-            .and_then(|entry| entry.diagnostic.source.clone().map(|source| (source, entry.diagnostic.message.clone())))
+            .and_then(|entry| {
+                let diagnostic = &entry.diagnostic;
+                let message = diagnostic.event.occurrence().and_then(blocking_reason)
+                    .unwrap_or_else(|| diagnostic.message.clone());
+                diagnostic.source.clone().map(|source| (source, message))
+            })
             .map(|(source, message)| DiagnosticRelated { message, source })
         {
             finding.related.push(source);
@@ -215,6 +229,7 @@ impl FindingSink {
             && !entry.diagnostic.related.contains(&related)
         {
             entry.diagnostic.related.push(related);
+            crate::user_events::document::refresh(&mut entry.diagnostic);
         }
     }
 
@@ -228,6 +243,15 @@ impl FindingSink {
     pub fn finish(self) -> FindingReport {
         FindingReport::new(self.subjects, self.entries)
     }
+}
+
+/// The explanation a "not checked" record quotes for the finding that blocked
+/// it: the first rendered paragraph, because `detail.reason` is a token for
+/// lifecycle handlers.
+fn blocking_reason(event: &crate::user_events::catalog::EventOccurrence) -> Option<String> {
+    let finished = event.finished();
+    let paragraph = finished.message().split("\n\n").next().unwrap_or_default().trim();
+    (!paragraph.is_empty()).then(|| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Whether `new` is the problem `held` reports: the same identity when both
@@ -248,7 +272,8 @@ fn unidentified(held: &Diagnostic, new: &Diagnostic) -> bool {
 /// Fills what `held` lacks from `new`, a later report of the same problem:
 /// never replaces a hint, location, or anything else `held` already has.
 fn fill(held: &mut Diagnostic, new: Diagnostic) {
-    let Diagnostic { source, span, hint, notes, related, reference_details, identity, .. } = new;
+    let Diagnostic { source, span, hint, notes, related, reference_details, identity, display, event, .. } = new;
+    if held.event.occurrence().is_none() { held.event = event; }
     // A held record located at no line takes the newcomer's located source
     // in the same file (or any source, when it names none).
     let takes_source = match (&held.source, &source) {
@@ -259,7 +284,17 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
     if takes_source {
         held.source = source;
         held.span = held.span.take().or(span);
+        // The excerpt moves with the location it proves.
+        held.display.excerpt = display.excerpt;
+    } else if held.excerpt().is_none() {
+        // A missing excerpt is filled only by one that proves the held
+        // location.
+        let incoming = held.clone().with_excerpt(display.excerpt);
+        if incoming.excerpt().is_some() {
+            held.display.excerpt = incoming.display.excerpt;
+        }
     }
+    fill_display_text(held, display.notes, display.descriptions);
     if held.hint.is_none() {
         held.hint = hint;
     }
@@ -276,6 +311,21 @@ fn fill(held: &mut Diagnostic, new: Diagnostic) {
     }
     if !held.identity.is_some() {
         held.identity = identity;
+    }
+    crate::user_events::document::refresh(held);
+}
+
+/// Adds the terminal-only evidence `held` lacks.
+fn fill_display_text(held: &mut Diagnostic, notes: Vec<String>, descriptions: Vec<String>) {
+    for description in descriptions {
+        if !held.display.descriptions.contains(&description) {
+            held.display.descriptions.push(description);
+        }
+    }
+    for note in notes {
+        if !held.display.notes.contains(&note) && !held.notes.contains(&note) {
+            held.display.notes.push(note);
+        }
     }
 }
 

@@ -205,7 +205,7 @@ fn assigned_values_use_the_original_node_or_report_null() {
     assert!(added["line"].is_null() && added["column"].is_null(), "{added:#}");
 }
 
-/// `md compose` renders the same start in its schema-validation error block.
+/// `md compose` renders the same start in its schema-validation event's excerpt link.
 #[test]
 fn compose_error_block_shows_line_and_column() {
     let _ = include_str!("../../../lib/tests/position_fixtures/mod.rs");
@@ -218,6 +218,9 @@ fn compose_error_block_shows_line_and_column() {
     let compact: String = common::unwrapped(&stderr).split_whitespace().collect();
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(compact.contains("schemavalidationfailed"), "{stderr}");
-    assert!(compact.contains("'sya'wasunexpected)at5:9"), "{stderr}");
+    assert!(compact.contains("■Error:") && compact.contains("(parameters/unknown)"), "{stderr}");
+    assert!(compact.contains("Theschemadoesnotdeclaresya"), "{stderr}");
+    // The event's `::code` excerpt links the line and column and marks the key's row.
+    assert!(compact.contains("acceptance.md:5:9"), "{stderr}");
+    assert!(compact.contains("▶-sya:goodbye"), "{stderr}");
 }

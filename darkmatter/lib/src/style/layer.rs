@@ -331,6 +331,120 @@ pub struct StyleProblem {
     /// The layer and key that supplied the value; `None` for a problem of the
     /// merged style, such as a missing required field.
     pub origin: Option<StyleOrigin>,
+    /// The `style.`-prefixed key an unknown setter key most likely meant.
+    pub suggestion: Option<String>,
+    /// The typed verdict and its operands, which a user event reports.
+    pub kind: StyleProblemKind,
+}
+
+/// Which rule a [`StyleProblem`] broke, with the operands a report names.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum StyleProblemKind {
+    /// The verdict its code names, with no further operands: a schema
+    /// verdict, or an unknown or deprecated key.
+    #[default]
+    Verdict,
+    /// A schema verdict one of SimplifiedSchema's own keywords gave.
+    Keyword(simplified_schema::KeywordFault),
+    /// A document's `style:` is not a mapping.
+    NotAMapping {
+        /// The JSON type found.
+        found: &'static str,
+    },
+    /// A style file's selected value is not a mapping.
+    RootNotAMapping {
+        /// The JSON type found.
+        found: &'static str,
+    },
+    /// Two spellings of one field in one layer, each `style.`-prefixed as
+    /// written.
+    SpellingConflict {
+        #[allow(missing_docs)]
+        first: String,
+        #[allow(missing_docs)]
+        second: String,
+    },
+    /// A component sets both `width` and `max-width`.
+    WidthConflict,
+    /// A key the style schema does not declare.
+    UnknownKey {
+        /// The key it most likely meant, when one is known.
+        suggestion: Option<String>,
+    },
+    /// A deprecated key.
+    DeprecatedKey {
+        /// The key or value to write instead.
+        replacement: String,
+    },
+    /// A style file sets no value once unknown keys and nulls are removed.
+    EmptyFile,
+    /// A rendering field's or cleanup rule's value that its validator
+    /// refuses.
+    InvalidValue {
+        /// The validator's verdict as a token (`invalid_length`, …).
+        reason: &'static str,
+        /// The value as written.
+        value: Option<String>,
+        /// The type the field accepts.
+        expected_type: Option<String>,
+        /// The type it was given.
+        actual_type: Option<String>,
+        /// Which rule of the field's value the validator found broken, as a
+        /// token, when the verdict has more than one.
+        rule: Option<&'static str>,
+        /// The names or values the field accepts, when it takes a closed set.
+        allowed: Vec<String>,
+    },
+    /// The merged style failed to decode; the decoder's words are quoted.
+    Undecodable {
+        #[allow(missing_docs)]
+        parser_message: String,
+    },
+    /// A setter whose path does not start with `style`.
+    SetterNotStyle {
+        /// The first segment written.
+        found: String,
+    },
+    /// A setter of a member of an open object, which takes a whole value.
+    SetterOpenObject {
+        /// The open object's path under `style`.
+        open: String,
+    },
+    /// A setter value that cannot be read.
+    SetterValue(simplified_schema::SetterValueError),
+}
+
+impl StyleProblemKind {
+    /// The kind of a runtime validator's refusal.
+    fn of_parse(error: &super::error::StyleParseError) -> Self {
+        use super::error::StyleParseError as E;
+        let invalid = |reason, value: Option<&str>, rule: Option<&'static str>, allowed: &[String]| Self::InvalidValue {
+            reason,
+            value: value.map(str::to_string),
+            expected_type: None,
+            actual_type: None,
+            rule,
+            allowed: allowed.to_vec(),
+        };
+        match error {
+            E::Structure { expected, actual, .. } => Self::InvalidValue {
+                reason: "structure",
+                value: None,
+                expected_type: Some((*expected).to_string()),
+                actual_type: Some(actual.clone()),
+                rule: None,
+                allowed: Vec::new(),
+            },
+            E::InvalidLength { raw, rule, .. } => invalid("invalid_length", Some(raw), Some(rule), &[]),
+            E::InvalidPercent { value, .. } => invalid("invalid_percent", Some(&value.to_string()), None, &[]),
+            E::InvalidColor { raw, rule, .. } => invalid("invalid_color", Some(raw), Some(rule), &[]),
+            E::InvalidValue { raw, allowed, .. } => invalid("invalid_name", Some(raw), None, allowed),
+            E::Conflict { first, second, .. } => Self::SpellingConflict { first: first.clone(), second: second.clone() },
+            E::InvalidRule { rule, allowed, .. } => invalid("invalid_rule", None, Some(rule), allowed),
+            E::Strict { .. } => invalid("strict", None, None, &[]),
+            E::Serde(error) => Self::Undecodable { parser_message: error.to_string() },
+        }
+    }
 }
 
 impl fmt::Display for StyleProblem {
@@ -457,6 +571,11 @@ pub fn prepare_style_layers(
             code: diagnostic.code.unwrap_or(STYLE_UNKNOWN_KEY_CODE),
             message: warning_message(&diagnostic.warning),
             path: diagnostic.origin.path.clone(),
+            suggestion: None,
+            kind: match &diagnostic.warning.kind {
+                StyleWarningKind::Deprecated { replacement } => StyleProblemKind::DeprecatedKey { replacement: replacement.clone() },
+                _ => StyleProblemKind::UnknownKey { suggestion: diagnostic.warning.suggestion.clone() },
+            },
             origin: Some(diagnostic.origin),
         }));
     }
@@ -477,6 +596,7 @@ pub fn prepare_style_layers(
         Ok(style) => style,
         Err(error) => {
             report.problem(STYLE_INVALID_VALUE_CODE, format!("the merged style cannot be read: {error}"), String::new(), None);
+            report.kind(StyleProblemKind::Undecodable { parser_message: error.to_string() });
             StyleFrontmatter::default()
         }
     };
@@ -506,7 +626,16 @@ impl Report {
             message,
             path,
             origin,
+            suggestion: None,
+            kind: StyleProblemKind::Verdict,
         });
+    }
+
+    /// Types the problem just reported.
+    fn kind(&mut self, kind: StyleProblemKind) {
+        if let Some(problem) = self.problems.last_mut() {
+            problem.kind = kind;
+        }
     }
 
     fn into_error(self) -> StylePreparationError {
@@ -593,8 +722,9 @@ impl Origins<'_> {
 #[derive(Default)]
 struct Admission {
     unknown: Vec<Segments>,
-    /// Value problems: path, code, message.
-    problems: Vec<(Segments, &'static str, String)>,
+    /// Value problems: path, code, message, and the reason when one of
+    /// SimplifiedSchema's own keywords refused the value.
+    problems: Vec<(Segments, &'static str, String, Option<simplified_schema::KeywordFault>)>,
 }
 
 fn prepare_layer(
@@ -618,6 +748,7 @@ fn prepare_layer(
                 other => {
                     let message = format!("`style` must be a mapping, not {}", type_name(other));
                     report.problem(STYLE_INVALID_VALUE_CODE, message, String::new(), Some(root_origin(&origins)));
+                    report.kind(StyleProblemKind::NotAMapping { found: json_type(other) });
                     return None;
                 }
             };
@@ -626,6 +757,10 @@ fn prepare_layer(
             for conflict in conflicts {
                 let origin = origins.of_raw(&conflict.second, &conflict.canonical);
                 report.problem(STYLE_CONFLICT_CODE, conflict_message(&conflict), conflict.canonical.join("."), Some(origin));
+                report.kind(StyleProblemKind::SpellingConflict {
+                    first: format!("style.{}", conflict.first.join(".")),
+                    second: format!("style.{}", conflict.second.join(".")),
+                });
             }
             document_notices(&value, &origins, report);
             rewritten
@@ -634,6 +769,7 @@ fn prepare_layer(
             let Value::Object(_) = value else {
                 let message = format!("a style file holds a mapping, not {}", type_name(value));
                 report.problem(STYLE_INVALID_ROOT_CODE, message, String::new(), Some(root_origin(&origins)));
+                report.kind(StyleProblemKind::RootNotAMapping { found: json_type(value) });
                 return None;
             };
             let mut value = value.clone();
@@ -661,9 +797,10 @@ fn prepare_layer(
         for warning in notices {
             push_diagnostic(warning, &origins, report);
         }
-        for (path, code, message) in &admission.problems {
+        for (path, code, message, keyword) in &admission.problems {
             let origin = origins.of(path, &canonical_spelling(path));
             report.problem(code, message.clone(), canonical_spelling(path).join("."), Some(origin));
+            if let Some(fault) = keyword { report.kind(StyleProblemKind::Keyword(fault.clone())); }
         }
     }
 
@@ -671,6 +808,7 @@ fn prepare_layer(
     if layer.kind == StyleSourceKind::File && !leaves.iter().any(|(_, value)| !is_empty_array(value)) {
         let message = "the style file sets no style value once unknown keys and nulls are removed".to_string();
         report.problem(STYLE_EMPTY_FILE_CODE, message, String::new(), Some(root_origin(&origins)));
+        report.kind(StyleProblemKind::EmptyFile);
     }
 
     let normalized = match normalize::normalize_leaves(leaves) {
@@ -679,6 +817,10 @@ fn prepare_layer(
             for conflict in conflicts {
                 let origin = origins.of(&conflict.second, &conflict.canonical);
                 report.problem(STYLE_CONFLICT_CODE, conflict_message(&conflict), conflict.canonical.join("."), Some(origin));
+                report.kind(StyleProblemKind::SpellingConflict {
+                    first: format!("style.{}", conflict.first.join(".")),
+                    second: format!("style.{}", conflict.second.join(".")),
+                });
             }
             return None;
         }
@@ -689,7 +831,7 @@ fn prepare_layer(
     // problem already failed and is not checked twice.
     let schema_rejected: Vec<&Segments> = match layer.kind {
         StyleSourceKind::Document => Vec::new(),
-        _ => admission.problems.iter().map(|(path, _, _)| path).collect(),
+        _ => admission.problems.iter().map(|(path, ..)| path).collect(),
     };
     validate_runtime(&normalized, &schema_rejected, &origins, report);
 
@@ -774,6 +916,7 @@ fn report_unknown(
         (StyleSourceKind::Document, UnknownStyleKeyPolicy::Error) => {
             let origin = origins.of(path, &canonical);
             report.problem(STYLE_UNKNOWN_KEY_CODE, warning_message(&warning), canonical.join("."), Some(origin));
+            report.kind(StyleProblemKind::UnknownKey { suggestion: warning.suggestion.clone() });
         }
         (StyleSourceKind::Setters, _) => {
             let (key, parent) = path.split_last().map_or(("", &[][..]), |(key, parent)| (key.as_str(), parent));
@@ -785,7 +928,8 @@ fn report_unknown(
                 Some(admitted) => admitted.nearest(path),
                 None => nearest_key(&kebab.join(".")),
             };
-            if let Some(key) = suggestion.or_else(nearest) {
+            let suggested = suggestion.or_else(nearest);
+            if let Some(key) = &suggested {
                 message.push_str(&format!("; did you mean `style.{key}`?"));
             }
             let origin = origins.of(path, &canonical);
@@ -795,6 +939,9 @@ fn report_unknown(
                 canonical.join("."),
                 Some(origin),
             );
+            if let Some(problem) = report.problems.last_mut() {
+                problem.suggestion = suggested.map(|key| format!("style.{key}"));
+            }
         }
     }
 }
@@ -861,7 +1008,7 @@ fn admit(view: &Value, schema: Option<&EffectiveSchema>, kind: StyleSourceKind) 
         if admission.unknown.len() + admission.problems.len() == found {
             break;
         }
-        for path in admission.unknown.iter().chain(admission.problems.iter().map(|(path, _, _)| path)) {
+        for path in admission.unknown.iter().chain(admission.problems.iter().map(|(path, ..)| path)) {
             remove_path(&mut remaining, path);
         }
     }
@@ -907,7 +1054,11 @@ fn admit_pass(view: &Value, schema: &EffectiveSchema, admission: &mut Admission)
             // [`admit`]'s next pass judges what remains.
             admission.unknown.extend(undeclared.iter().cloned());
         } else {
-            admission.problems.push((path, problem.code.diagnostic_code(), problem.message));
+            let keyword = match problem.evidence {
+                Some(simplified_schema::ValidationEvidence::Keyword(fault)) => Some(fault),
+                _ => None,
+            };
+            admission.problems.push((path, problem.code.diagnostic_code(), problem.message, keyword));
         }
     }
 }
@@ -948,6 +1099,7 @@ fn check_width_pairs(layer: &NormalizedLayer, origins: &Origins<'_>, report: &mu
             let parent = parent.join(".");
             let message = format!("`{parent}.width` and `{parent}.max-width` are exclusive; set one");
             report.problem(STYLE_CONFLICT_CODE, message, path.join("."), Some(origins.of(&entry.written, path)));
+            report.kind(StyleProblemKind::WidthConflict);
         }
     }
 }
@@ -984,6 +1136,7 @@ fn validate_runtime(layer: &NormalizedLayer, schema_rejected: &[&Segments], orig
         if let Err(error) = result {
             let origin = origins.of(&layer[paths[0]].written, &group);
             report.problem(STYLE_INVALID_VALUE_CODE, error.to_string(), group.join("."), Some(origin));
+            report.kind(StyleProblemKind::of_parse(&error));
         }
     }
 
@@ -992,7 +1145,14 @@ fn validate_runtime(layer: &NormalizedLayer, schema_rejected: &[&Segments], orig
         let value = relative_value(layer, &group, &rules);
         if let Err(error) = parse::validate_markdown_rules(&value) {
             let origin = origins.of(&layer[*first].written, first);
-            report.problem(STYLE_INVALID_VALUE_CODE, error.to_string(), "markdown".to_string(), Some(origin));
+            // The validator names the rule it refused; the event's
+            // `property` says that rule, not the whole `style.markdown` group.
+            let path = match &error {
+                super::error::StyleParseError::InvalidRule { path, .. } => path.strip_prefix("style.").unwrap_or(path).to_string(),
+                _ => "markdown".to_string(),
+            };
+            report.problem(STYLE_INVALID_VALUE_CODE, error.to_string(), path, Some(origin));
+            report.kind(StyleProblemKind::of_parse(&error));
         }
     }
 }
@@ -1033,7 +1193,7 @@ fn assemble_setters(
         value: SetterValue,
     }
     let failures = report.problems.len();
-    let fail = |report: &mut Report, setter: &StyleSetter, path: &Segments, message: String| {
+    let fail = |report: &mut Report, setter: &StyleSetter, path: &Segments, message: String, kind: StyleProblemKind| {
         let origin = StyleOrigin {
             kind: StyleSourceKind::Setters,
             source: setter.argument.clone(),
@@ -1043,6 +1203,7 @@ fn assemble_setters(
             context: layer.context.clone(),
         };
         report.problem(STYLE_INVALID_SETTER_CODE, message, path.join("."), Some(origin));
+        report.kind(kind);
     };
     // Replacement is settled before any value is parsed, as the shared
     // setter plan (`compose::setters`) does.
@@ -1051,11 +1212,13 @@ fn assemble_setters(
         let segments = setter.path.segments();
         let path: Segments = segments.iter().skip(1).cloned().collect();
         if segments[0] != "style" {
-            fail(report, setter, &path, format!("a style setter's path starts with `style`, not `{}`", segments[0]));
+            fail(report, setter, &path, format!("a style setter's path starts with `style`, not `{}`", segments[0]),
+                StyleProblemKind::SetterNotStyle { found: segments[0].clone() });
             continue;
         }
         if let Some(open) = open_object_ancestor(&path) {
-            fail(report, setter, &path, format!("`style.{open}` takes a whole-object value, such as `style.{open}='{{ ... }}'`"));
+            fail(report, setter, &path, format!("`style.{open}` takes a whole-object value, such as `style.{open}='{{ ... }}'`"),
+                StyleProblemKind::SetterOpenObject { open: open.to_string() });
             continue;
         }
         match surviving.iter_mut().find(|(_, kept)| *kept == path) {
@@ -1069,7 +1232,7 @@ fn assemble_setters(
             StyleSetterValue::Raw(raw) => match SetterValue::parse(raw) {
                 Ok(value) => value,
                 Err(error) => {
-                    fail(report, setter, &path, error.to_string());
+                    fail(report, setter, &path, error.to_string(), StyleProblemKind::SetterValue(error));
                     continue;
                 }
             },
@@ -1370,6 +1533,18 @@ fn warning_message(warning: &StyleWarning) -> String {
             format!("deprecated style key `{}`; use `{replacement}`", warning.path)
         }
         StyleWarningKind::KnownButInactive { .. } => format!("style key `{}` is not yet rendered", warning.path),
+    }
+}
+
+/// The JSON type of `value`, as a user event names it.
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "mapping",
     }
 }
 

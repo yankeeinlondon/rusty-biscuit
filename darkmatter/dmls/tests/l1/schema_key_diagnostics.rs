@@ -44,7 +44,7 @@ fn published(text: &str, encoding: &str) -> Vec<Value> {
 fn by_code<'a>(diagnostics: &'a [Value], code: &str) -> &'a Value {
     diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == code)
+        .find(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .unwrap_or_else(|| panic!("no `{code}` in {diagnostics:#?}"))
 }
 
@@ -69,7 +69,7 @@ macro_rules! removed_key_cases {
             let text = if $crlf { DOCUMENT.replace('\n', "\r\n") } else { DOCUMENT.to_string() };
             let diagnostics = published(&text, $encoding);
 
-            let removed = by_code(&diagnostics, "dm.schema.removed_key");
+            let removed = by_code(&diagnostics, "parameters/removed");
             assert_eq!(removed["severity"], 1, "{removed:#}");
             assert_eq!(
                 removed["message"],
@@ -80,7 +80,7 @@ macro_rules! removed_key_cases {
             // The second `setup` is the authored key (the first is the schema's).
             assert_eq!(removed["range"], range_of(&text, "setup", 1, $encoding), "{removed:#}");
 
-            let unknown = by_code(&diagnostics, "dm.schema.unknown_key");
+            let unknown = by_code(&diagnostics, "parameters/unknown");
             assert!(unknown["message"].as_str().unwrap().ends_with("; did you mean `name`?"), "{unknown:#}");
             assert_eq!(unknown["data"]["hint"], "did you mean `name`?");
             assert_eq!(unknown["range"], range_of(&text, "nmae", 0, $encoding), "{unknown:#}");
@@ -99,7 +99,7 @@ removed_key_cases! {
 fn an_occupied_key_gets_removal_advice_at_the_typo() {
     let text = DOCUMENT.replace("\nnmae:", "\nname: x\nnmae:");
     let diagnostics = published(&text, "utf-16");
-    let unknown = by_code(&diagnostics, "dm.schema.unknown_key");
+    let unknown = by_code(&diagnostics, "parameters/unknown");
     let hint = unknown["data"]["hint"].as_str().unwrap();
     assert!(hint.starts_with("remove `nmae`"), "{unknown:#}");
     assert!(!hint.contains("`name`"), "{unknown:#}");
@@ -111,12 +111,51 @@ fn an_occupied_key_gets_removal_advice_at_the_typo() {
 fn near_miss_advice_is_a_warning_at_the_key_and_an_excluded_key_is_silent() {
     let diagnostics = published(OPEN, "utf-16");
     let advice: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "dm.schema.near_miss_key").collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/unknown")).collect();
     let [advice] = advice.as_slice() else { panic!("{diagnostics:#?}") };
     assert_eq!(advice["severity"], 2, "{advice:#}");
     assert!(advice["message"].as_str().unwrap().contains("`promt`"), "{advice:#}");
     assert_eq!(advice["data"]["hint"], "did you mean `prompt`?");
     assert_eq!(advice["range"], range_of(OPEN, "promt", 0, "utf-16"));
+}
+
+/// The advice's plain hover shows the snapshot's own key line, marked,
+/// between its frontmatter neighbors.
+#[test]
+fn near_miss_advice_hover_marks_the_snapshot_key_between_its_neighbors() {
+    let text = "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: goose\ncolour: blue\n---\nBody\n";
+    let workspace = LspWorkspace::new();
+    let path = workspace.path().join("doc.md");
+    std::fs::write(&path, text).unwrap();
+    let uri = url::Url::from_file_path(&path).unwrap().as_str().to_string();
+    let root_uri = url::Url::from_directory_path(workspace.path()).unwrap();
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(json!({
+        "processId": null,
+        "capabilities": { "textDocument": { "hover": { "contentFormat": ["plaintext"] } } },
+        "workspaceFolders": [ { "uri": root_uri.as_str(), "name": "keys" } ]
+    }));
+    fixture.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "markdown", "version": 1, "text": text } }),
+    );
+    let diagnostics = fixture.wait_for_diagnostics(&uri);
+    let advice = by_code(&diagnostics, "parameters/unknown");
+    let response = fixture.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": { "line": 5, "character": 2 } }),
+    );
+    fixture.shutdown();
+    let hover = response.result.as_ref().unwrap_or_else(|| panic!("{response:#?}"));
+    assert_eq!(hover["range"], advice["range"], "{hover:#}");
+    let shown = hover["contents"]["value"].as_str().unwrap_or_else(|| panic!("{hover:#}"));
+    // The caret row under the key is not a source line.
+    let rows: Vec<&str> = shown.lines().map(str::trim_end).filter(|row| !row.ends_with('^')).collect();
+    let marked = rows.iter().position(|row| row.ends_with("▶ promt: x")).unwrap_or_else(|| panic!("no marked key in:\n{shown}"));
+    assert!(rows[marked - 1].ends_with("$advise-unknown-keys: [agent]"), "{shown}");
+    assert!(rows[marked + 1].ends_with("agent: goose") && !rows[marked + 1].contains('▶'), "{shown}");
+    assert!(rows[marked + 2].ends_with("colour: blue"), "{shown}");
+    assert!(!shown.contains("Body"), "a frontmatter key takes no body line: {shown}");
 }
 
 /// Completion lists a schema's declared keys but never a removed one: the key

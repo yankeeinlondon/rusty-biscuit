@@ -10,7 +10,7 @@ use super::provenance::{
 };
 use super::snapshot::{PreparedHeading, PreparedHeadingSnapshot, heading_at, prepared_headings_of};
 use super::types::{
-    AuthoredReferenceLocation, NodeId, ReferenceGraph, ReferenceGraphNode, ReferenceGraphOptions, ReferenceInsertion,
+    AuthoredLine, AuthoredReferenceLocation, NodeId, ReferenceGraph, ReferenceGraphNode, ReferenceGraphOptions, ReferenceInsertion,
     ReferenceInsertionContext, ReferenceKind, ReferenceOrigin, ReferenceRecord,
     ReferenceReportDocument, ReferenceSet, ReferenceSyntax, ReferenceTarget, ReferenceTrailStep, classify_target,
     make_reference_id,
@@ -462,7 +462,7 @@ fn section_at_line(
 /// rather than a prepared one.
 pub(crate) struct AuthoredLocator<'a> {
     prepared: &'a str,
-    loaded: &'a str,
+    loaded: &'a std::sync::Arc<str>,
     origin: &'a BodyOrigin,
     /// Byte offset of each line of `loaded`.
     line_starts: Vec<usize>,
@@ -478,7 +478,7 @@ impl<'a> AuthoredLocator<'a> {
         if !matches!(source, ComposeSource::File(_)) {
             return None;
         }
-        let loaded = md.loaded_source()?.text.as_ref();
+        let loaded = &md.loaded_source()?.text;
         let origin = origin.filter(|origin| origin.describes(prepared));
         debug_assert!(
             origin.is_some(),
@@ -500,7 +500,15 @@ impl<'a> AuthoredLocator<'a> {
         let line_start = self.line_starts[line - 1];
         // A byte-order mark is an encoding signature, not a column.
         let counted = self.loaded[line_start..range.start].trim_start_matches('\u{FEFF}');
-        AuthoredReferenceLocation { line, column: counted.chars().count() + 1, span: range, inserted }
+        let line_end = self.line_starts.get(line).map_or(self.loaded.len(), |next| next - 1);
+        let text = self.loaded[range.start - counted.len()..line_end].trim_end_matches('\r');
+        AuthoredReferenceLocation {
+            line,
+            column: counted.chars().count() + 1,
+            line_text: AuthoredLine::new(text, counted.len()).retaining(self.loaded),
+            span: range,
+            inserted,
+        }
     }
 
     /// The location of the prepared-body `span`, from its first character past
@@ -529,7 +537,7 @@ impl<'a> AuthoredLocator<'a> {
     /// or a supplier, not the document, wrote it.
     fn frontmatter_location(&self, document: &Markdown, key: &str, index: usize, expected: &str) -> Option<AuthoredReferenceLocation> {
         use crate::markdown::compose::transclusion::{SectionOrigin, section_origin};
-        match section_origin(document, Some(self.loaded), key, index, expected) {
+        match section_origin(document, Some(&**self.loaded), key, index, expected) {
             SectionOrigin::Document(range) => Some(self.location(range?, false)),
             SectionOrigin::Supplied(_) => None,
         }
@@ -650,10 +658,13 @@ fn build_node(
         scopes,
         warnings,
         passive_warnings,
+        mut held_advisories,
         pending_shell_outputs,
         pending_sections,
         authored_body,
+        unchecked,
         isolated_keys,
+        file_values,
     } = prepare_content(md, options).map_err(|failure| {
         runtime.earlier_warnings.extend(failure.warnings);
         failure.error
@@ -661,9 +672,12 @@ fn build_node(
     // The rest of a lenient check's warnings stand in for failures the
     // composition would raise (as in the shell-approval walk).
     runtime.earlier_warnings.extend(warnings.iter().take(passive_warnings).cloned());
-    let child_options = pending_shell_outputs.is_some().then(|| {
+    let child_options = (pending_shell_outputs.is_some() || !file_values.is_empty()).then(|| {
         let mut child_options = options.clone();
-        child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        if pending_shell_outputs.is_some() {
+            child_options.compose.pending_shell_inputs = pending_shell_outputs;
+        }
+        child_options.compose.file_values = file_values;
         child_options
     });
     let options = child_options.as_ref().unwrap_or(options);
@@ -759,7 +773,7 @@ fn build_node(
     let when_origin = body_origin.as_ref().filter(|origin| origin.describes(&prepared_content));
 
     // Block directives
-    let directives = parsed_inclusions(
+    let mut directives = parsed_inclusions(
         options,
         // A dry run's directive whose line holds a value it left as written
         // names no target, as composition leaves it unresolved.
@@ -773,6 +787,9 @@ fn build_node(
         .map(|(directives, _)| directives)
         .map_err(|error| error.at_authored_directive(&prepared_document, body_origin.as_ref(), 0).into()),
     )?;
+    // A setter that copies a bound value hands the child its file, as in
+    // composition.
+    crate::markdown::compose::transclusion::bind_setter_files(&mut directives, &prepared_content, body_data);
     let pending_body_targets = options.compose.pending_shell_inputs.as_ref()
         .filter(|pending| !pending.is_empty())
         .zip(authored_body.as_ref())
@@ -782,18 +799,66 @@ fn build_node(
                 .collect::<std::collections::HashMap<_, _>>();
             (pending, authored, targets)
         });
-    for directive in &directives {
-        if let Some((pending, authored, targets)) = &pending_body_targets {
-            let prefix = prepared_content[directive.span.clone()].trim_start();
-            let start = directive.span.end - prefix.len();
-            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
-                .and_then(|keyword| targets.get(&keyword.start))
-                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
-                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
+    let inclusion_operations = options.compose.inclusion_operations();
+    // A guarded target preparation left as written is read here, once every
+    // guard around its inclusion held, as composition reads it.
+    let mut late_targets = body_data
+        .zip(authored_body.as_ref())
+        .filter(|_| options.compose.is_enabled(ComposeOperation::Interpolation))
+        .map(|(data, authored)| {
+            crate::markdown::compose::directive_targets::inclusion_reach(
+                &prepared_content,
+                data,
+                Some(authored),
+                &unchecked,
+                &inclusion_operations,
+            )
+        })
+        .unwrap_or_default();
+    let iteration = crate::markdown::compose::expression::iteration::IterationBudget::new(options.compose.iteration_limits());
+    // Whether a guard around the directive at `start` reads a command output
+    // the check left pending: its own `when=`, or an enclosing region's
+    // `when=` or selecting callback (a `::filter` predicate, `filter=`,
+    // `while=`, `until=`). Only the run decides it, though preparation read
+    // the output's command text, so a copy it kept is left to composition.
+    let reads_pending_guard = |start: usize| {
+        let Some((pending, authored, _)) = &pending_body_targets else {
+            return false;
+        };
+        let sites = authored.inclusion_sites();
+        let Some(site) = authored.project(&prepared_content, &(start..start + 1))
+            .and_then(|keyword| sites.at_keyword(keyword.start))
+        else {
+            return false;
+        };
+        let scope = scopes.at(start).map(|site| site.scope.as_ref());
+        // Each guard is read as composition reads it, a quoted value's
+        // escapes decoded, or `when="a != \"off\""` would not parse here.
+        let decoded = |span: &std::ops::Range<usize>| {
+            conditions::decoded_value(authored.text(), span)
+                .unwrap_or(std::borrow::Cow::Borrowed(&authored.text()[span.clone()]))
+        };
+        site.when.iter()
+            .chain(sites.guards_of(site, &inclusion_operations).filter_map(|region| region.when.as_ref()))
+            .any(|when| {
+                let condition = format!("{{{{ {} }}}}", decoded(when));
+                crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(&condition, pending, scope)
+            })
+            || sites.guards_of(site, &inclusion_operations).flat_map(|region| &region.selections).any(|selection| {
+                crate::markdown::compose::shell_expansion::template::candidate::reads_pending_callback(
+                    &decoded(selection), pending, scope,
                 )
-            {
-                continue;
-            }
+            })
+    };
+    for directive in &directives {
+        // A dry run leaves a region it could not decide as written and reads
+        // nothing inside it.
+        if unchecked.iter().any(|range| range.contains(&directive.span.start)) {
+            continue;
+        }
+        let keyword_start = directive.span.end - prepared_content[directive.span.clone()].trim_start().len();
+        if reads_pending_guard(keyword_start) {
+            continue;
         }
         // A false `when=` leaves the directive out, as composition does. A
         // condition that fails is composition's error, located as composition
@@ -816,6 +881,60 @@ fn build_node(
                 }
             }
         }
+        if let Some((pending, authored, targets)) = &pending_body_targets {
+            let start = keyword_start;
+            if let Some(target) = authored.project(&prepared_content, &(start..start + 1))
+                .and_then(|keyword| targets.get(&keyword.start))
+                && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                    target, pending, scopes.at(start).map(|site| site.scope.as_ref()),
+                )
+            {
+                continue;
+            }
+        }
+        let late = late_targets
+            .iter()
+            .position(|(line_start, _)| *line_start == directive.span.start)
+            .map(|at| late_targets.swap_remove(at).1);
+        let evaluated;
+        let directive = match late {
+            Some(crate::markdown::compose::directive_targets::InclusionReach::Late(late)) => {
+                // Reached: its call advisories stand with the document's
+                // other passive warnings, as for an unguarded target.
+                runtime.earlier_warnings.extend(held_advisories.take(late.authored));
+                // Its absent-target warning is composition's to report.
+                let mut scratch = crate::markdown::compose::ComposeReport::new();
+                match crate::markdown::compose::inline::interpolation::evaluate_late_target(
+                    &prepared_document,
+                    &effective_state,
+                    &options.compose,
+                    &remote_fetch,
+                    &iteration,
+                    &scopes,
+                    when_origin,
+                    &mut scratch,
+                    &late,
+                    directive.line,
+                ) {
+                    Ok(None) => directive,
+                    Ok(Some(crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Concrete(value))) => {
+                        evaluated = crate::markdown::compose::transclusion::BlockDirective {
+                            raw_target: value,
+                            ..directive.clone()
+                        };
+                        &evaluated
+                    }
+                    // Nothing is included, or a dry run leaves it unread.
+                    Ok(Some(
+                        crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Absent { .. }
+                        | crate::markdown::compose::directive_targets::EvaluatedDirectiveTarget::Deferred(_),
+                    )) => continue,
+                    Err(_) if options.compose.defer_expression_failures => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => directive,
+        };
 
         // Emit transclusion reference records (rec #4)
         if extract_references {
@@ -1189,8 +1308,22 @@ fn build_node(
         // but its frontmatter values are still the file's.
         None => InclusionSite::of_section_value(&prepared_document, key, idx, expected)
             .filter(|site| site.supplier().is_none() && matches!(source, ComposeSource::File(file) if file == site.file()))
-            .and_then(|site| site.authored().cloned())
-            .map(|span| AuthoredReferenceLocation { line: span.line(), column: span.column(), span: span.range(), inserted: false }),
+            .and_then(|site| {
+                let line_text = site.excerpt().and_then(|excerpt| {
+                    let line = AuthoredLine::new(excerpt.text(), excerpt.caret()?);
+                    Some(match excerpt.site() {
+                        Some(site) => line.retaining(site.source()),
+                        None => line,
+                    })
+                });
+                site.authored().map(|span| AuthoredReferenceLocation {
+                    line: span.line(),
+                    column: span.column(),
+                    span: span.range(),
+                    inserted: false,
+                    line_text: line_text.unwrap_or_default(),
+                })
+            }),
     };
     let pending_reference = |key: &str, index| {
         let Some(entry) = pending_sections.iter().find(|entry| entry.key == key && entry.index == index) else {
@@ -1215,11 +1348,28 @@ fn build_node(
         let is_literal = frontmatter_value_is_inline(prologue);
         let location = value_location("prologue", idx, prologue);
         let inclusion = || InclusionSite::of_section_value(&prepared_document, "prologue", idx, prologue);
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = if is_literal {
+            std::borrow::Cow::Borrowed(prologue.as_str())
+        } else {
+            crate::markdown::compose::transclusion::section_target_text(
+                &prepared_document,
+                &options.compose.file_values,
+                "prologue",
+                idx,
+                prologue,
+            )
+            .map_err(|error| {
+                let supplier = crate::markdown::compose::transclusion::section_supplier(&prepared_document, "prologue");
+                MarkdownError::from(error.in_section(crate::findings::SectionKey::Prologue, supplier).at_inclusion(inclusion()))
+            })?
+        };
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
             if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
-                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), supplied_by(supplier));
             }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
@@ -1241,7 +1391,7 @@ fn build_node(
                 target: if is_literal {
                     ReferenceTarget::Inline
                 } else {
-                    opened_target(prologue)
+                    opened_target(&target)
                 },
                 origin: ReferenceOrigin {
                     source: source.clone(),
@@ -1256,7 +1406,7 @@ fn build_node(
         }
 
         if !is_literal
-            && let Some(child_path) = resolve_local_target(prologue, source, &options.compose)
+            && let Some(child_path) = resolve_local_target(&target, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
             && admits_markdown_child(&child_path, options, inclusion())?
         {
@@ -1278,7 +1428,7 @@ fn build_node(
                             &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
-                            crate::markdown::compose::transclusion::source_opening(prologue, &child_path),
+                            crate::markdown::compose::transclusion::source_opening(&target, &child_path),
                         ),
                         runtime,
                         extract_references,
@@ -1315,11 +1465,28 @@ fn build_node(
         let is_literal = frontmatter_value_is_inline(epilogue);
         let location = value_location("epilogue", idx, epilogue);
         let inclusion = || InclusionSite::of_section_value(&prepared_document, "epilogue", idx, epilogue);
+        // A value bound to a selected file names that entry, as in
+        // composition.
+        let target = if is_literal {
+            std::borrow::Cow::Borrowed(epilogue.as_str())
+        } else {
+            crate::markdown::compose::transclusion::section_target_text(
+                &prepared_document,
+                &options.compose.file_values,
+                "epilogue",
+                idx,
+                epilogue,
+            )
+            .map_err(|error| {
+                let supplier = crate::markdown::compose::transclusion::section_supplier(&prepared_document, "epilogue");
+                MarkdownError::from(error.in_section(crate::findings::SectionKey::Epilogue, supplier).at_inclusion(inclusion()))
+            })?
+        };
 
         if extract_references {
             let mut attrs = serde_json::Map::new();
             if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
-                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), supplied_by(supplier));
             }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
@@ -1341,7 +1508,7 @@ fn build_node(
                 target: if is_literal {
                     ReferenceTarget::Inline
                 } else {
-                    opened_target(epilogue)
+                    opened_target(&target)
                 },
                 origin: ReferenceOrigin {
                     source: source.clone(),
@@ -1356,7 +1523,7 @@ fn build_node(
         }
 
         if !is_literal
-            && let Some(child_path) = resolve_local_target(epilogue, source, &options.compose)
+            && let Some(child_path) = resolve_local_target(&target, source, &options.compose)
                 .map_err(|error| super::at_inclusion(error, inclusion()))?
             && admits_markdown_child(&child_path, options, inclusion())?
         {
@@ -1378,7 +1545,7 @@ fn build_node(
                             &isolated_keys,
                             &crate::markdown::compose::transclusion::BlockOptions::default(),
                             &child_path,
-                            crate::markdown::compose::transclusion::source_opening(epilogue, &child_path),
+                            crate::markdown::compose::transclusion::source_opening(&target, &child_path),
                         ),
                         runtime,
                         extract_references,
@@ -1433,30 +1600,18 @@ fn build_node(
     Ok((main_node, all_descendant_nodes))
 }
 
-/// Extract all reference types from prepared content in a single pass.
+/// Extract all reference types from prepared content.
 ///
-/// Avoids repeated extraction passes over the same HTML (rec #17) by
-/// extracting style blocks once and reusing them for CSS/font extraction.
+/// The HTML kinds share one HTML scan, whose inert ranges also filter the
+/// Markdown-native links and images; those two readers parse on their own.
 pub(super) fn extract_all_references(content: &str, source: &ComposeSource) -> ReferenceSet {
-    let mut records = Vec::new();
+    let (mut groups, inert) = super::html::extract_html_groups(content, source, super::html::GRAPH_CLASSIFIERS);
+    let style_blocks = groups.pop().unwrap_or_default();
 
-    // Markdown-native references
-    records.extend(super::local::extract_markdown_links(content, source));
-    records.extend(super::local::extract_markdown_images(content, source));
-
-    // HTML references
-    records.extend(super::html::extract_html_links(content, source));
-    records.extend(super::html::extract_html_images(content, source));
-    records.extend(super::html::extract_html_videos(content, source));
-    records.extend(super::html::extract_html_audio(content, source));
-    records.extend(super::html::extract_html_sources(content, source));
-    records.extend(super::html::extract_html_iframes(content, source));
-    records.extend(super::html::extract_html_script_blocks(content, source));
-    records.extend(super::html::extract_html_link_tags(content, source));
-    records.extend(super::html::extract_html_meta_tags(content, source));
-
-    // Extract style blocks once and reuse for CSS/font extraction (rec #17)
-    let style_blocks = super::html::extract_html_style_blocks(content, source);
+    // The sort below is stable, so this order decides records at one location.
+    let mut records = super::local::extract_markdown_links_with_inert(content, source, &inert);
+    records.extend(super::local::extract_markdown_images_with_inert(content, source, &inert));
+    records.extend(groups.into_iter().flatten());
     for style_record in &style_blocks {
         records.extend(super::css::style_references(content, style_record, super::css::extract_css_imports));
         records.extend(super::css::style_references(content, style_record, super::css::extract_font_face_sources));
@@ -1509,11 +1664,20 @@ struct PreparedReferenceContent {
     warnings: Vec<ComposeWarning>,
     /// How many of `warnings` the document's passive checks found.
     passive_warnings: usize,
+    /// The passive check's call advisories inside guarded targets, reported
+    /// only for a target the walk reaches.
+    held_advisories: crate::markdown::compose::context::report::HeldAdvisories,
     pending_shell_outputs: Option<std::collections::HashSet<String>>,
     pending_sections: Vec<crate::markdown::compose::PendingSectionTarget>,
     authored_body: Option<crate::markdown::compose::body_origin::AuthoredBody>,
+    /// The regions of `content` a dry run could not decide and kept as
+    /// written.
+    unchecked: Vec<std::ops::Range<usize>>,
     /// The keys of the document's state its children never inherit.
     isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// The files the document's values bound, which its late targets read
+    /// and its children inherit as composition passes them.
+    file_values: crate::markdown::compose::FileValueBindings,
 }
 
 /// Prepare content by running only InlinePre operations.
@@ -1535,7 +1699,10 @@ fn prepare_content(
     // composition never produces. Shell expansion is left out of such a
     // document, so the check never runs a command a copy repeats.
     let repeats_bodies = md.content().contains("::map") || md.content().contains("::filter");
-    let inline_pre_options = options.compose.clone().derive(|compose| {
+    let inline_pre_options = options.compose.clone().derive(|mut compose| {
+        compose.body_inclusion_mode = crate::markdown::compose::context::options::BodyInclusionMode::References {
+            operations: compose.inclusion_operations(),
+        };
         let expands_bodies = repeats_bodies && compose.is_enabled(ComposeOperation::CollectionBlocks);
         let enabled: Vec<ComposeOperation> = [
             // A schema and a condition judge the resolved values.
@@ -1576,19 +1743,27 @@ fn prepare_content(
         scopes: report.body_sites.scopes,
         warnings: report.warnings,
         passive_warnings: report.passive_warnings,
+        held_advisories: report.held_advisories,
         pending_shell_outputs: report.pending_shell_outputs,
         pending_sections: report.pending_sections,
         authored_body: report.body_sites.authored,
+        unchecked: report.body_sites.unchecked,
         isolated_keys: report
             .isolated_keys
             .unwrap_or_else(|| std::sync::Arc::clone(crate::markdown::schemas::darkmatter_baseline_isolated_keys())),
+        file_values: report.file_values,
     })
 }
 
-/// The attribute that names who supplied a `prologue:`/`epilogue:` value the
-/// document did not write; validation names it in the issue's message, since
-/// the issue has no position in the document.
+/// The attribute holding who supplied a `prologue:`/`epilogue:` value the
+/// document did not write, as serialized
+/// [`SupplyFacts`](crate::markdown::compose::SupplyFacts); validation reads
+/// it back for the issue, which has no position in the document.
 pub(crate) const SUPPLIED_BY_ATTRIBUTE: &str = "darkmatter-supplied-by";
+
+fn supplied_by(supplier: &crate::markdown::compose::Supplier) -> serde_json::Value {
+    serde_json::to_value(supplier.facts()).expect("supply facts are plain data")
+}
 
 /// The attribute that marks a reference found in data (text an expression
 /// or shell command inserted) rather than in authored text.
@@ -2863,5 +3038,370 @@ mod tests {
             .validate_references_with_graph(&graph, ReferenceValidationOptions::with_graph(enabled))
             .unwrap_err();
         assert_eq!(graph_mismatch_kind(&err), ReferenceGraphMismatchKind::Options);
+    }
+}
+
+/// The passive mode of the reference graph: static links and `::file` edges
+/// read from captured bytes, with nothing composed, interpolated, or run.
+///
+/// The caller supplies every byte through a [`PassiveSource`], so the graph
+/// itself never touches the filesystem; that is where a read policy is
+/// applied. Each document is parsed once per [`PassiveGraph`], so several
+/// callers (every document root, then the test-read closure) share one node
+/// map. Offsets are byte ranges into the document's whole text, frontmatter
+/// included.
+pub(crate) mod passive {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::ops::Range;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use biscuit_file::{FileReference, FileReferenceKind, FileResolutionContext, PathIdentity};
+
+    use crate::markdown::compose::ComposeSource;
+    use crate::markdown::compose::directives_api::{DirectiveKind, scan_darkmatter_directives_with_code_regions};
+    use crate::markdown::compose::parse_utils::scan_code_regions;
+    use crate::markdown::reference::types::ReferenceTarget;
+
+    /// What the caller's byte source found at a path.
+    #[derive(Debug, Clone)]
+    pub(crate) enum PassiveRead {
+        Bytes(Arc<[u8]>),
+        /// The read policy refused the path; it was never opened.
+        Denied,
+        Missing,
+        /// The path could not be read.
+        Failed,
+    }
+
+    /// Supplies a file's bytes, applying the caller's read policy.
+    pub(crate) type PassiveSource<'s> = dyn Fn(&Path) -> PassiveRead + 's;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PassiveEdgeKind {
+        /// A Markdown link.
+        Link,
+        /// A static `::file` directive.
+        Transclusion,
+    }
+
+    /// One static edge out of a document.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveEdge {
+        pub kind: PassiveEdgeKind,
+        /// The target as written.
+        pub written: String,
+        /// The target's byte range in the document.
+        pub span: Range<usize>,
+        /// The files the target may name, in resolution order, each inside
+        /// the checkout. A link names its first; a transclusion opens the
+        /// first that exists. Empty for a remote, fragment-only, home, magic,
+        /// vault, recursive, or out-of-checkout target.
+        pub candidates: Vec<PathBuf>,
+    }
+
+    /// An inline code span.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveCodeSpan {
+        /// The whole span in the document, backticks included.
+        pub span: Range<usize>,
+        /// The code, without its backticks and padding.
+        pub code: String,
+    }
+
+    /// One parsed document.
+    #[derive(Debug, Clone)]
+    pub(crate) struct PassiveNode {
+        pub text: Arc<str>,
+        /// Links and static transclusions, in document order.
+        pub edges: Vec<PassiveEdge>,
+        pub code_spans: Vec<PassiveCodeSpan>,
+    }
+
+    /// What the graph holds for one path.
+    #[derive(Debug, Clone)]
+    pub(crate) enum PassiveState {
+        Parsed(Arc<PassiveNode>),
+        /// Read, but not Markdown (or not UTF-8), so never parsed.
+        Opaque,
+        Denied,
+        Missing,
+        Failed,
+    }
+
+    /// A file reached from a document through static `::file` edges.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PassiveReach {
+        /// The index, in the document's `edges`, of the first hop.
+        pub edge: usize,
+        /// Every file on the shortest path, the document first and the
+        /// reached file last.
+        pub chain: Vec<PathBuf>,
+    }
+
+    /// The shared node map of one passive walk.
+    pub(crate) struct PassiveGraph<'s> {
+        context: FileResolutionContext,
+        source: &'s PassiveSource<'s>,
+        nodes: HashMap<PathBuf, PassiveState>,
+    }
+
+    impl<'s> PassiveGraph<'s> {
+        /// `context` is the checkout's resolution context: its repository root
+        /// bounds every candidate and anchors repository-root references.
+        pub(crate) fn new(context: FileResolutionContext, source: &'s PassiveSource<'s>) -> Self {
+            Self { context, source, nodes: HashMap::new() }
+        }
+
+        /// The state of `path`, reading and parsing it on first use.
+        pub(crate) fn node(&mut self, path: &Path) -> PassiveState {
+            let key = lexical_path(path);
+            if let Some(state) = self.nodes.get(&key) {
+                return state.clone();
+            }
+            let state = match (self.source)(&key) {
+                PassiveRead::Bytes(bytes) if is_markdown(&key) => match std::str::from_utf8(&bytes) {
+                    Ok(text) => PassiveState::Parsed(Arc::new(parse_passive(text, &key, &self.context))),
+                    Err(_) => PassiveState::Opaque,
+                },
+                PassiveRead::Bytes(_) => PassiveState::Opaque,
+                PassiveRead::Denied => PassiveState::Denied,
+                PassiveRead::Missing => PassiveState::Missing,
+                PassiveRead::Failed => PassiveState::Failed,
+            };
+            self.nodes.insert(key, state.clone());
+            state
+        }
+
+        /// The file a transclusion edge opens: its first candidate that is
+        /// not missing. A refused or unreadable candidate still stops the
+        /// search, as composition would stop there.
+        pub(crate) fn opened(&mut self, edge: &PassiveEdge) -> Option<PathBuf> {
+            edge.candidates.iter().find(|candidate| !matches!(self.node(candidate), PassiveState::Missing)).cloned()
+        }
+
+        /// Every file `document`'s static `::file` chains reach, each once,
+        /// with its shortest chain. A cycle ends where it meets a visited
+        /// file; a refused, unreadable, or non-Markdown file is reached but
+        /// not expanded, and its siblings are still followed.
+        pub(crate) fn transclusion_closure(&mut self, document: &Path) -> Vec<PassiveReach> {
+            let start = lexical_path(document);
+            let mut visited = HashSet::from([start.clone()]);
+            let mut reached = Vec::new();
+            let mut queue = VecDeque::from([(start, None::<usize>, Vec::<PathBuf>::new())]);
+            while let Some((path, first_edge, chain)) = queue.pop_front() {
+                let PassiveState::Parsed(node) = self.node(&path) else { continue };
+                let mut chain = chain;
+                chain.push(path);
+                for (index, edge) in node.edges.iter().enumerate() {
+                    if edge.kind != PassiveEdgeKind::Transclusion {
+                        continue;
+                    }
+                    let Some(target) = self.opened(edge) else { continue };
+                    if !visited.insert(target.clone()) {
+                        continue;
+                    }
+                    let edge_index = first_edge.unwrap_or(index);
+                    let mut target_chain = chain.clone();
+                    target_chain.push(target.clone());
+                    reached.push(PassiveReach { edge: edge_index, chain: target_chain });
+                    queue.push_back((target, Some(edge_index), chain.clone()));
+                }
+            }
+            reached
+        }
+    }
+
+    /// `path` with `.` dropped and each `..` removing the name before it,
+    /// without touching the filesystem.
+    pub(crate) fn lexical_path(path: &Path) -> PathBuf {
+        let mut normalized = PathBuf::new();
+        for component in path.components() {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir if normalized.file_name().is_some() => {
+                    normalized.pop();
+                }
+                other => normalized.push(other),
+            }
+        }
+        normalized
+    }
+
+    fn is_markdown(path: &Path) -> bool {
+        biscuit_file::detect_from_extension(path) == biscuit_file::FileType::Markdown
+    }
+
+    /// The static edges and inline code spans of `text`, the document at
+    /// `document`. A directive whose target is missing, malformed, or
+    /// dynamic (`{{ … }}`, `$(…)`) adds no edge and leaves the others alone.
+    pub(crate) fn parse_passive(text: &str, document: &Path, context: &FileResolutionContext) -> PassiveNode {
+        let body_start = match biscuit_file::frontmatter::extract_frontmatter_block(text) {
+            Ok(Some(extraction)) => extraction.body_span.start,
+            _ => 0,
+        };
+        let body = &text[body_start..];
+        let regions = scan_code_regions(body);
+        let document_context = context.for_source(document);
+
+        let code_spans = regions
+            .all
+            .iter()
+            .filter(|region| !regions.blocks.contains(region))
+            .map(|&(start, end)| PassiveCodeSpan {
+                span: start + body_start..end + body_start,
+                code: body[start..end].trim_matches('`').trim().to_string(),
+            })
+            .collect();
+
+        let mut edges = Vec::new();
+        for directive in scan_darkmatter_directives_with_code_regions(body, None, &regions.all) {
+            if directive.kind != DirectiveKind::File {
+                continue;
+            }
+            let Some(target) = directive.target else { continue };
+            if target.value.contains("{{") || target.value.contains("$(") {
+                continue;
+            }
+            edges.push(PassiveEdge {
+                kind: PassiveEdgeKind::Transclusion,
+                candidates: local_candidates(&target.value, &document_context),
+                span: target.span.start + body_start..target.span.end + body_start,
+                written: target.value,
+            });
+        }
+
+        let inert = super::super::html::inert_ranges(body);
+        let source = ComposeSource::File(document.to_path_buf());
+        for record in super::super::local::extract_markdown_links_with_inert(body, &source, &inert) {
+            let ReferenceTarget::LocalPath { raw } = &record.target else { continue };
+            let written = raw.to_string_lossy().into_owned();
+            let path = written.split(['#', '?']).next().unwrap_or_default();
+            let candidates =
+                if path.is_empty() { Vec::new() } else { local_candidates(path, &document_context) };
+            edges.push(PassiveEdge {
+                kind: PassiveEdgeKind::Link,
+                span: record.origin.span.start + body_start..record.origin.span.end + body_start,
+                written,
+                candidates,
+            });
+        }
+        edges.sort_by_key(|edge| edge.span.start);
+
+        PassiveNode { text: Arc::from(text), edges, code_spans }
+    }
+
+    /// The unprobed candidates of a local reference, lexically normalized
+    /// and kept only inside the context's repository root.
+    fn local_candidates(written: &str, context: &FileResolutionContext) -> Vec<PathBuf> {
+        let Ok(reference) = FileReference::new(written) else { return Vec::new() };
+        let class = reference.class();
+        let local = matches!(
+            class.kind,
+            FileReferenceKind::ExplicitRelative
+                | FileReferenceKind::ImplicitRelative
+                | FileReferenceKind::RepositoryRoot
+                | FileReferenceKind::Absolute
+        );
+        if !local || class.recursive {
+            return Vec::new();
+        }
+        let Some(root) = context.repository_root().map(PathIdentity::new) else { return Vec::new() };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for candidate in reference.candidate_plan(context).unwrap_or_default() {
+            let identity = PathIdentity::new(candidate.path());
+            let path = lexical_path(candidate.path());
+            if identity.starts_with(&root) && !candidates.contains(&path) {
+                candidates.push(path);
+            }
+        }
+        candidates
+    }
+}
+
+#[cfg(test)]
+mod passive_tests {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use biscuit_file::FileResolutionContext;
+
+    use super::passive::{PassiveEdgeKind, PassiveGraph, PassiveRead, PassiveState, parse_passive};
+
+    fn root() -> PathBuf {
+        if cfg!(windows) { PathBuf::from(r"C:\repo") } else { PathBuf::from("/repo") }
+    }
+
+    fn context() -> FileResolutionContext {
+        FileResolutionContext::from_snapshot(root(), None, HashMap::new()).with_repository_root(root())
+    }
+
+    fn files(entries: &[(&str, &str)]) -> HashMap<PathBuf, Arc<[u8]>> {
+        entries.iter().map(|(path, text)| (root().join(path), Arc::from(text.as_bytes()))).collect()
+    }
+
+    #[test]
+    fn passive_edges_keep_whole_document_offsets() {
+        let text = "---\ntitle: x\n---\nSee [api](./api.md#top) and `Point::norm`.\n\n::file ./part.md\n";
+        let node = parse_passive(text, &root().join("docs/guide.md"), &context());
+        let link = &node.edges[0];
+        assert_eq!(link.kind, PassiveEdgeKind::Link);
+        assert_eq!(&text[link.span.clone()], "[api](./api.md#top)");
+        assert_eq!(link.candidates, vec![root().join("docs/api.md")]);
+        let file = &node.edges[1];
+        assert_eq!(file.kind, PassiveEdgeKind::Transclusion);
+        assert_eq!(&text[file.span.clone()], "./part.md");
+        assert_eq!(node.code_spans[0].code, "Point::norm");
+        assert_eq!(&text[node.code_spans[0].span.clone()], "`Point::norm`");
+    }
+
+    #[test]
+    fn passive_parse_skips_dynamic_and_malformed_directives_but_keeps_their_neighbors() {
+        let text = "::file\n::file {{ fm.part }}\n::file ./kept.md\n`::file ./quoted.md`\n[out](../../../etc/passwd)\n";
+        let node = parse_passive(text, &root().join("docs/guide.md"), &context());
+        let transclusions: Vec<&str> = node
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == PassiveEdgeKind::Transclusion)
+            .map(|edge| edge.written.as_str())
+            .collect();
+        assert_eq!(transclusions, ["./kept.md"]);
+        let outside = node.edges.iter().find(|edge| edge.kind == PassiveEdgeKind::Link).unwrap();
+        assert!(outside.candidates.is_empty(), "an out-of-checkout link names no file");
+    }
+
+    #[test]
+    fn passive_closure_follows_chains_through_cycles_and_around_denied_files() {
+        let store = files(&[
+            ("a.md", "::file ./b.md\n::file ./denied.md\n::file ./c.md\n"),
+            ("b.md", "::file ./a.md\n::file ./d.rs\n"),
+            ("c.md", "text\n"),
+            ("d.rs", "fn d() {}\n"),
+        ]);
+        let source = |path: &Path| {
+            if path.ends_with("denied.md") {
+                return PassiveRead::Denied;
+            }
+            store.get(path).map_or(PassiveRead::Missing, |bytes| PassiveRead::Bytes(Arc::clone(bytes)))
+        };
+        let mut graph = PassiveGraph::new(context(), &source);
+        let reached: Vec<(usize, Vec<PathBuf>)> = graph
+            .transclusion_closure(&root().join("a.md"))
+            .into_iter()
+            .map(|reach| (reach.edge, reach.chain))
+            .collect();
+        let at = |names: &[&str]| names.iter().map(|name| root().join(name)).collect::<Vec<_>>();
+        assert_eq!(
+            reached,
+            vec![
+                (0, at(&["a.md", "b.md"])),
+                (1, at(&["a.md", "denied.md"])),
+                (2, at(&["a.md", "c.md"])),
+                (0, at(&["a.md", "b.md", "d.rs"])),
+            ]
+        );
+        assert!(matches!(graph.node(&root().join("denied.md")), PassiveState::Denied));
+        assert!(matches!(graph.node(&root().join("d.rs")), PassiveState::Opaque));
     }
 }

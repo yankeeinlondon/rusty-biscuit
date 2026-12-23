@@ -13,22 +13,6 @@ fn claude() -> &'static dyn WrapperProfile {
     profile_for_provider(Provider::Claude).expect("claude profile exists")
 }
 
-/// A minimal launch bundle carrying `args`/`env`; every other field is inert for
-/// the key computation, which reads only [`AttemptLaunch::env`].
-fn launch_with(args: Vec<String>, env: HashMap<OsString, OsString>) -> AttemptLaunch {
-    AttemptLaunch {
-        args,
-        provider_tail: claudine::composition::ProviderTail::default(),
-        env,
-        stdin_seed: None,
-        wire_prompt: None,
-        timeout_config: Default::default(),
-        step_timeout_user_configured: false,
-        stall_timeout: None,
-        stall_timeout_user_configured: false,
-    }
-}
-
 /// A representative launch state and the knobs a test flips.
 struct Inputs {
     provider: Provider,
@@ -69,7 +53,6 @@ impl Default for Inputs {
 }
 
 fn key_of(inputs: &Inputs) -> SessionCompatibilityKey {
-    let launch = launch_with(inputs.canonical_args.clone(), inputs.child_env.clone());
     session_compat_key(
         inputs.provider,
         claude(),
@@ -81,7 +64,7 @@ fn key_of(inputs: &Inputs) -> SessionCompatibilityKey {
         inputs.structured_codex,
         &inputs.canonical_args,
         &inputs.document_mcp_tags,
-        &launch,
+        &inputs.child_env,
         inputs.write_posture.as_deref(),
         inputs.overlay.as_ref(),
     )
@@ -100,13 +83,13 @@ fn write_posture_moves_the_permission_facet() {
         ..Default::default()
     });
     assert_eq!(granted.permission_mode, "prompt;write=claude:accept-edits");
-    assert_eq!(base.incompatibilities(&granted), vec!["permission mode"]);
+    assert_eq!(changed_tokens(&base, &granted), ["permission_mode"]);
 
     let moved_root = key_of(&Inputs {
         write_posture: Some("claude:accept-edits+add-dir=/elsewhere".to_string()),
         ..Default::default()
     });
-    assert_eq!(granted.incompatibilities(&moved_root), vec!["permission mode"]);
+    assert_eq!(changed_tokens(&granted, &moved_root), ["permission_mode"]);
 
     let same = key_of(&Inputs {
         write_posture: Some("claude:accept-edits".to_string()),
@@ -120,6 +103,15 @@ fn write_posture_moves_the_permission_facet() {
         ..Default::default()
     });
     assert_eq!(bypass.permission_mode, "bypass;write=claude:bypass");
+}
+
+/// The property tokens of every facet that differs from `before` to `after`.
+fn changed_tokens(before: &SessionCompatibilityKey, after: &SessionCompatibilityKey) -> Vec<String> {
+    before
+        .incompatibilities(after)
+        .iter()
+        .map(|change| change.property.as_token().into_owned())
+        .collect()
 }
 
 fn env_with(pairs: &[(&str, &str)]) -> HashMap<OsString, OsString> {
@@ -144,7 +136,7 @@ fn the_model_facet_reads_the_effective_child_env() {
         ..Inputs::default()
     });
     assert_eq!(with_model.model.as_deref(), Some("claude-sonnet"));
-    assert_eq!(base.incompatibilities(&with_model), vec!["model".to_string()]);
+    assert_eq!(changed_tokens(&base, &with_model), ["model"]);
 }
 
 #[test]
@@ -154,7 +146,7 @@ fn changing_the_working_directory_projects_the_cwd_facet() {
         child_cwd: PathBuf::from("/elsewhere"),
         ..Inputs::default()
     });
-    assert_eq!(base.incompatibilities(&moved), vec!["workspace CWD".to_string()]);
+    assert_eq!(changed_tokens(&base, &moved), ["workspace_cwd"]);
 }
 
 #[test]
@@ -164,7 +156,7 @@ fn toggling_yolo_projects_the_permission_facet() {
         yolo: true,
         ..Inputs::default()
     });
-    assert_eq!(base.incompatibilities(&bypass), vec!["permission mode".to_string()]);
+    assert_eq!(changed_tokens(&base, &bypass), ["permission_mode"]);
 }
 
 #[test]
@@ -174,7 +166,7 @@ fn toggling_interactivity_projects_the_interactivity_facet() {
         non_interactive: false,
         ..Inputs::default()
     });
-    assert_eq!(base.incompatibilities(&interactive), vec!["interactivity".to_string()]);
+    assert_eq!(changed_tokens(&base, &interactive), ["interactivity"]);
 }
 
 #[test]
@@ -185,15 +177,15 @@ fn toggling_structured_output_projects_the_structured_facet() {
         ..Inputs::default()
     });
     assert_eq!(
-        base.incompatibilities(&text),
-        vec!["structured-output mode".to_string()]
+        changed_tokens(&base, &text),
+        ["structured_output"]
     );
 }
 
 #[test]
 fn swapping_the_provider_changes_provider_binary_and_resume_protocol() {
     let base = key_of(&Inputs::default());
-    let launch = launch_with(Vec::new(), HashMap::new());
+    let launch = HashMap::new();
     let codex = session_compat_key(
         Provider::Codex,
         profile_for_provider(Provider::Codex).expect("codex profile"),
@@ -209,10 +201,10 @@ fn swapping_the_provider_changes_provider_binary_and_resume_protocol() {
         None,
         None,
     );
-    let named = base.incompatibilities(&codex);
-    assert!(named.contains(&"provider".to_string()));
-    assert!(named.contains(&"profile/binary".to_string()));
-    assert!(named.contains(&"resume protocol".to_string()));
+    let named = changed_tokens(&base, &codex);
+    for token in ["provider", "binary", "resume_protocol"] {
+        assert!(named.iter().any(|named| named == token), "{token} missing from {named:?}");
+    }
 }
 
 #[test]
@@ -226,8 +218,8 @@ fn a_changed_system_prompt_flag_projects_the_system_prompt_facet() {
         ..Inputs::default()
     });
     assert_eq!(
-        base.incompatibilities(&with_prompt),
-        vec!["system prompt".to_string()]
+        changed_tokens(&base, &with_prompt),
+        ["system_prompt"]
     );
 
     // A different inline system-prompt content flips the facet again.
@@ -239,8 +231,8 @@ fn a_changed_system_prompt_flag_projects_the_system_prompt_facet() {
         ..Inputs::default()
     });
     assert_eq!(
-        with_prompt.incompatibilities(&other),
-        vec!["system prompt".to_string()]
+        changed_tokens(&with_prompt, &other),
+        ["system_prompt"]
     );
 }
 
@@ -305,8 +297,8 @@ fn a_changed_mcp_env_projects_the_mcp_facet() {
         ..Inputs::default()
     });
     assert_eq!(
-        base.incompatibilities(&with_mcp),
-        vec!["MCP server set".to_string()]
+        changed_tokens(&base, &with_mcp),
+        ["mcp_servers"]
     );
 }
 
@@ -326,13 +318,10 @@ fn resume_only_differences_do_not_change_the_key() {
         ..Inputs::default()
     });
 
-    // The resume attempt's *bundle* argv differs (resume entrypoint, dropped
+    // The resume attempt's launched argv differs (resume entrypoint, dropped
     // system-prompt flag) and its stdin follow-up differs, but the canonical
     // argv and effective env are identical — so the key is unchanged.
-    let resume_launch = launch_with(
-        vec!["-r".to_string(), "sess-123".to_string()],
-        env_with(&[("MODEL", "claude-sonnet")]),
-    );
+    let resume_launch = env_with(&[("MODEL", "claude-sonnet")]);
     let resume_key = session_compat_key(
         Provider::Claude,
         claude(),
@@ -367,8 +356,8 @@ fn a_changed_document_mcp_tag_projects_the_mcp_facet() {
         ..Inputs::default()
     });
     assert_eq!(
-        base.incompatibilities(&tagged),
-        vec!["MCP server set".to_string()]
+        changed_tokens(&base, &tagged),
+        ["mcp_servers"]
     );
 }
 
@@ -410,7 +399,7 @@ fn the_overlay_facet_folds_the_complete_plan() {
     ] {
         assert!(repo.overlay.contains(&part), "missing `{part}` in {}", repo.overlay);
     }
-    assert_eq!(none.incompatibilities(&repo), vec!["provider overlay"]);
+    assert_eq!(changed_tokens(&none, &repo), ["overlay"]);
 
     // Same selector and root, different reasons: `--repo` hides resources an
     // MCP-only overlay mirrors, so the facet must move.
@@ -419,7 +408,7 @@ fn the_overlay_facet_folds_the_complete_plan() {
         ..Default::default()
     });
     assert!(mcp.overlay.contains("exclude="), "{}", mcp.overlay);
-    assert_eq!(repo.incompatibilities(&mcp), vec!["provider overlay"]);
+    assert_eq!(changed_tokens(&repo, &mcp), ["overlay"]);
 
     let (first, second) = (
         overlay_plan(Provider::Codex, &[RepoResources]),
@@ -451,4 +440,57 @@ fn the_overlay_facet_ignores_a_selector_the_plan_does_not_carry() {
         ..Default::default()
     });
     assert_eq!(with_env.overlay, "none");
+}
+
+/// A refresh that moves every facet, with a credential planted in each input
+/// the key reads, publishes no credential: disclosed settings are masked, and
+/// the system prompt, MCP, and overlay facets name only the property.
+#[test]
+fn a_published_change_never_carries_a_planted_credential() {
+    use claudine::provider_overlay::OverlayReason::Mcp;
+
+    const TOKEN: &str = "sk-ant-api03-SENTINELabcdefghijklmnop";
+    let base = key_of(&Inputs::default());
+    let moved = key_of(&Inputs {
+        yolo: true,
+        non_interactive: false,
+        use_structured: false,
+        child_cwd: PathBuf::from(format!("/repo/API_KEY={TOKEN}")),
+        canonical_args: vec![
+            "--append-system-prompt".to_string(),
+            format!("use API_KEY={TOKEN}"),
+            "--mcp-config".to_string(),
+            format!("{{\"fs\":{{\"args\":[\"--token\",\"{TOKEN}\"]}}}}"),
+        ],
+        child_env: env_with(&[
+            ("MODEL", &format!("opus API_KEY={TOKEN}")),
+            ("OPENCODE_CONFIG_CONTENT", &format!("{{\"mcp\":{{\"key\":\"{TOKEN}\"}}}}")),
+        ]),
+        write_posture: Some(format!("claude:accept-edits+add-dir=/{TOKEN}")),
+        overlay: Some(overlay_plan(Provider::Codex, &[Mcp])),
+        ..Inputs::default()
+    });
+
+    let changes = base.incompatibilities(&moved);
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| change.property.as_token().into_owned())
+            .collect::<Vec<_>>(),
+        [
+            "model",
+            "workspace_cwd",
+            "permission_mode",
+            "interactivity",
+            "structured_output",
+            "system_prompt",
+            "mcp_servers",
+            "overlay",
+        ],
+    );
+    let published = serde_json::to_string(&changes).expect("changes serialize");
+    assert!(!published.contains("SENTINEL"), "{published}");
+    for change in &changes[5..] {
+        assert_eq!((&change.before, &change.after), (&None, &None), "{change:?}");
+    }
 }

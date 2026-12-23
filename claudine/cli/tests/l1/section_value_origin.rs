@@ -2,7 +2,7 @@
 //! won the key (a task's `with:`, a caller setter), never the document's
 //! displaced value, in the dry run and the real run; removing the supplier
 //! moves the finding back to the authored value. A section that is not a
-//! string or a list keeps `dm.directive.parse_failure` and the line of its
+//! string or a list keeps `parameters/invalid-type` and the line of its
 //! key in the file that wrote it, an inline prompt's included.
 
 use std::fs;
@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const MISSING: &str = "dm.reference.missing_transclusion";
-const SHAPE: &str = "dm.directive.parse_failure";
+const MISSING: &str = "transclude/missing-file";
+const SHAPE: &str = "parameters/invalid-type";
 /// The document's own `prologue:`, on line 3, which exists.
 const PROMPT: &str = "---\nagent: goose\nprologue: ./old.md\n---\n\nTask body.\n";
 
@@ -48,7 +48,7 @@ fn dry_error(fixture: &CliProcessFixture, args: &[&str]) -> Value {
 /// naming each of `expected`.
 fn assert_live_refusal(fixture: &CliProcessFixture, args: &[&str], expected: &[&str]) {
     let output = run(fixture, args);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     for text in expected {
         assert!(stderr.contains(text), "`{text}` in {stderr}");
@@ -56,18 +56,22 @@ fn assert_live_refusal(fixture: &CliProcessFixture, args: &[&str], expected: &[&
     assert!(!fixture.cwd().join("launches").exists(), "{stderr}");
 }
 
-fn assert_file_only(row: &Value, file: &str, supplier: &str) {
+/// `supplier` is the supplying operation's token and `operand` the one name
+/// it proves: a setter's argument, or a `with` key.
+fn assert_file_only(row: &Value, file: &str, supplier: &str, operand: &str) {
     assert_eq!(row["code"], MISSING, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
-    assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row:#?}");
-    assert!(row["span"].is_null(), "no excerpt of the displaced value: {row:#?}");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains(supplier)), "{row:#?}");
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
+    assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row:#?}");
+    assert!(row.get("span").is_none(), "no legacy span or excerpt of the displaced value: {row:#?}");
+    assert_eq!(row["detail"]["supplier"], supplier, "{row:#?}");
+    let field = if supplier == "setter" { "setter_argument" } else { "supplier_key" };
+    assert_eq!(row["detail"][field], operand, "{row:#?}");
 }
 
 fn assert_authored(row: &Value, file: &str) {
     assert_eq!(row["code"], MISSING, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
-    assert_eq!((row["source"]["line"].as_u64(), row["source"]["column"].as_u64()), (Some(3), Some(11)), "{row:#?}");
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
+    assert_eq!((row["location"]["line"].as_u64(), row["location"]["column"].as_u64()), (Some(3), Some(11)), "{row:#?}");
 }
 
 #[test]
@@ -75,14 +79,17 @@ fn a_task_with_section_is_cited_at_its_supplier() {
     let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with:\n      prologue: ./clip.md\n";
     let fixture = stage("section-origin-task-with", &[("p.md", PROMPT), ("seq.yaml", sequence)]);
     let row = dry_error(&fixture, &["sequence", "seq.yaml"]);
-    assert_file_only(&row, "p.md", "the task's `with.prologue`");
+    assert_file_only(&row, "p.md", "with", "prologue");
     assert_live_refusal(&fixture, &["sequence", "seq.yaml"], &["./clip.md"]);
+}
 
-    // Without the `with:`, a missing target of the document's own is at its value.
+/// The control of [`a_task_with_section_is_cited_at_its_supplier`]: without
+/// the `with:`, a missing target of the document's own is at its value.
+#[test]
+fn a_task_section_without_a_supplier_is_cited_at_its_authored_value() {
     let own = "---\nagent: goose\nprologue: ./clip.md\n---\n\nTask body.\n";
-    fs::write(fixture.cwd().join("p.md"), own).unwrap();
     let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n";
-    fs::write(fixture.cwd().join("seq.yaml"), plain).unwrap();
+    let fixture = stage("section-origin-task-authored", &[("p.md", own), ("seq.yaml", plain)]);
     assert_authored(&dry_error(&fixture, &["sequence", "seq.yaml"]), "p.md");
 }
 
@@ -90,7 +97,7 @@ fn a_task_with_section_is_cited_at_its_supplier() {
 fn a_setter_section_is_cited_at_its_supplier() {
     let fixture = stage("section-origin-setter", &[("doc.md", PROMPT)]);
     let row = dry_error(&fixture, &["compose", "doc.md", "prologue=./clip.md"]);
-    assert_file_only(&row, "doc.md", "the command-line setter `prologue=./clip.md`");
+    assert_file_only(&row, "doc.md", "setter", "prologue=./clip.md");
     assert_live_refusal(&fixture, &["compose", "doc.md", "prologue=./clip.md"], &["./clip.md"]);
 }
 
@@ -100,10 +107,11 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     let fixture = stage("section-origin-inline-shape", &[("inl.md", inline)]);
     let row = dry_error(&fixture, &["inline-compose", "inl.md"]);
     assert_eq!(row["code"], SHAPE, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
-    assert_eq!(row["source"]["line"], 3, "{row:#?}");
-    assert!(row["hint"].as_str().is_some_and(|hint| hint.contains("`prologue: []`") && !hint.contains("::file")), "{row:#?}");
-    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["invalid section value", "prologue:"]);
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
+    assert_eq!(row["location"]["line"], 3, "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "section_shape", "{row:#?}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains("`prologue: []`") && !message.contains("::file")), "{row:#?}");
+    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "inl.md:3 ---", "▶ prologue:"]);
 }
 
 /// The prompt of a direct or inline composition writing `key: ./old.md`.
@@ -120,17 +128,17 @@ fn a_setter_over_a_section(key: &str, inline: bool, ignore_invalid: bool) {
     let fixture = stage(&format!("section-origin-{key}-{inline}-{ignore_invalid}"), &[]);
     let command = if inline { "inline-compose" } else { "compose" };
     let setter = format!("{key}=./clip.md");
-    let supplier = format!("the command-line setter `{setter}`");
+    let supplier = format!("the setter `{setter}`");
     fs::write(fixture.cwd().join("doc.md"), declaring(key, inline, ignore_invalid)).unwrap();
     let args = [command, "doc.md", setter.as_str()];
     let rows = dry_rows(&fixture, &args);
     let [row] = rows.as_slice() else { panic!("{rows:#?}") };
-    assert_eq!(row["severity"], if ignore_invalid { "warning" } else { "error" }, "{row:#?}");
-    assert_file_only(row, "doc.md", &supplier);
+    assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{row:#?}");
+    assert_file_only(row, "doc.md", "setter", &setter);
     assert!(!fixture.cwd().join("launches").exists());
 
     let output = run(&fixture, &args);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains(&supplier) && stderr.contains("./clip.md"), "{stderr}");
     assert!(!stderr.contains("./old.md"), "the displaced value: {stderr}");
     // A tolerated miss launches the agent; a refusal never does.
@@ -194,8 +202,8 @@ fn a_task_with_section(key: &str, ignore_invalid: bool, places: [&str; 2]) {
         let rows = dry_rows(&fixture, &["sequence", "seq.yaml"]);
         assert_eq!(rows.len(), occurrences, "{shape}: {rows:#?}");
         for row in &rows {
-            assert_eq!(row["severity"], if ignore_invalid { "warning" } else { "error" }, "{shape}: {row:#?}");
-            assert_file_only(row, "p.md", &format!("the task's `with.{key}`"));
+            assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{shape}: {row:#?}");
+            assert_file_only(row, "p.md", "with", key);
             assert!(row["trail"].as_array().is_some_and(|trail| !trail.is_empty()), "{shape}: {row:#?}");
         }
     }
@@ -244,7 +252,7 @@ fn an_initialize_assigned_section_is_cited_as_the_set() {
     let root = "kind: sequence\nagent: goose\ninitialize:\n  - set: {prologue: ./clip.md}\nsequence:\n  - name: one\n    prompt: ./p.md\n";
     let fixture = stage("section-origin-initialize", &[("p.md", PROMPT), ("seq.yaml", root)]);
     let output = run(&fixture, &["sequence", "seq.yaml"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = crate::common::report_words(&String::from_utf8_lossy(&output.stderr));
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("(the value came from a lifecycle `set` earlier in the run)"), "{stderr}");

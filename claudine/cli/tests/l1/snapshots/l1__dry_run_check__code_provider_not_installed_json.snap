@@ -7,18 +7,34 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_not_installed",
+      "code": "agent/not-installed",
+      "type": "agent",
+      "subtype": "not-installed",
       "severity": "error",
-      "message": "the Codex provider (doc.md agent) is not installed: `codex` is not on PATH; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "install Codex, or choose another provider",
-      "notes": [
-        "1. doc.md agent  `codex`: not installed: `codex` is not on PATH"
-      ]
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "single_not_installed",
+        "provider": "codex",
+        "executable": "codex",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "doc.md agent",
+            "state": "unusable",
+            "value": "codex",
+            "why": "not_installed",
+            "binary": "codex"
+          }
+        ],
+        "certain": false
+      },
+      "title": "Agent Is Not Installed: codex",
+      "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not installed, since \\`codex\\` is not on PATH (codex)\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

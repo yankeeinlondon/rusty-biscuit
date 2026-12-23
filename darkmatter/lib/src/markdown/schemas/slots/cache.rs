@@ -5,7 +5,10 @@
 //! - the template: its identity (the `$schema` value or trigger payload and
 //!   where it was written), the exact text of every schema file it read, and
 //!   its slots with their authored ranges;
-//! - the request context it resolved in, and the request's repository;
+//! - the request context it resolved in, the request's repository, and the
+//!   validated document's scope (checkout, package, area) that a slot's
+//!   symbol queries search, so documents in different packages never share
+//!   a resolved suggestion list;
 //! - [`SLOT_RESOLVER_VERSION`] and the embedded function catalog, so a build
 //!   that evaluates differently never reuses an older result.
 //!
@@ -24,8 +27,9 @@
 //! rehashing every input on every lookup.
 //!
 //! A resolution in which a volatile function ran (git state such as
-//! `remote_vendor()`, directly or in a nested contract), or that read a URL
-//! or a listing, is served only to the session that produced it, because
+//! `remote_vendor()`, directly or in a nested contract), that read a URL
+//! or a listing, or that a recursive (`%`) search selected a file for, is
+//! served only to the session that produced it, because
 //! none of those can be re-checked cheaply. Failures are cached like successes, with
 //! their dependencies, so creating a missing file or repairing a bad one is
 //! a miss; a failure that depends on permissions (a read needing approval
@@ -44,6 +48,7 @@ use simplified_schema::slots::{PendingSchema, SlotResolutionError, SlotValues};
 
 use super::dependencies::SlotDependencies;
 use super::evaluator::ContextDigest;
+use crate::markdown::compose::expression::functions::blast_radius::DocumentScope;
 use crate::markdown::compose::expression::data::{Observation, ObservationKind};
 use crate::markdown::compose::expression::read_gate::ReadTarget;
 
@@ -57,12 +62,15 @@ pub(crate) const SLOT_RESOLVER_VERSION: u32 = 1;
 pub(crate) struct ResolutionKey([u8; 32]);
 
 /// The key of resolving `pending`, identified by `template`, in `context`,
-/// for the request's `repository`.
+/// for the request's `repository` and a document in `scope`, with the
+/// symbol index read as `symbols` says.
 pub(crate) fn resolution_key(
     pending: &PendingSchema,
     template: &str,
     context: &FileResolutionContext,
     repository: Option<&Path>,
+    scope: &DocumentScope,
+    symbols: crate::blast_radius::SymbolReading,
 ) -> ResolutionKey {
     let hex = |bytes: [u8; 32]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let sources: Vec<serde_json::Value> = pending
@@ -104,6 +112,17 @@ pub(crate) fn resolution_key(
         }),
         "context": crate::markdown::compose::file_resolution_context_identity(context),
         "repository": repository.map(biscuit_file::to_forward_slash_string),
+        "scope": [
+            scope.checkout.as_deref().map(biscuit_file::to_forward_slash_string),
+            scope.package,
+            scope.area,
+        ],
+        // A stored-only answer is complete only for the generation it read;
+        // a later publication must resolve again.
+        "symbols": [
+            matches!(symbols.policy, crate::blast_radius::AnalysisPolicy::StoredOnly),
+            symbols.generation,
+        ],
         "home": context.home_dir().is_some(),
     }));
     ResolutionKey(biscuit_hash::blake3_hash_bytes(canonical.as_bytes()))
@@ -163,7 +182,7 @@ impl InputCheck {
     pub(crate) fn rechecks(&self) -> bool {
         matches!(
             self.observation.kind,
-            ObservationKind::File | ObservationKind::Exists | ObservationKind::MissingProbe
+            ObservationKind::File | ObservationKind::Exists | ObservationKind::MissingProbe | ObservationKind::Indexed
         )
     }
 
@@ -188,6 +207,9 @@ impl InputCheck {
             }
             ObservationKind::Exists => path.exists(),
             ObservationKind::MissingProbe => !path.exists(),
+            // Indexed declarations are as old as their publication, whatever
+            // the file holds now; nothing here reads it.
+            ObservationKind::Indexed => true,
             ObservationKind::Url | ObservationKind::Listing | ObservationKind::Glob => false,
         }
     }

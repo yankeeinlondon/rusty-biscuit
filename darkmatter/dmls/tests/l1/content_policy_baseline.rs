@@ -7,6 +7,7 @@
 //! documents never become watched files.
 
 use crate::common;
+use crate::host_registration_watches;
 use crate::union_item_editor::{
     FIELD, VALUE, completion, hover, initialize_params, labels, offset_of, open_text, request,
 };
@@ -164,7 +165,7 @@ fn diagnostics_address_the_offending_item_field_or_value() {
             "content_policy:\n  - Duration(3mo)\n  - rule: \"ValidFor(3mo)\"\n    action: delete\n  - action: archive\n  - rule: null\n    action: archive\n",
         ),
     );
-    let constraint = "dm.schema.constraint".to_string();
+    let constraint = "parameters/invalid-value".to_string();
     assert_eq!(
         starts(&diagnostics),
         [
@@ -319,7 +320,7 @@ fn extensions_triggers_and_document_schemas_replace_the_baseline_declaration() {
         diagnostics
             .iter()
             .map(|diagnostic| {
-                assert_eq!(diagnostic["code"], json!("dm.schema.type_mismatch"), "{diagnostic:?}");
+                assert_eq!(diagnostic["code"], json!("parameters/invalid-type"), "{diagnostic:?}");
                 (
                     diagnostic["range"]["start"]["line"].as_u64().unwrap(),
                     diagnostic["range"]["start"]["character"].as_u64().unwrap(),
@@ -382,7 +383,7 @@ fn a_document_schema_with_the_same_type_names_does_not_collide_with_the_baseline
         "crossed.md",
         &document(&format!("{schema}mine:\n  - ValidFor(3mo)\ncontent_policy:\n  - low\n")),
     );
-    let constraint = "dm.schema.constraint".to_string();
+    let constraint = "parameters/invalid-value".to_string();
     assert_eq!(starts(&crossed), [(4, 4, constraint.clone()), (6, 4, constraint)], "{crossed:#?}");
 
     fixture.shutdown();
@@ -425,27 +426,35 @@ fn embedded_baseline_documents_are_never_watched_dependencies() {
     assert!(
         dependencies.iter().all(|dependency| {
             !dependency.ends_with("content-policy/schemas/content-policy.yaml")
-                && !dependency.to_string_lossy().contains("darkmatter/schemas/")
+                && !dependency.to_string_lossy().contains("darkmatter/registration/")
         }),
         "{dependencies:?}"
     );
     assert!(dependencies.is_empty(), "a schema-free document reads no schema file: {dependencies:?}");
 
-    // Through the protocol as well: the session asks to watch no embedded path.
-    let mut fixture = session(&workspace);
-    let (document, _) = open_text(&mut fixture, &workspace, "policy.md", &text);
-    let _ = request(&mut fixture, "textDocument/hover", &document, offset_of(&document.text, "ValidFor", false));
-    let registrations = serde_json::to_string(
-        &fixture
-            .buffered_server_requests()
-            .iter()
-            .map(|request| request.params.clone())
-            .collect::<Vec<_>>(),
+    // Through the protocol as well: a client that watches files is asked to
+    // watch the folder a trigger's payload imports from, so the watches are
+    // sent, and no folder of an embedded document.
+    let home = workspace.path().join("home");
+    std::fs::create_dir_all(home.join("schemas")).unwrap();
+    std::fs::create_dir_all(home.join("local")).unwrap();
+    std::fs::write(home.join("local/types.yaml"), "kind: schema\ntypes:\n  label: string\n").unwrap();
+    std::fs::write(
+        home.join("schemas/mine.yaml"),
+        "kind: schema-trigger\nmatch:\n  mine: string(required)\n$schema:\n  mine: label@../local/types.yaml\n",
     )
     .unwrap();
-    assert!(
-        !registrations.contains("content-policy.yaml") && !registrations.contains("darkmatter.yaml"),
-        "{registrations}"
-    );
+    let mut fixture = host_registration_watches::start(&workspace);
+    let (document, _) = open_text(&mut fixture, &workspace, "policy.md", &text);
+    let _ = request(&mut fixture, "textDocument/hover", &document, offset_of(&document.text, "ValidFor", false));
+    host_registration_watches::settle(&mut fixture, &document);
+    let watched: Vec<String> = host_registration_watches::watchers(&fixture, "dmls-watch-schema-inputs")
+        .into_iter()
+        .map(|(base, pattern)| format!("{base}/{pattern}"))
+        .collect();
+    assert!(watched.iter().any(|watch| watch.ends_with("/local/*")), "{watched:#?}");
+    for embedded in ["content-policy/schemas", "darkmatter/registration"] {
+        assert!(watched.iter().all(|watch| !watch.contains(embedded)), "{embedded}: {watched:#?}");
+    }
     fixture.shutdown();
 }

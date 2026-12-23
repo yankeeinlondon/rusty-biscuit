@@ -177,12 +177,27 @@ pub enum ReferenceError {
         ctx: Box<SourceContext>,
         line: usize,
         message: String,
-        directive_text: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
+        // A boxed slice keeps this variant within the size clippy admits
+        // for an `Err`.
+        directive_text: Box<str>,
         caret_col: Option<usize>,
         /// A body directive's opener when `ctx` is its loaded file, which
         /// makes `line` an authored line; `None` when `line` counts the body
         /// or names a frontmatter key.
         authored: Option<crate::markdown::types::AuthoredSpan>,
+    },
+
+    /// A frontmatter section is neither a string nor a list of strings.
+    /// Keep the section and supplier typed while preserving the parse-family display.
+    #[error("Failed to parse directive in {}{}: {}", .ctx.display.display(), crate::markdown::compose::transclusion::at_line(*.line), section_shape_message(key, supplier.as_ref()))]
+    SectionShape {
+        key: &'static str,
+        ctx: Box<SourceContext>,
+        line: usize,
+        supplier: Option<crate::markdown::compose::Supplier>,
     },
 
     /// Reference requires source context that is not available.
@@ -192,6 +207,11 @@ pub enum ReferenceError {
     /// A validation rule was violated.
     #[error("Validation error: {0}")]
     Validation(String),
+
+    /// A directive check whose typed cause must survive reference extraction.
+    /// The display keeps the validation wording used before the cause was retained.
+    #[error("Validation error: {0}")]
+    DirectiveFailure(#[source] Box<crate::markdown::compose::TransclusionError>),
 
     /// A prebuilt reference graph did not match the validation request.
     ///
@@ -226,6 +246,7 @@ impl ReferenceError {
     pub fn resolution_failure(&self) -> Option<biscuit_file::ResolutionFailure> {
         match self {
             Self::FileReference(source) => Some(source.resolution_failure()),
+            Self::DirectiveFailure(source) => source.resolution_failure(),
             Self::Compose(inner) => match inner.as_ref() {
                 crate::markdown::MarkdownError::Transclusion(inner) => inner.resolution_failure(),
                 _ => None,
@@ -289,6 +310,18 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
                     .body(body)
             }
 
+            ReferenceError::SectionShape { key, ctx, line, supplier } => {
+                let legacy = ReferenceError::ParseDirective {
+                    ctx: ctx.clone(), line: *line,
+                    message: section_shape_message(key, supplier.as_ref()),
+                    failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(
+                        crate::markdown::compose::directive_failure::DirectiveRule::InvalidShape),
+                    directive_text: super::directive_text_at_line(&ctx.content, *line).into(),
+                    caret_col: None, authored: None,
+                };
+                return biscuit_terminal::errors::BlockError::status_block(&legacy, term);
+            }
+
             ReferenceError::MissingSourceContext { reference, line } => {
                 StatusBlock::new(StatusState::Error)
                     .error_header(ErrorHeader::new("ReferenceError", "missing source context"))
@@ -306,6 +339,10 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
             ReferenceError::Validation(message) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "validation failed"))
                 .body(Prose::escape_text_outside_code_spans(message)),
+
+            ReferenceError::DirectiveFailure(source) => StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("ReferenceError", "validation failed"))
+                .body(Prose::escape_text_outside_code_spans(&source.to_string())),
 
             ReferenceError::ReferenceGraphMismatch(err) => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ReferenceError", "graph out of date"))
@@ -344,9 +381,9 @@ impl ReferenceError {
     /// its hint and its record carries as `hint`.
     pub fn remedy(&self) -> crate::markdown::errors::Remedy {
         let text = match self {
-            ReferenceError::ParseDirective { .. } => "check the directive syntax, such as `::file path=\"...\"`",
+            ReferenceError::ParseDirective { .. } | ReferenceError::SectionShape { .. } => "check the directive syntax, such as `::file path=\"...\"`",
             ReferenceError::MissingSourceContext { .. } => "try using an absolute path or `@/` repo-root reference",
-            ReferenceError::Validation(_) => "review the reference graph and fix any reported cycles or dangling edges",
+            ReferenceError::Validation(_) | ReferenceError::DirectiveFailure(_) => "review the reference graph and fix any reported cycles or dangling edges",
             ReferenceError::ReferenceGraphMismatch(_) => {
                 "rebuild the graph from the same document and options, or call `validate_references` to build and \
                  validate in one step"
@@ -358,4 +395,9 @@ impl ReferenceError {
         };
         crate::markdown::errors::Remedy::fix(text)
     }
+}
+
+fn section_shape_message(key: &str, supplier: Option<&crate::markdown::compose::Supplier>) -> String {
+    let supplied = supplier.map(|supplier| format!(" (the value came from {})", supplier.noun())).unwrap_or_default();
+    format!("Frontmatter '{key}' must be a string or array of strings{supplied}")
 }

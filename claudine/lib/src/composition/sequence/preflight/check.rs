@@ -59,6 +59,15 @@ pub struct SequenceCheckRequest<'a> {
     /// walk reads through so the host's later passes reuse them; `None`
     /// gives the walk observations of its own.
     pub session: Option<&'a darkmatter::markdown::compose::passive::PassiveSession>,
+    /// How much of each prompt occurrence's completion analysis to attach
+    /// ([`CheckedTask::completion`]). Findings prepare each prompt's schema
+    /// under the call's inputs, so only a caller that reads them asks.
+    pub completion: super::CompletionCheck,
+    /// The root's `initialize` already ran: a live run's barrier, or the
+    /// report of a run that stopped at preflight. `false` for a dry run,
+    /// where a control of that event may still leave the run before any
+    /// task, so no completion finding is certain past one that may.
+    pub root_initialize_ran: bool,
 }
 
 /// How the root's `sequence` reads.
@@ -89,7 +98,7 @@ pub const LAUNCH_TIME_SEQ_MEMBERS: &[&str] = &["seq.outputs", "seq.run_id"];
 struct DefectiveWith {
     slot: usize,
     key: String,
-    message: String,
+    cause: crate::composition::lifecycle_context::LifecycleCause,
     scope: super::providers::DependencyScope,
 }
 
@@ -264,6 +273,11 @@ pub struct CheckedTask {
     /// walks its document ([`super::PromptReference`]); `None` for any other
     /// task.
     pub reference: Option<super::PromptReference>,
+    /// The inputs a nested body step's container hands the document the
+    /// step composes (an inline list's call layers included), as the
+    /// step's turn folds them; `None` for any other task and a body step
+    /// whose call the walk did not record.
+    pub body_call: Option<super::PromptCallInputs>,
     /// A `prompt:` task's provider prediction, as the real run's selector
     /// reads it.
     pub provider: Option<super::providers::ProviderPrediction>,
@@ -280,6 +294,9 @@ pub struct CheckedTask {
     /// Refusals established at this occurrence, including checks that did
     /// not stop the walk.
     pub failures: Vec<CheckFailure>,
+    /// The call warnings of the task's own sequence or group events
+    /// ([`crate::composition::lifecycle::reject_incompatible_calls`]).
+    pub warnings: Vec<darkmatter::markdown::compose::ComposeWarning>,
     /// Index in `failures` of the refusal that stopped task admission.
     pub admission_failure: Option<usize>,
     /// The walk reached this container's child list, even if it was empty
@@ -303,6 +320,22 @@ pub struct CheckedTask {
     /// run's to know), and a looping container's later tasks write before
     /// its earlier ones on the next pass, which is not counted.
     pub turn_writes: Option<darkmatter::markdown::compose::passive::PassiveSession>,
+    /// The completion analysis of a prompt occurrence (an explicit prompt
+    /// task, the prompt a `task:` file names, or a body step); `None` for
+    /// any other task, a nested body step whose call the walk did not record
+    /// or whose document is not Markdown, and a prompt whose schema the
+    /// walk could not prepare, or when the request did not ask for completion
+    /// ([`SequenceCheckRequest::completion`]). Under
+    /// [`CompletionCheck::Facts`](super::CompletionCheck::Facts) it is the
+    /// occurrence's facts alone, for every prompt occurrence.
+    pub completion: Option<super::CheckedCompletion>,
+    /// The completion analysis of each Markdown prompt a `prep` or `proxy`
+    /// at the top of this task's entry stacks calls with a literal target
+    /// (an explicit prompt's own `initialize` and `start`, a nested
+    /// sequence's), and of each such call of those targets' own, in run
+    /// order; empty when the request asked for no completion. Its findings
+    /// are judged in either [`CompletionCheck`](super::CompletionCheck) mode.
+    pub handoffs: Vec<super::CheckedCompletion>,
 }
 
 impl CheckedTask {
@@ -379,10 +412,22 @@ pub struct SequenceCheck {
     /// preview reads each as known only at launch. Empty when no task list
     /// was walked.
     pub runtime_written: Vec<String>,
+    /// [`Self::runtime_written`] less each key only the root's own
+    /// `initialize` or `start` writes, sorted. A document the root calls
+    /// inherits such a write beneath its own values, so whether its reads
+    /// wait for launch depends on what that document holds.
+    pub written_beyond_root_entry: Vec<String>,
     /// Each prompt document the walk loaded, by its resolved path, as it
     /// read it: every task composing that prompt is checked against this
     /// one read, never a reread of the file.
     pub prompts: std::collections::HashMap<PathBuf, ResolvedCompositionSource>,
+    /// [`CheckedTask::handoffs`] for the root's own `start`, which fires
+    /// before the first task.
+    pub root_handoffs: Vec<super::CheckedCompletion>,
+    /// The walked graph's template candidates, in discovery order: how the
+    /// passive walk typed each site's placeholders.
+    #[cfg(test)]
+    pub(super) template_candidates: Vec<darkmatter::markdown::compose::shell_expansion::template::ShellCandidate>,
 }
 
 impl SequenceCheck {
@@ -398,6 +443,30 @@ impl SequenceCheck {
             json_lines: document.json_lines.as_ref(),
             orders: &document.orders,
         })
+    }
+
+    /// The sequence-wide required-property barrier: the first occurrence (a
+    /// prompt, or a handoff target, [`Self::root_handoffs`] first), in
+    /// run order, whose [`CheckedCompletion::decisive`](super::CheckedCompletion::decisive)
+    /// analysis refuses, as [`CompositionError::RequiredProperty`]. `None`
+    /// leaves every prompt to its own admission check. Warnings are not the
+    /// barrier's: each attempt reports its own.
+    #[must_use]
+    pub fn completion_refusal(&self) -> Option<CompositionError> {
+        // A prompt's own check comes before its `start`, a container's
+        // entry events before its first child.
+        self.root_handoffs.iter()
+            .chain(self.tasks.iter().flat_map(|task| task.completion.iter().chain(&task.handoffs)))
+            .find_map(|completion| {
+                if !completion.decisive {
+                    return None;
+                }
+                let finding = completion.findings.iter().find(|finding| finding.severity == darkmatter::findings::Severity::Error)?;
+                Some(CompositionError::RequiredProperty {
+                    source_path: completion.document.clone(),
+                    finding: Box::new(finding.clone()),
+                })
+            })
     }
 }
 
@@ -426,8 +495,15 @@ pub(super) struct CheckState {
     /// For the task at each index of [`Self::tasks`], the read closure of
     /// each evaluated `with:` value that reads the step's state.
     with_scopes: std::collections::HashMap<usize, Vec<(String, super::providers::DependencyScope)>>,
+    /// For the task at each index of [`Self::tasks`], the keys the root
+    /// writes on entry that the document its `with:` values read decides
+    /// itself (`Loader::root_writes_decided`).
+    root_writes_decided: std::collections::HashMap<usize, Arc<HashSet<String>>>,
     /// Failed `with:` entries awaiting the graph's runtime-written keys.
     defective_with: Vec<DefectiveWith>,
+    /// For the nested body step at each index of [`Self::tasks`], the
+    /// inputs its container hands the document it composes.
+    body_calls: std::collections::HashMap<usize, super::PromptCallInputs>,
     /// The walk's session with every file the tasks and container events
     /// walked so far write declared ([`CheckedTask::turn_writes`]): a fork
     /// of the walk's own, made at the first such write, so the invocation's
@@ -437,6 +513,9 @@ pub(super) struct CheckState {
     /// candidates have been judged against the built-in blacklist and
     /// attributed to a task or the root ([`Loader::judge_blacklist`]).
     shell_judged: (usize, usize),
+    /// The files and pointers of the container events whose warnings are
+    /// recorded: a container reached twice reports them once.
+    warned_containers: HashSet<(PathBuf, String)>,
 }
 
 /// Where a task sits relative to the walk's innermost frame.
@@ -509,9 +588,12 @@ impl CheckState {
             root_ordinals: Vec::new(),
             root_item_failures: Vec::new(),
             with_scopes: std::collections::HashMap::new(),
+            root_writes_decided: std::collections::HashMap::new(),
             defective_with: Vec::new(),
+            body_calls: std::collections::HashMap::new(),
             turn: None,
             shell_judged: (0, 0),
+            warned_containers: HashSet::new(),
         }
     }
 
@@ -543,6 +625,17 @@ impl CheckState {
             self.tasks[slot].failures.extend(local.root_failures);
         }
         plan.map(|(plan, ordinals, failures)| (plan, (ordinals, failures)))
+    }
+
+    pub(super) fn note_container_warnings(
+        &mut self, path: &Path, pointer: &str, warnings: Vec<darkmatter::markdown::compose::ComposeWarning>,
+    ) {
+        if !warnings.is_empty()
+            && let Some(&slot) = self.open.last()
+            && self.warned_containers.insert((path.to_path_buf(), pointer.to_string()))
+        {
+            self.tasks[slot].warnings.extend(crate::diagnostics::user_events::attributed_warnings(warnings));
+        }
     }
 
     fn note_file(&mut self, path: &Path) {
@@ -681,17 +774,21 @@ impl CheckState {
             with_evaluated: Map::new(),
             with_late: Vec::new(),
             reference: None,
+            body_call: None,
             provider: None,
             agent_advisory: None,
             deferred_target: false,
             sequence_document: None,
             seq: seed.seq,
             failures: Vec::new(),
+            warnings: Vec::new(),
             admission_failure: None,
             children_reached: false,
             loaded: Vec::new(),
             // A copy: what a later task writes is not this one's.
             turn_writes: self.turn.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::forking_declarations),
+            completion: None,
+            handoffs: Vec::new(),
         });
         self.tasks.len() - 1
     }
@@ -743,6 +840,7 @@ impl Loader<'_> {
         check.tasks[slot].with_late = late;
         check.tasks[slot].reference = Some(reference.clone());
         check.with_scopes.insert(slot, scopes);
+        check.root_writes_decided.insert(slot, Arc::clone(&self.root_writes_decided));
     }
 
     pub(super) fn note_prompt_call_inputs(&mut self, call: super::PromptCallInputs) {
@@ -755,22 +853,22 @@ impl Loader<'_> {
 
     /// In check mode, records the open task's `with:` entries that failed
     /// with an expression defect ([`fails_whatever_it_reads`]), each with its
-    /// message. Once the whole graph is known, one whose value reads nothing
+    /// typed cause. Once the whole graph is known, one whose value reads nothing
     /// the run writes or captures at the task's turn is reported as the
     /// failure the task's turn raises.
-    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, String)>) {
+    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, crate::composition::lifecycle_context::LifecycleCause)>) {
         let Some(check) = self.check.as_ref() else { return };
         let Some(&slot) = check.open.last() else { return };
         let defective: Vec<DefectiveWith> = defective
             .into_iter()
-            .filter_map(|(key, message)| {
+            .filter_map(|(key, cause)| {
                 let value = with.get(&key)?;
                 let scope = super::providers::with_value_scope(&key, value, &self.step_authored, &self.step_frontmatter, None);
                 // `env` and `ctx` are captured again at the task's turn.
                 let captured = DeferredShellRoots::new(["env", "ctx"]);
                 derived_deferred_keys(std::iter::once((&key, value)), &captured, &HashSet::new())
                     .is_empty()
-                    .then_some(DefectiveWith { slot, key, message, scope })
+                    .then_some(DefectiveWith { slot, key, cause, scope })
             })
             .collect();
         self.check.as_mut().expect("checked above").defective_with.extend(defective);
@@ -781,8 +879,12 @@ impl Loader<'_> {
     /// `side_effect:`'s, every lifecycle event's of a `prompt:` task's
     /// document, and a group's or nested sequence's completion events
     /// ([`CONTAINER_COMPLETION`]; its entry events were declared before its
-    /// children, [`Self::note_container_entry_writes`]). A shell command's
-    /// writes are unknown and not declared.
+    /// children, [`Self::note_container_entry_writes`]). Only declared files
+    /// are: a `shell:` task, or a stack's command, `edit`, `prep`, or
+    /// `proxy`, writes what no declaration names, and the completion walk
+    /// counts it as an unknown writer for everything after it instead
+    /// ([`super::completion`]), so no later prompt is refused before its
+    /// turn reads the file as it then is.
     fn note_task_writes(&mut self, task: &super::PreflightTask) {
         use crate::composition::lifecycle::{LifecycleSignal, parse_lifecycle_config, parse_single_action};
         let (created, source) = match &task.action {
@@ -881,7 +983,7 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         let Some(slot) = check.open.last().copied() else { return };
         check.tasks[slot].failures.push(CheckFailure {
-            error: CompositionError::sequence_invalid("task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
+            error: CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetResolvedAtTurn), "task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
             finding: None,
             pending: Some(DeferralReason::DependsOn { name: raw.into() }),
         });
@@ -1125,6 +1227,14 @@ impl Loader<'_> {
         }
     }
 
+    /// Record the inputs the open nested body step's container hands the
+    /// document it composes.
+    pub(super) fn record_body_call(&mut self, layers: &crate::composition::CallerInputLayers) {
+        if let Some(check) = &mut self.check && let Some(&slot) = check.open.last() {
+            check.body_calls.insert(slot, layers.into());
+        }
+    }
+
     pub(super) fn record_body_provider(
         &mut self, provider: super::providers::ProviderPrediction,
         advisory: Option<super::providers::AgentAdvisory>,
@@ -1195,7 +1305,7 @@ fn stack_writes(
 /// is not decided ([`RootList::Deferred`]).
 #[must_use]
 pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
-    let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session } = request;
+    let SequenceCheckRequest { source, compose_context, invocation, source_context, caller_layers, launch_dir, session, completion, root_initialize_ran } = request;
     // Every evaluator the walk reaches builds its expression context under
     // this session, so an effectful function is refused, not called.
     let request_needs_initializer_observations = session.is_none();
@@ -1212,26 +1322,32 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
 
     if let Err(error) = super::reject_non_sequence_kind(source) {
         fail(&mut state, error);
-        return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)));
+        return finish(state, RootList::Unread, Err(no_discovery(&source.resolved_path)), &|path| root_text(source, path));
     }
     let resolution = source_context.file_resolution_context();
     let mut initialize_writes = HashSet::new();
-    if let Some(initialize) = source.markdown.frontmatter().as_map().get("initialize") {
+    // The root's `initialize` rewrites keys of the root known only when it
+    // runs: every value of the root may change.
+    let mut initialize_unknown = false;
+    if source.markdown.frontmatter().as_map().contains_key("initialize")
+        && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
+            &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
+        )
+    {
+        let initialize = lifecycle.stack(crate::composition::LifecycleSignal::Initialize);
         super::providers::collect_written_keys(initialize, &mut initialize_writes);
-        if request_needs_initializer_observations
-            && let Ok(lifecycle) = crate::composition::parse_lifecycle_config(
-                &crate::composition::prepare::frontmatter_to_value(source.markdown.frontmatter()), &source.resolved_path,
-            )
-            && let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution)
-        {
-            let created = darkmatter::lifecycle::created_files(lifecycle.stack(crate::composition::LifecycleSignal::Initialize));
-            crate::composition::initializer_writes::declare_writes(
-                &session, &created, &source.resolved_path, resolution, mutation_root,
-            );
+        if let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution) {
+            let created = darkmatter::lifecycle::created_files(initialize);
             let rewrites = crate::composition::initializer_writes::writes_to_document(
                 &created, &source.resolved_path, resolution, mutation_root,
             );
-            initialize_writes.extend(rewrites.keys);
+            initialize_unknown = rewrites.unknown_keys;
+            if request_needs_initializer_observations {
+                crate::composition::initializer_writes::declare_writes(
+                    &session, &created, &source.resolved_path, resolution, mutation_root,
+                );
+                initialize_writes.extend(rewrites.keys);
+            }
         }
     }
     let mut options = SequenceSourceOptions::new(resolution).with_compose_context(&compose_context).with_invocation(invocation);
@@ -1304,7 +1420,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
 
     let Some((plan, ordinals, item_failures)) = recovered else {
-        return finish(state, list, inventory);
+        return finish(state, list, inventory, &|path| root_text(source, path));
     };
     let mut loader = Loader::new_with_invocation(source, compose_context.clone(), invocation, source_context.clone());
     let mut state = state;
@@ -1316,6 +1432,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
     loader.caller_setters = setters;
     loader.caller_layers = caller_layers.cloned();
+    loader.root_initialize_writes = initialize_writes;
     loader.prompt_memo = Some(Arc::clone(&prompt_memo));
     state.root_ordinals = ordinals;
     state.root_item_failures = item_failures;
@@ -1339,7 +1456,21 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     // evaluated from such a key is the value before the write, so it is
     // known only at the task's turn, and the prompt's own reads of a written
     // key are the preview's to leave unchecked (`SequenceCheck::runtime_written`).
+    // A key only the root writes on entry is read as the document holds it
+    // where that document decides it (`Loader::root_writes_decided`).
+    let beyond_root_entry = loader.runtime_written_beyond_root_entry();
+    let decided = std::mem::take(&mut state.root_writes_decided);
+    let written_at = |decided: &std::collections::HashMap<usize, Arc<HashSet<String>>>, slot: usize| -> std::borrow::Cow<'_, HashSet<String>> {
+        match decided.get(&slot).filter(|decided| !decided.is_empty()) {
+            Some(decided) => std::borrow::Cow::Owned(written.iter()
+                .filter(|key| !decided.contains(*key) || beyond_root_entry.contains(*key))
+                .cloned()
+                .collect()),
+            None => std::borrow::Cow::Borrowed(&written),
+        }
+    };
     for (index, scopes) in std::mem::take(&mut state.with_scopes) {
+        let written = written_at(&decided, index);
         let task = &mut state.tasks[index];
         for (key, scope) in scopes {
             if scope.reaches(&written) && task.with_evaluated.remove(&key).is_some() {
@@ -1350,7 +1481,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         task.with_late.dedup();
     }
     for defect in std::mem::take(&mut state.defective_with) {
-        if defect.scope.reaches(&written) {
+        if defect.scope.reaches(&written_at(&decided, defect.slot)) {
             continue;
         }
         let task = &mut state.tasks[defect.slot];
@@ -1359,8 +1490,8 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             property: task.site.property.clone(),
             path: format!("with.{}", defect.key),
             target: task.reference.as_ref().map_or_else(|| task.site.name.clone(), |reference| reference.path.display().to_string()),
-            message: defect.message,
-            cause: None,
+            message: defect.cause.to_string(),
+            cause: Some(defect.cause),
         };
         task.failures.push(CheckFailure { error, finding: None, pending: None });
     }
@@ -1385,20 +1516,86 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             task.failures.push(CheckFailure { error, finding: None, pending: None });
         }
     }
-    let mut check = finish(state, list, inventory);
+    let clean = list == RootList::Read
+        && state.root_failures.is_empty()
+        && state.tasks.iter().all(|task| task.failures.is_empty())
+        && inventory.as_ref().is_ok_and(|inventory| inventory.failed_owners.is_empty() && inventory.pending.is_empty());
+    // A root `sequence:` reference's rows run under the named document's
+    // values, which the walk already handed each call; its events are the
+    // completion walk's to weigh.
+    let referenced_root = plan.document_scope.as_ref()
+        .filter(|scope| super::canonical(&scope.declaring_path) != super::canonical(&source.resolved_path))
+        .map(|scope| {
+            let events: Map<String, Value> = scope.authored.iter()
+                .filter(|(key, _)| super::super::grammar::CONTAINER_EVENT_KEYS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            super::completion::ReferencedRoot {
+                lifecycle: crate::composition::parse_lifecycle_config(&Value::Object(events), &scope.declaring_path).ok(),
+                looping: scope.authored.contains_key("loop"),
+            }
+        });
+    // A missing owner input is asked for before the first task, and then
+    // every task reads the answer. The root's own are left to its per-step
+    // probes, which ask only for what a prompt needs at launch.
+    let missing_inputs = inventory.as_ref().map_or_else(|_| Default::default(), |inventory| {
+        inventory.owners.iter()
+            .filter(|owner| owner.role != super::InputOwnerRole::Root)
+            .filter_map(|owner| owner.missing.as_ref())
+            .flat_map(|entry| entry.missing.iter().map(|property| property.name.clone()))
+            .collect()
+    });
+    let root_ordinals = std::mem::take(&mut state.root_ordinals);
+    let body_calls = std::mem::take(&mut state.body_calls);
+    let mut handoffs = super::completion::Handoffs::default();
+    if completion != super::CompletionCheck::Off { handoffs = super::completion::attach_completion(&mut state.tasks, &super::completion::CompletionFacts {
+        graph: &loader.graph,
+        root: source,
+        resolution,
+        caller_layers,
+        root_initialize_writes: &loader.root_initialize_writes,
+        root_initialize_unknown: initialize_unknown,
+        root_initialize_pending: !root_initialize_ran,
+        mutation_root: crate::invocation_context::lifecycle_mutation_root(Some(invocation), resolution).ok(),
+        missing_inputs,
+        root_ordinals: &root_ordinals,
+        body_calls: &body_calls,
+        referenced_root,
+        clean,
+        findings: completion == super::CompletionCheck::Findings,
+    }); }
+    state.root_ordinals = root_ordinals;
+    for (slot, call) in body_calls {
+        state.tasks[slot].body_call = Some(call);
+    }
+    let mut check = finish(state, list, inventory, &|path| {
+        root_text(source, path).or_else(|| loader.graph.captured_text(path))
+    });
     check.runtime_written = runtime_written;
+    let mut written_beyond_root_entry: Vec<String> = beyond_root_entry.into_iter().collect();
+    written_beyond_root_entry.sort();
+    check.written_beyond_root_entry = written_beyond_root_entry;
     check.prompts = loader
         .graph
         .prompt_documents
         .iter()
         .map(|document| (document.path.clone(), prompt_source(document)))
         .collect();
+    // A handoff target's refusal is placed in the text the barrier read.
+    for (path, source) in handoffs.sources {
+        check.prompts.entry(path).or_insert(source);
+    }
+    check.root_handoffs = handoffs.root;
+    #[cfg(test)]
+    {
+        check.template_candidates = std::mem::take(&mut loader.graph.template_candidates);
+    }
     check
 }
 
 /// `document` as the source a composition of it reads, from the walk's own
 /// read.
-fn prompt_source(document: &super::PromptDocument) -> ResolvedCompositionSource {
+pub(super) fn prompt_source(document: &super::PromptDocument) -> ResolvedCompositionSource {
     ResolvedCompositionSource {
         original_ref: document.path.to_string_lossy().into_owned(),
         resolved_path: document.path.clone(),
@@ -1512,21 +1709,51 @@ pub(super) fn malformed_referenced_root(
 /// The error a check records in place of an inventory it did not discover;
 /// the root's `sequence` list is what could not be read.
 fn no_discovery(root: &Path) -> CompositionError {
-    CompositionError::sequence_invalid("the task list could not be read", crate::composition::SequenceSite::at(root, "sequence"))
+    CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskListUnreadable), "the task list could not be read", crate::composition::SequenceSite::at(root, "sequence"))
 }
 
-fn finish(
+/// `source`'s text, when `path` is the root document.
+fn root_text<'s>(source: &'s ResolvedCompositionSource, path: &Path) -> Option<&'s str> {
+    (path == source.resolved_path).then_some(source.original_text.as_str())
+}
+
+/// `captured` reads the text the walk held for a file it did not record as
+/// a referenced document; failures in a file neither holds stay file-only.
+fn finish<'c>(
     mut state: CheckState,
     list: RootList,
     inventory: Result<SequenceInputInventory, CompositionError>,
+    captured: &dyn Fn(&Path) -> Option<&'c str>,
 ) -> SequenceCheck {
+    // A recovered lifecycle call failure is located in the file that wrote
+    // it, as the escaping error of a real run's walk is: a report reads the
+    // position from the failure and never reopens the file.
+    let documents = &state.documents;
+    let locate = |failures: Vec<CheckFailure>| -> Vec<CheckFailure> {
+        failures.into_iter().map(|mut failure| {
+            failure.error = super::located_call_failure(failure.error, |path| {
+                documents.get(path).and_then(|document| document.text()).or_else(|| captured(path))
+            });
+            failure
+        }).collect()
+    };
+    let root_failures = locate(std::mem::take(&mut state.root_failures));
+    let mut tasks = std::mem::take(&mut state.tasks);
+    for task in &mut tasks {
+        task.failures = locate(std::mem::take(&mut task.failures));
+    }
+    state.root_failures = root_failures;
+    state.tasks = tasks;
     // Root steps were recorded as the walk reached them and failed items as
     // the plan was read; authored order is the identities' order.
     state.tasks.sort_by_key(|task| identity_order(&task.site.identity));
     let mut check = SequenceCheck {
         list, root_failures: state.root_failures, tasks: state.tasks, inventory, files: state.files,
         documents: state.documents,
-        owner_failures: Vec::new(), runtime_written: Vec::new(), prompts: std::collections::HashMap::new(),
+        owner_failures: Vec::new(), runtime_written: Vec::new(), written_beyond_root_entry: Vec::new(), prompts: std::collections::HashMap::new(),
+        root_handoffs: Vec::new(),
+        #[cfg(test)]
+        template_candidates: Vec::new(),
     };
     check.owner_failures = owner_failures(&mut check);
     check

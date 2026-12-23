@@ -17,11 +17,14 @@
 //!
 //! The excerpt is attached to an error at the render boundary (see
 //! `CompositionError::enrich_frontmatter`) and appended after the primary
-//! diagnostic by the CLI's error walker. Rendering is withheld in non-TTY
-//! output to avoid exposing frontmatter into pipes, logs, and CI — the same
-//! privacy posture the inline-compose / sequence mismatch diagnostic uses.
+//! diagnostic by legacy block renderers. Their appendix is withheld in
+//! non-TTY output. Shared document entries instead take each finding's
+//! authored site, cut from the source text this capture retains, through
+//! `report_diagnostics`, under that renderer's stream policy; they never open
+//! the source again.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use biscuit_terminal::discovery::detection::ColorDepth;
 use biscuit_terminal::errors::SourceContext;
@@ -29,7 +32,8 @@ use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 use darkmatter::markdown::CodeBlock;
 use darkmatter::markdown::dsl::CodeBlockMeta;
-use simplified_schema::mapping_separator;
+use darkmatter::user_events::source::{CapturedSite, authored_path};
+use simplified_schema::{PropertyPath, mapping_separator};
 
 /// Lines of context shown above and below each focused line (ruling D2; there
 /// is deliberately no configuration surface).
@@ -44,6 +48,26 @@ pub struct FrontmatterExcerpt {
     /// Whether stderr was a TTY when the excerpt was captured. Gates rendering:
     /// non-TTY output omits the excerpt entirely.
     stderr_is_tty: bool,
+    /// The file that owns the lines, when capture held a resolved source.
+    document: Option<PathBuf>,
+    primary_lines: std::collections::BTreeMap<String, usize>,
+    schema_pointer_lines: std::collections::BTreeMap<String, usize>,
+    /// Boxed so the error variant carrying an excerpt stays small.
+    retained: Box<RetainedSites>,
+}
+
+/// The authored sites a capture hands to a template's placed excerpt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RetainedSites {
+    /// The whole document the capture was cut from, shared by every site.
+    source: Option<Arc<str>>,
+    /// Each located property's authored site, keyed like `primary_lines` and
+    /// `schema_pointer_lines`.
+    sites: std::collections::BTreeMap<String, Arc<CapturedSite>>,
+    /// The site of the one property the failure is about. A capture of
+    /// several findings leaves it unset; each finding then reads
+    /// [`FrontmatterExcerpt::property_site`].
+    captured: Option<Arc<CapturedSite>>,
 }
 
 /// One contiguous run of frontmatter source lines.
@@ -66,7 +90,7 @@ impl FrontmatterExcerpt {
     /// `None` when `source_text` has no well-formed frontmatter block or the
     /// property cannot be located in it.
     pub fn capture(source_text: &str, property: &str, stderr_is_tty: bool) -> Option<Self> {
-        Self::capture_properties(source_text, &[property], stderr_is_tty)
+        Some(Self::capture_properties(source_text, &[property], stderr_is_tty)?.anchored_at(property))
     }
 
     /// Capture the union of the excerpts for several dotted frontmatter
@@ -82,11 +106,29 @@ impl FrontmatterExcerpt {
         stderr_is_tty: bool,
     ) -> Option<Self> {
         let block = capture_frontmatter_block(source_text)?;
-        let lines = properties
+        let located: Vec<(&str, usize)> = properties
             .iter()
-            .filter_map(|property| locate_property_line(&block, property.as_ref()))
+            .filter_map(|property| Some((property.as_ref(), locate_property_line(&block, property.as_ref())?)))
             .collect();
-        Self::focus(&block, lines, stderr_is_tty)
+        let mut excerpt = Self::focus(&block, located.iter().map(|(_, line)| *line).collect(), stderr_is_tty)?;
+        let source: Arc<str> = Arc::from(source_text);
+        for (property, line) in located {
+            if let Some(site) = authored_path(property).and_then(|path| site_of(&source, &path, line)) {
+                excerpt.retained.sites.insert(property.to_string(), site);
+            }
+        }
+        excerpt.retained.source = Some(source);
+        Some(excerpt)
+    }
+
+    /// This capture naming `property`, one of the properties it located, as
+    /// the site the failure is about. A property with no authored site (not
+    /// located, or displaced by a supplied value and so never captured)
+    /// leaves the capture unanchored.
+    #[must_use]
+    pub(crate) fn anchored_at(mut self, property: &str) -> Self {
+        self.retained.captured = self.retained.sites.get(property).cloned();
+        self
     }
 
     /// Capture the excerpt for properties a schema problem names.
@@ -116,7 +158,85 @@ impl FrontmatterExcerpt {
                     .map(|(_, line)| *line)
             })
             .collect();
-        Self::focus(&block, lines, stderr_is_tty)
+        let mut excerpt = Self::focus(&block, lines, stderr_is_tty)?;
+        let source: Arc<str> = Arc::from(source_text);
+        for property in properties {
+            let property = property.as_ref();
+            let authored = located.iter().find(|(path, _)| path == property);
+            let mut declarations = located.iter().filter(|(path, _)| declares(path, property));
+            let first = declarations.next();
+            let sole_declaration = declarations.next().is_none().then_some(first).flatten();
+            if let Some((path, line)) = authored.or(sole_declaration) {
+                excerpt.primary_lines.insert(property.to_string(), *line);
+                if let Some(site) = authored_path(path).and_then(|path| site_of(&source, &path, *line)) {
+                    excerpt.retained.sites.insert(property.to_string(), site);
+                }
+            }
+        }
+        excerpt.retained.source = Some(source);
+        Some(excerpt)
+    }
+
+    /// Capture schema positions whose decoded pointer cannot be represented
+    /// by the display path. Keep the declaration highlights for ordinary keys.
+    /// Such a pointer's site is resolved by its exact segments, so a key
+    /// holding a dot or bracket is one key. An undeclared or removed key is
+    /// located and keyed by its own pointer (`offending_pointer`), never by
+    /// the object that owns it.
+    pub(crate) fn capture_validation_properties(
+        source_text: &str,
+        properties: &[String],
+        problems: &[simplified_schema::ValidationProblem],
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        use super::error::{offending_pointer, pointer_to_dotted};
+
+        let exact_names: std::collections::BTreeSet<_> = problems.iter().filter(|problem| {
+            problem.instance_path.segments().iter().chain(&problem.offending_property).any(|segment| {
+                segment.is_empty() || segment.contains(['.', '[', ']'])
+                    || segment.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        }).map(|problem| pointer_to_dotted(&offending_pointer(problem))).collect();
+        if exact_names.is_empty() {
+            return Self::capture_schema_properties(source_text, properties, stderr_is_tty);
+        }
+        let legacy_properties: Vec<_> = properties.iter().filter(|property| !exact_names.contains(*property)).collect();
+        let legacy = Self::capture_schema_properties(source_text, &legacy_properties, stderr_is_tty);
+        let block = capture_frontmatter_block(source_text)?;
+        let yaml = biscuit_file::frontmatter::extract_frontmatter_block(&block).ok()??;
+        let positions = simplified_schema::PositionMap::deferred(std::sync::Arc::from(yaml.yaml));
+        let source = legacy.as_ref().and_then(|excerpt| excerpt.retained.source.clone()).unwrap_or_else(|| Arc::from(source_text));
+        let mut pointer_sites = std::collections::BTreeMap::new();
+        let pointer_lines: std::collections::BTreeMap<_, _> = problems.iter().filter_map(|problem| {
+            let segments = problem.instance_path.segments();
+            let pointer = offending_pointer(problem);
+            if !exact_names.contains(&pointer_to_dotted(&pointer))
+                || segments.first().is_some_and(|key| supplied.contains(key))
+                || problem.default.is_some() || problem.caller_file.is_some()
+            {
+                return None;
+            }
+            let offset = positions.exact_offset(segments, problem.offending_property.as_deref())?;
+            let (line, _) = biscuit_file::source_position(&block, yaml.yaml_span.start + offset)?;
+            let exact = segments.iter().cloned().chain(problem.offending_property.clone());
+            if let Some(site) = PropertyPath::from_segments(exact).ok().and_then(|path| site_of(&source, &path, line)) {
+                pointer_sites.insert(pointer.clone(), site);
+            }
+            Some((pointer, line))
+        }).collect();
+        let mut lines: Vec<_> = legacy.iter().flat_map(|excerpt| &excerpt.regions)
+            .flat_map(|region| region.highlighted.iter().copied()).collect();
+        lines.extend(pointer_lines.values().copied());
+        let mut excerpt = Self::focus(&block, lines, stderr_is_tty)?;
+        if let Some(legacy) = legacy {
+            excerpt.primary_lines = legacy.primary_lines;
+            excerpt.retained.sites = legacy.retained.sites;
+        }
+        excerpt.retained.sites.extend(pointer_sites);
+        excerpt.schema_pointer_lines = pointer_lines;
+        excerpt.retained.source = Some(source);
+        Some(excerpt)
     }
 
     /// Capture an excerpt for a schema-body parse failure, mapping a byte span
@@ -136,6 +256,10 @@ impl FrontmatterExcerpt {
     /// When `property` is `None`, or the property cannot be located, the
     /// highlight falls back to the `$schema` parent line.
     ///
+    /// The captured site is the located property, never a column within it:
+    /// the span counts bytes of the lexed type string, which the YAML may
+    /// spell differently (quoting, folding), so it proves no source byte.
+    ///
     /// ## Returns
     ///
     /// `None` when `source_text` has no well-formed frontmatter block or
@@ -147,11 +271,16 @@ impl FrontmatterExcerpt {
         stderr_is_tty: bool,
     ) -> Option<Self> {
         let block = capture_frontmatter_block(source_text)?;
-        let line = property
-            .and_then(|p| locate_property_line(&block, p))
-            .map(|line| line + value_line_offset(&block, line, span_start))
-            .or_else(|| locate_property_line(&block, "$schema"));
-        Self::focus(&block, line.into_iter().collect(), stderr_is_tty)
+        let located = property.and_then(|p| Some((p, locate_property_line(&block, p)?)));
+        let (anchor, line) = match located {
+            Some((property, line)) => (property, line + value_line_offset(&block, line, span_start)),
+            None => ("$schema", locate_property_line(&block, "$schema")?),
+        };
+        let mut excerpt = Self::focus(&block, vec![line], stderr_is_tty)?;
+        let source: Arc<str> = Arc::from(source_text);
+        excerpt.retained.captured = authored_path(anchor).and_then(|path| site_of(&source, &path, line));
+        excerpt.retained.source = Some(source);
+        Some(excerpt)
     }
 
     /// Capture the excerpt around a 1-based source line.
@@ -167,7 +296,90 @@ impl FrontmatterExcerpt {
     pub fn capture_line(source_text: &str, line: usize, stderr_is_tty: bool) -> Option<Self> {
         let block = capture_frontmatter_block(source_text)
             .or_else(|| capture_near_miss_frontmatter_block(source_text))?;
-        Self::focus(&block, vec![line], stderr_is_tty)
+        let mut excerpt = Self::focus(&block, vec![line], stderr_is_tty)?;
+        excerpt.retained.source = Some(Arc::from(source_text));
+        Some(excerpt)
+    }
+
+    /// Capture the token of `property` in `document`'s text: its key when
+    /// `at_key`, else the start of its value (the key, for a property written
+    /// with no value). The caret is that token's first byte, which the
+    /// document's own text proves. A Markdown document is read in its
+    /// frontmatter block; any other file is a plain data file, whole.
+    ///
+    /// ## Returns
+    ///
+    /// `None` when the property is not written in `source_text`, or is
+    /// reached only through an alias.
+    pub(crate) fn capture_token(
+        source_text: &str,
+        document: &std::path::Path,
+        property: &str,
+        at_key: bool,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        Self::capture_token_at(source_text, document, &authored_path(property)?, at_key, stderr_is_tty)
+    }
+
+    /// [`Self::capture_token`] for a property named by its exact segments,
+    /// so a key holding a dot is one key.
+    pub(crate) fn capture_token_at(
+        source_text: &str,
+        document: &std::path::Path,
+        path: &PropertyPath,
+        at_key: bool,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        let source: Arc<str> = Arc::from(source_text);
+        let file = Some(document.to_path_buf());
+        let markdown = super::sequence::data::is_markdown(document);
+        let written = if markdown {
+            CapturedSite::frontmatter_property(None, Arc::clone(&source), path)?
+        } else {
+            CapturedSite::data_property(None, Arc::clone(&source), path)?
+        };
+        let marked = written.marked();
+        let value = written.value_text().and_then(|text| {
+            let start = marked.end.checked_sub(text.len())?;
+            (source.get(start..marked.end) == Some(text)).then_some(start)
+        });
+        let offset = if at_key { marked.start } else { value.unwrap_or(marked.start) };
+        let site = if markdown {
+            CapturedSite::authored_text(file, Arc::clone(&source), offset..offset)?
+        } else {
+            CapturedSite::data_text(file, Arc::clone(&source), offset..offset)?
+        };
+        let block = if markdown { capture_frontmatter_block(source_text)? } else { source_text.to_string() };
+        let mut excerpt = Self::focus(&block, vec![site.line()], stderr_is_tty)?;
+        excerpt.document = Some(document.to_path_buf());
+        excerpt.retained.source = Some(source);
+        excerpt.retained.captured = Some(Arc::new(site));
+        Some(excerpt)
+    }
+
+    /// Capture the authored site of a lifecycle call `failure` in its
+    /// document's text: the action's property, with the caret Darkmatter
+    /// proves inside the call scalar (an operand, a token, or an insertion
+    /// point). The focused line is the caret's, or the property's when no
+    /// range inside the scalar is proven.
+    ///
+    /// ## Returns
+    ///
+    /// `None` when the property is not written in `source_text`.
+    pub(crate) fn capture_call(
+        source_text: &str,
+        failure: &darkmatter::lifecycle::error::LifecycleCallFailure,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        let source: Arc<str> = Arc::from(source_text);
+        let markdown = super::sequence::data::is_markdown(&failure.source_path);
+        let site = failure.located_site(None, Arc::clone(&source), markdown)?;
+        let line = site.caret().map_or_else(|| site.line(), |caret| 1 + source[..caret].matches('\n').count());
+        let block = if markdown { capture_frontmatter_block(source_text)? } else { source_text.to_string() };
+        let mut excerpt = Self::focus(&block, vec![line], stderr_is_tty)?;
+        excerpt.retained.source = Some(source);
+        excerpt.retained.captured = Some(Arc::new(site));
+        Some(excerpt)
     }
 
     /// Focus `block` (whose line 1 is the source file's line 1) on `lines`.
@@ -195,7 +407,65 @@ impl FrontmatterExcerpt {
         Some(Self {
             regions,
             stderr_is_tty,
+            document: None,
+            primary_lines: Default::default(),
+            schema_pointer_lines: Default::default(),
+            retained: Default::default(),
         })
+    }
+
+    pub(crate) fn in_document(mut self, path: &std::path::Path) -> Self {
+        if self.document.is_none() { self.document = Some(path.to_path_buf()); }
+        let document = self.document.clone().unwrap_or_else(|| path.to_path_buf());
+        let named = |site: Arc<CapturedSite>| Arc::new(Arc::unwrap_or_clone(site).in_file(document.clone()));
+        self.retained.captured = self.retained.captured.take().map(named);
+        self.retained.sites = std::mem::take(&mut self.retained.sites).into_iter().map(|(property, site)| (property, named(site))).collect();
+        self
+    }
+
+    /// The authored site of the one property the failure is about.
+    pub(crate) fn captured(&self) -> Option<&Arc<CapturedSite>> {
+        self.retained.captured.as_ref()
+    }
+
+    /// The authored site of the property a schema problem's `pointer` names
+    /// (for an undeclared or removed key, the key's own pointer, not its
+    /// owner's), resolved like [`Self::property_line`].
+    pub(crate) fn property_site(&self, pointer: &str) -> Option<&Arc<CapturedSite>> {
+        self.retained.sites.get(pointer).or_else(|| self.retained.sites.get(&super::error::pointer_to_dotted(pointer)))
+    }
+
+    /// The retained line `line` as a site, marked whole with no caret, for a
+    /// finding whose producer proved the line and no property path the
+    /// source resolves (a path re-rooted under its task, a parser's line).
+    pub(crate) fn site_at_line(&self, line: usize) -> Option<Arc<CapturedSite>> {
+        self.retained_line(line)?;
+        CapturedSite::authored_line(self.document.clone(), Arc::clone(self.retained.source.as_ref()?), line, None).map(Arc::new)
+    }
+
+    pub(crate) fn document(&self) -> Option<&std::path::Path> {
+        self.document.as_deref()
+    }
+
+    pub(crate) fn property_line(&self, pointer: &str) -> Option<usize> {
+        self.schema_pointer_lines.get(pointer)
+            .or_else(|| self.primary_lines.get(&super::error::pointer_to_dotted(pointer))).copied()
+    }
+
+    /// The retained authored line at `line`, independent of the legacy
+    /// appendix's TTY policy. No source is opened while projecting a report.
+    pub(crate) fn retained_line(&self, line: usize) -> Option<&str> {
+        self.regions.iter().find_map(|region| {
+            line.checked_sub(region.start_line).and_then(|offset| region.text.lines().nth(offset))
+        })
+    }
+
+    /// The focus when capture proved exactly one line. A multi-property
+    /// excerpt does not establish which line is a finding's primary site.
+    pub(crate) fn single_focus(&self) -> Option<usize> {
+        let mut lines = self.regions.iter().flat_map(|region| region.highlighted.iter().copied());
+        let line = lines.next()?;
+        lines.next().is_none().then_some(line)
     }
 
     /// Render the excerpt as a trailing appendix for an error report.
@@ -255,6 +525,14 @@ impl FrontmatterExcerpt {
             .map(|region| (region.start_line, region.start_line + region.text.lines().count() - 1))
             .collect()
     }
+}
+
+/// The site of `path` in the document `source`, kept only when the lines it
+/// marks hold `line`, the line the capture located for it.
+fn site_of(source: &Arc<str>, path: &PropertyPath, line: usize) -> Option<Arc<CapturedSite>> {
+    CapturedSite::frontmatter_property(None, Arc::clone(source), path)
+        .filter(|site| site.proves(None, Some(line)))
+        .map(Arc::new)
 }
 
 /// Whether the located `path` is a `$schema` declaration of `property`: under

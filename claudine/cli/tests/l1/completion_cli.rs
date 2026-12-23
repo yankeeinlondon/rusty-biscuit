@@ -392,6 +392,18 @@ fn doctor_and_both_of_its_options_complete_through_the_binary() {
 }
 
 #[test]
+fn blast_radius_and_its_options_complete_through_the_binary() {
+    let workspace = TestWorkspace::named("comp-blast-radius");
+    let root = workspace.path();
+
+    assert_eq!(run_complete_trailing(root, &["blast-r"]), vec!["blast-radius"]);
+    let got = run_complete_trailing(root, &["blast-radius", "--"]);
+    for flag in ["--base", "--depth", "--document-root", "--no-documents", "--json"] {
+        assert!(got.iter().any(|c| c == flag), "expected {flag} in candidates, got {got:?}");
+    }
+}
+
+#[test]
 fn setter_shaped_token_suppresses_completion() {
     let workspace = TestWorkspace::named("supp-setter");
     let root = workspace.path();

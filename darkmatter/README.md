@@ -14,7 +14,7 @@ last_updated: 2026-11-06
     - Write rosters as [list documents](./docs/topics/list-documents.md) (`kind: list`): `load_data` returns their rows with template defaults, generated IDs, and per-row `$state` checks applied
 - Render to [multiple output formats](./docs/topics/output-formats.md)
     - Render [focused terminal code excerpts](./docs/topics/code-blocks.md) with source line numbers and gap markers in one panel
-- Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
+- Run [lifecycle events](./docs/topics/lifecycle/index.md) (`initialize`, `composed`, `failed`, `cancelled`, `finalize`) from a document's frontmatter around `md compose`, with actions written as mappings or as [calls](./docs/topics/lifecycle/index.md#writing-an-action-as-a-call) such as `set_frontmatter(spec, 'status', 'ready')`, including an [`edit`](./docs/topics/lifecycle/index.md#editing-a-file-edit) action that pauses the run while you write a file in your editor
 - Compose supports body `::shell` expansion, `::shell-block` / `::end-block` multi-command blocks, and top-level frontmatter `$(...)` shell expansion with shared approval and timeout controls
 - [Shell approval](./docs/inline/preflight-checks.md) supports exact commands and
   reusable typed shapes such as `template ls {{ string }}/build`. Shape-approved
@@ -48,12 +48,19 @@ last_updated: 2026-11-06
 
 - One set of [policy verbs](./docs/cli/policy.md) on every command: `--allow <id|all>` to recover from a known problem, `--deny <id|all>` to make diagnostics blocking (for example `md compose doc.md --deny all` in CI), and `--disable <id>` to turn a feature off
 - Recover a missing inclusion with `md compose doc.md --allow missing-transclusions`. The report keeps one finding per inclusion. [Compose reporting](./docs/cli/compose.md#reporting)
+- Include a file only when it exists with `::file "{{ focus }}" when="focus && file_exists(focus)"`: a guard is decided before the target is read, while shell approval still sees every child. [Conditional Transclusion](./docs/transclusion/block-transclusion.md#conditional-transclusion)
 - An empty composed document warns and suggests where to supply text. [Empty body diagnostics](./docs/errors/composition-problems.md#an-empty-body-warns)
 - One [`--output` and `--width`](./docs/cli/output-and-width.md) on every command: print for a person (`terminal`, `plain`, `markdown`, `markdown-plus`, `html`) or as [data](./docs/cli/data-contracts.md) (`json`, `json5`, `yaml`, `toml`). For example, `md compose --output json` prints one value with the outcome, every diagnostic (with the same codes and positions the editor shows), and the composed document
 
 - Keep file-read, shell, and network [permissions](./docs/topics/permissions.md) in one [configuration file](./docs/topics/configuration.md); `md init` writes `~/.darkmatter.yaml` with every default ([`md init`](./docs/cli/init.md))
 - Report on [differences/changes](./docs/topics/delta.md), TOC, graph dependencies, and more
 - Provides shell auto-completions in the terminal (bash, elvish, fish, powershell, zsh) and the [DMLS language server](./dmls/README.md) in an editor, with [schema validation for Markdown and registered data documents](./docs/topics/schemas/dmls-schema-support.md).
+
+Classified problems share slash-separated codes, prepared messages and typed
+detail across machine reports, lifecycle handlers and human entries. See
+[the user-event contract](darkmatter/docs/errors/user-events.md) for report
+migration, templates and exact or family conditions. Use `md --timestamps`
+to show local occurrence time on human entries.
 
 ## Packages
 
@@ -106,14 +113,15 @@ host OS input and take focus.
     - [What is Composition?](./docs/topics/what-is-composition.md)
     - [Transclusion](./docs/topics/transclusion.md)
     - [Loading Data](./docs/topics/loading-data.md) — `load_data(file, as?, options?)`: formats, optional contracts and destination typing, read options (format, delimiter, CSV column names), CSV rows, optional files, and failures that point into the data file
-    - [List Documents](./docs/topics/list-documents.md) — `kind: list` files whose rows `load_data` renders: templates, generated fields, caller requirements, host list kinds, and typed `dm.list.*` failures
+    - [List Documents](./docs/topics/list-documents.md) — `kind: list` files whose rows `load_data` renders: templates, generated fields, caller requirements, host list kinds, and classified failures such as `list/invalid-type`
     - [Frontmatter](./docs/topics/frontmatter.md) and [Frontmatter and Recursion](./docs/topics/frontmatter-recursion.md) — parsing, key order, merges, and what a transcluded child inherits
     - [Editing Plain YAML Files](./docs/topics/yaml-editing.md) — the library's in-place, comment-preserving edits of a whole `.yaml` file
     - [Configuration Files](./docs/topics/configuration.md) — `~/.darkmatter.yaml` and the repository's `.darkmatter.yaml`: settings, schema defaults, and loading a `ConfigSnapshot`
     - [Permissions](./docs/topics/permissions.md) — the `file-read`, `shell-commands`, and `network` policies, how the user and repository scopes combine, and current-run approvals
     - [Host Registration](./docs/topics/host-registration.md) — how a host such as Claudine publishes a digest-checked format 3 or 4 `darkmatter-host` bundle (triggers, namespaces, expression catalogs with derived `.facts.json` companions, and its lifecycle artifact) so `md` and DMLS can type its documents, render its list kinds, and merge compatible trigger rules, including narrower list item types
+    - [The Repository Blast-Radius Report](./docs/topics/blast-radius-report.md) — the version 1 data `darkmatter::blast_radius` defines for "what can this change affect?": changed files and declarations, test brackets, documents to review, and search coverage
     - [Writing Configuration Files Safely](./docs/topics/config-writes.md) — locked, validated, atomic configuration saves shared by every writer, and the receipts that let a migration finish its cleanup
-    - [Lifecycle Events](./docs/topics/lifecycle/index.md) and [Lifecycle Error Handling](./docs/topics/lifecycle/error-handling.md) — the frontmatter stacks `md compose` runs before and after composition, and how failures, cleanup, and Ctrl-C route
+    - [Lifecycle Events](./docs/topics/lifecycle/index.md) and [Lifecycle Error Handling](./docs/topics/lifecycle/error-handling.md) — the frontmatter stacks `md compose` runs, how failure and cancellation route, and the classified events shared by handlers and reports
     - [Rendering Output Formats](./docs/topics/output-formats.md)
     - [Delta Processing](./docs/topics/delta.md)
     - [Markdown Formatting Rules](./docs/topics/markdown-formatting.md) — what `md clean` and DMLS formatting change, the `style.markdown` keys, and why cleanup never changes meaning
@@ -123,6 +131,9 @@ host OS input and take focus.
     - [The Error-Message Standard](./docs/errors/message-standard.md) — what every
       error and finding states (what, where, why, and how to fix it), shared with
       Claudine, and the tests that enforce it
+    - [Classified User-Event Records](./docs/errors/user-events.md) — shared document-check, execution, provider, and undefined-value occurrences,
+      typed facts, embedded templates, and `LogEntry` views for terminal, HTML,
+      Markdown, and plain text with one machine record
 
 ## License
 

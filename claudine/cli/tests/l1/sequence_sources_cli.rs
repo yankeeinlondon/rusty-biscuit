@@ -511,9 +511,10 @@ fn a_shell_expanded_source_becomes_a_classified_list() {
     // The shell source is executed as a program, and `echo` is one of the few
     // with the same surface everywhere — but on Windows it exists only as
     // Git's echo.exe outside System32, so this case declares the host PATH
-    // rather than a platform gate. `--yolo` stands in for the approval the
+    // rather than a platform gate. The exact rule is the approval the
     // preflight would otherwise ask for. The passive check never runs the
     // command, so this is a real run.
+    crate::common::write_shell_permissions(workspace.home(), "exact echo alpha,beta\n");
     let doc = source_doc(&workspace, "shell.md", "\"$(echo alpha,beta)\"");
     let launched = launch_command(&workspace, workspace.command_builder().host_path().build(), &doc, &[], false);
     assert!(launched.success, "stderr:\n{}", launched.stderr);
@@ -664,10 +665,11 @@ fn a_referenced_formal_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
+    assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
+    let detail = &errors[0]["detail"];
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        detail["row"] == 1 && detail["position"] == "state" && detail["property"] == "/sequence/0/rank"
+            && detail["validator_message"].as_str().is_some_and(|quoted| quoted.contains("\"not-a-number\" is not of type \"number\"")),
         "the violation must name the row and the failing property: {report:#}"
     );
 }
@@ -735,10 +737,11 @@ fn a_directly_invoked_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
+    assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
+    let detail = &errors[0]["detail"];
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        detail["row"] == 1 && detail["position"] == "state" && detail["property"] == "/sequence/0/rank"
+            && detail["validator_message"].as_str().is_some_and(|quoted| quoted.contains("\"not-a-number\" is not of type \"number\"")),
         "the direct mode must report the same step-state violation the referenced mode does: {report:#}"
     );
 }
@@ -759,7 +762,7 @@ fn assert_setter_refused(args: &[&str]) {
     let output = workspace.command().args(&args).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("is not accepted here"), "{args:?}: {flat}");
+    assert!(flat.contains("a sequence declaration"), "{args:?}: {flat}");
     assert!(flat.contains("a setter supplies values, not declarations"), "{args:?}: {flat}");
     assert!(!flat.contains("Handle blue"), "{args:?}: no step composed: {flat}");
 }
@@ -834,8 +837,9 @@ fn an_actionless_markdown_sequence_is_refused_at_its_declaration() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.markdown_sequence_without_action", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 2, "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
+    assert_eq!(errors[0]["detail"]["reason"], "markdown_sequence_without_action", "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 2, "{report:#}");
 }
 
 #[test]
@@ -847,7 +851,7 @@ fn a_yaml_step_without_an_executable_is_refused() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.no_executable", "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
 }
 
 // ============================================================================
@@ -1020,6 +1024,7 @@ fn a_nested_document_reached_through_a_symlinked_folder_starts_and_runs_its_rows
     let workspace = CliProcessFixture::named("sequence-sources-cli");
     // A repository bounds resolution, so a spelling outside its root fails.
     workspace.initialize_repository();
+    crate::common::write_shell_permissions(workspace.home(), "exact echo ran-task\n");
     write(&workspace, "real/sub/t.yaml", "kind: task\nshell: echo ran-task\n");
     write(&workspace, "real/sub/child.yaml", "kind: sequence\nsequence:\n  - name: a\n    task: ./t.yaml\n");
     write(&workspace, "real/nested.yaml", "kind: sequence\nsequence:\n  - name: outer\n    sequence: sub/child.yaml\n");
@@ -1085,10 +1090,10 @@ mod document_inputs {
 
         let (code, report) = check(&workspace, &root, &[]);
         assert_eq!(code, 2, "{report:#}");
-        let missing: Vec<_> = errors(&report).into_iter().filter(|error| error["code"] == "composition.missing_properties").collect();
+        let missing: Vec<_> = errors(&report).into_iter().filter(|error| error["code"] == "parameters/missing").collect();
         assert_eq!(missing.len(), 1, "{report:#}");
         assert!(missing[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
-        assert!(missing[0]["source"]["file"].as_str().unwrap().ends_with("child.yaml"), "the owning document is named: {report:#}");
+        assert!(missing[0]["location"]["file"].as_str().unwrap().ends_with("child.yaml"), "the owning document is named: {report:#}");
         assert_eq!(missing[0]["trail"][0]["property"], "sequence[0]", "the referencing task is named: {report:#}");
     }
 
@@ -1120,7 +1125,7 @@ mod document_inputs {
         assert_eq!(code, 2, "{report:#}");
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "{report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
         assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
         run(&workspace, &["sequence", "--dry-run", file, "reviewer=ada"], true);
     }
@@ -1135,9 +1140,9 @@ mod document_inputs {
         assert_eq!(code, 2, "{report:#}");
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "{report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
         assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
-        assert!(errors[0]["source"]["file"].as_str().unwrap().ends_with("empty.yaml"), "{report:#}");
+        assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("empty.yaml"), "{report:#}");
     }
 
     /// The report comes before the root starts: no event action or task runs.
@@ -1167,7 +1172,9 @@ mod document_inputs {
         );
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap()], false);
-        assert!(stderr.contains("row 1 does not satisfy `$state`: \"color\" is a required property"), "{stderr}");
+        assert!(stderr.contains("A finished row does not satisfy the list's `$state`."), "{stderr}");
+        assert!(stderr.contains("The validator reported: `\"color\" is a required property`"), "{stderr}");
+        assert!(stderr.contains("The failing key is `color`. This is row 1 of the list"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
     }
 
@@ -1182,16 +1189,17 @@ mod document_inputs {
             "flow.yaml",
             "kind: sequence\nsequence:\n  - name: review\n    $schema:\n      reviewer: string(required)\n    start:\n      - append_line: ['events.log', 'review-start']\n    sequence:\n      - name: sign\n        shell: echo signed\n",
         );
+        crate::common::write_shell_permissions(workspace.home(), "exact echo signed\n");
         let file = root.to_str().unwrap();
 
         let (_, report) = check(&workspace, &root, &[]);
         assert!(
-            !report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| diagnostic["code"] == "composition.missing_properties"),
+            !report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| diagnostic["code"] == "parameters/missing"),
             "{report:#}"
         );
 
         let stderr = run(&workspace, &["sequence", "--yolo", file], false);
-        assert!(stderr.contains("failed its `$schema` check at `reviewer`"), "{stderr}");
+        assert!(stderr.contains("The schema requires `/reviewer`, but no value was given for it"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
         assert!(!workspace.cwd().join("events.log").exists(), "the refused container never started: {stderr}");
     }
@@ -1280,7 +1288,7 @@ mod document_inputs {
         let root = caller_file_list(&workspace);
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap(), "data=missing.json"], false);
-        assert!(stderr.contains("invalid file path: missing.json"), "{stderr}");
+        assert!(stderr.contains("No file exists at `missing.json`, which `load_data()` reads."), "{stderr}");
     }
 }
 
@@ -1425,9 +1433,11 @@ mod frozen_complete_reproduction {
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "not a step-state verdict: {report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "not a step-state verdict: {report:#}");
+        assert_eq!(errors[0]["detail"]["reason"], "missing_input", "{report:#}");
+        assert_eq!(errors[0]["detail"]["property"], "spec", "{report:#}");
         assert!(errors[0]["message"].as_str().unwrap().contains("`spec` (file — the specification to complete)"), "{report:#}");
-        assert!(errors[0]["source"]["file"].as_str().unwrap().ends_with("complete.yaml"), "{report:#}");
+        assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("complete.yaml"), "{report:#}");
         assert_eq!(repro.launches(), 0, "{report:#}");
     }
 
@@ -1520,14 +1530,14 @@ mod declaration_routes {
     route!(a_markdown_sequences_declarations_compose_its_step, "flow.md", MARKDOWN, composes);
     route!(a_markdown_state_of_the_wrong_shape_is_refused_with_its_file, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state: 42\n"),
-        refuses: ["invalid sequence declaration `$state`", "flow.md", "must be a schema mapping"]);
+        refuses: ["The sequence declaration `$state` is", "flow.md", "Write it as a schema mapping, a schema file reference, or a root union."]);
     route!(a_markdown_state_written_as_null_is_refused_not_ignored, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state:\n"),
-        refuses: ["invalid sequence declaration `$state`", "flow.md", "must not be null"]);
+        refuses: ["The sequence declaration `$state` is `null`.", "flow.md", "remove the key to declare nothing"]);
     route!(a_yaml_sequences_declarations_compose_its_step, "flow.yaml", YAML, composes);
     route!(a_yaml_template_of_the_wrong_shape_is_refused_with_its_file, "flow.yaml",
         YAML.replace("template:\n  desc: \"{{ name }}-{{ rank }}\"\n", "template: [desc]\n"),
-        refuses: ["invalid sequence declaration `template`", "flow.yaml", "must be an object, got array"]);
+        refuses: ["The sequence declaration `template` must be a mapping, and its value is of type `array`.", "flow.yaml", "Write it as a mapping"]);
     route!(a_yaml_duplicate_declaration_key_is_refused_with_its_file, "flow.yaml",
         YAML.replace("sequence:\n", "$state:\n  rank: string\nsequence:\n"),
         refuses: ["flow.yaml", "duplicate entry with key \"$state\""]);
@@ -1594,7 +1604,7 @@ mod derived_provider_reads {
             &[("reads.md", "---\n$schema: {choice: 'string(isolated)'}\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
         );
         assert!(!success, "{stderr}");
-        assert!(stderr.contains("the Claude provider (reads.md frontmatter agent) is not installed"), "{stderr}");
+        assert!(stderr.contains("The `claude` provider is not installed") && stderr.contains("reads.md:4:8"), "{stderr}");
         assert!(stderr.contains("no task ran"), "{stderr}");
         assert_eq!(launches, 0, "{stderr}");
     }

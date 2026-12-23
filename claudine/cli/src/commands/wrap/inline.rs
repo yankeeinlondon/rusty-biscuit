@@ -208,6 +208,7 @@ mod tests {
             active_path: file,
             launch_schema: None,
             live_frontmatter: &live,
+            file_values: &darkmatter::markdown::compose::FileValueBindings::new(),
             inline_guard: Some(plan),
             prior_body_change,
             now: "2026-09-06T12:00:00Z".parse().unwrap(),

@@ -500,6 +500,30 @@ A slice behaves differently from calling `cargo nextest run` yourself in four wa
   `-E`, and flags that change the build (`-p`, `--features`, `--release`, …)
   are rejected. Other nextest options pass through.
 
+Two options change what a slice does with its selection:
+
+- **`--list-json` lists instead of running.** It prints the selection as
+  `cargo nextest list --message-format json` describes it, on stdout, and exits
+  0 even when the selection is empty or larger than the limit. It takes the
+  same lock and the same build. It is refused, before anything is built, with
+  any other option, under the CI profile, or when nextest is not installed. A
+  tool that chooses tests from a listing uses it to learn the exact runtime
+  names: `claudine blast-radius select-tests` lists each launch directory
+  once this way and prints exact filters with their expected counts (see
+  `claudine/docs/topics/blast-radius.md#selecting-the-built-tests`).
+- **`--expect-count=<N>` runs only the selection you expect.** After the slice
+  sizes its selection, a count other than `N` runs nothing and exits 3, so a
+  build change since the selection was planned cannot run a different set of
+  tests:
+
+  ```sh
+  just test-slice 'test(=parse::accepts_tabs)' --expect-count=1
+  ```
+
+`BISCUIT_SLICE_MAX_TESTS` and `--expect-count` must be positive decimal
+integers (no sign, no zero, at most 4294967295). Anything else, including an
+empty `BISCUIT_SLICE_MAX_TESTS=`, is refused before the build starts.
+
 A slice does not record slow tests, because it is not the full run that
 `target/slow-tests/current.md` describes. It does not replace `just test`: run
 the full suite once the work is done.
@@ -531,6 +555,22 @@ given, resolves each selected package's declared features, and hands them to a
 single nextest invocation with `--no-fail-fast`, so one scheduler sees every
 selected test binary and one failure cannot hide the rest. Selector-narrowed
 runs inherit the flag by design; see the `rust-testing` skill for why.
+
+A local L1 run of more than one package, from the root or from a package
+area, is one nextest invocation and so prints one `Summary` line. Below it the
+recipe prints one row per package, read from the run's JUnit report:
+
+```text
+Package           Tests  Failed  Slow   Elapsed
+darkmatter        14098       0     0     72.4s
+darkmatter-cli     3115       0     0     48.9s
+darkmatter-lsp     2434       0     0    317.5s
+```
+
+`Slow` counts tests at or above five seconds. `Elapsed` runs from the
+package's first test start to its last test end. A `just test-slice` run
+prints no table.
+
 Ctrl+C stops it immediately with exit code 130, and
 `just check-test-interrupts` verifies that contract for every area.
 

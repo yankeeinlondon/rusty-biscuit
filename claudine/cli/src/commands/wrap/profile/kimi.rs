@@ -4,6 +4,7 @@ use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
 
 pub(crate) struct KimiWrapper;
@@ -80,5 +81,21 @@ impl WrapperProfile for KimiWrapper {
             session_id.to_string(),
             "--wire".to_string(),
         ])
+    }
+
+    /// The entrypoint already carries `--wire`, which keeps the native AFK
+    /// write posture; the replacement prompt rides on `--agent-file`.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--wire", Replay::AfterTail),
+            ResumeOption::switch("--yolo", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--add-dir", Replay::AfterTail),
+            ResumeOption::value("--agent-file", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

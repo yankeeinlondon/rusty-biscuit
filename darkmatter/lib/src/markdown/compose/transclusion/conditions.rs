@@ -26,6 +26,7 @@ impl From<ConditionError> for TransclusionError {
                 expr,
                 line,
                 message,
+                failure,
                 span: _,
                 authored,
             } => TransclusionError::ConditionParse {
@@ -33,6 +34,7 @@ impl From<ConditionError> for TransclusionError {
                 expr,
                 line,
                 message,
+                failure,
                 authored,
             },
             ConditionError::Eval {

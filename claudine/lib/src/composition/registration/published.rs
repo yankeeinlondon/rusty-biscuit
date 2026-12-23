@@ -190,10 +190,11 @@ impl RegistrationInventory {
     ///
     /// The verification prepares the profile that
     /// [`crate::composition::schema::bundle::claudine_hosts`] serves, so it
-    /// is done once whichever is asked first.
+    /// is done once whichever is asked first, and adds the YAML kind
+    /// preparation and declared-type check that profile puts off.
     #[must_use]
     pub fn claudine_lists() -> &'static Self {
-        crate::composition::schema::bundle::compiled_profile();
+        crate::composition::schema::bundle::verified_compiled_profile();
         Self::compiled_claudine_lists()
     }
 
@@ -300,8 +301,10 @@ impl RegistrationInventory {
         if let Some(file) = files.iter().find(|file| file.path().eq_ignore_ascii_case(MANIFEST_FILE)) {
             let path = file.path();
             return Err(vec![SnapshotRefusal {
+                event: Default::default(),
                 code: HOST_REGISTRATION_CODE,
                 message: format!("the embedded source `{path}` uses the reserved name `{MANIFEST_FILE}`"),
+                reason: darkmatter::config::registration::RegistrationReason::ReservedMemberName { value: path.to_string() },
                 file: PathBuf::from(format!("<{}>", inventory::BUNDLE_NAME)).join(path),
                 line: None,
                 column: None,

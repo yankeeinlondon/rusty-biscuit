@@ -11,7 +11,7 @@
 //! holds the documentation and imports), `Metrics` exactly under the
 //! metrics capability, `Occurrences` exactly under occurrences,
 //! `Diagnostics` exactly under diagnostics, `Comparison` exactly under
-//! comparison. A computed-empty section is a row holding empty lists; a
+//! comparison, `InputReads` exactly under input reads. A computed-empty section is a row holding empty lists; a
 //! section the coverage does not imply is no row.
 
 use std::collections::BTreeSet;
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::storage::comparison::StoredComparison;
 use super::storage::evidence::{StoredImports, StoredReferenceEvidence};
+use super::storage::input_reads::StoredInputReads;
 use super::storage::records::{
     StoredDiagnostics, StoredDocsSection, StoredMetrics, StoredMetricsSection, StoredRecordDocs, StoredRecordSet,
 };
@@ -27,6 +28,7 @@ use super::storage::{self, Binding, DecodeError, EncodeError, Frame, LinkTable};
 use super::store::{Coverage, Projections, SectionKind};
 use crate::analysis::name_identity;
 use crate::change::ComparisonFacts;
+use crate::package::references::input_reads::InputReadFact;
 use crate::file::query::Capability;
 use crate::shared::{
     Diagnostic, ExportRecord, FileSymbolIndex, ImportRecord, Occurrence, ReexportReport, ReferenceCoverage,
@@ -60,6 +62,9 @@ pub(crate) fn implied_sections(coverage: &Coverage) -> BTreeSet<SectionKind> {
     }
     if coverage.capabilities.contains(&Capability::Comparison) {
         sections.insert(SectionKind::Comparison);
+    }
+    if coverage.capabilities.contains(&Capability::InputReads) {
+        sections.insert(SectionKind::InputReads);
     }
     sections
 }
@@ -134,6 +139,14 @@ pub(crate) fn encode_sections(
         (Some(_), false) => return Err(EncodeError("comparison facts without the comparison capability".into())),
         (None, true) => return Err(EncodeError("the comparison capability without comparison facts".into())),
     }
+    match (&index.input_reads, implied.contains(&SectionKind::InputReads)) {
+        (Some(reads), true) => {
+            sections.push((SectionKind::InputReads, storage::encode(&StoredInputReads::encode(reads))?));
+        }
+        (None, false) => {}
+        (Some(_), false) => return Err(EncodeError("input reads without the input reads capability".into())),
+        (None, true) => return Err(EncodeError("the input reads capability without input reads".into())),
+    }
     Ok(sections)
 }
 
@@ -149,6 +162,7 @@ pub(crate) struct DecodedSections {
     pub(crate) evidence: Option<EvidencePart>,
     pub(crate) diagnostics: Option<(String, Vec<Diagnostic>)>,
     pub(crate) comparison: Option<ComparisonFacts>,
+    pub(crate) input_reads: Option<Vec<InputReadFact>>,
     pub(crate) docs: Option<StoredDocsSection>,
     pub(crate) metrics: Option<StoredMetricsSection>,
 }
@@ -216,6 +230,9 @@ pub(crate) fn decode_section(
         }
         SectionKind::Comparison => {
             into.comparison = Some(storage::decode::<StoredComparison>(frame)?.decode()?);
+        }
+        SectionKind::InputReads => {
+            into.input_reads = Some(storage::decode::<StoredInputReads>(frame)?.decode()?);
         }
         // Applied to the records once every section is decoded.
         SectionKind::Docs => into.docs = Some(storage::decode(frame)?),

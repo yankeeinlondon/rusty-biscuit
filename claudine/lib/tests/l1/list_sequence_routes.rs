@@ -91,7 +91,7 @@ impl Repo {
             source_context: &source_context,
             caller_layers: None,
             launch_dir: Some(&self.docs),
-            session: None,
+            session: None, completion: claudine::composition::CompletionCheck::Off, root_initialize_ran: true,
         })
     }
 }

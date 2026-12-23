@@ -61,6 +61,7 @@ fn removed_read(source: &Path, path: String, site: SequenceSite, (removed, repla
     CompositionError::RemovedGrammar {
         source_path: source.to_path_buf(), path, removed,
         replacement: format!("use `{replacement}`"),
+        spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement }),
         site: Some(Box::new(site)),
     }
 }
@@ -122,7 +123,7 @@ fn visit_lifecycle_reads(
                 report(removed_read(source, property, site, found))
             };
             result = match surface.expr {
-                Expr::StringLiteral(text) if !surface.predicate => text_reads(text, &declared).try_for_each(emit),
+                Expr::StringLiteral(text) if !surface.is_expression() => text_reads(text, &declared).try_for_each(emit),
                 expr => reads(expr, &declared).try_for_each(&mut emit),
             };
         });

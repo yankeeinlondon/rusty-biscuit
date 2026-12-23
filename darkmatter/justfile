@@ -91,12 +91,35 @@ test *args="":
 
 # Regenerate this area's shipped artifact, `lib/generated/shipped.json` (the
 # prepared catalog, baseline, kind definitions, and function catalogs); run
-# after editing `schemas/` or the code that prepares them. `--check` instead
+# after editing `registration/` or the code that prepares them. `--check` instead
 # fails when it is stale. Both first require Simplified Schema's artifact to
 # be current and otherwise name the root `just shipped-schemas`, which
 # regenerates every artifact in order.
 shipped-schemas *args="--write":
     cargo run --quiet -p {{ LIBRARY }} --example shipped_schemas -- {{ args }}
+
+# Verify embedded user-event declarations and examples; --write first repairs the inventory.
+user-event-catalog mode="--check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "{{ mode }}" == "--write" ]]; then
+        python3 lib/tools/user_event_inventory.py
+        cargo run --quiet -p darkmatter --example user_event_catalog -- --write
+    elif [[ "{{ mode }}" != "--check" ]]; then
+        echo "usage: just user-event-catalog [--check | --write]" >&2
+        exit 2
+    else
+        python3 lib/tools/user_event_inventory.py --check
+    fi
+    cargo run --quiet -p darkmatter --example user_event_catalog -- --check
+    if [[ "{{ mode }}" == "--write" ]]; then
+        gallery_tmp="$(mktemp lib/tests/fixtures/.user_event_gallery.XXXXXX)"
+        trap 'rm -f "$gallery_tmp"' EXIT
+        cargo run --quiet -p darkmatter --example user_event_gallery > "$gallery_tmp"
+        if ! cmp -s "$gallery_tmp" lib/tests/fixtures/user_event_gallery.md; then
+            mv "$gallery_tmp" lib/tests/fixtures/user_event_gallery.md
+        fi
+    fi
 
 # Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
 slow-tests *args="":
@@ -543,14 +566,14 @@ regen-expr-doc:
     @echo -e "{{ BOLD }}{{ GREEN }}Function table regenerated{{ RESET }} in docs/topics/darkmatter-expressions.md"
     @echo -e "{{ BOLD }}{{ GREEN }}Function pages regenerated{{ RESET }} in docs/functions/"
 
-# Regenerate the generated lifecycle verb types in schemas/partials/lifecycle.yaml
+# Regenerate the generated lifecycle verb types in registration/partials/lifecycle.yaml
 regen-lifecycle-schema:
     @echo
     @echo -e "Regenerating the {{ BOLD }}generated lifecycle verb types{{ RESET }}"
     @echo
     @cargo run -p darkmatter --example lifecycle_schema_generator -- --write
     @echo
-    @echo -e "{{ BOLD }}{{ GREEN }}Lifecycle verb types regenerated{{ RESET }} in schemas/partials/lifecycle.yaml"
+    @echo -e "{{ BOLD }}{{ GREEN }}Lifecycle verb types regenerated{{ RESET }} in registration/partials/lifecycle.yaml"
 
 readme:
     _readme_files darkmatter

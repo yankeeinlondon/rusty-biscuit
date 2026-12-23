@@ -36,7 +36,9 @@
 //! widened. The gate checks scheme, port, path, and query before the fetch,
 //! because a fetch policy matches hosts only.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use biscuit_file::FileResolutionContext;
@@ -51,7 +53,7 @@ use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::expression::functions::ReadKind;
 use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate, ReadLocation, ReadTarget};
 use crate::markdown::compose::remote_fetch::RemoteFetchRuntime;
-use crate::markdown::compose::shell_expansion::ShellApprovalHandler;
+use crate::markdown::compose::shell_expansion::{ShellApprovalHandler, ShellExpansionError};
 use crate::markdown::schemas::slots::evaluator::SlotGates;
 
 /// The stage a slot's `dm.config.not_saved` warning reports under.
@@ -85,7 +87,12 @@ pub(crate) type NotSavedWarnings = Arc<Mutex<Vec<ComposeWarning>>>;
 
 /// The approvals and permissions one run decides slot reads by.
 pub(crate) struct SlotGrants {
+    /// Unique per process, for [`Self::authority`].
+    id: u64,
+    /// Advanced by every approval applied, for [`Self::authority`].
+    revision: AtomicU64,
     book: Mutex<GrantBook>,
+    failed_approvals: Mutex<HashMap<(ReadKind, ReadLocation), GateRefusal>>,
     permissions: SlotPermissions,
     handler: Option<Arc<dyn ShellApprovalHandler>>,
     not_saved: NotSavedWarnings,
@@ -111,7 +118,23 @@ impl SlotGrants {
         handler: Option<Arc<dyn ShellApprovalHandler>>,
         not_saved: NotSavedWarnings,
     ) -> Self {
-        Self { book: Mutex::new(book), permissions, handler, not_saved }
+        static NEXT_GRANTS: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_GRANTS.fetch_add(1, Ordering::Relaxed),
+            revision: AtomicU64::new(0),
+            book: Mutex::new(book),
+            failed_approvals: Mutex::default(),
+            permissions,
+            handler,
+            not_saved,
+        }
+    }
+
+    /// These grants as they decide now: an approval applied later in the
+    /// run gives another value, so an answer memoized under the old one is
+    /// computed again with the wider grants.
+    fn authority(&self) -> (u64, u64) {
+        (self.id, self.revision.load(Ordering::Acquire))
     }
 
     /// A copy of the approvals in force now.
@@ -241,6 +264,7 @@ impl SlotGrants {
             self.save(path, reading);
         }
         self.book.lock().unwrap_or_else(PoisonError::into_inner).add_once(grant.decision, grant.target.clone());
+        self.revision.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Saves an "always allow" of `path` to the user's permissions; see
@@ -271,7 +295,7 @@ impl SlotGrants {
                         continue;
                     }
                     let asked = SlotGrantRequest::for_target(&canonical(target), slot.slot.origin.as_deref(), self.can_persist());
-                    if asked.choices.is_empty() {
+                    if asked.choices.is_empty() || self.failed_approval(&asked).is_some() {
                         continue;
                     }
                     if !requests.iter().any(|(known, _)| known.kind == asked.kind && known.location == asked.location) {
@@ -288,6 +312,30 @@ impl SlotGrants {
         for ((asked, reading), decision) in requests.iter().zip(decisions) {
             self.apply(asked, decision, reading);
         }
+    }
+
+    /// Preserve a failed batch for each requested read. Resolution can report
+    /// the original approval failure without prompting again.
+    pub(crate) fn ask_requests(
+        &self,
+        handler: &dyn ShellApprovalHandler,
+        requests: &[SlotGrantRequest],
+    ) -> Result<Vec<SlotGrantDecision>, ShellExpansionError> {
+        handler.approve_slot_reads(requests).inspect_err(|error| {
+            let failure = GateRefusal::ApprovalFailed {
+                reason: error.to_string(),
+                event: crate::user_events::execution::error_attachment(error),
+            };
+            let mut failed = self.failed_approvals.lock().unwrap_or_else(PoisonError::into_inner);
+            for request in requests {
+                failed.entry((request.kind, request.location.clone())).or_insert_with(|| failure.clone());
+            }
+        })
+    }
+
+    fn failed_approval(&self, request: &SlotGrantRequest) -> Option<GateRefusal> {
+        self.failed_approvals.lock().unwrap_or_else(PoisonError::into_inner)
+            .get(&(request.kind, request.location.clone())).cloned()
     }
 
     /// The fetch policy the slots' remote runtime uses: the network
@@ -314,14 +362,19 @@ impl SlotGrants {
     /// A remote runtime for slot reads under [`Self::fetch_policy`], with
     /// the command's concurrency, freshness, and transport cache when the
     /// command has a remote runtime (`document`), else the defaults with no
-    /// cache. Build it after pre-flight's approvals are applied; a URL
-    /// approved later in the run is fetched by a runtime built after that
-    /// approval.
+    /// cache. Either way it carries the `network` permission its policy was
+    /// projected from, so a dry run's passes share one runtime for the same
+    /// decision whether or not they hold the command's. Build it after
+    /// pre-flight's approvals are applied; a URL approved later in the run is
+    /// fetched by a runtime built after that approval.
     pub(crate) fn remote_runtime(&self, document: Option<&RemoteFetchRuntime>) -> RemoteFetchRuntime {
         let policy = self.fetch_policy();
         match document {
             Some(document) => document.with_other_policy(policy),
-            None => RemoteFetchRuntime::with_store(&Default::default(), None).with_other_policy(policy),
+            None => {
+                let network = self.book.lock().unwrap_or_else(PoisonError::into_inner).network().clone();
+                RemoteFetchRuntime::with_store_and_network(&Default::default(), None, network).with_other_policy(policy)
+            }
         }
     }
 
@@ -329,11 +382,14 @@ impl SlotGrants {
     /// there is no handler or the answer decided nothing.
     fn ask(&self, request: &SlotGrantRequest, reading: &FileResolutionContext) -> Option<Result<(), GateRefusal>> {
         let handler = self.handler.as_ref()?;
-        let decision = handler
-            .approve_slot_reads(std::slice::from_ref(request))
-            .ok()
-            .and_then(|mut decisions| decisions.drain(..).next())
-            .unwrap_or(SlotGrantDecision::Unanswered);
+        if let Some(failure) = self.failed_approval(request) {
+            return Some(Err(failure));
+        }
+        let decisions = match self.ask_requests(handler.as_ref(), std::slice::from_ref(request)) {
+            Ok(decisions) => decisions,
+            Err(_) => return Some(Err(self.failed_approval(request).expect("the failed prompt was recorded"))),
+        };
+        let decision = decisions.into_iter().next().unwrap_or(SlotGrantDecision::Unanswered);
         self.apply(request, &decision, reading);
         match self.book.lock().unwrap_or_else(PoisonError::into_inner).decide(&request.location) {
             Some(GrantDecision::Allow) => Some(Ok(())),
@@ -416,10 +472,11 @@ pub(crate) fn save_file_approval(
     match save_user_approval(policy, &approval) {
         Ok(saved) => tracing::info!(file = %saved.file.display(), entry = %saved.entry, "schema-slot read approval saved"),
         Err(error) => {
+            let detail = error.event_detail();
             let mut warning = ComposeWarning::new(
                 NOT_SAVED_STAGE,
                 format!("always allowing `{}`: {error}", biscuit_file::to_forward_slash_string(path)),
-            );
+            ).with_event_facts("system/file/not-writable".parse().expect("registered classification"), detail);
             warning.code = Some(CONFIG_NOT_SAVED_CODE.to_string());
             warning.path.clone_from(&error.file);
             not_saved.lock().unwrap_or_else(PoisonError::into_inner).push(warning);
@@ -429,9 +486,17 @@ pub(crate) fn save_file_approval(
 
 /// The context of the document a slot defined at `defining` reads from:
 /// the request context derived for its schema file, or the request context
-/// itself for an inline `$schema` (whose `defining` is a folder).
+/// itself for an inline `$schema` (whose `defining` is a folder) or an
+/// embedded bundle's member (whose virtual `<name>/…` path is relative and
+/// names no host file, so it is never probed).
 pub(crate) fn reading_context(context: &FileResolutionContext, defining: &Path) -> FileResolutionContext {
-    super::super::evaluator::slot_context(context, defining.is_file().then_some(defining))
+    super::super::evaluator::slot_context(context, is_schema_file(defining).then_some(defining))
+}
+
+/// Whether `defining` is a schema file on the disk; never probes a relative
+/// (embedded, virtual) path.
+fn is_schema_file(defining: &Path) -> bool {
+    defining.is_absolute() && defining.is_file()
 }
 
 /// `target` with its local path canonicalized, as approvals and permissions
@@ -475,6 +540,15 @@ impl ReadGate for SlotReadGate {
     fn admits_listed(&self, target: &ReadTarget) -> bool {
         self.grants.admits_listed(&self.reading, target)
     }
+
+    /// The run's grants as they decide now, judged from the same document.
+    fn authority(&self) -> Option<u64> {
+        let (grants, revision) = self.grants.authority();
+        let reading = crate::markdown::compose::file_resolution_context_identity(&self.reading);
+        let schema = self.schema.as_deref().map(biscuit_file::to_forward_slash_string);
+        let canonical = serde_json::json!([grants, revision, reading, schema]).to_string();
+        Some(biscuit_hash::xx_hash_bytes(canonical.as_bytes()))
+    }
 }
 
 /// Every slot of a resolution asks the run's one [`SlotGrants`], judged from
@@ -487,7 +561,7 @@ pub(crate) struct RunGates {
 
 impl SlotGates for RunGates {
     fn gate_for(&self, defining: &Path) -> Arc<dyn ReadGate> {
-        let schema = defining.is_file().then(|| defining.to_path_buf());
+        let schema = is_schema_file(defining).then(|| defining.to_path_buf());
         Arc::new(SlotReadGate {
             grants: Arc::clone(&self.grants),
             reading: reading_context(&self.context, defining),

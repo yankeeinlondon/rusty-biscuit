@@ -20,6 +20,10 @@
 //!   gate allowed it; nothing is fetched, registered, or written.
 //! - Source bytes are charged to the observation's shared work budget before
 //!   they are parsed, so a file larger than what is left stops the pass.
+//! - A symbol query (`get_symbols`, `find_symbol`, `get_public_symbols`)
+//!   answers from its scope's last publication in the symbol index, never
+//!   listing a directory or reading a source file, and leaves out any file
+//!   the gate refuses.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -89,8 +93,9 @@ pub(crate) fn pending(function: &str, reason: PendingReason) -> ExpressionError 
 
 /// Admits a call to `name` that an editor observation's evaluation reached,
 /// before its arguments are evaluated or it runs. Pure functions and the
-/// guarded readers (`load_data`, `file_exists`) run. Any other reader (a
-/// listing included) and an effectful function are
+/// guarded readers (`load_data`, `file_exists`, and the symbol queries,
+/// which answer from stored analyses alone) run. Any other reader (a
+/// listing included, and `blast_radius()`) and an effectful function are
 /// [`PendingReason::Unsupported`], and a captured or volatile one is
 /// [`PendingReason::RuntimeOnly`]. An unknown name is left for dispatch to
 /// fail. A call evaluation never reaches is never judged here, so an unused
@@ -210,6 +215,45 @@ pub(crate) fn resolve_local(
             )),
             Ok(found) => Ok(found),
         },
+    }
+}
+
+/// [`resolve_local`] for an operand bound to the selected entry `file`:
+/// only that entry is put to the gate and probed, never a candidate its
+/// spelling would select from this document. An open buffer counts as
+/// present. A containment escape is the ordinary file-reference failure; a
+/// refusal or an I/O failure is pending.
+pub(crate) fn resolve_bound(
+    function: &'static str,
+    raw: &str,
+    file: &crate::markdown::compose::FileValue,
+    ctx: &ResolutionContext,
+    editor: &EditorReads,
+) -> Result<Option<PathBuf>, ExpressionError> {
+    use biscuit_file::{FileReferenceError, ProbeDisposition};
+    editor.check_cancel(function)?;
+    let path = file.path();
+    admit_probe(function, path, ctx)?;
+    let typed = |error: FileReferenceError| match error {
+        FileReferenceError::Io { .. } => pending(function, PendingReason::ReadUnavailable),
+        other => super::functions::file_reference_error(
+            function,
+            raw,
+            ctx,
+            super::FileRefFailure::classify(&other),
+            Some(other),
+        ),
+    };
+    file.target().check_containment().map_err(typed)?;
+    if simplified_schema::resolve::buffers::text(path).is_some() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    match file.target().probe_file().map_err(typed)? {
+        ProbeDisposition::Matched => Ok(Some(path.to_path_buf())),
+        _ => {
+            ctx.data.observe_existence(path, false);
+            Ok(None)
+        }
     }
 }
 
@@ -435,4 +479,85 @@ pub(crate) fn note_call(node: &simplified_schema::expression::ast::Expr, value: 
 /// Whether a [`collecting_calls`] scope is running on this thread.
 pub(crate) fn is_collecting_calls() -> bool {
     CALLS.with_borrow(Option::is_some)
+}
+
+#[cfg(test)]
+mod bound_operand_tests {
+    //! An editor observation of a bound operand admits and probes only the
+    //! selected entry, and an open buffer at that entry counts as present.
+
+    use std::sync::Mutex;
+
+    use biscuit_file::file_reference::fetch::FetchPolicy;
+    use serde_json::json;
+
+    use super::*;
+    use crate::config::network::NetworkPermission;
+    use crate::markdown::compose::expression::read_gate::{GateRefusal, ReadGate};
+    use crate::markdown::compose::{FileValue, FileValueMode, ValuePathSegment};
+
+    #[derive(Debug)]
+    struct RecordingGate {
+        allow: bool,
+        asked: Mutex<Vec<ReadLocation>>,
+    }
+
+    impl ReadGate for RecordingGate {
+        fn check(&self, target: &ReadTarget) -> Result<(), GateRefusal> {
+            self.asked.lock().unwrap().push(target.location.clone());
+            if self.allow { Ok(()) } else { Err(GateRefusal::approval_required()) }
+        }
+
+        fn admits_listed(&self, _target: &ReadTarget) -> bool {
+            self.allow
+        }
+    }
+
+    /// An editor context in `docs/`, beside `docs/sub/later.md`, whose
+    /// operand is bound to a caller's missing planned `sub/later.md`.
+    fn fixture(allow: bool) -> (tempfile::TempDir, ResolutionContext, Arc<RecordingGate>, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("docs/sub")).unwrap();
+        std::fs::write(root.join("docs/sub/later.md"), "neighbor\n").unwrap();
+        let caller = biscuit_file::FileResolutionContext::new(&root);
+        let target = biscuit_file::FileReference::new("sub/later.md").unwrap().plan_local_target(&caller).unwrap();
+        let planned = target.path().to_path_buf();
+        let file =
+            FileValue::new(target, caller, vec![ValuePathSegment::Key("out".to_string())], None, FileValueMode::PlannedLazy);
+        let gate = Arc::new(RecordingGate { allow, asked: Mutex::new(Vec::new()) });
+        let remote = RemoteFetchRuntime::cache_only(FetchPolicy::deny_all(), NetworkPermission::Deny, None);
+        let mut ctx = ResolutionContext::new(biscuit_file::FileResolutionContext::new(root.join("docs")));
+        ctx.editor = Some(Arc::new(EditorReads::new(remote, SystemTime::now(), None)));
+        ctx.active_file_value = Some(file);
+        ctx.slot_gate = Some(gate.clone() as Arc<dyn ReadGate>);
+        (dir, ctx, gate, planned)
+    }
+
+    fn file_exists(ctx: &ResolutionContext) -> Result<serde_json::Value, ExpressionError> {
+        super::super::functions::call_function("file_exists", &[json!("sub/later.md")], Some(ctx)).expect("registered")
+    }
+
+    #[test]
+    fn file_value_editor_refusal_asks_only_for_the_bound_entry() {
+        let (_dir, ctx, gate, planned) = fixture(false);
+        let result = file_exists(&ctx);
+        assert!(
+            matches!(&result, Err(ExpressionError::ObservationPending { reason: PendingReason::ReadRefused, .. })),
+            "{result:?}"
+        );
+        assert_eq!(*gate.asked.lock().unwrap(), vec![ReadLocation::Local(planned)]);
+    }
+
+    #[test]
+    fn file_value_editor_missing_bound_entry_is_false_and_an_open_buffer_is_present() {
+        let (_dir, ctx, gate, planned) = fixture(true);
+        assert_eq!(file_exists(&ctx).unwrap(), json!(false));
+        assert!(gate.asked.lock().unwrap().iter().all(|location| *location == ReadLocation::Local(planned.clone())));
+
+        let mut buffers = simplified_schema::resolve::buffers::SourceBuffers::default();
+        buffers.insert(&planned, Arc::from("unsaved\n"));
+        let found = simplified_schema::resolve::buffers::with(&buffers, || file_exists(&ctx));
+        assert_eq!(found.unwrap(), json!(true));
+    }
 }

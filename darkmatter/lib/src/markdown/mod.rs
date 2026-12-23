@@ -58,6 +58,7 @@ pub use delta::{
     FrontmatterChange, MarkdownDelta, MovedSection, SectionId, SectionPath,
 };
 pub use code_block::{CodeBlock, CodeBlockError};
+pub(crate) use frontmatter::parse_yaml_map_rejecting_duplicates;
 pub use frontmatter::{
     Frontmatter, FrontmatterExtraction, MergeStrategy, extract_frontmatter_block,
 };
@@ -84,7 +85,7 @@ pub use toc::{
     CodeBlockInfo, HeadingRecord, InternalLinkInfo, MarkdownToc, MarkdownTocNode,
     extract_headings, generate_heading_slug,
 };
-pub use types::{AuthoredSpan, ExpressionMetadata, FrontmatterMap, MarkdownError, MarkdownResult, SourceRef};
+pub use types::{AuthoredSpan, ExpressionMetadata, FrontmatterMap, MarkdownError, MarkdownResult, ProblemOrigins, SourceRef, TextEditRefusal};
 #[allow(deprecated)]
 pub use yaml_block::{YamlBlock, YamlBlockError};
 
@@ -114,6 +115,9 @@ pub struct Markdown {
     /// when composition prepares this copy's frontmatter. Read only through
     /// the section accessor (`compose::transclusion::section_site`).
     value_winners: Option<std::sync::Arc<compose::value_origin::ValueWinners>>,
+    /// The tier, supplier, and file context of each such value, by path
+    /// ([`compose::ComposeReport::value_winners`]).
+    value_sources: Option<std::sync::Arc<compose::ValueSources>>,
 }
 
 /// The file text a generated document's frontmatter was read from.
@@ -154,6 +158,7 @@ impl Markdown {
             context_identity: None,
             frontmatter_origin: None,
             value_winners: None,
+            value_sources: None,
         }
     }
 
@@ -167,6 +172,7 @@ impl Markdown {
             context_identity: None,
             frontmatter_origin: None,
             value_winners: None,
+            value_sources: None,
         }
     }
 
@@ -359,6 +365,17 @@ impl Markdown {
         self.value_winners = Some(std::sync::Arc::new(winners));
     }
 
+    /// The source of every value the document did not write, as recorded
+    /// where each winner was chosen.
+    pub(crate) fn value_sources(&self) -> Option<&std::sync::Arc<compose::ValueSources>> {
+        self.value_sources.as_ref()
+    }
+
+    /// Records `source` as the owner of the value at `path` and below.
+    pub(crate) fn record_value_source(&mut self, path: Vec<compose::ValuePathSegment>, source: compose::ValueSource) {
+        std::sync::Arc::make_mut(self.value_sources.get_or_insert_with(Default::default)).record(path, source);
+    }
+
     /// Records `supplier` as the winner of top-level `key`.
     pub(crate) fn record_value_supplier(&mut self, key: &str, supplier: compose::Supplier) {
         let mut winners = self.value_winners.as_deref().cloned().unwrap_or_default();
@@ -413,6 +430,12 @@ impl Markdown {
     /// `None` when none was retained (a document built from parts).
     pub fn loaded_text(&self) -> Option<&str> {
         self.loaded.as_ref().map(|loaded| &*loaded.text)
+    }
+
+    /// [`Self::loaded_text`] as the shared allocation, for a producer that
+    /// cuts an authored site from it without copying the document.
+    pub fn shared_loaded_text(&self) -> Option<std::sync::Arc<str>> {
+        self.loaded.as_ref().map(|loaded| std::sync::Arc::clone(&loaded.text))
     }
 
     /// A [`SourceContext`](biscuit_terminal::errors::SourceContext) over the
@@ -551,13 +574,14 @@ impl Markdown {
     }
 
     /// [`Self::try_from_content`] for text read from somewhere that is not a
-    /// file (a fetched URL): a frontmatter error names `name` and keeps its
-    /// own code, and publishes no file, since `name` is not an absolute path.
-    pub(crate) fn try_from_named_content(content: impl Into<String>, name: &str) -> MarkdownResult<Self> {
+    /// file (a fetched URL) or bytes already read from a file. A frontmatter
+    /// error names its source and publishes a file for an absolute path.
+    pub(crate) fn try_from_named_content(content: impl Into<String>, name: impl AsRef<Path>) -> MarkdownResult<Self> {
         let content = content.into();
+        let name = name.as_ref();
         let ctx = biscuit_terminal::errors::SourceContext::new(
-            std::path::PathBuf::from(name),
-            std::path::PathBuf::from(name),
+            name.to_path_buf(),
+            name.to_path_buf(),
             content.as_str(),
         );
         let (frontmatter, remaining) = frontmatter::parse_frontmatter(&content, ctx)?;

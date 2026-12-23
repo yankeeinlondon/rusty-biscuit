@@ -54,15 +54,6 @@ impl ModelSource {
         }
     }
 
-    pub(crate) fn location_string(&self) -> String {
-        match self {
-            Self::CliSwitch(_) => "the --model CLI switch".to_string(),
-            Self::ProviderEnv { var, .. } => format!("the {var} environment variable"),
-            Self::ConfigDefault(configured) => {
-                format!("the config file {}", configured.source)
-            }
-        }
-    }
 }
 
 /// Find a model for a provider that must have one and was given none:

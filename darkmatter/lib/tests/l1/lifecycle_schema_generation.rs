@@ -1,4 +1,4 @@
-//! The generated lifecycle verb types in `darkmatter/schemas/partials/lifecycle.yaml`
+//! The generated lifecycle verb types in `darkmatter/registration/partials/lifecycle.yaml`
 //! match a fresh projection of Darkmatter's typed catalogs: every generated
 //! type's parsed definition, every generated category and bundle key, and the
 //! inlined catalog helper types. Regenerate with `just regen-lifecycle-schema`.
@@ -20,7 +20,7 @@ use simplified_schema::simplified::{
     PropertyAtom, PropertyDef, SchemaRoot, TypeExpr, parse_standalone_schema_document,
 };
 
-const PARTIAL: &str = "darkmatter/schemas/partials/lifecycle.yaml";
+const PARTIAL: &str = "darkmatter/registration/partials/lifecycle.yaml";
 
 fn projection() -> LifecycleSchemaProjection {
     LifecycleSchemaProjection::shipped().expect("the shipped catalogs project")
@@ -74,7 +74,7 @@ fn regenerated(checked_in: &str) -> String {
 
 #[test]
 fn every_generated_type_matches_the_catalog_projection() {
-    let checked_in = include_str!("../../../schemas/partials/lifecycle.yaml");
+    let checked_in = include_str!("../../../registration/partials/lifecycle.yaml");
     let expected = types_of(&regenerated(checked_in));
     let actual = types_of(checked_in);
     let projection = projection();
@@ -109,7 +109,7 @@ fn union_def(arms: &[PropertyAtom]) -> PropertyDef {
 
 #[test]
 fn inlined_helper_types_equal_the_catalog_bodies() {
-    let checked_in = include_str!("../../../schemas/partials/lifecycle.yaml");
+    let checked_in = include_str!("../../../registration/partials/lifecycle.yaml");
     let actual = types_of(checked_in);
     let projection = projection();
 
@@ -123,7 +123,7 @@ fn inlined_helper_types_equal_the_catalog_bodies() {
 
 #[test]
 fn categories_and_bundles_name_every_generated_verb_with_its_projected_forms() {
-    let checked_in = include_str!("../../../schemas/partials/lifecycle.yaml");
+    let checked_in = include_str!("../../../registration/partials/lifecycle.yaml");
     let actual = types_of(checked_in);
     let projection = projection();
 
@@ -142,7 +142,7 @@ fn categories_and_bundles_name_every_generated_verb_with_its_projected_forms() {
 
 #[test]
 fn the_generated_regions_are_byte_identical_to_a_regeneration() {
-    let checked_in = include_str!("../../../schemas/partials/lifecycle.yaml");
+    let checked_in = include_str!("../../../registration/partials/lifecycle.yaml");
     let lines: Vec<&str> = checked_in.split_inclusive('\n').collect();
     let projection = projection();
 
@@ -174,7 +174,7 @@ fn the_generated_verbs_are_value_accepting_catalog_functions_and_side_effects_bu
         projection.verbs.iter().map(|(origin, verb)| (*origin, verb.name.as_str())).collect();
 
     assert_eq!(actual, expected);
-    assert_eq!(actual.len(), 132);
+    assert_eq!(actual.len(), 136);
     let recorded: Vec<(&str, VerbOrigin)> =
         projection.collisions.iter().map(|collision| (collision.verb, collision.catalog)).collect();
     assert_eq!(recorded, [("set", VerbOrigin::SideEffect), ("max", VerbOrigin::ExpressionFunction)]);

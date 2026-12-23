@@ -16,7 +16,33 @@
       "source": "darkmatter.schema",
       "message": "\"maybe\" is not of type \"boolean\"",
       "data": {
-        "instance_path": "/yolo"
+        "instance_path": "/yolo",
+        "user_event": {
+          "code": "parameters/invalid-type",
+          "type": "parameters",
+          "subtype": "invalid-type",
+          "severity": "error",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 14,
+            "column": 7
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "type_mismatch",
+            "property": "/yolo",
+            "schema_path": "/properties/yolo/anyOf/1/type",
+            "validator_message": "\"maybe\" is not of type \"boolean\"",
+            "certain": false
+          },
+          "title": "Wrong Type for Parameter: /yolo",
+          "message": "`/yolo` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"maybe\" is not of type \"boolean\"`"
+        }
       }
     },
     {
@@ -36,7 +62,35 @@
       "message": "Additional properties are not allowed ('nope_verb' was unexpected); remove `nope_verb`, or use one of `say`, `speak`, `effect`, `message`, `notify`, `stderr`, `stdout`, `info`, …",
       "data": {
         "instance_path": "/initialize/1",
-        "hint": "remove `nope_verb`, or use one of `say`, `speak`, `effect`, `message`, `notify`, `stderr`, `stdout`, `info`, …"
+        "hint": "remove `nope_verb`, or use one of `say`, `speak`, `effect`, `message`, `notify`, `stderr`, `stdout`, `info`, …",
+        "user_event": {
+          "code": "parameters/unknown",
+          "type": "parameters",
+          "subtype": "unknown",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 40,
+            "column": 7
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unknown_key",
+            "property": "/initialize/1/nope_verb",
+            "schema_path": "/$defs/communicate/additionalProperties",
+            "offending_properties": [
+              "nope_verb"
+            ],
+            "certain": false
+          },
+          "title": "Unknown Parameter: /initialize/1/nope_verb",
+          "message": "The schema does not declare nope_verb (at `/initialize/1/nope_verb`). Remove each undeclared key, or rename it to a key the schema declares."
+        }
       }
     },
     {
@@ -55,7 +109,33 @@
       "source": "darkmatter.schema",
       "message": "null is not valid under any of the schemas listed in the 'anyOf' keyword",
       "data": {
-        "instance_path": "/initialize/6"
+        "instance_path": "/initialize/6",
+        "user_event": {
+          "code": "parameters/invalid-value",
+          "type": "parameters",
+          "subtype": "invalid-value",
+          "severity": "error",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 49,
+            "column": 1
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "constraint_violation",
+            "property": "/initialize/6",
+            "schema_path": "/$defs/initialize-stack/anyOf/0/items/anyOf",
+            "validator_message": "null is not valid under any of the schemas listed in the 'anyOf' keyword",
+            "certain": false
+          },
+          "title": "Invalid Value for Parameter: /initialize/6",
+          "message": "`/initialize/6` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `null is not valid under any of the schemas listed in the 'anyOf' keyword`"
+        }
       }
     },
     {
@@ -74,7 +154,32 @@
       "source": "darkmatter.schema",
       "message": "a `when` item needs `then` or sibling actions",
       "data": {
-        "instance_path": "/initialize/4"
+        "instance_path": "/initialize/4",
+        "user_event": {
+          "code": "parameters/invalid-value",
+          "type": "parameters",
+          "subtype": "invalid-value",
+          "severity": "error",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 44,
+            "column": 7
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "constraint_violation",
+            "property": "/initialize/4",
+            "validator_message": "a `when` item needs `then` or sibling actions",
+            "certain": false
+          },
+          "title": "Invalid Value for Parameter: /initialize/4",
+          "message": "`/initialize/4` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: ``a `when` item needs `then` or sibling actions``"
+        }
       }
     },
     {
@@ -91,7 +196,36 @@
       "severity": 1,
       "code": "dm.expression.malformed",
       "source": "darkmatter.frontmatter",
-      "message": "malformed expression: Expected expression, found '<EOF>'"
+      "message": "malformed expression: Expected expression, found '<EOF>'",
+      "data": {
+        "user_event": {
+          "code": "expression/malformed",
+          "type": "expression",
+          "subtype": "malformed",
+          "severity": "error",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 38,
+            "column": 14
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "parse",
+            "expression": "1 +",
+            "property": "/initialize/0/when",
+            "syntax": "unexpected_end",
+            "expected": "expression",
+            "certain": false
+          },
+          "title": "Malformed Expression: /initialize/0/when",
+          "message": "The expression \\`1 +\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
+        }
+      }
     },
     {
       "range": {
@@ -107,7 +241,35 @@
       "severity": 1,
       "code": "dm.expression.unavailable_global",
       "source": "darkmatter.frontmatter",
-      "message": "`err.kind` reads the global `err`, which is unavailable in scope `claudine.lifecycle.initialize` (claudine.event-has-no-error)"
+      "message": "`err.kind` reads the global `err`, which is unavailable in scope `claudine.lifecycle.initialize` (claudine.event-has-no-error)",
+      "data": {
+        "user_event": {
+          "code": "expression/not-allowed",
+          "type": "expression",
+          "subtype": "not-allowed",
+          "severity": "error",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 42,
+            "column": 13
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unavailable_global",
+            "name": "err.kind",
+            "scope": "claudine.lifecycle.initialize",
+            "value": "claudine.event-has-no-error",
+            "certain": false
+          },
+          "title": "Expression Not Allowed Here: err.kind",
+          "message": "`err.kind` is not available in the `claudine.lifecycle.initialize` scope (\\`claudine.event-has-no-error\\`). Read it only where the host provides it, or guard the read with a condition."
+        }
+      }
     },
     {
       "range": {
@@ -123,7 +285,33 @@
       "severity": 2,
       "code": "dm.expression.undeclared_property",
       "source": "darkmatter.frontmatter",
-      "message": "`ready_flag` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+      "message": "`ready_flag` is an undeclared document property (unknown type; `null` unless supplied at runtime)",
+      "data": {
+        "user_event": {
+          "code": "condition/undefined-untyped",
+          "type": "condition",
+          "subtype": "undefined-untyped",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 45,
+            "column": 13
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "name": "ready_flag",
+            "site": "condition",
+            "certain": false
+          },
+          "title": "Undefined Condition Variable: ready_flag",
+          "message": "A condition reads `ready_flag`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If an absent value is intended, declare the variable as optional in the `$schema` and handle the absent case in the condition."
+        }
+      }
     },
     {
       "range": {
@@ -139,7 +327,118 @@
       "severity": 2,
       "code": "dm.expression.undeclared_property",
       "source": "darkmatter.frontmatter",
-      "message": "`nope_root` is an undeclared document property (unknown type; `null` unless supplied at runtime)"
+      "message": "`nope_root` is an undeclared document property (unknown type; `null` unless supplied at runtime)",
+      "data": {
+        "user_event": {
+          "code": "interpolate/undefined-untyped",
+          "type": "interpolate",
+          "subtype": "undefined-untyped",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 41,
+            "column": 17
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "name": "nope_root",
+            "site": "interpolation",
+            "certain": false
+          },
+          "title": "Undefined Variable: nope_root",
+          "message": "A substitution reads `nope_root`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected."
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
+          "line": 41,
+          "character": 25
+        },
+        "end": {
+          "line": 41,
+          "character": 32
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.unknown_error_code",
+      "source": "darkmatter.frontmatter",
+      "message": "`timeout` is not a value `err.kind` can have, so the comparison never holds",
+      "data": {
+        "user_event": {
+          "code": "expression/unknown",
+          "type": "expression",
+          "subtype": "unknown",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 42,
+            "column": 26
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unknown_event_value",
+            "name": "timeout",
+            "member": "err.kind",
+            "certain": false
+          },
+          "title": "Unknown Value: timeout",
+          "message": "`err.kind` never has the value `timeout` here, so the comparison never holds."
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
+          "line": 133,
+          "character": 150
+        },
+        "end": {
+          "line": 133,
+          "character": 153
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.undeclared_member",
+      "source": "darkmatter.frontmatter",
+      "message": "`err.msg` is not declared by the event schema, so it reads `null`",
+      "data": {
+        "user_event": {
+          "code": "expression/unknown",
+          "type": "expression",
+          "subtype": "unknown",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 134,
+            "column": 151
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "undeclared_event_member",
+            "name": "err.msg",
+            "certain": false
+          },
+          "title": "Unknown Name: err.msg",
+          "message": "`err.msg` is not declared by the event schema of the codes this handler can receive, so it reads `null`. Narrow the handler with a `when` that compares `err.code`, or read a declared field."
+        }
+      }
     },
     {
       "range": {
@@ -157,7 +456,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_no_formatting.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 167,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_no_formatting.md",
+            "targets": [
+              "../_no_formatting.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_no_formatting.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_no_formatting.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -176,7 +504,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_frontmatter_edits.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 169,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_frontmatter_edits.md",
+            "targets": [
+              "../_frontmatter_edits.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_frontmatter_edits.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_frontmatter_edits.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -195,7 +552,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_headless-orchestration.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 181,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_headless-orchestration.md",
+            "targets": [
+              "../_headless-orchestration.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_headless-orchestration.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_headless-orchestration.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -214,7 +600,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_decisions.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 216,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_decisions.md",
+            "targets": [
+              "../_decisions.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_decisions.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_decisions.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -233,7 +648,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_input-robustness.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 251,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_input-robustness.md",
+            "targets": [
+              "../_input-robustness.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_input-robustness.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_input-robustness.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -252,7 +696,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_test-tiers.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 258,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_test-tiers.md",
+            "targets": [
+              "../_test-tiers.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_test-tiers.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_test-tiers.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -271,7 +744,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_set_spec_schema.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 335,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_set_spec_schema.md",
+            "targets": [
+              "../_set_spec_schema.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_set_spec_schema.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_set_spec_schema.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -290,7 +792,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_finish-before-exit.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 400,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_finish-before-exit.md",
+            "targets": [
+              "../_finish-before-exit.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_finish-before-exit.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_finish-before-exit.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -309,7 +840,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_test-scope.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 402,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_test-scope.md",
+            "targets": [
+              "../_test-scope.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_test-scope.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_test-scope.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     },
     {
@@ -328,7 +888,36 @@
       "source": "darkmatter.compose",
       "message": "broken transclusion: no file matches `../_os.md`",
       "data": {
-        "resolution_failure": "NoMatch"
+        "resolution_failure": "NoMatch",
+        "user_event": {
+          "code": "transclude/missing-file",
+          "type": "transclude",
+          "subtype": "missing-file",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 404,
+            "column": 8
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unresolved_target",
+            "reference": "../_os.md",
+            "targets": [
+              "../_os.md"
+            ],
+            "failure": "no-match",
+            "directive": "file",
+            "certain": false
+          },
+          "title": "Missing File for Transclusion: ../_os.md",
+          "message": "No file matches the target of `::file`. It tried, in order:\n\n- `../_os.md`\n\nCreate one of these files, or correct the directive's target."
+        }
       }
     }
   ],

@@ -21,6 +21,44 @@ use std::path::{Path, PathBuf};
 type Case = (&'static str, String, bool, Option<&'static str>);
 
 #[test]
+fn classified_event_records_validate_through_the_shipped_partial() {
+    let _ = include_str!("../../../registration/partials/classification.yaml");
+    let _ = include_str!("../../../registration/partials/user-event.yaml");
+    let process = CliProcessFixture::new();
+    let valid = "\
+$schema:
+  event: user_event(required)@darkmatter:user-event
+event:
+  code: interpolate/undefined-untyped
+  type: interpolate
+  subtype: undefined-untyped
+  severity: warn
+  app: md
+  at: '2026-12-03T10:04:56Z'
+  origin: author
+  disposition: correctable
+  trail: []
+  related: []
+  detail: {name: nmae}
+  title: Unknown property
+  message: '`nmae` is undefined.'
+";
+    let cases: Vec<Case> = vec![
+        ("valid.md", valid.into(), true, None),
+        ("wrong-detail.md", valid.replace("detail: {name: nmae}", "detail: 123"), false, Some("object")),
+        ("group-only.md", valid.replace("interpolate/undefined-untyped", "expression/arguments"), false, Some("expression/arguments")),
+    ];
+    let documents = write_cases(process.cwd(), &cases);
+    assert_cases(&process, &[], &cases, &documents);
+    let invalid = process.command().args(["schema", "validate", "wrong-detail.md"]).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    let output = String::from_utf8(invalid.stdout).unwrap();
+    assert!(output.contains("wrong-detail.md"), "{output}");
+    assert!(output.contains("event/detail"), "{output}");
+    assert!(output.contains("line 15"), "the rejected authored value is on line 15: {output}");
+}
+
+#[test]
 fn model_config_research_contract_enforces_required_and_nested_properties() {
     let process = CliProcessFixture::new();
     let dir = process.cwd();
@@ -263,4 +301,185 @@ fn generated_required_object_state_stays_an_object() {
     let documents = write_cases(dir, &cases);
 
     assert_cases(&process, &["--disable", "schema-triggers"], &cases, &documents);
+}
+
+/// Shipped schemas are compiled in: their reserved names, and the shipped
+/// `kind: list`, need no checkout.
+#[test]
+fn shipped_schemas_resolve_outside_any_checkout() {
+    let process = CliProcessFixture::new();
+    let cases: Vec<Case> = vec![
+        ("config.md", "$schema:\n  p: permissions@darkmatter:config\np: {network: ask}\n".into(), true, None),
+        ("config_invalid.md", "$schema:\n  p: permissions@darkmatter:config\np: {network: maybe}\n".into(), false, Some("maybe")),
+        ("host.md", "$schema:\n  d: detail-field@darkmatter:host\nd: 5\n".into(), false, Some("5")),
+        ("partial.md", "$schema:\n  t: timing@darkmatter:timing\nt: {total_ms: 5}\n".into(), true, None),
+        ("partial_invalid.md", "$schema:\n  t: timing@darkmatter:timing\nt: {total_ms: soon}\n".into(), false, Some("soon")),
+    ];
+    let documents = write_cases(process.cwd(), &cases);
+    assert_cases(&process, &[], &cases, &documents);
+
+    let list = process.cwd().join("list.yaml");
+    for (text, valid) in [("kind: list\nlist: [a]\n", true), ("kind: list\nlist: 5\n", false)] {
+        write(&list, text);
+        let record = &validate(&process, &[], std::slice::from_ref(&list))["list.yaml"];
+        assert_eq!(record["valid"], valid, "{text}: {record}");
+    }
+}
+
+/// `md` reads Darkmatter's own namespace files as it reads any host's.
+#[test]
+fn each_built_in_namespace_file_validates_in_a_checkout() {
+    let process = CliProcessFixture::new();
+    let folder = process.cwd().join("darkmatter/registration");
+    for (name, text) in [
+        ("classification", include_str!("../../../registration/partials/classification.yaml")),
+        ("context-variables", include_str!("../../../registration/partials/context-variables.yaml")),
+        ("error", include_str!("../../../registration/partials/error.yaml")),
+        ("fm", include_str!("../../../registration/partials/fm.yaml")),
+        ("functions", include_str!("../../../registration/partials/functions.yaml")),
+        ("lifecycle", include_str!("../../../registration/partials/lifecycle.yaml")),
+        ("mutations", include_str!("../../../registration/partials/mutations.yaml")),
+        ("md-lifecycle", include_str!("../../../registration/partials/md-lifecycle.yaml")),
+        ("style", include_str!("../../../registration/partials/style.yaml")),
+        ("timing", include_str!("../../../registration/partials/timing.yaml")),
+        ("user-event", include_str!("../../../registration/partials/user-event.yaml")),
+    ] {
+        write(&folder.join(format!("partials/{name}.yaml")), text);
+    }
+    write(
+        &process.cwd().join("content-policy/schemas/content-policy.yaml"),
+        include_str!("../../../../content-policy/schemas/content-policy.yaml"),
+    );
+    let files = [
+        ("fm.yaml", include_str!("../../../registration/fm.yaml")),
+        ("ctx.yaml", include_str!("../../../registration/ctx.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
+        ("env.yaml", include_str!("../../../registration/env.yaml")),
+        ("err.yaml", include_str!("../../../registration/err.yaml")),
+        ("timing.yaml", include_str!("../../../registration/timing.yaml")),
+        ("broken.yaml", "kind: namespace-schema\nnamespace: broken\n$schema:\n    $extends: nothing@./partials/timing.yaml\n"),
+    ];
+    let documents: Vec<PathBuf> = files.iter().map(|(name, _)| folder.join(name)).collect();
+    for ((_, text), path) in files.iter().zip(&documents) {
+        write(path, text);
+    }
+    let records = validate(&process, &[], &documents);
+    for (name, _) in files {
+        assert_eq!(records[name]["valid"], name != "broken.yaml", "{}", records[name]);
+    }
+}
+
+#[test]
+fn event_template_authoring_uses_the_shipped_passive_contract() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
+    let path = process.cwd().join("user-events/interpolate/undefined-untyped/event.md");
+    for (text, valid, field) in [
+        (source.to_string(), true, ""),
+        (source.replace("name: nmae", "name: 123"), false, "detail"),
+        (source.replace("detail.name", "env.SECRET"), false, "title"),
+    ] {
+        write(&path, &text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "data validation is stdout-only: {output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record["valid"], valid, "{record}");
+        if !valid {
+            let problems = record["problems"].as_array().unwrap();
+            assert!(problems.iter().any(|p| p["path"].as_str().is_some_and(|p| p.contains(field)) && p["line"].is_number()), "{record}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    // Declaration-reader wiring: a control and two refusals through the
+    // shipped contract. A body sentinel that only evaluation could join
+    // proves a refused template is never evaluated.
+    let sentinel = format!("{source}\nSentinel {{{{ 'EVALUATED' + '-SENTINEL' }}}}\n");
+    let (schema_at, example_at) = (sentinel.find("$schema:\n").unwrap(), sentinel.find("example:\n").unwrap());
+    let null_detail = format!("{}$schema:\n    detail:\n{}", &sentinel[..schema_at], &sentinel[example_at..]);
+    let duplicate = sentinel.replacen("        member: string", "        name: string\n        member: string", 1);
+    assert_ne!(duplicate, sentinel, "the duplicated declaration line must exist");
+    let detail_line = sentinel[..schema_at].matches('\n').count() + 2;
+    let mut records = Vec::new();
+    for (text, valid) in [(&sentinel, true), (&null_detail, false), (&duplicate, false)] {
+        write(&path, text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(!printed.contains("EVALUATED-SENTINEL"), "{printed}");
+        let mut parsed = common::schema_validate_records(&output.stdout);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["valid"], valid, "{}", parsed[0]);
+        records.push(parsed.remove(0));
+    }
+    let problem = &records[1]["problems"].as_array().unwrap()[0];
+    assert_eq!((problem["path"].as_str(), problem["line"].as_u64(), problem["column"].as_u64()),
+        (Some("/$schema/detail"), Some(detail_line as u64), Some(5)), "{}", records[1]);
+    // A duplicate key fails the frontmatter loader before any schema is
+    // applied; the loader names the key. (The line it reports is relative
+    // to the nested mapping, so it is not asserted here.)
+    let record = &records[2];
+    assert_eq!(record["error"], "frontmatter_parse", "{record}");
+    assert!(record["message"].as_str().unwrap().contains("$schema.detail: duplicate entry with key \"name\""), "{record}");
+}
+
+#[test]
+fn document_event_template_uses_the_shipped_contract_and_reports_invalid_detail() {
+    let source = include_str!("../../../user-events/schema/malformed/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
+    let path = process.cwd().join("user-events/schema/malformed/event.md");
+    let invalid = source.replace("        reason: grammar\n", "        reason: 123\n");
+    assert_ne!(invalid, source, "the example's reason must be load-bearing");
+    for (text, valid) in [(source.to_string(), true), (invalid, false)] {
+        write(&path, &text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["valid"], valid);
+        if !valid {
+            assert!(records[0]["problems"].as_array().unwrap().iter().any(|problem| {
+                problem["path"].as_str().is_some_and(|path| path.contains("detail")) && problem["line"].is_number()
+            }), "{records:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "validation must remain passive");
+    }
+}
+
+#[test]
+fn execution_template_round_trip_uses_the_shipped_authoring_path() {
+    let source = include_str!("../../../user-events/agent/plan-capped/weekly/event.md");
+    let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let process = CliProcessFixture::new();
+    assert!(process.initialize_repository());
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
+    let path = process.cwd().join("user-events/agent/plan-capped/weekly/event.md");
+    let invalid = source.replace("provider: example-provider", "provider: 123");
+    assert_ne!(invalid, source, "the example's provider must be load-bearing");
+    for (text, valid) in [(source, true), (invalid.as_str(), false), (source, true)] {
+        write(&path, text);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let records = common::schema_validate_records(&output.stdout);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["valid"], valid, "{records:?}");
+        if !valid {
+            assert!(records[0]["problems"].as_array().unwrap().iter().any(|problem| {
+                problem["path"] == "/example/detail/provider" && problem["line"].is_number()
+            }), "{records:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
 }

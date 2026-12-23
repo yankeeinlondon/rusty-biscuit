@@ -44,7 +44,11 @@ mod repository_scope_catalog;
 mod resolution_context;
 #[cfg(all(feature = "toml", feature = "json5"))]
 mod round_trip;
+#[cfg(feature = "file-reference")]
+mod selected_target;
 mod source_position;
+#[cfg(feature = "file-reference")]
+mod stored_reference;
 mod span_compat;
 mod structural_validation;
 #[cfg(feature = "file-reference")]

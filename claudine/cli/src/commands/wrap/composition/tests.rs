@@ -71,8 +71,8 @@ fn enforce_repo_launch_detection_passes_when_no_error() {
 
 /// The captured prep-time failure, projected exactly as
 /// `CompositionPrepContext` projects it.
-fn captured_launch_detection_failure() -> claudine::diagnostics::DiagnosticSnapshot {
-    claudine::diagnostics::DiagnosticSnapshot::from_diagnostic(
+fn captured_launch_detection_failure() -> claudine::diagnostics::RestoredDiagnostic {
+    claudine::diagnostics::RestoredDiagnostic::capture(
         &claudine::error::ClaudineError::LaunchContextDetection(std::sync::Arc::new(
             sniff::SniffError::NotARepository(std::path::PathBuf::from("/no/such/repo")),
         )),
@@ -118,6 +118,11 @@ fn the_repo_abort_surfaces_the_captured_diagnostic_identity() {
         .expect_err("--repo + prep sniff failure must error");
 
     let root: &(dyn std::error::Error + 'static) = err.as_ref();
+    let occurrence = claudine::diagnostics::user_events::selected(root).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(occurrence.facts().detail()["operation"], "discover-repository");
+    assert!(std::sync::Arc::ptr_eq(&captured.occurrence().unwrap().finished(), &occurrence.finished()));
+    let captured = captured.snapshot();
     let selected = claudine::diagnostics::select_effective_diagnostic(root)
         .expect("the abort must be a selectable diagnostic, not an opaque report");
     let diagnostic = selected
@@ -145,6 +150,9 @@ fn the_repo_abort_surfaces_the_captured_diagnostic_identity() {
         rendered.contains("/no/such/repo"),
         "expected the captured sniff text in the rendered block, got: {rendered}"
     );
+    assert!(rendered.contains("(system/file/not-readable)"), "{rendered}");
+    assert!(rendered.contains("--repo requires startup repo detection"), "{rendered}");
+    assert!(!rendered.contains("internal.bug"), "{rendered}");
 }
 
 #[test]
@@ -1136,7 +1144,7 @@ fn emit_preflight_blocked_and_finalize_runs_every_item_for_both_events() {
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     assert!(
         matches!(outcome, PreflightBlockedOutcome::Control(None)),
         "no evaluation error and no flow-control action → Control(None); got {outcome:?}"
@@ -1247,6 +1255,7 @@ fn preflight_blocked_and_finalize_stacks_reuse_prepared_file_resolution() {
         &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
         std::time::Instant::now(),
         LifecycleErrorInfo::from_action_failure("preflight", "blocked".to_string()),
+        None,
     );
 
     assert!(matches!(outcome, PreflightBlockedOutcome::Control(None)));
@@ -1258,10 +1267,9 @@ fn preflight_blocked_and_finalize_stacks_reuse_prepared_file_resolution() {
     assert_eq!(texts, vec!["blocked-owned", "finalize-owned"]);
 }
 
-/// The `err` global carried into the blocked stack must surface the
-/// preflight failure message so a user-authored `blocked` stack can reference
-/// `{{ err.msg }}` meaningfully. Verifies the err_info contract: the helper
-/// threads the failure description into the stack evaluation context.
+/// The `err` global reaches the blocked stack, so a user-authored `blocked`
+/// stack can read `{{ err.message }}`. An action failure with no classified
+/// cause names its action there; the text the caller assembled is not sent.
 #[test]
 fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     use claudine::composition::{
@@ -1273,7 +1281,7 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     // `err` reaches a message via `{{ … }}` interpolation (resolved at render
     // time against the runtime stack context), not a bare expression arg — a
     // single-parameter action body is literal text.
-    let fm = json!({"blocked": [{"stderr": "{{err.msg}}"}], "finalize": [{"stderr": "finalize"}]});
+    let fm = json!({"blocked": [{"stderr": "{{err.message}}"}], "finalize": [{"stderr": "finalize"}]});
     let config = parse_lifecycle_config(&fm, Path::new("/tmp/test.md")).unwrap();
     let settings = claudine::events::GlobalSettings::default();
     let messaging = claudine::messaging::RuntimeMessagingSettings {
@@ -1301,7 +1309,7 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), LifecycleErrorInfo::from_action_failure(
             "shell_approval",
             "shell command 'rm' is blacklisted".to_string(),
-        ));
+        ), None);
     assert!(
         matches!(outcome, PreflightBlockedOutcome::Control(None)),
         "no evaluation error and no flow-control action → Control(None); got {outcome:?}"
@@ -1309,9 +1317,8 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     drop(guard);
 
     let calls = emitter.stderr_calls();
-    // Only the blocked stack ran a stderr action; the err.msg text must
-    // appear verbatim, proving the err global propagated into the stack
-    // expression evaluation.
+    // Only the blocked stack ran a stderr action; the prepared message
+    // names the action, proving the err global reached the stack.
     let blocked_stack_texts: Vec<&str> = calls
         .iter()
         .filter(|(s, _)| *s == LifecycleSignal::Blocked)
@@ -1320,8 +1327,8 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     assert!(
         blocked_stack_texts
             .iter()
-            .any(|t| t.contains("shell command 'rm' is blacklisted")),
-        "blocked.stack must see err.msg; got {calls:?}"
+            .any(|t| t.contains("The `shell_approval` lifecycle action could not complete")),
+        "blocked.stack must see err.message; got {calls:?}"
     );
 }
 
@@ -1349,7 +1356,7 @@ fn emit_preflight_blocked_and_finalize_surfaces_blocked_evaluation_error() {
     let fm = json!({
         "blocked": [{"when": "missing_root() == true", "then": [{"stderr": "unreachable"}]}],
         "failure": [{"when": "err", "then": [{"append_line": ["events.log", "failure-saw-err"]}]}],
-        "finalize": [{"when": "err", "then": [{"append_line": ["events.log", "{{err.msg}}"]}]}]
+        "finalize": [{"when": "err", "then": [{"append_line": ["events.log", "{{err.message}}"]}]}]
     });
     let config = parse_lifecycle_config(&fm, &source_path).unwrap();
     let settings = claudine::events::GlobalSettings::default();
@@ -1379,7 +1386,7 @@ fn emit_preflight_blocked_and_finalize_surfaces_blocked_evaluation_error() {
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1480,7 +1487,7 @@ fn emit_preflight_blocked_and_finalize_blocked_raise_then_finalize_raise_surface
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1554,7 +1561,7 @@ fn emit_preflight_blocked_and_finalize_surfaces_finalize_evaluation_error_withou
         LifecycleErrorInfo::from_action_failure("harness_plan", "preflight-failure".to_string());
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1622,7 +1629,7 @@ fn emit_preflight_blocked_and_finalize_returns_control_when_no_evaluation_error(
         LifecycleErrorInfo::from_action_failure("harness_plan", "preflight-failure".to_string());
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     assert!(

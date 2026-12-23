@@ -39,7 +39,9 @@
 //!
 //! Every outcome is stored, including an entry no definition reaches and an
 //! expression whose text cannot be decoded, so a miss is never retried.
-//! Evaluated values and resolved file targets are not stored: they depend on
+//! Classified diagnostic occurrences share this snapshot too, retaining their
+//! observation time and prepared message across repeated publications.
+//! Evaluated document values and resolved file targets are not stored: they depend on
 //! more than the snapshot.
 //!
 //! Building a snapshot does no I/O, evaluates nothing, and mutates no
@@ -259,6 +261,7 @@ fn shared<V: Clone>(map: &Mutex<HashMap<u64, V>>, key: u64, build: impl FnOnce()
 /// The shared analysis of one document snapshot.
 pub struct FrontmatterAnalysis {
     identity: Option<AnalysisIdentity>,
+    occurrences: SharedStore<String, darkmatter::user_events::catalog::EventOccurrence>,
     ast: Option<Arc<FrontmatterAst>>,
     root: OnceLock<SchemaShape>,
     /// The source identity of each merged-view property copied from a single
@@ -278,9 +281,9 @@ pub struct FrontmatterAnalysis {
     scalars: Arc<ScalarStore>,
     /// The overlay state's schema work that outlives this snapshot.
     shared: Arc<CrossSnapshotSchema>,
-    /// The same snapshot over its bundle's compatibility projection, built
-    /// on first use (see [`Self::presentation`]).
-    presentation: OnceLock<Option<Arc<FrontmatterAnalysis>>>,
+    /// The same snapshot over the last projection asked for
+    /// ([`Self::presentation`]).
+    presentation: Mutex<Option<Arc<FrontmatterAnalysis>>>,
 }
 
 impl FrontmatterAnalysis {
@@ -293,6 +296,7 @@ impl FrontmatterAnalysis {
     ) -> Self {
         Self {
             identity: Some(identity),
+            occurrences: SharedStore::default(),
             ast,
             root: OnceLock::new(),
             sources: Mutex::default(),
@@ -301,7 +305,7 @@ impl FrontmatterAnalysis {
             items: SharedStore::default(),
             scalars: Arc::default(),
             shared,
-            presentation: OnceLock::new(),
+            presentation: Mutex::default(),
         }
     }
 
@@ -310,6 +314,7 @@ impl FrontmatterAnalysis {
     pub(crate) fn detached() -> Self {
         Self {
             identity: None,
+            occurrences: SharedStore::default(),
             ast: None,
             root: OnceLock::new(),
             sources: Mutex::default(),
@@ -318,8 +323,25 @@ impl FrontmatterAnalysis {
             items: SharedStore::default(),
             scalars: Arc::default(),
             shared: Arc::default(),
-            presentation: OnceLock::new(),
+            presentation: Mutex::default(),
         }
+    }
+
+    /// Repeated publications of one snapshot retain the observation and
+    /// finished message. The stored occurrence is attributed to `dmls`.
+    pub(crate) fn user_event(
+        &self,
+        key: String,
+        capture: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence,
+    ) -> darkmatter::user_events::catalog::EventOccurrence {
+        self.occurrences.get_or_insert_with(key, || capture().with_app(darkmatter::user_events::EventApp::Dmls)).0.clone()
+    }
+
+    pub(crate) fn occurrence_for(&self, event: &Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        let count = self.occurrences.lock().1;
+        (0..count).map(|slot| self.occurrences.value(slot)).find(|occurrence| {
+            serde_json::to_value(occurrence.finished().as_ref()).ok().as_ref() == Some(event)
+        }).cloned()
     }
 
     /// Whether this snapshot was built from exactly `identity`'s inputs.
@@ -327,21 +349,24 @@ impl FrontmatterAnalysis {
         self.identity.as_ref().is_some_and(|own| own.matches(identity))
     }
 
-    /// This snapshot over its bundle's compatibility projection
-    /// ([`SchemaBundle::presentation`]): the same tree and inputs, with its
-    /// own node caches, built once and kept as long as this snapshot.
-    /// `None` when the bundle has no projection.
-    pub(crate) fn presentation(&self) -> Option<&Arc<FrontmatterAnalysis>> {
+    /// This snapshot over `projected`, its bundle's compatibility projection
+    /// ([`DocumentOverlay::projection`](super::DocumentOverlay::projection)):
+    /// the same tree and inputs, with its own node caches, kept until
+    /// another projection is asked for. `None` for a detached snapshot.
+    pub(crate) fn presentation(&self, projected: &Arc<SchemaBundle>) -> Option<Arc<FrontmatterAnalysis>> {
         let identity = self.identity.as_ref()?;
-        let projected = Arc::clone(identity.bundle.as_ref()?.presentation.as_ref()?);
-        self.presentation
-            .get_or_init(|| {
-                let identity = AnalysisIdentity { bundle: Some(projected), ..identity.clone() };
-                let mut projected = Self::new(identity, self.ast.clone(), Arc::clone(&self.shared));
-                projected.scalars = Arc::clone(&self.scalars);
-                Some(Arc::new(projected))
-            })
-            .as_ref()
+        let mut kept = self.presentation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = kept.as_ref()
+            && kept.identity.as_ref().and_then(|own| own.bundle.as_ref()).is_some_and(|own| Arc::ptr_eq(own, projected))
+        {
+            return Some(Arc::clone(kept));
+        }
+        let identity = AnalysisIdentity { bundle: Some(Arc::clone(projected)), ..identity.clone() };
+        let mut analysis = Self::new(identity, self.ast.clone(), Arc::clone(&self.shared));
+        analysis.scalars = Arc::clone(&self.scalars);
+        let analysis = Arc::new(analysis);
+        *kept = Some(Arc::clone(&analysis));
+        Some(analysis)
     }
 
     /// The cross-snapshot schema work this snapshot shares.

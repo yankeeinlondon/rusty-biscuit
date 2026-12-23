@@ -126,7 +126,7 @@ fn next_event(
 /// threshold now selects.
 ///
 /// A change drops the cached document contexts. The document is refreshed
-/// immediately, its trigger registry is prepared again, and installing that
+/// at the next flush, its trigger registry is prepared again, and installing that
 /// registry refreshes it once more. Under load both refreshes can validate,
 /// so the number of events per change is not fixed.
 fn settled_events(fixture: &mut LspFixture<'_>, logs: &CapturedLogs, uri: &str, path: &Path, seen: &mut usize, slow: bool) {
@@ -168,7 +168,7 @@ fn session_settings(fixture: &LspFixture<'_>, threshold: Value) {
 fn type_mismatch_lines(diagnostics: &[Value]) -> Vec<u64> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.type_mismatch"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "parameters/invalid-type"))
         .map(|diagnostic| diagnostic["range"]["start"]["line"].as_u64().unwrap())
         .collect()
 }
@@ -205,6 +205,46 @@ fn a_zero_threshold_logs_every_validation_at_warn() {
     change(&fixture, &doc_uri, 2, &text);
     let (second, _) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
     assert_eq!(compile_cache(&second), "hit", "{second}");
+    fixture.shutdown();
+}
+
+/// The refresh that publishes an analysis a request computed logs that
+/// request's validation: once, however many requests reuse it.
+#[test]
+fn a_validation_a_request_ran_is_logged_by_the_refresh_that_publishes_it() {
+    let logs = CapturedLogs::global();
+    let workspace = LspWorkspace::new();
+    let root = workspace.path().to_path_buf();
+    repository(&root);
+    write(&root.join(CONFIG_FILE_NAME), "[schema]\nslow_validation_ms = 0\n");
+    write(&root.join("shape.yaml"), SHAPE);
+    let doc = root.join("a.md");
+    let text = format!("---\ntitle: {SECRET}\n---\n\n# A\n");
+    write(&doc, &text);
+
+    let mut fixture = LspFixture::start_with_inbox_gate(&workspace);
+    fixture.initialize(params(&root));
+    let doc_uri = uri(&doc);
+    let mut seen = 0;
+    open(&fixture, &doc_uri, &text);
+    next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
+
+    fixture.hold_inbox();
+    change(&fixture, &doc_uri, 2, &text.replace("title:", "$schema: ./shape.yaml\ntitle:"));
+    let hover = json!({ "textDocument": { "uri": doc_uri }, "position": { "line": 2, "character": 2 } });
+    for id in [900, 901] {
+        fixture.send_request_with_id(id.into(), "textDocument/hover", hover.clone());
+        fixture.wait_for_admitted("textDocument/hover");
+    }
+    fixture.release_inbox_hold();
+    for id in [900, 901] {
+        assert!(fixture.expect_response(id.into()).error.is_none());
+    }
+    let (line, _) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
+    assert_eq!(compile_cache(&line), "miss", "the request compiled the new schema: {line}");
+    fixture.request("textDocument/hover", hover);
+    fixture.barrier();
+    assert_eq!(events(&logs, &doc).len(), seen, "nothing more was validated");
     fixture.shutdown();
 }
 
@@ -319,12 +359,12 @@ fn a_file_arm_below_a_union_keeps_each_documents_context() {
     let codes = |diagnostics: &[Value]| -> Vec<String> {
         diagnostics.iter().map(|diagnostic| diagnostic["code"].as_str().unwrap_or_default().to_string()).collect()
     };
-    assert!(!codes(&diagnostics).iter().any(|code| code.starts_with("dm.schema")), "{diagnostics:#?}");
+    assert!(!codes(&diagnostics).iter().any(|code| crate::common::matches_event_prefix(code, "dm.schema")), "{diagnostics:#?}");
 
     open(&fixture, &absent_uri, text);
     let (line, diagnostics) = next_event(&mut fixture, &logs, &absent_uri, &absent, &mut absent_seen, true);
     assert!(
-        codes(&diagnostics).iter().any(|code| code.starts_with("dm.schema")),
+        codes(&diagnostics).iter().any(|code| crate::common::matches_event_prefix(code, "dm.schema")),
         "the absent file is reported: {diagnostics:#?}"
     );
     assert_eq!(compile_cache(&line), "miss", "{line}");
@@ -361,7 +401,7 @@ fn a_request_mixing_cached_and_built_validators_is_a_miss() {
     let (line, diagnostics) = next_event(&mut fixture, &logs, &second_uri, &second, &mut second_seen, true);
     assert_eq!(compile_cache(&line), "miss", "{line}");
     assert!(
-        !diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")),
+        !diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare")),
         "the union resolves: {diagnostics:#?}"
     );
     fixture.shutdown();
@@ -390,7 +430,7 @@ fn a_document_without_a_schema_requests_no_compilation() {
     let (line, diagnostics) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
     assert_eq!(compile_cache(&line), "not requested", "{line}");
     assert!(
-        diagnostics.iter().any(|diagnostic| diagnostic["code"] == json!("dm.context.build_failure")),
+        diagnostics.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.context.build_failure")),
         "{diagnostics:#?}"
     );
     fixture.shutdown();
@@ -417,7 +457,7 @@ fn an_unresolvable_schema_still_logs_its_partial_timings() {
     open(&fixture, &doc_uri, text);
     let (_, diagnostics) = next_event(&mut fixture, &logs, &doc_uri, &doc, &mut seen, true);
     let prepare: Vec<&Value> =
-        diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!("dm.schema.prepare")).collect();
+        diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.prepare")).collect();
     assert_eq!(prepare.len(), 1, "{diagnostics:#?}");
     assert_eq!(prepare[0]["source"], json!("darkmatter.schema"));
     assert_eq!(prepare[0]["severity"], json!(1));

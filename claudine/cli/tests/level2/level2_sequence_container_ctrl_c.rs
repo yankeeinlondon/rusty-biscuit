@@ -8,13 +8,15 @@ fn level2_ctrl_c_cancels_group_descendants_and_finalizes_innermost_first() {
     use std::time::{Duration, Instant};
     use biscuit_test_harness::{TerminalHarness, tmux::TmuxHarness};
     use test_toolkit::{Backend, Level, require_level};
-    use crate::common::{CliProcessFixture, sh_quote, wait_for_exit_marker, write_executable};
+    use crate::common::{CliProcessFixture, sh_quote, wait_for_exit_marker, write_executable, write_shell_permissions};
     use crate::common::signal::ShellBarrier;
 
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
     let fixture = CliProcessFixture::named("container-ctrl-c");
     fs::create_dir_all(fixture.home().join(".claudine")).unwrap();
     fs::write(fixture.home().join(".claudine/config.yaml"), "{}").unwrap();
+    // The pane is a terminal, so an unapproved `shell` task would prompt.
+    write_shell_permissions(fixture.home(), "exact ./opted.sh\nexact ./plain.sh\nexact echo forbidden > later-started\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nexit 0\n");
     let opted = ShellBarrier::new(fixture.cwd(), "opted");
     let plain = ShellBarrier::new(fixture.cwd(), "plain");
@@ -53,7 +55,7 @@ sequence:
     let source = fixture.cwd().join("sequence.yaml");
     fs::write(&source, document).unwrap();
     let mut command = fixture.command_std();
-    command.args(["sequence", "--goose", "--yolo", "--silent"]).arg(&source);
+    command.args(["sequence", "--goose", "--silent"]).arg(&source);
     let environment: Vec<(String, String)> = command.get_envs().filter_map(|(key, value)| {
         value.map(|value| (key.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
     }).collect();
@@ -81,7 +83,8 @@ sequence:
     pane.send_key("C-c").expect("terminal foreground-group interrupt");
     let (frame, status) = wait_for_exit_marker(&mut pane, "container_rc", Duration::from_secs(20));
     assert_eq!(status, "130", "{}", frame.plain);
-    assert!(frame.plain.contains("cannot recover a cancelled"), "{}", frame.plain);
+    assert!(frame.plain.contains("(lifecycle/invalid-value)"), "{}", frame.plain);
+    assert!(frame.plain.contains("The run was cancelled, and the `retry` action would start it again"), "{}", frame.plain);
     for pid in pids {
         // Signal zero observes termination without changing the process.
         assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "descendant {pid} survived wrapper exit");

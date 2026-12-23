@@ -173,6 +173,54 @@ fn gemini_append_composes_existing_gemini_md() {
 }
 
 #[test]
+fn gemini_append_reports_an_unreadable_existing_prompt() {
+    use claudine::provider::{Provider, provider_info};
+
+    let provider_dir = tempfile::tempdir().unwrap();
+    let scoped_tmp = tempfile::tempdir().unwrap();
+    let prompt = provider_dir.path().join("GEMINI.md");
+    std::fs::write(&prompt, [0xff]).unwrap();
+    let error = apply_system_prompt_via_spec(
+        provider_info(Provider::Gemini).system_prompt, SystemPromptMode::Append, false,
+        "overlay", Some(provider_dir.path()), scoped_tmp.path(),
+    ).unwrap_err();
+    let occurrence = crate::output::error_walker::selected_occurrence(error.as_ref()).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(occurrence.facts().detail()["operation"], "read");
+    assert_eq!(occurrence.facts().detail()["path"], biscuit_file::to_forward_slash_string(&prompt));
+    assert_eq!(occurrence.facts().detail()["reason"], "system_prompt_file");
+    darkmatter::user_events::producer_contracts::check_occurrence("claudine_cli.runtime_inputs", &occurrence)
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let message = occurrence.finished().message().replace('\\', "");
+    assert!(message.contains(&format!("`{}` could not be read.", biscuit_file::to_forward_slash_string(&prompt))), "{message}");
+    assert_eq!(std::fs::read_dir(scoped_tmp.path()).unwrap().count(), 0);
+    let library_event = claudine::diagnostics::user_events::selected(error.as_ref()).unwrap().finished();
+    assert!(std::sync::Arc::ptr_eq(&library_event, &occurrence.finished()));
+}
+
+#[test]
+fn system_prompt_write_failure_retains_the_typed_operation_and_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("system-prompt.md");
+    let error = SystemPromptDeliveryError::File {
+        path: path.clone(),
+        operation: SystemPromptFileOperation::Write,
+        source: std::io::Error::new(std::io::ErrorKind::WriteZero, "fixture write stopped"),
+    }.into_captured_report();
+    let occurrence = claudine::diagnostics::user_events::selected(error.as_ref()).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-writable");
+    assert_eq!(occurrence.facts().detail()["operation"], "write");
+    assert_eq!(occurrence.facts().detail()["path"], biscuit_file::to_forward_slash_string(&path));
+    assert_eq!(occurrence.facts().detail()["reason"], "system_prompt_file");
+    assert_eq!(occurrence.facts().detail()["os_error"], "fixture write stopped");
+    darkmatter::user_events::producer_contracts::check_occurrence("claudine_cli.runtime_inputs", &occurrence)
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_ne!(occurrence.finished().message(), "The message for this event could not be prepared.");
+    assert!(error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
+        .is_some_and(|source| source.kind() == std::io::ErrorKind::WriteZero)));
+}
+
+#[test]
 fn gemini_replace_writes_only_overlay() {
     let scoped_tmp = tempfile::tempdir().unwrap();
     let fake_home = tempfile::tempdir().unwrap();
@@ -258,8 +306,20 @@ fn codex_append_exceeds_64kb_limit() {
     );
 
     assert!(result.is_err());
-    let err = result.unwrap_err().to_string();
-    assert!(err.contains("64KB argv limit"));
+    let report = result.unwrap_err();
+    assert!(report.chain().any(|cause| cause.to_string().contains("64KB argv limit")), "the native refusal stays in the chain: {report:?}");
+    // F2/L1: the refusal's occurrence carries only its typed operands, and
+    // its template writes the message.
+    let occurrence = crate::output::error_walker::selected_occurrence(report.as_ref()).expect("a captured refusal");
+    assert_eq!(occurrence.facts().classification.as_str(), "command/invalid-value");
+    darkmatter::user_events::producer_contracts::check_occurrence("claudine_cli.wrapper_arguments", &occurrence)
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(occurrence.facts().detail(), &serde_json::json!({"reason":"inline_system_prompt_too_large", "provider":"codex",
+        "option":"--append-system-prompt", "count":CODEX_INLINE_LIMIT_BYTES + 1, "maximum":CODEX_INLINE_LIMIT_BYTES}));
+    let event = occurrence.finished();
+    assert_ne!(event.message(), "The message for this event could not be prepared.");
+    assert!(!event.message().contains("64KB argv limit"), "{}", event.message());
+    assert!(event.message().contains("over the 65536-byte limit codex accepts"), "{}", event.message());
 }
 
 #[test]

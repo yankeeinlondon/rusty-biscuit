@@ -186,7 +186,9 @@ impl Check {
             None
         };
         if let Some(report) = report {
-            return verdicts(file, keyed_problems(report.problems, report.key_advice), None);
+            let problems = keyed_problems(report.problems, report.key_advice);
+            self.retain_schema_keys(file, &problems);
+            return verdicts(file, problems, None);
         }
 
         let Some(source) = observed else { return Vec::new() };
@@ -237,7 +239,11 @@ impl Check {
                 let Some(relative) = selected_key_owner(operator, relative.to_vec(), key) else { return false };
                 let Some(object) = authored.pointer(&JsonPointer::from_segments(relative.clone()).as_pointer_string())
                     .and_then(Value::as_object).filter(|object| object.contains_key(key)) else { return false };
-                if let Some(ValidationEvidence::NearMissKey { candidate }) = &problem.evidence {
+                // An unknown key's suggestion is evidence too; only an
+                // advisory is withdrawn when its edit would be unsafe.
+                if let Some(ValidationEvidence::NearMissKey { candidate }) = &problem.evidence
+                    && problem.code == ValidationProblemCode::NearMissKey
+                {
                     if object.contains_key(candidate) {
                         return false;
                     }
@@ -440,11 +446,13 @@ fn verdicts(
         }
         let severity = if problem.code == ValidationProblemCode::NearMissKey { Severity::Warning } else { Severity::Error };
         let source = match (problem.line, problem.column) {
-            (Some(line), column) => DiagnosticSource::at(Some(file.to_path_buf()), line as usize, column.unwrap_or(1) as usize),
-            (None, _) => DiagnosticSource::file_only(Some(file.to_path_buf())),
+            (Some(line), Some(column)) => DiagnosticSource::at(Some(file.to_path_buf()), line as usize, column as usize),
+            (line, _) => DiagnosticSource { line: line.map(|line| line as usize), ..DiagnosticSource::file_only(Some(file.to_path_buf())) },
         };
         let owner = problem.instance_path.segments();
         let (prefix, depth, row) = selection.map_or(("", 0, None), |(_, property, depth, row)| (property, depth, Some(row)));
+        let mut finding = Diagnostic::projected(problem.code.diagnostic_code(), severity, problem.message.clone(), problem.hint.clone()).with_source(source);
+        darkmatter::user_events::document_schema::validation_problem(&mut finding, &problem, false);
         Some(KeyVerdict {
             file: file.to_path_buf(),
             owner: owner.to_vec(),
@@ -454,7 +462,7 @@ fn verdicts(
             offending_keys: problem.offending_properties,
             refusal: severity == Severity::Error,
             code: problem.code,
-            row: Diagnostic::projected(problem.code.diagnostic_code(), severity, problem.message, problem.hint).with_source(source),
+            row: finding,
         })
     }).collect()
 }
@@ -489,12 +497,14 @@ mod key_owner_tests {
             with_evaluated: Map::new(),
             with_late: Vec::new(),
             reference: None,
+            body_call: None,
             provider: None,
             agent_advisory: None,
             deferred_target: false,
             sequence_document: None,
             seq: None,
             failures: Vec::new(),
+            warnings: Vec::new(),
             admission_failure: None,
             children_reached: false,
             loaded: loaded
@@ -502,6 +512,8 @@ mod key_owner_tests {
                 .map(|(path, property)| LoadedDocument { path: PathBuf::from(path), property: Some(property.to_string()) })
                 .collect(),
             turn_writes: None,
+            completion: None,
+            handoffs: Vec::new(),
         }
     }
 

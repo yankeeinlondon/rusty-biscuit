@@ -57,8 +57,10 @@ pub struct PreflightTask {
     /// The owning sequence's isolation, retained when a task is reread from
     /// another file or from an inline container in the same file.
     pub caller_isolation: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// Authored caller properties whose values must retain their defined rank.
-    pub caller_defined: std::collections::BTreeSet<String>,
+    /// The frontmatter the calling scope's own document wrote, which decides
+    /// the values the scope passes on as its own rather than as what it was
+    /// handed; `None` when the walk read no such document.
+    pub sender_authored: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
     pub timeout: Option<Value>,
     /// The authored `when:` guard, already checked to parse as a condition.
@@ -79,6 +81,13 @@ pub struct PreflightTask {
     pub origin_path: PathBuf,
     /// The sequence document whose live state supplies the call.
     pub caller_owner: PathBuf,
+    /// The canonical path of the sequence document whose `$schema` types
+    /// this task's shell placeholders, so a reread that starts from another
+    /// file records the shape the launch walk approved. `None` for a task
+    /// that belongs to no sequence document (a `kind: task` file, a group
+    /// file, a catalog entry), whose placeholders are untyped.
+    #[doc(hidden)]
+    pub shell_schema_owner: Option<PathBuf>,
     /// Authored position of this task, including the data address for a selected row.
     ///
     /// `setup:`/`teardown:` are parsed at execution time from the raw values
@@ -181,6 +190,15 @@ impl PreflightTask {
         );
         crate::composition::SequenceSite::at(path, property)
             .in_task(self.name.clone().unwrap_or_else(|| self.label.clone()))
+    }
+
+    /// The file that authored this task's `field`, and the field's property
+    /// path as that file spells it.
+    pub(crate) fn field_location(&self, field: &str) -> (PathBuf, String) {
+        self.authored.child(field).selected_location().map_or_else(
+            || (self.diagnostic.source_path.clone(), super::source_resolution::pointer_property(self.authored.child(field).pointer())),
+            |(path, property)| (path.to_path_buf(), property),
+        )
     }
 
     pub(super) fn executable_error_site(&self, field: &str) -> crate::composition::SequenceSite {
@@ -508,9 +526,12 @@ pub struct PreflightGroup {
     /// of the other task actions.
     pub loop_config: Option<Box<PreflightLoop>>,
     /// The files the group's preparation reads, as the invocation's audit
-    /// walk referenced them: its authoring document and every file its own
-    /// subtree references, first reference first. A group start re-prepares
-    /// the group only when one of them changed; empty means always.
+    /// walk referenced them: its authoring document, every file its own
+    /// subtree references, and, where a shell placeholder in it is typed by
+    /// a sequence document's `$schema`, that document and every schema file
+    /// the declaration read. First reference first. A group start
+    /// re-prepares the group only when one of them changed; empty means
+    /// always.
     pub sources: Vec<PathBuf>,
 }
 

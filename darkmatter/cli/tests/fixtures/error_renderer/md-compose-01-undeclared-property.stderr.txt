@@ -1,0 +1,11 @@
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+┃ A substitution reads `nmae`, which has no value at run time and no type in
+┃ the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's
+┃ `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
+┃
+┃ doc.md:5
+┃ ▶ Hello {{ nmae }}.

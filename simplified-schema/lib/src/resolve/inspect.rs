@@ -64,6 +64,7 @@ pub fn inspect_schema_target(path: &Path, bytes: &[u8]) -> SchemaTargetInspectio
                 message: format!("not UTF-8 text: {error}"),
                 source: None,
                 span: None,
+                parser_message: None,
             });
         }
     };

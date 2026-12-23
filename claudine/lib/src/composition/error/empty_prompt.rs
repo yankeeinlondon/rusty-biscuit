@@ -21,13 +21,25 @@ pub enum InlinePromptInput {
     Caller,
     /// An effective task or runtime override whose particular supplier is unknown.
     Overlay,
-    /// An anchored overlay applied during a lifecycle transition.
+    /// A `with:` a lifecycle action (`proxy`, `prep`, `retry`) supplied.
     LifecycleOverlay,
     /// The task's `with.prompt` value, when the passive check can identify it.
     TaskWith,
 }
 
 impl InlinePromptInput {
+    /// The snake_case token a `body/empty` event names this input by.
+    #[must_use]
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Frontmatter { .. } => "frontmatter",
+            Self::Caller => "caller",
+            Self::Overlay => "overlay",
+            Self::LifecycleOverlay => "lifecycle_overlay",
+            Self::TaskWith => "task_with",
+        }
+    }
+
     /// The established cause and the edit appropriate to the winning input.
     /// Block lines refer to the extracted prompt, whose text can span or fold
     /// YAML lines and can also come from outside the document.
@@ -61,7 +73,7 @@ impl InlinePromptInput {
     }
 }
 
-/// The compact failure used by sequence task outcomes and lifecycle `err.msg`.
+/// The compact failure used by sequence task outcomes and lifecycle `err.message`.
 pub(super) fn empty_prompt_message(
     path: &Path,
     inline_input: Option<InlinePromptInput>,

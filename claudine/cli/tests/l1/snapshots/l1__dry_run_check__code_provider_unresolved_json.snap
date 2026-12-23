@@ -7,18 +7,30 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_unresolved",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
       "severity": "error",
-      "message": "no provider for this document; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "add `agent: <provider>` to doc.md, or run with `--provider <provider>`",
-      "notes": [
-        "1. doc.md agent  not set"
-      ]
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "document": "doc.md",
+        "reason": "no_provider",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "doc.md agent",
+            "state": "not_set"
+          }
+        ],
+        "certain": false
+      },
+      "title": "Agent Selection Is Missing",
+      "message": "Nothing selects a provider here.\n\nAdd `agent: <provider>` to `doc.md`, or run with `--provider <provider>`.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not set\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

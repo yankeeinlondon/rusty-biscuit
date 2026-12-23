@@ -21,7 +21,7 @@ composed:
     - info: "composed {{ title }}"
     - shell: "git status --short"
 failed:
-    - warn: "could not compose {{ title }}: {{ err.msg }}"
+    - warn: "could not compose {{ title }}: {{ err.message }}"
 finalize:
     - info: "done"
 ---
@@ -100,7 +100,9 @@ composed:
 ## Writing a stack
 
 A stack is either a **list** of actions, run in order, or a **dictionary** of
-verbs, which is expanded into a list in a fixed canonical order.
+verbs, which is expanded into a list in a fixed canonical order. A stack that
+holds one action can also be that action written as a call
+(`finalize: info('done')`).
 
 ```yaml
 composed:                 # a list: runs top to bottom
@@ -111,6 +113,32 @@ finalize:                 # a dictionary: one entry per verb
     info: "done"
     set: { finished: true }
 ```
+
+### Three ways to write an action
+
+Each action is written either as a mapping from its verb to its arguments or
+as a call. All three lines below run the same kind of action:
+
+```yaml
+spec: ./review.md
+initialize:
+    - set_frontmatter(spec, 'open-rulings', [])          # a call
+    - set_frontmatter: ["{{ spec }}", "status", "draft"] # the short form: the verb and its arguments
+    - info:                                              # the named form: the verb and named parameters
+          text: "Updated {{ spec }}"
+```
+
+| Form | Its arguments are | Reach for it when |
+|---|---|---|
+| call: `verb(a, b)` | [expressions](../darkmatter-expressions.md), each evaluated once to a typed value | an argument is a property, an array, an object, or anything computed |
+| short form: `verb: value` or `verb: [a, b]` | text, where `{{ … }}` inserts a value | text with placeholders, and every entry of a compact dictionary |
+| named form: `verb: { name: value }` | text, plus literal flags | an option only a name can pass, such as `no_error`, `shell`'s `on_error`, or `edit`'s `create_new` |
+
+The first line writes a real empty array into the `open-rulings` property of
+`review.md`. Its short-form equivalent has to wrap each typed value in an
+expression: `set_frontmatter: ["{{ spec }}", "open-rulings", "{{ [] }}"]`.
+Where a call may stand, how to quote it, and how its arguments are read are
+described in [Writing an action as a call](#writing-an-action-as-a-call).
 
 ### Lists, compact dictionaries, and named arguments
 
@@ -194,13 +222,17 @@ deep; a sixth level is a parse error.
 finalize:
     - when: "err"
       then:
-          - warn: "failed: {{ err.msg }}"
+          - warn: "failed: {{ err.message }}"
       else:
           - success: "composed {{ title }}"
 ```
 
 Both branches are parsed and validated before anything runs, so an error in
 an unselected branch still stops the document.
+
+A `then` or `else` body is a list or a dictionary. An action written as a call
+goes into it as a list item (`then: ["info('ready')"]`), never as the whole
+body (`then: info('ready')` is an error).
 
 ### Action types
 
@@ -225,10 +257,12 @@ and needs no shell approval. In a compact dictionary it runs with the other
 
 These rules hold whatever a host declares; no host can relax them.
 
-- **No shell in `initialize`.** A `shell` action, and a `set` whose whole value
-  is a `$( … )` command, are parse errors in `initialize`, even in a branch
-  that can never run. `shell-commands` rules, cached approvals, and `no_error` cannot grant
-  an exception.
+- **No shell in `initialize`.** A `shell` action in any form (`shell(…)`
+  included), and a `set` mapping whose whole value is a `$( … )` command, are
+  parse errors in `initialize`, even in a branch that can never run.
+  `shell-commands` rules, cached approvals, and `no_error` cannot grant an
+  exception. The refusal is `lifecycle/not-allowed/shell`. A `set` call is
+  not a shell: `set('note', '$(whoami)')` stores that text.
 
   ```yaml
   initialize:
@@ -240,7 +274,7 @@ These rules hold whatever a host declares; no host can relax them.
 - **No shell before preflight succeeded.** Shells unlock when `composed` is
   entered. A `failed`, `cancelled`, or `finalize` stack reached before that
   point cannot run one: the command is refused and the refusal is an error in
-  that stack.
+  that stack, `lifecycle/not-allowed` with `detail.reason: before_preflight`.
 - **`skip` only in `initialize`.** It ends the run: nothing else fires,
   `finalize` included. `skip` anywhere else is a parse error.
 
@@ -259,6 +293,291 @@ These rules hold whatever a host declares; no host can relax them.
   `skip` and `error` there are parse errors.
 - **An approved command runs as approved.** See
   [Shell commands in events](#shell-commands-in-events).
+
+## Writing an action as a call
+
+A call names a verb and passes its arguments in parentheses, in the same
+notation as a function signature such as `set_frontmatter(file, prop, value)`:
+
+```yaml
+spec: ./review.md
+initialize:
+    - set_frontmatter(spec, 'open-rulings', [])
+```
+
+`spec` reads the document's `spec` property (`./review.md`), `'open-rulings'`
+is a string, and `[]` is an empty array, so `review.md` ends up with
+`open-rulings: []` in its frontmatter. The arguments are ordinary
+[expressions](../darkmatter-expressions.md), read by the same parser as a
+`when:` condition or a `{{ … }}` span, so quoting, arrays, objects, operators,
+and nested function calls work as they do there.
+
+### Where a call can stand
+
+A call is one YAML string that holds exactly one call. It is accepted in two
+places:
+
+- **as a list item**, anywhere a list item is accepted, including inside a
+  `then:` or `else:` list;
+- **as the whole value of a stack root**: an event (`finalize: info('done')`),
+  and under a host that has them, its other stack roots, such as Claudine's
+  `loop:` `gate:` and its sequence and group events.
+
+```yaml
+finalize: info('done')                  # a whole event holding one action
+initialize:
+    - set_frontmatter(spec, 'status', 'ready')
+    - when: "ready"
+      then: ["info('Ready')"]           # a call as an item of a branch list
+```
+
+An event that does one thing reads the same as a one-item list. Everything
+else keeps its mapping form:
+
+| Written | Result | Write instead |
+|---|---|---|
+| `then: info('Ready')` | error: a `then` or `else` body is a list or a dictionary | `then: ["info('Ready')"]` |
+| an action beside `when:` in the same item | only a mapping can sit there; a call is never a key | `info: Ready` beside `when:`, or the call in `then:` |
+| `finalize: stop` | error: at a root every string is read as a call, and a bare name is not one | `finalize: stop()` or `finalize: [stop]` |
+| `info('a') + 1`, `(info('a'))`, `info('a').text` | error: a valid expression, but not one call | `info('a')` |
+| `say(All done)` | error: `All done` is not an expression | `say('All done')` |
+
+A bare verb name as a list item (`- stop`) is still the zero-argument short
+form. The old `action:` wrapper stays removed.
+
+### Quoting a call in YAML
+
+Two kinds of quotes meet in a call: YAML's quotes around the whole value, and
+the expression's quotes around a string argument. Most calls need no YAML
+quotes at all. Quote the whole value when it contains `: ` or ` #`, which YAML
+would read as a mapping or a comment. Double quotes outside let the single
+quotes inside stay as they are. A block scalar (`|-`) holds a call over
+several lines.
+
+```yaml
+initialize:
+    - info('done')                                                       # no YAML quotes needed
+    - "merge_frontmatter(spec, {status: 'ready', labels: ['review']})"   # `: ` inside, so the value is quoted
+    - |-
+        info('Review: ' + spec)
+```
+
+The second item passes a typed object straight to `merge_frontmatter`. The
+mapping forms cannot take a nested YAML map as an argument, so there the
+object is written as an expression:
+`merge_frontmatter: ["{{ spec }}", "{{ {status: 'ready'} }}"]`.
+
+### Arguments are typed values, read once
+
+- **Each argument is evaluated once, when the action runs,** against the
+  state at that moment, so a value an earlier action wrote is visible. It
+  can read the same globals as a mapping in that event (`err` in `failed`,
+  for example).
+- **The result keeps its type.** `[]` is an array, `true` a boolean, `3` a
+  number, `{a: 1}` an object. In a mapping only a whole-value `{{ … }}` span
+  does that.
+- **An argument is never interpolated.** A string literal is data:
+  `info('$(date)')` prints `$(date)` and runs nothing. A `{{ … }}` span
+  written inside a string literal could never be filled, so it is refused
+  while the document is prepared; build the text with `+` instead:
+  `info('Hi ' + name)`.
+- **A bare name reads a property.** `edit(fqn)` opens the file the `fqn`
+  property names, while the mapping `edit: fqn` opens a file literally called
+  `fqn`. Write `edit('notes.md')` for a fixed name.
+- **A call inside an argument is an ordinary expression function**, as in
+  `info(length(items))`. An action verb such as `info` or a side effect such
+  as `ensure_file` cannot run inside an argument, and a string an argument
+  computes never becomes a second action, a template, or a command.
+
+### Positional arguments only
+
+A call passes the arguments the verb's short form takes, in the same order.
+Options that exist only as named parameters stay in the named form:
+
+| Call | Options only the named form passes |
+|---|---|
+| `stdout(text)`, `stderr(text)`, `info(text)`, `warn(text)`, `success(text)`, `message(text)` | none |
+| side effects and expression functions, such as `ensure_file(file, content)` | none: every parameter has a position |
+| `error(reason)`, `stop()`, `skip()` | none |
+| `shell(command)` | `on_error` |
+| `edit(file)` | `create_new`, `gui` |
+| every verb but `set` | `no_error` |
+
+```yaml
+initialize:
+    - edit('notes.md')
+    - edit:
+          file: notes.md
+          create_new: true
+```
+
+A host's own verbs follow the same rule. Claudine's `proxy(target)` and
+`prep(target)`, for example, keep `with` in the named form; see
+[Claudine's Composition Lifecycle](claudine/docs/topics/flow-control/lifecycle.md#action-forms).
+A call with more arguments than the verb has positions fails with
+`expression/arguments/too-many`, and when the verb has named-only options,
+`err.detail.mapping_options` lists them and the message points to the named
+form.
+
+### `set` calls
+
+`set('ready', true)` performs the same single write as `set: { ready: true }`.
+The first argument names the property and must be written as a quoted
+string; the second may be any expression. A computed name such as
+`set(key, true)` is refused before the stack runs
+(`lifecycle/invalid-value/set-destination`). The literal name is what lets
+validation and the editor know which property each `set` writes.
+
+Each `set` call is its own write, so two calls see two successive states. One
+`set` mapping computes every value from the state before it writes anything.
+Pick the mapping when several values must read the same starting state:
+
+```yaml
+count: 1
+composed:
+    - set('count', count + 1)     # count is 2
+    - set('double', count * 2)    # reads count 2, so double is 4
+```
+
+```yaml
+count: 1
+composed:
+    - set:                        # both values read count 1
+          count: "{{ count + 1 }}"    # count is 2
+          double: "{{ count * 2 }}"   # double is 2
+```
+
+A string a `set` call produces is stored as text, even one that looks like a
+command, so a `set` call is allowed in `initialize`. To store a command's
+output, write the mapping with a whole-value `$( … )`. `set` takes no
+`no_error` in any form.
+
+### `shell` calls
+
+```yaml
+composed:
+    - shell('echo ' + ctx.current_package_area)
+```
+
+A `shell` call's command is computed **once**, while commands are approved
+before composition, from the values available then. Approval is for those
+exact bytes, and those bytes run, even if a later `set` changes a value the
+command read. Only an approval of the bytes covers a call (an `exact` or
+`prefix` rule, or approving the command itself at the prompt). A `template`
+rule never does, even when its shape matches the text, because a string built
+with `+` carries no argument boundaries to check.
+
+```yaml
+x: plain
+composed:
+    - set('x', 'changed')
+    - shell('echo ' + x)
+# shell-commands rule `exact echo plain`           -> runs `echo plain`
+# shell-commands rule `template echo {{ string }}` -> refused: a call needs its bytes approved
+```
+
+Because the bytes are fixed before anything runs, a command can only read
+values that exist when commands are approved. These are refused before any
+action runs, in every branch, including one that is never selected:
+
+- a read of a value that only exists later, such as `err` or `timing`
+  (`lifecycle/not-allowed/shell-call`, with the read in `err.detail.name`);
+- a read that is missing at approval but that an enclosing `when:` proves
+  present: the guard is evaluated only after the bytes were fixed, so this is
+  `lifecycle/not-allowed/shell-call` too;
+- a read that is missing at approval with no guard, refused as a missing
+  placeholder in a mapping is (`x || 'none'` handles the absence and passes);
+- a command that does not evaluate to a string
+  (`expression/arguments/invalid-type`).
+
+For a value known only when the action runs, use the mapping form. Its
+placeholder is approved by its shape and filled when the action runs:
+
+```yaml
+composed:
+    - when: "message"
+      then:
+          - shell('git commit -m ' + message)     # refused when message is missing at approval
+          - shell: "git commit -m {{ message }}"  # approved by shape, filled if the branch runs
+```
+
+`shell` calls are refused in `initialize`, like every shell.
+
+### How a call is checked and run
+
+```mermaid
+flowchart TD
+    A["one YAML string"] --> P{"parses as an expression?"}
+    P -- no --> M["expression/malformed"]
+    P -- yes --> O{"exactly one call?"}
+    O -- no --> S["lifecycle/invalid-value/call-shape"]
+    O -- yes --> V{"a verb the host runs?"}
+    V -- "no, under md" --> W["ignored: a warning when reached,<br/>arguments never read"]
+    V -- "no, under Claudine" --> U["lifecycle/unknown"]
+    V -- yes --> B{"arguments fit the verb?"}
+    B -- no --> E["expression/arguments/*<br/>or lifecycle/invalid-value/set-destination"]
+    B -- yes --> C["passive checks in both branches:<br/>argument types against the schema"]
+    C --> SH{"a shell call?"}
+    SH -- yes --> R{"command computable<br/>at approval?"}
+    R -- no --> L["lifecycle/not-allowed/shell-call"]
+    R -- yes --> X["approve its exact bytes"]
+    SH -- no --> RUN
+    X --> RUN["when reached: evaluate the arguments once,<br/>then run the same action as the mapping"]
+```
+
+1. **Parsing.** Every stack is parsed before any action runs. A call that
+   does not parse, is not one call, names a verb the host refuses, has the
+   wrong number of arguments, a literal argument of a type the verb never
+   takes, or a computed `set` name stops the document. So do the placement
+   rules every action follows: `skip()` outside `initialize`, an action after
+   `stop()` in the same list, a shell in `initialize`.
+2. **Passive checks.** Validation (`md schema validate`), the editor (DMLS),
+   and a host's dry run check every call in both branches of every
+   conditional and run nothing. They refuse what the declarations prove
+   wrong, such as `merge_frontmatter(spec, 5)` (a number where an object
+   belongs) or `info(min('pear', 5))`, even in a branch that never runs.
+   They leave a value known only when the event runs, such as
+   `info(err.message)` in `failed`, to the run. `md compose` makes the same
+   checks against the document's effective schema before its first action.
+   Schema validation alone does not type arguments computed from the
+   document's frontmatter.
+3. **Approval.** `shell` calls in both branches are resolved to bytes and
+   approved with the document's other commands.
+4. **Running.** When the run reaches the call, its arguments are evaluated
+   and the action runs exactly as the equivalent mapping does: the same
+   permissions, file resolution, and failure classification.
+
+Under `md`, a call to a verb `md` does not run (`say('starting')`) is skipped
+with a warning like any other such action; it must still be one well-formed
+call, but its arguments are never checked or evaluated. A host that refuses
+unknown verbs, such as Claudine, reports `lifecycle/unknown`.
+
+### Errors in a call
+
+| Problem | Example | Code | Reported |
+|---|---|---|---|
+| The text does not parse | `info('x'` | `expression/malformed` | before any action runs |
+| A valid expression that is not one call | `info('a') + 1` | `lifecycle/invalid-value/call-shape` | before any action runs |
+| A verb the host refuses | `sya('hi')` under Claudine | `lifecycle/unknown` | before any action runs |
+| A missing argument | `ensure_file()` | `expression/arguments/missing` | before any action runs |
+| An extra argument | `edit('a.md', true)` | `expression/arguments/too-many`, with `mapping_options` | before any action runs |
+| An argument of the wrong type | `shell(5)`, `merge_frontmatter(spec, 5)` | `expression/arguments/invalid-type` | before any action runs when the type is proven; otherwise when the action runs |
+| Several signatures still fit once values are known | | `expression/arguments/ambiguous` | as for a wrong type |
+| A computed `set` name | `set(key, true)` | `lifecycle/invalid-value/set-destination` | before any action runs |
+| A `shell` call reads a late value | `shell('echo ' + err.message)` | `lifecycle/not-allowed/shell-call` | while commands are approved |
+
+Each error is located at the action's property, such as `composed[0]`, with a
+caret on the offending argument or insertion point when the authored text
+proves its position, through quoted and block scalars too. `md compose`,
+`md schema validate`, and DMLS report the same codes; `md schema validate`
+shows each as
+[Refused lifecycle calls](darkmatter/docs/cli/schema.md#refused-lifecycle-calls)
+describes. A transcluded child's events never run, but composing the child still checks them, so a call in
+`child.md` that fails one of these checks stops `md compose root.md` with
+the same code, located in `child.md`; a document a library caller composes
+under the baseline schema is checked the same way. Which of them a
+`failed` or `finalize` handler can match, and an example for each, are in
+[Errors in actions written as calls](./error-handling.md#errors-in-actions-written-as-calls).
 
 ## The `md` host
 
@@ -285,7 +604,9 @@ composed:
 An ignored action is inert:
 
 - its operand is never parsed, interpolated, or evaluated, and any command
-  hidden in its payload is never audited or run;
+  hidden in its payload is never audited or run. Written as a call
+  (`say('starting')`), it must still be one well-formed call so that `md` can
+  find its verb, but its arguments are never checked or evaluated;
 - it warns once per occurrence the run actually reaches; an action in an
   unselected branch warns nothing;
 - the exit status is unaffected.
@@ -394,6 +715,9 @@ commands are in lifecycle stacks is still audited.
   value is refused before the command starts.
 - A value an enclosing `when:` proves present passes the audit even when it
   is missing at preflight; it is checked again when its branch runs.
+- A **`shell` call** (`shell('echo ' + x)`) is computed once, at preflight,
+  and only an approval of its bytes covers it; a template approval never
+  does. See [`shell` calls](#shell-calls).
 
 ```yaml
 x: plain
@@ -488,16 +812,30 @@ spelled: a symlink inside the root that points outside it is refused, and so
 is a sibling directory whose name merely starts with the root's name
 (`/work/repo-old` is not inside `/work/repo`). A `../` path that stays inside
 the root works; one that climbs out of the document's file tree is refused by
-the file-reference rules before the root is checked. The refusal names the
-target and the root:
+the file-reference rules before the root is checked. The refusal is the
+event `system/file/not-allowed` with `detail.reason: outside_mutation_root`,
+and its message names the target and the root:
 
 ```text
-refusing to write outside the mutation root: /Users/me/notes.md (root: /Users/me/proj)
+`/Users/me/notes.md` is outside the folder this run may change (`/Users/me/proj`), so nothing was written. Name a file inside that folder.
 ```
 
-The command reports this line whole, in its terminal output and in the JSON
+The command reports this message whole, in its terminal output and in the JSON
 diagnostic alike, however long the paths are, and a later event reads the same
-complete line as `err.msg`.
+complete message as `err.message`. A handler does not need to read it: the
+target is `err.detail.path`, the root is `err.detail.root`, and
+`err.detail.operation` is `write`.
+
+```yaml
+failed:
+    - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+      warn: "{{ err.detail.path }} is outside {{ err.detail.root }}"
+```
+
+A refused `edit` reports `lifecycle/failed` and keeps this record as
+`err.cause`, so the same facts are read as `err.cause.detail.path` and
+`err.cause.detail.root` (see
+[Match shell, file, network, and internal failures](darkmatter/docs/errors/user-events.md#match-shell-file-network-and-internal-failures)).
 
 ### A prompt in a subfolder
 
@@ -549,6 +887,10 @@ inside one: the launch directory is the root.
   initialize:
       - ensure_file: ["{{{NOTES}}}/today.md", "# Today"]
   ```
+
+  In a call, a string literal cannot hold a `{{ … }}` span, so read the
+  variable as an expression instead:
+  `- ensure_file(env.NOTES + '/today.md', '# Today')`.
 
 ### Moving from root-relative creation
 
@@ -620,6 +962,10 @@ initialize:
 
 The operand is interpolated once, like any lifecycle operand, so a bare word
 is a file name, not a property lookup: `edit: fqn` opens a file called `fqn`.
+Written as a call, the argument is an expression instead: `edit(fqn)` opens
+the file the `fqn` property names, and `edit('notes.md')` opens `notes.md`.
+`create_new`, `gui`, and `no_error` have no call spelling; use the long form
+for them (see [Positional arguments only](#positional-arguments-only)).
 
 The long form adds options:
 
@@ -673,7 +1019,8 @@ initialize:
 ```
 
 `edit` is a lifecycle action only. There is no `edit()` function for `{{ }}`
-expressions, and the action can appear in any event (including `initialize`)
+expressions or inside a call's arguments; `- edit('notes.md')` is the action
+itself, written as a call. The action can appear in any event (including `initialize`)
 and inside `then`/`else` branches. When a message must follow the edit, put it
 in its own list item rather than beside `edit` in a compact dictionary, where
 communication runs first.
@@ -945,7 +1292,7 @@ An explicit `error` in `success` or `blocked` downgrades the terminal slot to
 composed:                       # start:
     - info: "composed"          #     - say: "starting the review"
 failed:                         # blocked:
-    - warn: "{{ err.msg }}"     #     - warn: "{{ err.msg }}"
+    - warn: "{{ err.message }}"     #     - warn: "{{ err.message }}"
                                 # success:
                                 #     - say: "review finished"
 finalize:                       # finalize:

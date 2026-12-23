@@ -243,7 +243,8 @@ Update alongside code changes:
     - their canonical source is `{package-area}/docs/use-skills/<skill>/`;
       `just publish-skills` in that area composes each Markdown file with this
       repository's `md` and installs the result in `~/.claude/skills/<skill>/`.
-      Never edit the installed copy
+      Never edit the installed copy. A link to a neighboring file of the same
+      skill is published relative to the installed skill
     - they may use any Darkmatter composition feature (`::file`, `::code`,
       `::block`, interpolation, …). Prefer transcluding a passage of the
       package's canonical `docs/` over restating it, so the skill cannot drift
@@ -276,8 +277,18 @@ from one is a defect to fix, not behavior to design around.
 
 - A child document always starts with its own frontmatter, and the parent that
   calls it passes its state down.
+- Precedence, highest first: invocation setters (`key=value`, `--set`), the
+  call's explicit inputs (`with:`, a Darkmatter inclusion's `set=`), the
+  child's own frontmatter, the parent's live state at the call, then the
+  fallbacks (`default-values`, schema defaults). A parent that wants to
+  outrank the child passes the value explicitly.
 - The only thing that stops a property passing down is the schema `isolated`
-  constraint on that property. Never add a per-site list of excluded keys.
+  constraint on that property, and only the sender's schemas count; the
+  child's marker governs what it sends on. Never add a per-site list of
+  excluded keys.
+- An explicit relative path (`./`, `../`) resolves beside the file that wrote
+  it, so rows moved into another file resolve from that file; an inherited
+  value keeps its supplier's directory.
 - The rule is the same wherever a parent reaches a child: sequence tasks,
   lifecycle flow-control directives (`proxy`, `prep`, …), and transclusion
   (`::file`, `::code`, …). Do not give one of these its own rule.

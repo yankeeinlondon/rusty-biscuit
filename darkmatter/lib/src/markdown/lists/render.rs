@@ -397,7 +397,7 @@ impl PreparedList {
         context.package_area = source_context.package_area().map(Path::to_path_buf);
         context.file_resolution_context = source_context;
         // The outer call's file argument is not this list's file.
-        context.active_caller_file_provenance = None;
+        context.active_file_value = None;
         context.lists = lists;
 
         let mut template = Vec::new();
@@ -531,7 +531,8 @@ impl PreparedList {
         };
         let mut error = source
             .error(ListErrorCode::Requirement, property, format!("the caller does not meet the list's requirements: {}", problem.message))
-            .with_reason(problem_reason(problem));
+            .with_reason(problem_reason(problem))
+            .with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::of(problem));
         if let Some(key) = key {
             error = error.with_key(key);
         }
@@ -662,7 +663,11 @@ impl PreparedList {
         let deferrals = self.context.passive.as_ref().map(crate::markdown::compose::passive::PassiveSession::recording_scope);
         let value = evaluate_prepared(prepared, &session).map_err(|error| match error {
             MarkdownError::Interpolation { cause, .. } => *cause,
-            other => ExpressionError::Other { function: "template".to_string(), message: other.to_string() },
+            other => ExpressionError::failed(
+                "template",
+                other.to_string(),
+                crate::markdown::compose::expression::FunctionFault::new(crate::markdown::compose::expression::FunctionRule::TemplateFailed),
+            ),
         })?;
         // A dry run leaves an expression it cannot evaluate as written, which
         // would put the template's text in the row: the whole read defers.
@@ -716,6 +721,9 @@ impl PreparedList {
             .with_row(row.ordinal + 1)
             .with_id(id)
             .with_reason(reason);
+        if !execution_only {
+            error = error.with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::of(problem));
+        }
         if let Some(key) = key {
             error = error.with_key(key);
         }
@@ -1021,6 +1029,29 @@ impl EvaluationLookup for RowLookup<'_> {
 
     fn lexical_scope(&self) -> Option<&Arc<LexicalScope>> {
         self.caller.lexical_scope()
+    }
+
+    /// A row field, and a key the row hides, is bound to no file of the
+    /// caller's; every other read takes the caller's.
+    fn file_bindings(&self, path: &str) -> crate::markdown::compose::FileValueBindings {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
+        let member = match fm_namespace_path(path) {
+            Some(FmPath::Member(rest)) => rest,
+            Some(FmPath::Whole) => {
+                let mut files = self.caller.file_bindings(path);
+                for key in self.row.keys().chain(self.isolated.iter()).chain(self.template_keys.iter()) {
+                    files.remove_subtree(&[ValuePathSegment::Key(key.clone())]);
+                }
+                return files;
+            }
+            None => path,
+        };
+        let root = member.split('.').next().unwrap_or(member);
+        let hidden = self.row.contains_key(root) || self.isolated.contains(root) || self.template_keys.contains(root);
+        if hidden && !is_reserved_namespace(root) {
+            return Default::default();
+        }
+        self.caller.file_bindings(path)
     }
 }
 

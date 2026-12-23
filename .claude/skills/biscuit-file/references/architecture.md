@@ -18,7 +18,7 @@ Source: `biscuit-file/lib/src/`
 | `data_locations` | (always; `locate_toml` needs `toml`, `locate_json5` and `json5_parse_error_offset` need `json5`) | `locate_json`, `locate_jsonl`, `locate_toml`, `locate_json5`, `json5_parse_error_offset` |
 | `source_position` | (always) | `source_position` |
 | `format` | (always) | `DataFormat` |
-| `path_text` | (always) | `to_forward_slash_string`, `try_forward_slash_string` |
+| `path_text` | (always) | `to_forward_slash_string`, `try_forward_slash_string`, `faithful_path_text` |
 | `error` | (always) | `BiscuitFileError` |
 
 ## Feature Flags

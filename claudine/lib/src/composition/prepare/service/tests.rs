@@ -618,7 +618,7 @@ fn a_missing_required_property_is_typed_on_the_harness_route() {
     let source = source_at(
         dir.path(),
         "doc.md",
-        "---\n$schema:\n  count: 'number(required)'\n---\nbody\n",
+        "---\n$schema:\n  count: 'number(required; eager)'\n---\nbody\n",
     );
 
     let err = prepare_document(DocumentPreparation {
@@ -736,7 +736,7 @@ fn a_deferred_read_withholds_the_verdict_the_validating_read_reaches() {
     let source = source_at(
         dir.path(),
         "doc.md",
-        "---\n$schema:\n    count: 'number(required)'\n---\nbody\n",
+        "---\n$schema:\n    count: 'number(required; eager)'\n---\nbody\n",
     );
 
     let deferred = prepare_document(DocumentPreparation {
@@ -813,7 +813,7 @@ fn loop_iteration_skips_the_launch_verdict_without_deferring_it() {
     let source = source_at(
         dir.path(),
         "doc.md",
-        "---\n$schema:\n    count: 'number(required)'\n    level: 'number(default(2))'\n---\nlevel={{ level }}\n",
+        "---\n$schema:\n    count: 'number(required; eager)'\n    level: 'number(default(2))'\n---\nlevel={{ level }}\n",
     );
 
     let err = prepare_document(DocumentPreparation {

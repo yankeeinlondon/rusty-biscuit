@@ -32,6 +32,17 @@ pub struct ObservedSignal {
     /// bespoke emissions and records whose fields all landed in the variant.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub context: SignalContext,
+    /// Shared classified occurrence; omitted from the legacy signal payload.
+    #[serde(skip)]
+    pub event_attachment: darkmatter::user_events::catalog::EventAttachment,
+}
+
+
+impl ObservedSignal {
+    /// The same prepared event is reused by live readers and final reporting.
+    pub fn user_event(&self) -> Option<std::sync::Arc<darkmatter::user_events::UserEvent>> {
+        self.event_attachment.finished()
+    }
 }
 
 /// Collects emitted [`SignalEvent`]s for one wrapped run.
@@ -40,11 +51,16 @@ pub struct ObservedSignal {
 #[derive(Debug, Default)]
 pub struct SignalSink {
     signals: Vec<ObservedSignal>,
+    provider: Option<&'static str>,
 }
 
 impl SignalSink {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn for_provider(provider: &'static str) -> Self {
+        Self { signals: Vec::new(), provider: Some(provider) }
     }
 
     /// Record `event`, folding it into the most recent same-kind signal
@@ -97,12 +113,15 @@ impl SignalSink {
             return;
         }
         debug!(?kind, ?source, "signal accepted");
+        let event_attachment = crate::diagnostics::user_events::from_signal(&event, self.provider, at)
+            .map(Into::into).unwrap_or_default();
         self.signals.push(ObservedSignal {
             event,
             source,
             first_seen: at,
             occurrences: 1,
             context,
+            event_attachment,
         });
     }
 

@@ -3,7 +3,7 @@
 //! the lifecycle events that fired.
 //!
 //! Every row asserts the exit status **and** how many times the error text is
-//! rendered. The authored `warn` lines never interpolate `err.msg`, so any
+//! rendered. The authored `warn` lines never interpolate `err.message`, so any
 //! occurrence of [`REASON`] in the output is Claudine's own rendering.
 
 use crate::common;
@@ -80,10 +80,11 @@ impl Run {
     }
 
     fn error_line_count(&self) -> usize {
-        self.output
-            .lines()
-            .filter(|line| line.trim_start().starts_with("Error:"))
-            .count()
+        let entries: Vec<_> = self.output.lines()
+            .filter(|line| common::strip_ansi(line).trim_start().starts_with("■ Error:"))
+            .collect();
+        assert!(entries.iter().all(|line| line.contains("(lifecycle/failed)")), "{}", self.output);
+        entries.len()
     }
 }
 
@@ -174,7 +175,7 @@ fn success_error_on_first_attempt_fails_with_one_diagnostic() {
 }
 
 /// R4's "`err.*` and the terminal block describe one error": `finalize` records
-/// `err.msg` to a file rather than the output, so the rendered count stays
+/// `err.message` to a file rather than the output, so the rendered count stays
 /// Claudine's own.
 #[test]
 fn success_error_reaches_err_msg_as_the_rendered_error() {
@@ -183,13 +184,16 @@ fn success_error_reaches_err_msg_as_the_rendered_error() {
         &fixture,
         "success.md",
         &format!(
-            "---\nsuccess:\n    - error: \"{REASON}\"\nfinalize:\n    - append_line: [\"err.log\", \"{{{{ err.msg }}}}\"]\n---\nbody\n"
+            "---\nsuccess:\n    - error: \"{REASON}\"\nfinalize:\n    - append_line: [\"err.log\", \"{{{{ err.message }}}}\"]\n---\nbody\n"
         ),
     );
 
     let run = compose(&fixture, &doc);
 
-    assert_eq!(lines_of(&fixture.cwd().join("err.log")), [REASON], "{}", run.output);
+    let message = fs::read_to_string(fixture.cwd().join("err.log")).unwrap();
+    assert_eq!(message.matches(REASON).count(), 1, "{message}");
+    assert!(message.contains("The document's success event raised an `error`"), "{message}");
+    assert!(run.output.contains("(lifecycle/failed)"), "{}", run.output);
     assert_eq!(run.code, Some(1), "{}", run.output);
     assert_eq!(run.error_line_count(), 1, "{}", run.output);
     assert_eq!(run.reason_count(), 1, "{}", run.output);
@@ -209,7 +213,7 @@ fn success_error_without_reason_renders_default_message() {
     assert_eq!(run.code, Some(1), "{}", run.output);
     assert_eq!(run.error_line_count(), 1, "{}", run.output);
     assert!(
-        run.output.contains("Error: lifecycle success error"),
+        run.collapsed().contains("raised an `error`, which fails the run") && run.output.contains("(lifecycle/failed)"),
         "{}",
         run.output
     );
@@ -386,10 +390,10 @@ fn sequence_step_downgrade_halts_on_unhandled_failure() {
         run.output
     );
     assert_eq!(run.code, Some(1), "{}", run.output);
-    // The step-failure block is the one canonical rendering: it appears once,
-    // carries the reason once, and no separate `Error:` line repeats it.
-    assert_eq!(run.count("step 1/2 failed"), 1, "{}", run.output);
-    assert_eq!(run.error_line_count(), 0, "{}", run.output);
+    assert_eq!(run.output.lines().filter(|line| line.trim() == "⤫ step 1/2 failed").count(), 1, "{}", run.output);
+    assert_eq!(run.count("step 1/2 failed:"), 1, "{}", run.output);
+    assert_eq!(run.error_line_count(), 1, "{}", run.output);
+    assert!(!run.collapsed().contains("prompt never ran"), "the provider completed before the action failed: {}", run.output);
     assert_eq!(run.reason_count(), 1, "{}", run.output);
 }
 
@@ -413,9 +417,8 @@ fn loop_iteration_downgrade_halts_by_default() {
         run.output
     );
     assert_eq!(run.code, Some(1), "{}", run.output);
-    // The `iteration failed` block is the one canonical rendering.
-    assert_eq!(run.count("iteration failed"), 1, "{}", run.output);
-    assert_eq!(run.error_line_count(), 0, "{}", run.output);
+    assert_eq!(run.count("iteration 1 failed with exit code 1"), 1, "{}", run.output);
+    assert_eq!(run.error_line_count(), 1, "{}", run.output);
     assert_eq!(run.reason_count(), 1, "{}", run.output);
 }
 

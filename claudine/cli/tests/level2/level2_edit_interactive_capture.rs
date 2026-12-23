@@ -336,7 +336,7 @@ fn level2_tmux_edit_interactive_editor_failure_launches_nothing() {
 
     let run = launch("l2-edit-i-fail", Some("codex"), EditorMode::Fail, &["codex", "--edit", "--interactive"]);
     assert_eq!(run.status, "1", "an editor failure must fail the command:\n{}", run.frame);
-    for field in ["EditorError: editor exited with error", "Editor: fake-editor", "Exit code: 3"] {
+    for field in ["(system/program/launch-failed)", "fake-editor", "exited with status 3"] {
         assert!(
             run.frame.contains(field),
             "the typed editor diagnostic lacks {field:?}:\n{}",

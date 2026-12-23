@@ -37,15 +37,16 @@ fn io_err(msg: &str) -> LifecycleErrorInfo {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     }
 }
 
-/// Top-level `failure.message: "{{err.msg}}"` is a deferred (raw) key that
+/// Top-level `failure.message: "{{err.message}}"` is a deferred (raw) key that
 /// must interpolate the real error at event-time — the original bug.
 #[test]
 fn top_level_message_interpolates_err_at_event_time() {
     let config = parse_lifecycle_config(
-        &json!({"failure": {"message": "❌️ {{err.msg}}"}}),
+        &json!({"failure": {"message": "❌️ {{err.message}}"}}),
         Path::new("t.md"),
     )
     .unwrap();
@@ -72,12 +73,12 @@ fn top_level_message_interpolates_err_at_event_time() {
     );
 }
 
-/// A `failure` stack `message(❌️ {{err.msg}})` renders the real error
+/// A `failure` stack `message(❌️ {{err.message}})` renders the real error
 /// end-to-end through composition (parse → executor → DM2).
 #[test]
 fn stack_message_interpolates_err_at_event_time() {
     let config = parse_lifecycle_config(
-        &json!({ "failure": [{ "message": "❌️ {{err.msg}}" }] }),
+        &json!({ "failure": [{ "message": "❌️ {{err.message}}" }] }),
         Path::new("t.md"),
     )
     .unwrap();
@@ -105,11 +106,11 @@ fn stack_message_interpolates_err_at_event_time() {
 }
 
 /// A mixed body resolves both an early-binding frontmatter span (`phase`)
-/// and a late-binding global span (`err.msg`) at event-time.
+/// and a late-binding global span (`err.message`) at event-time.
 #[test]
 fn mixed_body_resolves_both_spans_at_event_time() {
     let config = parse_lifecycle_config(
-        &json!({ "failure": [{ "message": "phase {{phase}} failed: {{err.msg}}" }] }),
+        &json!({ "failure": [{ "message": "phase {{phase}} failed: {{err.message}}" }] }),
         Path::new("t.md"),
     )
     .unwrap();
@@ -174,7 +175,7 @@ fn event_time_rendering_matches_compose() {
     use darkmatter::markdown::compose::EffectiveStateBuilder;
     use darkmatter::markdown::compose::subtree::compose_subtree;
 
-    let template = "phase {{phase}}: {{err.msg}}";
+    let template = "phase {{phase}}: {{err.message}}";
     let err = io_err("disk full");
 
     // Executor path.
@@ -238,13 +239,13 @@ fn event_time_rendering_matches_compose() {
 /// and a `message` field mixing an early-binding frontmatter span
 /// (`{{phase}}`) with the late-binding `err` global — renders the real
 /// values when the failure event fires. This is the original bug: before
-/// late binding, `{{err.msg}}` collapsed to empty at compose time.
+/// late binding, `{{err.message}}` collapsed to empty at compose time.
 #[test]
 fn reproduction_failure_block_renders_real_error_at_event_time() {
     let config = parse_lifecycle_config(
         &json!({"failure": {
             "say": "Phase {{phase}} ran into problems!",
-            "message": "❌️ phase {{phase}} failed: {{err.msg}}",
+            "message": "❌️ phase {{phase}} failed: {{err.message}}",
         }}),
         Path::new("t.md"),
     )
@@ -514,7 +515,7 @@ fn expression_raise_keeps_the_missing_path_hint() {
 /// This is the property that makes retyping the executor's expression layer
 /// behavior-neutral: the Darkmatter cause carries no *Claudine* facets, so
 /// `select_effective_diagnostic` finds nothing to classify with and
-/// `err.kind` / `err.variant` keep their action-failure spellings instead of
+/// `err.type` / `err.code` keep their action-failure spellings instead of
 /// silently flipping to `category` / `code` aliases and breaking authored rules.
 #[test]
 fn evaluation_raise_projects_typed_cause_without_moving_err_aliases() {
@@ -552,19 +553,19 @@ fn evaluation_raise_projects_typed_cause_without_moving_err_aliases() {
     );
     assert!(recorder.events().is_empty(), "nothing dispatched");
 
-    // `err.msg` is one escape-free line that keeps the raise's own words;
+    // `err.message` is one escape-free line that keeps the raise's own words;
     // delivery routes fit its length, the projection does not.
     assert!(!info.msg.contains('\n'));
     assert!(!info.msg.contains('\u{1b}'));
     assert!(info.msg.contains("no_such_function"), "msg: {}", info.msg);
 }
 
-/// A long `err.msg` reaches a `say` action whole, and delivering it does not
+/// A long `err.message` reaches a `say` action whole, and delivering it does not
 /// change the error the next action reads.
 #[test]
 fn a_long_err_msg_reaches_speech_whole_and_unchanged() {
     let config = parse_lifecycle_config(
-        &json!({ "failure": [{ "say": "{{ err.msg }}" }, { "message": "{{ err.msg }}" }] }),
+        &json!({ "failure": [{ "say": "{{ err.message }}" }, { "message": "{{ err.message }}" }] }),
         Path::new("t.md"),
     )
     .unwrap();

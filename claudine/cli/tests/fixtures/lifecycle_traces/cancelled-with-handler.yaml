@@ -7,16 +7,16 @@ success:
   - append_line: ["trace.log", "event seq:success"]
 blocked:
   - append_line: ["trace.log", "event seq:blocked"]
-  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
 failure:
   - append_line: ["trace.log", "event seq:failure"]
-  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
 cancelled:
   - append_line: ["trace.log", "event seq:cancelled"]
-  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+  - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
 finalize:
   - append_line: ["trace.log", "event seq:finalize"]
-  - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.msg) : 'none' }}"]
+  - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.message) : 'none' }}"]
 sequence:
   - name: checks
     group:
@@ -35,16 +35,16 @@ sequence:
             - append_line: ["trace.log", "event opted:success"]
           blocked:
             - append_line: ["trace.log", "event opted:blocked"]
-            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
           failure:
             - append_line: ["trace.log", "event opted:failure"]
-            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
           cancelled:
             - append_line: ["trace.log", "event opted:cancelled"]
-            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+            - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
           finalize:
             - append_line: ["trace.log", "event opted:finalize"]
-            - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.msg) : 'none' }}"]
+            - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.message) : 'none' }}"]
         - name: bad
           shell: "i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\\n' >> trace.log; : > bad.done; exit 1"
       initialize:
@@ -55,15 +55,15 @@ sequence:
         - append_line: ["trace.log", "event checks:success"]
       blocked:
         - append_line: ["trace.log", "event checks:blocked"]
-        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
       failure:
         - append_line: ["trace.log", "event checks:failure"]
-        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
       cancelled:
         - append_line: ["trace.log", "event checks:cancelled"]
-        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.msg }}"]
+        - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
       finalize:
         - append_line: ["trace.log", "event checks:finalize"]
-        - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.msg) : 'none' }}"]
+        - append_line: ["trace.log", "err {{ err ? (err.code || 'uncoded: ' + err.message) : 'none' }}"]
   - name: later
     shell: "printf 'task later\\n' >> trace.log"

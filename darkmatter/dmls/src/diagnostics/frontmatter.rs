@@ -11,7 +11,10 @@
 //! not as a per-value squiggle); a nested span on a single-pass lifecycle
 //! surface is the one exception (see `nested_span`).
 
+use std::path::{Path, PathBuf};
+
 use darkmatter::markdown::Markdown;
+use darkmatter::user_events::interpolation::ValueSite;
 use simplified_schema::format::is_pending_expression_value;
 use darkmatter::markdown::schemas::{ValidationOptions, ValidationReport};
 use simplified_schema::{
@@ -31,8 +34,10 @@ use lsp_types::{
 
 use crate::context::resolution_failure_data;
 use crate::diagnostics::codes::{code, source};
+use crate::diagnostics::document_events;
 use crate::diagnostics::named_types;
 use crate::diagnostics::nested_span;
+use crate::diagnostics::required_property;
 use crate::overlay::event_views::LifecycleHost;
 use crate::overlay::{
     FrontmatterAst, SchemaAuthoringState, SchemaBundle, SchemaOutcome, SuggestionState,
@@ -56,10 +61,67 @@ pub fn diagnostics_with_host(ctx: &DocumentContext, host: &LifecycleHost) -> Vec
     diagnostics_under(ctx, Some(host))
 }
 
+/// The catalog parser is the authority for both editor and runtime admission.
+/// A refusal publishes under its registered classification, ranged at the
+/// token it names, with its typed reason and subject (never its prose) as
+/// the event's facts.
+fn user_event_template_diagnostics(ctx: &DocumentContext, prefix: &str) -> Vec<Diagnostic> {
+    let Err(error) = darkmatter::user_events::template::PreparedTemplate::parse(prefix, ctx.text) else {
+        return Vec::new();
+    };
+    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_deref());
+    let keys: Vec<&str> = error.path.split('.').collect();
+    let span = if let Some(parse_error) = ctx.overlay.and_then(|overlay| overlay.parse_error.as_ref()) {
+        parse_error.span.clone()
+    } else if let Some(entry) = ast.filter(|_| error.path == "title").and_then(|ast| ast.entry_by_key_path(&["title"])) {
+        entry.value_span.clone()
+    } else if error.offset > 0 {
+        template_token(ctx.text, error.offset)
+    } else {
+        (1..=keys.len()).rev().find_map(|length| {
+            ast?.entry_by_key_path(&keys[..length]).map(|entry| entry.value_span.clone())
+        }).or_else(|| ast.map(FrontmatterAst::root_span))
+            .unwrap_or(0..ctx.text.lines().next().map_or(0, str::len))
+    };
+    let Some(range) = ctx.source_map.byte_range_to_lsp(span) else { return Vec::new(); };
+    let classification = error.classification.as_str();
+    // An untyped refusal is a declaration's shape (`schema/malformed`),
+    // named by one token, never by its prose.
+    let reason = error.problem.as_ref().map_or("invalid_template", |problem| problem.reason.as_str());
+    let subject = error.problem.as_ref().and_then(|problem| problem.subject.clone());
+    let mut found = diagnostic(range, DiagnosticSeverity::ERROR, source::SCHEMA, classification, error.to_string());
+    found.data = Some(serde_json::json!({
+        "classification": classification,
+        "path": error.path,
+        "reason": reason,
+        "subject": subject,
+    }));
+    let mut detail = serde_json::json!({ "reason": reason, "property": error.path });
+    if let Some(subject) = subject {
+        detail["name"] = subject.into();
+    }
+    vec![document_events::attach(ctx, found, classification, detail)]
+}
+
+/// The token a template refusal names at `offset`: a directive keyword, a
+/// frontmatter key, or an expression read, never past the line.
+fn template_token(text: &str, offset: usize) -> std::ops::Range<usize> {
+    let start = offset.min(text.len());
+    let rest = &text[start..];
+    let lead = if rest.starts_with("::") { 2 } else { 0 };
+    let length = rest[lead..].find(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '"' | '\'' | '}' | '(' | ')' | ',' | '='))
+        .map_or(rest.len(), |end| end + lead);
+    let length = if length == 0 { rest.chars().next().map_or(0, char::len_utf8) } else { length };
+    start..start + length
+}
+
 fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec<Diagnostic> {
     let Some(overlay) = ctx.overlay else {
         return Vec::new();
     };
+    if let Some(prefix) = crate::overlay::schema::user_event_template_prefix(ctx) {
+        return user_event_template_diagnostics(ctx, &prefix);
+    }
     let _host_functions = crate::providers::dsl::enter_host_functions(ctx);
     let mut out = Vec::new();
 
@@ -70,13 +132,18 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
             .source_map
             .byte_range_to_lsp(error.span.clone())
             .unwrap_or_else(zero_range);
-        out.push(diagnostic(
-            range,
-            DiagnosticSeverity::ERROR,
-            source::FRONTMATTER,
-            code::FM_YAML_PARSE,
-            error.message.clone(),
-        ));
+        let found = diagnostic(
+            range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::FM_YAML_PARSE, error.message.clone(),
+        );
+        let mut detail = serde_json::json!({"reason": "yaml_syntax"});
+        match error.rule {
+            None => detail["parser_message"] = error.message.clone().into(),
+            Some(rule) => {
+                detail["rule"] = rule.into();
+                if let Some(alias) = &error.alias { detail["alias"] = alias.clone().into(); }
+            }
+        }
+        out.push(document_events::attach(ctx, found, "frontmatter/malformed", detail));
     }
 
     if let Some(view) = overlay.host.as_deref() {
@@ -109,34 +176,44 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
             }
             if let Some(ast) = overlay.ast.as_deref() {
                 schema_advisory_diagnostics(ctx, ast, bundle, &mut out);
+                // A runnable Claudine prompt is judged by its passive launch
+                // verdict, which never reports a deferred property's absence.
+                let prompt = overlay.host.as_deref().filter(|_| !bundle.standalone_kind).and_then(|view| {
+                    let mode = view.prompt_mode()?;
+                    let lifecycle = host.unwrap_or(view.lifecycle());
+                    crate::validation_timing::part(|| required_property::passive_report(ctx, bundle, lifecycle, mode))
+                });
                 // One effective-schema validation drives both the generic schema
                 // problems and the expression pass, which reads it to decide
                 // whether a union as a whole rejects a malformed-expression value.
-                let report = crate::validation_timing::part(|| {
-                    let positions = PositionMap::new();
-                    if bundle.standalone_kind {
-                        bundle.effective.validate_data(&bundle.frontmatter_json, &positions)
-                    } else {
-                        bundle.effective.validate_with_options(
-                            &bundle.frontmatter_json, &positions, &ValidationOptions::default(),
-                        )
+                let generic;
+                let (report, grading) = match &prompt {
+                    Some(prompt) => (&prompt.launch.report, ProblemGrading::Prompt),
+                    None => {
+                        generic = crate::validation_timing::part(|| {
+                            let positions = PositionMap::new();
+                            if bundle.standalone_kind {
+                                bundle.effective.validate_data(&bundle.frontmatter_json, &positions)
+                            } else {
+                                bundle.effective.validate_with_options(
+                                    &bundle.frontmatter_json, &positions, &ValidationOptions::default(),
+                                )
+                            }
+                        });
+                        (&generic, ProblemGrading::Frontmatter)
                     }
-                });
+                };
                 // Likewise one expression-value set per publication: it decodes
                 // every Expression-typed value, and both passes read it.
                 let expression_values =
                     crate::providers::frontmatter::expression_values(ctx);
-                schema_problem_diagnostics(
-                    ctx,
-                    ast,
-                    bundle,
-                    &report,
-                    &expression_values,
-                    ProblemGrading::Frontmatter,
-                    &mut out,
-                );
+                schema_problem_diagnostics(ctx, ast, bundle, report, &expression_values, grading, &mut out);
+                // Ranges come from the tree, so a stale one would misplace them.
+                if let Some(prompt) = prompt.as_ref().filter(|_| !overlay.stale) {
+                    required_property::diagnostics(ctx, ast, bundle, &prompt.findings, &mut out);
+                }
                 style_diagnostics(ctx, ast, &mut out);
-                typed_expression_diagnostics(ctx, ast, &report, &expression_values, host, &mut out);
+                typed_expression_diagnostics(ctx, ast, report, &expression_values, host, &mut out);
             }
         }
         SchemaOutcome::Ready(None) => {}
@@ -182,43 +259,79 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
     if let SuggestionState::TriggerWarning(finding) = &overlay.suggestions {
         let span = trigger_error_range(ctx.text, finding.cause());
         let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
-        out.push(invalid_trigger_diagnostic_at(finding, range));
+        out.push(document_events::schema(ctx, invalid_trigger_diagnostic_at(finding, range), finding.cause()));
     }
 
     // Only a document whose `kind` names the trigger envelope, and that its
     // selected definition has not judged, carries this error.
     if let SuggestionState::TriggerError(error) = &overlay.suggestions {
         let span = trigger_error_range(ctx.text, error);
-        out.push(diagnostic(
-            ctx.source_map
-                .byte_range_to_lsp(span)
-                .unwrap_or_else(zero_range),
-            DiagnosticSeverity::ERROR,
-            source::SCHEMA,
-            code::SCHEMA_PREPARE,
-            error.to_string(),
-        ));
+        let found = diagnostic(
+            ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range),
+            DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_PREPARE, error.to_string(),
+        );
+        out.push(document_events::schema(ctx, found, error));
     }
 
     out
 }
 
-/// A configuration-level host registration warning (a refused entry, a
-/// same-host conflict), published on the file it names at its line and
-/// column, or at the top when it has none.
-pub(crate) fn registration_diagnostic(
+/// Maps a compiled-in source's virtual path to the matching copy of it a
+/// repository holds ([`crate::workspace::shipped_checkout_copy`]).
+pub(crate) type ShippedCopies<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+
+/// Where a configuration-level host registration warning (a refused entry,
+/// a same-host conflict) is published, and what: the file it names, at its
+/// line and column or at the top when it has none. A compiled-in source
+/// (an annotation a shipped partial wrote) is published on the matching
+/// copy `copies` finds, else on the first related site on disk (the
+/// importing namespace's list), with the compiled-in location written into
+/// the message; `None` when it names no file on disk at all.
+pub(crate) fn registration_publication(
     found: &darkmatter::config::registration::RegistrationDiagnostic,
     encoding: PositionEncoding,
-) -> Diagnostic {
-    let range = registration_range(found, encoding).unwrap_or_else(zero_range);
-    let mut message = found.message.clone();
-    for related in found.related.iter().filter(|related| !related.file.is_absolute()) {
-        let position = related.line.zip(related.column).map(|(line, column)| format!(":{line}:{column}")).unwrap_or_default();
-        message.push_str(&format!("\n{} (at {}{position})", related.message, related.file.display()));
+    copies: ShippedCopies<'_>,
+) -> Option<(PathBuf, Diagnostic)> {
+    if found.file.is_absolute() {
+        return Some((found.file.clone(), registration_diagnostic(found, encoding, copies, None)));
     }
-    let mut out = diagnostic(range, registration_severity(found), source::SCHEMA, found.code, message);
-    out.related_information = registration_related(found, encoding);
-    out
+    if let Some(copy) = copies(&found.file) {
+        return Some((copy, registration_diagnostic(found, encoding, copies, None)));
+    }
+    let site = found.related.iter().find(|related| related.file.is_absolute())?;
+    Some((site.file.clone(), registration_diagnostic(found, encoding, copies, Some(site))))
+}
+
+/// [`registration_publication`]'s diagnostic, ranged at `fallback` when the
+/// warning's own file cannot be opened.
+fn registration_diagnostic(
+    found: &darkmatter::config::registration::RegistrationDiagnostic,
+    encoding: PositionEncoding,
+    copies: ShippedCopies<'_>,
+    fallback: Option<&darkmatter::config::registration::RegistrationRelated>,
+) -> Diagnostic {
+    let range = match fallback {
+        Some(site) => position_range(site.line, site.line_prefix.as_deref(), encoding),
+        None => registration_range(found, encoding),
+    };
+    let mut message = found.message.clone();
+    if fallback.is_some() {
+        message.push_str(&format!("\n(at {})", textual_location(&found.file, found.line, found.column)));
+    }
+    for related in found.related.iter().filter(|related| !related.file.is_absolute() && copies(&related.file).is_none()) {
+        message.push_str(&format!("\n{} (at {})", related.message, textual_location(&related.file, related.line, related.column)));
+    }
+    let mut out = diagnostic(range.unwrap_or_else(zero_range), registration_severity(found), source::SCHEMA, found.code, message);
+    out.related_information = registration_related(found, encoding, copies);
+    let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
+    document_events::record(out, &record)
+}
+
+/// `file:line:column`, or as much of it as is known, for a location no
+/// editor can open.
+fn textual_location(file: &Path, line: Option<usize>, column: Option<usize>) -> String {
+    let position = line.zip(column).map(|(line, column)| format!(":{line}:{column}")).unwrap_or_default();
+    format!("{}{position}", file.display())
 }
 
 fn typed_expression_diagnostics(
@@ -238,29 +351,56 @@ fn typed_expression_diagnostics(
         }
     };
     let guarded = GuardedStackCalls::for_document(ctx, lifecycle);
+    refused_delay_diagnostic(ctx, ast, &guarded, out);
     expression_diagnostics(ctx, ast, report, values, lifecycle, &guarded, out);
     let stacks = std::cell::OnceCell::new();
-    stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), &guarded, out);
-    error_code_diagnostics(ctx, ast, (lifecycle, &stacks), out);
+    let actions = if ctx.overlay.is_some_and(|overlay| overlay.stale) {
+        action_calls::ActionCalls::default()
+    } else {
+        let walked = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
+        action_calls::action_call_diagnostics(ctx, ast, lifecycle, walked, out)
+    };
+    stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), (&guarded, &actions), out);
+    error_code_diagnostics(ctx, ast, (lifecycle, &stacks), &actions, out);
     if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
         interpolation_call_diagnostics(ctx, ast, lifecycle, out);
     }
+    action_calls::withdraw_schema_problems(&actions, out);
+}
+
+/// The parser's refusal of a recovery delay literal, at the `delay` key it
+/// names, with the library's typed `lifecycle/invalid-value/duration` facts.
+fn refused_delay_diagnostic(ctx: &DocumentContext, ast: &FrontmatterAst, guarded: &GuardedStackCalls, out: &mut Vec<Diagnostic>) {
+    let Some(error @ darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration { property, .. }) = &guarded.refused_delay else {
+        return;
+    };
+    let Some(span) = ast.entry_by_dotted(property).and_then(|entry| entry.key_span.clone()) else {
+        return;
+    };
+    let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
+    let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::LIFECYCLE_INVALID_DELAY, error.to_string());
+    out.push(document_events::lifecycle(ctx, found, error));
 }
 
 /// A registration warning's secondary locations (the earlier declaration a
-/// name or alias collides with, the built-in a catalog name reuses), each
-/// positioned like the primary range. Embedded locations use the message.
+/// name or alias collides with, the built-in a catalog name reuses, the
+/// namespace list an inherited annotation is checked against), each
+/// positioned like the primary range. A compiled-in source links to the
+/// matching copy `copies` finds; one without a copy, like any embedded
+/// location, is left to the message.
 fn registration_related(
     found: &darkmatter::config::registration::RegistrationDiagnostic,
     encoding: PositionEncoding,
+    copies: ShippedCopies<'_>,
 ) -> Option<Vec<DiagnosticRelatedInformation>> {
     let related: Vec<DiagnosticRelatedInformation> = found
         .related
         .iter()
         .filter_map(|related| {
             let range = position_range(related.line, related.line_prefix.as_deref(), encoding).unwrap_or_else(zero_range);
+            let copy = copies(&related.file);
             Some(DiagnosticRelatedInformation {
-                location: Location { uri: file_path_to_uri(&related.file)?, range },
+                location: Location { uri: file_path_to_uri(copy.as_deref().unwrap_or(&related.file))?, range },
                 message: related.message.clone(),
             })
         })
@@ -279,7 +419,7 @@ fn registration_range(
     position_range(found.line, found.line_prefix.as_deref(), encoding)
 }
 
-fn position_range(line: Option<usize>, line_prefix: Option<&str>, encoding: PositionEncoding) -> Option<Range> {
+pub(super) fn position_range(line: Option<usize>, line_prefix: Option<&str>, encoding: PositionEncoding) -> Option<Range> {
     let line = u32::try_from(line?.saturating_sub(1)).unwrap_or(u32::MAX);
     let start = Position::new(line, line_prefix.map_or(0, |prefix| encoding.units(prefix)));
     Some(Range { start, end: start })
@@ -313,8 +453,10 @@ fn host_diagnostics(
             (false, None) => format!("{} ({})", found.message, found.file.display()),
         };
         let mut published = diagnostic(range, severity, source::SCHEMA, found.code, message);
-        published.related_information = registration_related(found, ctx.source_map.encoding());
-        out.push(published);
+        published.related_information =
+            registration_related(found, ctx.source_map.encoding(), &|source| ctx.shipped_checkout_copy(source));
+        let record = darkmatter::markdown::compose::report_diagnostics::registration_diagnostic(found);
+        out.push(document_events::record(published, &record));
     }
     let Some(ast) = ast else {
         return;
@@ -324,7 +466,7 @@ fn host_diagnostics(
             continue;
         };
         let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
-        out.push(diagnostic(
+        let found = diagnostic(
             range,
             DiagnosticSeverity::WARNING,
             source::SCHEMA,
@@ -334,7 +476,9 @@ fn host_diagnostics(
                 key = event.key,
                 host = event.host,
             ),
-        ));
+        );
+        let detail = serde_json::json!({"reason": "host_not_identified", "event": event.key, "host": event.host});
+        out.push(document_events::attach(ctx, found, "lifecycle/unknown", detail));
     }
 }
 
@@ -349,13 +493,13 @@ pub(crate) fn schema_advisory_diagnostics(
         .and_then(|entry| ctx.source_map.byte_range_to_lsp(entry.value_span.clone()))
         .unwrap_or_else(zero_range);
     out.extend(bundle.advisories.iter().map(|advisory| {
-        diagnostic(
-            range,
-            DiagnosticSeverity::WARNING,
-            advisory.source(),
-            advisory.code(),
-            advisory.message(),
-        )
+        let found = diagnostic(range, DiagnosticSeverity::WARNING, advisory.source(), advisory.code(), advisory.message());
+        let (classification, reason) = match advisory.kind() {
+            simplified_schema::SchemaAdvisoryKind::MissingSimplifiedEnvelope => ("schema/malformed", "missing_simplified_envelope"),
+        };
+        document_events::attach(ctx, found, classification, serde_json::json!({
+            "reason": reason, "file": biscuit_file::to_forward_slash_string(advisory.path()),
+        }))
     }));
 }
 
@@ -367,7 +511,22 @@ pub fn invalid_trigger_diagnostic(finding: &InvalidTriggerFinding) -> Diagnostic
         let start = Position::new(u32::try_from(line.saturating_sub(1)).unwrap_or(u32::MAX), 0);
         Range::new(start, start)
     });
-    invalid_trigger_diagnostic_at(finding, range)
+    let published = invalid_trigger_diagnostic_at(finding, range);
+    let mut record = darkmatter::findings::Diagnostic::projected(
+        finding.code(), darkmatter::findings::Severity::Warning, finding.message(), None,
+    ).with_source(darkmatter::findings::DiagnosticSource {
+        file: finding.source().path().map(std::path::Path::to_path_buf),
+        line: finding.position().map(|(line, _)| line),
+        column: finding.position().map(|(_, column)| column), section: None, inserted: false,
+    });
+    if let Some(path) = finding.cause_path() {
+        record.related.push(darkmatter::findings::DiagnosticRelated {
+            message: "the trigger's schema failed to load here".into(),
+            source: darkmatter::findings::DiagnosticSource::file_only(Some(path.to_path_buf())),
+        });
+    }
+    darkmatter::user_events::document_schema::schema_error(&mut record, finding.cause(), false);
+    document_events::record(published, &record)
 }
 
 /// The skipped-trigger warning at `range`, with the payload or import its
@@ -511,7 +670,7 @@ fn schema_prepare_diagnostic_with_origin(
     if !related.is_empty() {
         diagnostic.related_information = Some(related);
     }
-    out.push(diagnostic);
+    out.push(document_events::schema(ctx, diagnostic, error));
 }
 
 /// A located failure's secondary ranges in this document, as related
@@ -595,6 +754,11 @@ pub(crate) enum ProblemGrading<'a> {
     /// Markdown frontmatter: a missing required key is reported only in
     /// strict mode, since composition can still supply it.
     Frontmatter,
+    /// A runnable Claudine prompt judged by its passive launch verdict: as
+    /// [`Self::Frontmatter`], except that a missing top-level key (always a
+    /// `required; eager` input there) is a warning in either mode, since a
+    /// caller can still supply it.
+    Prompt,
     /// A whole YAML document, `validation` its library judgment: nothing
     /// supplies or strips a value later, so a missing required key and an
     /// undeclared key are errors (as `md schema validate` fails on them), and
@@ -649,14 +813,22 @@ pub(crate) fn schema_problem_diagnostics(
         );
         specialized.related_information = schema_origin_related(ctx, bundle, problem);
         specialized.data = Some(schema_problem_data(problem));
-        out.push(specialized);
+        out.push(document_events::problem(ctx, specialized, problem, false));
     }
 
     for problem in report.problems.iter().chain(&report.key_advice) {
         if specialized_paths.contains(&problem.path) && problem.code != ValidationProblemCode::NearMissKey {
             continue;
         }
-        let Some((code_value, severity)) = classify(problem.code, ctx.config.schema.strict, grading) else {
+        let caller_input = matches!(grading, ProblemGrading::Prompt)
+            && problem.code == ValidationProblemCode::MissingRequired
+            && problem.instance_path.is_empty();
+        let classified = if caller_input {
+            Some((code::SCHEMA_MISSING_REQUIRED, DiagnosticSeverity::WARNING))
+        } else {
+            classify(problem.code, ctx.config.schema.strict, grading)
+        };
+        let Some((code_value, severity)) = classified else {
             continue;
         };
         // Without a context no file value was resolved for this document; its
@@ -700,7 +872,7 @@ pub(crate) fn schema_problem_diagnostics(
         );
         diagnostic.related_information = schema_origin_related(ctx, bundle, problem);
         diagnostic.data = Some(schema_problem_data(problem));
-        out.push(diagnostic);
+        out.push(document_events::problem(ctx, diagnostic, problem, false));
     }
 
     // Deferred-composition values (`$(...)` / `{{ … }}`) are intentionally NOT
@@ -862,7 +1034,7 @@ fn semantic_authored_diagnostics(
         if !related.is_empty() {
             specialized.related_information.get_or_insert_with(Vec::new).extend(related);
         }
-        out.push(specialized);
+        out.push(document_events::schema(ctx, specialized, &error));
         diagnosed.insert(value.pointer.clone());
     }
     diagnosed
@@ -1057,7 +1229,7 @@ fn expression_diagnostics(
     let mut unreported_errors = std::collections::HashMap::new();
     let stale = ctx.overlay.is_some_and(|overlay| overlay.stale);
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
 
     for value in expression_values {
         let expression = value.expression();
@@ -1072,7 +1244,7 @@ fn expression_diagnostics(
             // it is not yet a final expression to parse or resolve. Only a
             // pending value can hold a nested span, which a predicate never
             // re-interpolates.
-            if !stale && nested_span::lifecycle::is_predicate(&path) {
+            if !stale && lifecycle.is_predicate(&path) {
                 nested_span::predicate_diagnostic(ctx, value, out);
             }
             continue;
@@ -1109,13 +1281,15 @@ fn expression_diagnostics(
                     .filter(|span| span.start < span.end)
                     .unwrap_or_else(|| value.expression_span());
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                    out.push(diagnostic(
-                        range,
-                        DiagnosticSeverity::ERROR,
-                        source::FRONTMATTER,
+                    let found = diagnostic(
+                        range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
                         error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED),
                         format!("malformed expression: {}", error.message),
-                    ));
+                    );
+                    out.push(document_events::attach(ctx, found, "expression/malformed",
+                        darkmatter::markdown::compose::directive_failure::with_syntax_facts(&error.failure, serde_json::json!({
+                            "reason": "parse", "expression": expression, "property": value.entry.pointer,
+                        }))));
                 }
             }
             Ok(parsed) => {
@@ -1140,8 +1314,9 @@ fn expression_diagnostics(
                     }
                     // A lifecycle stack's value gets call findings only.
                     None => {
-                        let found = if lifecycle.stack_event(&path).is_some() {
-                            calls.check_stack(&parsed, expression)
+                        let found = if let Some(event) = lifecycle.stack_event(&path) {
+                            let proofs = crate::overlay::error_codes::guard_codes(ast, value.index);
+                            calls.check_stack(&parsed, expression, &event, &proofs)
                         } else {
                             calls.check(&parsed, expression)
                         };
@@ -1155,29 +1330,22 @@ fn expression_diagnostics(
                 for (name, span) in crate::overlay::expressions::unknown_function_calls(&parsed, expression) {
                     let doc_span = value.project(span).unwrap_or_else(|| value.expression_span());
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                        out.push(diagnostic(
-                            range,
-                            DiagnosticSeverity::ERROR,
-                            source::FRONTMATTER,
-                            code::EXPRESSION_UNKNOWN_FUNCTION,
+                        let found = diagnostic(
+                            range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_FUNCTION,
                             crate::overlay::expressions::unknown_function_message(&name),
-                        ));
+                        );
+                        out.push(document_events::unknown_function(ctx, found, &name));
                     }
                 }
                 let Some(known_roots) = &known_roots else {
                     continue;
                 };
                 let view = known_roots.view(event.as_ref());
-                for (span, message) in crate::overlay::expressions::unavailable_global_reads(&parsed, &view) {
+                for (span, message) in crate::overlay::expressions::unavailable_global_findings(&parsed, &view) {
                     let doc_span = value.project(span).unwrap_or_else(|| value.expression_span());
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                        out.push(diagnostic(
-                            range,
-                            DiagnosticSeverity::ERROR,
-                            source::FRONTMATTER,
-                            code::EXPRESSION_UNAVAILABLE_GLOBAL,
-                            message,
-                        ));
+                        let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
+                        out.push(document_events::unavailable_global(ctx, found, message));
                     }
                 }
                 let findings = known_roots.findings(
@@ -1207,14 +1375,15 @@ fn expression_diagnostics(
                     };
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                         let diagnostic = crate::providers::dsl::undeclared_property_diagnostic(
-                            range,
-                            source::FRONTMATTER,
-                            &finding,
+                            ctx, range, source::FRONTMATTER, &finding,
+                            if lifecycle.is_predicate(&path) { ValueSite::Condition } else { ValueSite::Interpolation },
                         );
                         // On an alias token every finding shares one range, so
                         // a repeated identifier would repeat the diagnostic. Only
                         // this value's findings can match: the token is its own.
-                        if value.is_exact() || !out[first..].contains(&diagnostic) {
+                        if value.is_exact() || !out[first..].iter().any(|earlier| {
+                            earlier.range == diagnostic.range && earlier.code == diagnostic.code && earlier.message == diagnostic.message
+                        }) {
                             out.push(diagnostic);
                         }
                     }
@@ -1238,7 +1407,7 @@ fn stack_expression_diagnostics<'a>(
     ast: &'a FrontmatterAst,
     expression_values: &[ExpressionValue<'_>],
     (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
-    guarded: &GuardedStackCalls,
+    (guarded, actions): (&GuardedStackCalls, &action_calls::ActionCalls),
     out: &mut Vec<Diagnostic>,
 ) {
     if ctx.overlay.is_some_and(|overlay| overlay.stale) {
@@ -1253,25 +1422,47 @@ fn stack_expression_diagnostics<'a>(
         .iter()
         .filter(|expression| !typed.contains(&expression.index));
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
     let mut checked_entries = std::collections::HashSet::new();
     let mut views = std::collections::HashMap::new();
     for expression in stacks {
+        // An action written as a call is checked through its operands: its
+        // outer name is a lifecycle verb, never an expression function. Any
+        // other action slot's text is not an expression.
+        let (call, late_shell) = match expression.action_slot().map(|_| actions.verdict(expression.index)) {
+            None => (None, false),
+            Some(Some(action_calls::Verdict::Call { call, late_shell })) => (Some(call), *late_shell),
+            Some(_) => continue,
+        };
         let Ok(parsed) = expression.parse() else {
             continue;
         };
+        let operands: Vec<&darkmatter::markdown::compose::expression::SpannedExpr> = match call {
+            Some(call) => call.operands.iter().collect(),
+            None => vec![&parsed],
+        };
+        let refused = guarded.refused_shell_reads(ast, expression.index, &parsed);
         match guarded.surface(ast, expression.index) {
             // The library checked the whole scalar at its site; report it once.
             Some(surface) => {
                 if checked_entries.insert(expression.index) {
                     let checks: Vec<_> = surface.checks.iter().map(|found| found.check.clone()).collect();
                     for found in crate::diagnostics::call_check::check_diagnostics(&checks, calls.strict) {
+                        let outer = surface.outer_call.is_some()
+                            && found.check().map(|check| &check.span) == surface.outer_call.as_ref();
+                        let found = if outer {
+                            let property = action_calls::authored_property(&ast.path_at(expression.index));
+                            actions.report(&expression.entry.pointer);
+                            found.of_action(property.to_string(), expression.event.name().to_string())
+                        } else {
+                            found
+                        };
                         let doc_span = expression.scalar_range(found.span.clone());
                         calls.push(ctx, doc_span, found, out);
                     }
                 }
                 // The library's checks skip a host function it knows nothing about.
-                for found in crate::diagnostics::call_check::incomplete_diagnostics(&parsed) {
+                for found in operands.iter().flat_map(|operand| crate::diagnostics::call_check::incomplete_diagnostics(operand)) {
                     let doc_span = expression.range(found.span.clone());
                     calls.push(ctx, doc_span, found, out);
                 }
@@ -1280,29 +1471,43 @@ fn stack_expression_diagnostics<'a>(
                     calls.push(ctx, doc_span, found, out);
                 }
             }
+            // A refused shell text never runs, so its calls have no verdict.
+            None if !refused.is_empty() => {}
             None => {
-                for found in calls.check_stack(&parsed, &expression.text) {
-                    let doc_span = expression.range(found.span.clone());
-                    calls.push(ctx, doc_span, found, out);
+                let proofs = crate::overlay::error_codes::guard_codes(ast, expression.index);
+                for operand in &operands {
+                    for found in calls.check_stack(operand, &expression.text, &expression.event, &proofs) {
+                        let doc_span = expression.range(found.span.clone());
+                        calls.push(ctx, doc_span, found, out);
+                    }
                 }
             }
         }
         let view = views.entry(expression.event.id()).or_insert_with(|| known_roots.view(Some(&expression.event)));
-        let mut push = |span: std::ops::Range<usize>, severity, code_value: &str, message: String| {
+        let unknown = operands.iter().flat_map(|operand| crate::overlay::expressions::unknown_function_calls(operand, &expression.text));
+        for (name, span) in unknown {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
-                out.push(diagnostic(range, severity, source::FRONTMATTER, code_value, message));
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
+                    code::EXPRESSION_UNKNOWN_FUNCTION, crate::overlay::expressions::unknown_function_message(&name));
+                out.push(document_events::unknown_function(ctx, found, &name));
             }
-        };
-        for (name, span) in crate::overlay::expressions::unknown_function_calls(&parsed, &expression.text) {
-            push(
-                span,
-                DiagnosticSeverity::ERROR,
-                code::EXPRESSION_UNKNOWN_FUNCTION,
-                crate::overlay::expressions::unknown_function_message(&name),
-            );
         }
-        for (span, message) in crate::overlay::expressions::unavailable_global_reads(&parsed, view) {
-            push(span, DiagnosticSeverity::ERROR, code::EXPRESSION_UNAVAILABLE_GLOBAL, message);
+        // A late read in a `shell(…)` call is reported as that call's refusal.
+        let mut unavailable = if late_shell {
+            Vec::new()
+        } else {
+            crate::overlay::expressions::unavailable_global_findings(&parsed, view)
+        };
+        for (span, read) in refused {
+            if !unavailable.iter().any(|(found, _)| *found == span) {
+                unavailable.push((span, read));
+            }
+        }
+        for (span, message) in unavailable {
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
+                out.push(document_events::unavailable_global(ctx, found, message));
+            }
         }
         let quote = ctx
             .text
@@ -1321,7 +1526,10 @@ fn stack_expression_diagnostics<'a>(
                 without_fix(finding)
             };
             if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-                out.push(crate::providers::dsl::undeclared_property_diagnostic(range, source::FRONTMATTER, &finding));
+                out.push(crate::providers::dsl::undeclared_property_diagnostic(
+                    ctx, range, source::FRONTMATTER, &finding,
+                    if lifecycle.is_predicate(&ast.path_at(expression.index)) { ValueSite::Condition } else { ValueSite::Interpolation },
+                ));
             }
         }
     }
@@ -1335,13 +1543,11 @@ fn stack_expression_diagnostics<'a>(
 type StackWalk<'a> = std::cell::OnceCell<Vec<crate::overlay::event_views::StackExpression<'a>>>;
 
 /// Checks of a handler's error matching against the codes its stack knows
-/// ([`crate::overlay::error_codes`]): a string compared with `err.code` (or
-/// `err.cause.code`) that is no known code, where the set checks it (any code
-/// for a host publishing its codes, only a `dm.list` code otherwise), is
-/// `dm.expression.unknown_error_code`, and an `err.detail.<field>` (or
-/// `err.cause.detail.<field>`) read where a guard proves that subject's code,
-/// of a field no known proven code declares, is
-/// `dm.expression.undeclared_member`. Both are warnings ranged on the
+/// ([`crate::overlay::error_codes`]): a string compared with a member of `err`
+/// that lists its values and not that one (for a code, any the host does not
+/// publish, or only an unknown `dm.list` code when it publishes none), is
+/// `dm.expression.unknown_error_code`. An event member outside its shared
+/// or guarded detail declaration is `dm.expression.undeclared_member`. Both are warnings ranged on the
 /// string's text or the field (a bracket key with its quotes). Every stack
 /// expression is read, schema-typed or not; one that does not parse and a
 /// stale tree report nothing.
@@ -1349,6 +1555,7 @@ fn error_code_diagnostics<'a>(
     ctx: &DocumentContext,
     ast: &'a FrontmatterAst,
     (lifecycle, stacks): (&crate::overlay::event_views::LifecycleHost, &StackWalk<'a>),
+    actions: &action_calls::ActionCalls,
     out: &mut Vec<Diagnostic>,
 ) {
     use crate::overlay::error_codes;
@@ -1357,42 +1564,66 @@ fn error_code_diagnostics<'a>(
     }
     let stacks = stacks.get_or_init(|| crate::overlay::event_views::stack_expressions(lifecycle, ctx.text, ast, |_| false));
     for expression in stacks {
+        if expression.action_slot().is_some()
+            && !matches!(actions.verdict(expression.index), Some(action_calls::Verdict::Call { .. }))
+        {
+            continue;
+        }
         let codes = expression.event.error_codes();
         let Ok(parsed) = expression.parse() else { continue };
-        let mut push = |span: std::ops::Range<usize>, code_value: &str, message: String| {
-            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
-                out.push(diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code_value, message));
-            }
-        };
-        for (code, span) in error_codes::compared_codes(&parsed) {
-            if codes.detail(&code).is_some() || !codes.checks(&code) {
-                continue;
-            }
-            let known: Vec<String> = codes.iter().map(|(known, _)| known.to_string()).collect();
-            let what = if codes.is_closed() { "an error code this host registers" } else { "a Darkmatter list error code" };
-            let message = match darkmatter::catalog::suggest_strings(&known, &code, 1).first() {
-                Some(near) => format!("`{code}` is not {what}; did you mean `{near}`?"),
-                None => format!("`{code}` is not {what}, so the comparison never holds"),
-            };
-            push(span, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
-        }
         let outer = error_codes::guard_codes(ast, expression.index);
-        for read in error_codes::detail_reads(&parsed, &outer) {
-            let declared: Vec<&[error_codes::DetailField]> = read.codes.iter().filter_map(|code| codes.detail(code)).collect();
-            if declared.is_empty() || declared.iter().any(|detail| detail.iter().any(|field| field.name == read.field)) {
-                continue;
-            }
-            let proven = read.codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", ");
-            let fields: Vec<&str> = declared.iter().flat_map(|detail| detail.iter().map(|field| field.name.as_str())).collect();
-            let spelling = read.spelling();
-            let message = match fields.as_slice() {
-                [] => format!("`{spelling}` is not declared by {proven}, which carries no detail, so it reads `null`"),
-                _ => format!(
-                    "`{spelling}` is not declared by {proven}, so it reads `null`; its detail is {}",
-                    fields.iter().map(|field| format!("`{field}`")).collect::<Vec<_>>().join(", ")
-                ),
+        for compared in error_codes::compared_values(&parsed, &outer) {
+            let value = compared.value;
+            let spelling = error_codes::spelling(&expression.text, &compared.steps);
+            let is_code = compared.member() == "code" && error_codes::is_classification(&compared.steps);
+            let known = match compared.known_values(codes) {
+                Some(known) => known,
+                // A host with an open set of codes checks list codes alone.
+                None if is_code && codes.checks(value) => codes.codes().map(str::to_string).collect(),
+                None => continue,
             };
-            push(read.span.clone(), code::EXPRESSION_UNDECLARED_MEMBER, message);
+            if known.iter().any(|known| known == value) { continue; }
+            let unknown_code = is_code && !codes.contains(value);
+            let what = match (unknown_code, codes.is_closed()) {
+                (true, true) => "an error code this host registers".to_string(),
+                (true, false) => "a Darkmatter list error code".to_string(),
+                (false, _) => format!("a value `{spelling}` can have"),
+            };
+            let near = darkmatter::catalog::suggest_strings(&known, value, 1).first().cloned();
+            let message = match &near {
+                Some(near) => format!("`{value}` is not {what}; did you mean `{near}`?"),
+                None => format!("`{value}` is not {what}, so the comparison never holds"),
+            };
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(compared.span.clone())) {
+                let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
+                let mut detail = if unknown_code {
+                    serde_json::json!({"reason": "unknown_error_code", "name": value, "host_registered": codes.is_closed()})
+                } else {
+                    serde_json::json!({"reason": "unknown_event_value", "name": value, "member": spelling})
+                };
+                if let Some(near) = near { detail["suggestion"] = near.into(); }
+                out.push(document_events::attach(ctx, found, "expression/unknown", detail));
+            }
+        }
+        for read in error_codes::event_reads(&parsed, &outer) {
+            for (index, field) in read.steps.iter().enumerate().skip(1) {
+                let Some(name) = field.key() else { continue };
+                let declared = codes.members(&read.steps[..index], &read.proofs);
+                if declared.open || declared.fields.iter().any(|field| field.name == name) { continue; }
+                let steps = &read.steps[..=index];
+                let spelling = error_codes::spelling(&expression.text, steps);
+                let context = error_codes::detail_proofs(steps, &read.proofs).filter(|codes| !codes.is_empty())
+                    .map(|codes| codes.iter().map(|code| format!("`{code}`")).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_else(|| "the event schema".to_string());
+                let message = format!("`{spelling}` is not declared by {context}, so it reads `null`");
+                if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(field.span.clone())) {
+                    let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNDECLARED_MEMBER, message);
+                    out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
+                        "reason": "undeclared_event_member", "name": spelling,
+                    })));
+                }
+                break;
+            }
         }
     }
 }
@@ -1405,44 +1636,128 @@ fn error_code_diagnostics<'a>(
 /// and never carried across events, exactly as the host's composition types
 /// it.
 ///
-/// Empty when the lifecycle does not parse under the host (the parser's
-/// error to report); a stack scalar the library does not check (a `set`
-/// shell value) keeps the unguarded per-expression check.
+/// Empty when the lifecycle does not parse under the host; a stack scalar
+/// the library does not check (a `set` shell value) keeps the per-expression
+/// check under the codes its `when` items prove, unless preflight refuses it.
 struct GuardedStackCalls {
     surfaces: std::collections::HashMap<Vec<darkmatter::lifecycle::AuthoredSegment>, darkmatter::lifecycle::LifecycleSurfaceCalls>,
+    /// The shell texts preflight fixes before any event fires
+    /// ([`darkmatter::lifecycle::preflight_shell_locations`]).
+    preflight_shells: std::collections::HashSet<Vec<darkmatter::lifecycle::AuthoredSegment>>,
+    /// The parser's refusal of a recovery delay literal. The schema types a
+    /// delay as any string, so only the parser's duration grammar sees it;
+    /// the parser's other refusals repeat what schema validation reports.
+    refused_delay: Option<darkmatter::lifecycle::error::LifecycleError>,
 }
 
 impl GuardedStackCalls {
     fn for_document(ctx: &DocumentContext, host: &crate::overlay::event_views::LifecycleHost) -> Self {
         let mut surfaces = std::collections::HashMap::new();
-        if let Some(bundle) = ctx.overlay.and_then(|overlay| overlay.bundle())
-            && let Ok(lifecycle) = host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)
-        {
-            let found = darkmatter::lifecycle::lifecycle_call_checks(
+        let mut preflight_shells = std::collections::HashSet::new();
+        let parsed = ctx.overlay.and_then(|overlay| overlay.bundle())
+            .map(|bundle| (bundle, host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)));
+        if let Some((bundle, parsed)) = parsed {
+            let lifecycle = match parsed {
+                Ok(lifecycle) => lifecycle,
+                Err(error) => {
+                    let refused_delay = matches!(error, darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration { .. })
+                        .then_some(error);
+                    return Self { surfaces, preflight_shells, refused_delay };
+                }
+            };
+            let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
                 &bundle.frontmatter_json,
                 &lifecycle,
                 host.registry(),
                 Some(&bundle.effective),
+                Some(host.template_types()),
             );
             for surface in found {
                 surfaces.insert(surface.location.clone(), surface);
             }
+            preflight_shells.extend(darkmatter::lifecycle::preflight_shell_locations(
+                &bundle.frontmatter_json,
+                &lifecycle,
+                host.registry(),
+            ));
+            for (container, events, lifecycle) in nested_lifecycles(&bundle.frontmatter_json, host, ctx.path) {
+                let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
+                    &events,
+                    &lifecycle,
+                    host.registry(),
+                    Some(&bundle.effective),
+                    Some(host.template_types()),
+                );
+                for surface in found {
+                    let location = container.iter().chain(&surface.location).cloned().collect();
+                    surfaces.insert(location, surface);
+                }
+                let shells = darkmatter::lifecycle::preflight_shell_locations(&events, &lifecycle, host.registry());
+                preflight_shells.extend(
+                    shells.iter().map(|shell| container.iter().chain(shell).cloned().collect()),
+                );
+            }
         }
-        Self { surfaces }
+        Self { surfaces, preflight_shells, refused_delay: None }
     }
 
     /// The library's surface at the frontmatter entry `index`.
     fn surface(&self, ast: &FrontmatterAst, index: usize) -> Option<&darkmatter::lifecycle::LifecycleSurfaceCalls> {
-        let location: Vec<darkmatter::lifecycle::AuthoredSegment> = ast
-            .path_at(index)
-            .into_iter()
-            .map(|segment| match segment {
-                crate::overlay::FmPathSegment::Key(key) => darkmatter::lifecycle::AuthoredSegment::Key(key.to_string()),
-                crate::overlay::FmPathSegment::Index(index) => darkmatter::lifecycle::AuthoredSegment::Index(index),
-            })
-            .collect();
-        self.surfaces.get(&location)
+        self.surfaces.get(&authored_location(ast, index))
     }
+
+    /// The reads of `parsed`, an expression of the entry `index`, that
+    /// preflight refuses because they sit in a shell text it fixes.
+    fn refused_shell_reads(
+        &self,
+        ast: &FrontmatterAst,
+        index: usize,
+        parsed: &darkmatter::markdown::compose::expression::SpannedExpr,
+    ) -> Vec<(darkmatter::markdown::span::SourceSpan, darkmatter::markdown::compose::expression::binding::UnavailableBinding)> {
+        if !self.preflight_shells.contains(&authored_location(ast, index)) {
+            return Vec::new();
+        }
+        let view = darkmatter::lifecycle::md_host::MdShellAuditBindings::view();
+        crate::overlay::expressions::unavailable_global_findings(parsed, &view)
+    }
+}
+
+fn authored_location(ast: &FrontmatterAst, index: usize) -> Vec<darkmatter::lifecycle::AuthoredSegment> {
+    ast.path_at(index).iter().map(crate::overlay::event_views::authored_segment).collect()
+}
+
+/// Each mapping that holds nested stacks: its path, the stacks' keys alone as
+/// the mapping they were parsed from, and their lifecycle. One whose stacks
+/// do not parse is left out, as an unparsed root lifecycle is.
+fn nested_lifecycles(
+    frontmatter: &serde_json::Value,
+    host: &LifecycleHost,
+    path: &std::path::Path,
+) -> Vec<(Vec<darkmatter::lifecycle::AuthoredSegment>, serde_json::Value, darkmatter::lifecycle::LifecycleConfig)> {
+    use darkmatter::lifecycle::AuthoredSegment;
+    let mut containers: Vec<(Vec<AuthoredSegment>, serde_json::Map<String, serde_json::Value>)> = Vec::new();
+    for stack in host.nested() {
+        let Some((AuthoredSegment::Key(key), container)) = stack.split_last() else { continue };
+        let value = stack.iter().try_fold(frontmatter, |value, segment| match segment {
+            AuthoredSegment::Key(key) => value.get(key),
+            AuthoredSegment::Index(index) => value.get(*index),
+        });
+        let Some(value) = value else { continue };
+        match containers.iter_mut().find(|(path, _)| path == container) {
+            Some((_, events)) => {
+                events.insert(key.clone(), value.clone());
+            }
+            None => containers.push((container.to_vec(), serde_json::Map::from_iter([(key.clone(), value.clone())]))),
+        }
+    }
+    containers
+        .into_iter()
+        .filter_map(|(container, events)| {
+            let events = serde_json::Value::Object(events);
+            let lifecycle = host.parse_lifecycle(&events, path).ok()?;
+            Some((container, events, lifecycle))
+        })
+        .collect()
 }
 
 /// The design-time call and member checks over the `{{ … }}` spans of frontmatter values
@@ -1460,7 +1775,7 @@ fn interpolation_call_diagnostics(
         return;
     }
     let declared = crate::diagnostics::call_check::declared_types(ctx);
-    let calls = FrontmatterCalls::new(ctx, &declared);
+    let calls = FrontmatterCalls::new(ctx, lifecycle, &declared);
     for interpolation in crate::overlay::expressions::frontmatter_interpolations(ctx.text, ast) {
         let path = ast.path_at(interpolation.index);
         if matches!(path.first(), Some(crate::overlay::FmPathSegment::Key("$schema")))
@@ -1494,7 +1809,7 @@ fn shell_member_diagnostics(
     calls: &FrontmatterCalls<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    use darkmatter::markdown::compose::{FrontmatterShellBody, parse_frontmatter_shell_value_spanned};
+    use darkmatter::markdown::compose::{FrontmatterShellBody, ShellPiece, parse_frontmatter_shell_value_spanned};
     for (index, entry) in ast.entries().iter().enumerate() {
         let path = ast.path_at(index);
         let [crate::overlay::FmPathSegment::Key(key)] = path.as_slice() else {
@@ -1514,14 +1829,17 @@ fn shell_member_diagnostics(
         else {
             continue;
         };
-        for (_, span) in ternary.member_pieces(&value) {
+        for (piece, span) in ternary.member_pieces(&value) {
             let source = &value[span.clone()];
             let Ok(parsed) = crate::overlay::expressions::parse(source) else {
                 continue;
             };
             for found in calls.check_members(&parsed, source) {
                 let doc_span = projection.range(span.start + found.span.start..span.start + found.span.end);
-                calls.push(ctx, doc_span, found, out);
+                if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
+                    let site = if piece == ShellPiece::Condition { ValueSite::Condition } else { ValueSite::Interpolation };
+                    out.push(crate::diagnostics::call_check::lsp_diagnostic(ctx, range, source::FRONTMATTER, found, site));
+                }
             }
         }
     }
@@ -1532,12 +1850,18 @@ fn shell_member_diagnostics(
 /// through [`GuardedStackCalls`]; this site serves the rest.
 struct FrontmatterCalls<'d> {
     site: darkmatter::markdown::compose::expression::TypeScope<'d>,
+    lifecycle: &'d LifecycleHost,
     strict: bool,
 }
 
 impl<'d> FrontmatterCalls<'d> {
-    fn new(ctx: &DocumentContext, declared: &'d darkmatter::markdown::compose::expression::DeclaredTypes<'d>) -> Self {
+    fn new(
+        ctx: &DocumentContext,
+        lifecycle: &'d LifecycleHost,
+        declared: &'d darkmatter::markdown::compose::expression::DeclaredTypes<'d>,
+    ) -> Self {
         Self {
+            lifecycle,
             site: darkmatter::markdown::compose::expression::TypeScope::unguarded(declared),
             strict: ctx.config.expressions.strict,
         }
@@ -1567,8 +1891,16 @@ impl<'d> FrontmatterCalls<'d> {
         &self,
         expr: &darkmatter::markdown::compose::expression::SpannedExpr,
         text: &str,
+        event: &crate::overlay::event_views::StackEvent,
+        proofs: &[crate::overlay::error_codes::Proof],
     ) -> Vec<crate::diagnostics::call_check::CallDiagnostic> {
-        crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &self.site, self.strict)
+        use darkmatter::markdown::compose::expression::{Polarity, TypeScope};
+        let types = event.error_codes().template_types();
+        let declared = self.site.declared().with_event_types(types).with_binding_view(event.globals());
+        let site = proofs.iter().fold(TypeScope::unguarded(&declared), |scope, proof| {
+            scope.assume(&proof.guard(), Polarity::True)
+        });
+        crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &site, self.strict)
     }
 
     /// Unknown-`current`-member findings alone, for a stack surface whose
@@ -1588,8 +1920,13 @@ impl<'d> FrontmatterCalls<'d> {
         found: crate::diagnostics::call_check::CallDiagnostic,
         out: &mut Vec<Diagnostic>,
     ) {
+        let site = ctx.overlay.and_then(|overlay| overlay.ast.as_deref()).and_then(|ast| {
+            let entry = ast.entry_at_offset(doc_span.start)?;
+            let index = ast.entries().iter().position(|candidate| std::ptr::eq(candidate, entry))?;
+            Some(if self.lifecycle.is_predicate(&ast.path_at(index)) { ValueSite::Condition } else { ValueSite::Interpolation })
+        }).unwrap_or(ValueSite::Interpolation);
         if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
-            out.push(crate::diagnostics::call_check::lsp_diagnostic(range, source::FRONTMATTER, found));
+            out.push(crate::diagnostics::call_check::lsp_diagnostic(ctx, range, source::FRONTMATTER, found, site));
         }
     }
 }
@@ -1701,13 +2038,19 @@ fn style_diagnostics(ctx: &DocumentContext, ast: &FrontmatterAst, out: &mut Vec<
             // error — do not flag it.
             StyleWarningKind::KnownButInactive { .. } => continue,
         };
-        out.push(diagnostic(
-            range,
-            DiagnosticSeverity::WARNING,
-            source::STYLE,
-            code_value,
-            message,
-        ));
+        let (classification, mut detail) = match &warning.kind {
+            StyleWarningKind::UnknownKey => ("style/unknown", serde_json::json!({"reason": "unknown_key"})),
+            StyleWarningKind::Deprecated { replacement } => ("style/deprecated",
+                serde_json::json!({"reason": "deprecated_key", "suggestions": [replacement]})),
+            StyleWarningKind::KnownButInactive { .. } => continue,
+        };
+        detail["property"] = warning.path.clone().into();
+        detail["via"] = "frontmatter".into();
+        if let (StyleWarningKind::UnknownKey, Some(suggestion)) = (&warning.kind, &warning.suggestion) {
+            detail["suggestions"] = serde_json::json!([suggestion]);
+        }
+        let found = diagnostic(range, DiagnosticSeverity::WARNING, source::STYLE, code_value, message);
+        out.push(document_events::attach(ctx, found, classification, detail));
     }
 }
 
@@ -1749,13 +2092,10 @@ fn suggestion_warning(ctx: &DocumentContext, problem: &SuggestionLintProblem) ->
         .byte_range_to_lsp(problem.span.clone())
         .unwrap_or_else(zero_range);
     let message = suggestion_message(problem);
-    diagnostic(
-        range,
-        DiagnosticSeverity::WARNING,
-        source::SCHEMA,
-        code::SCHEMA_INVALID_SUGGESTION,
-        message,
-    )
+    let found = diagnostic(range, DiagnosticSeverity::WARNING, source::SCHEMA, code::SCHEMA_INVALID_SUGGESTION, message.clone());
+    document_events::attach(ctx, found, "schema/malformed", serde_json::json!({
+        "reason": "invalid_suggestion", "name": problem.decoded,
+    }))
 }
 
 /// A reason-specific message for an invalid suggestion candidate.
@@ -1812,13 +2152,9 @@ fn standalone_error_diagnostic(ctx: &DocumentContext, error: &SchemaError) -> Di
         .source_map
         .byte_range_to_lsp(span)
         .unwrap_or_else(zero_range);
-    diagnostic(
-        range,
-        DiagnosticSeverity::ERROR,
-        source::SCHEMA,
-        code::SCHEMA_DOCUMENT_MALFORMED,
-        error.to_string(),
-    )
+    document_events::schema(ctx, diagnostic(
+        range, DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_DOCUMENT_MALFORMED, error.to_string(),
+    ), error)
 }
 
 /// A standalone definition the shared parser rejects, ranged at the library's
@@ -1845,7 +2181,7 @@ fn standalone_type_definition_diagnostic(ctx: &DocumentContext) -> Option<Diagno
     );
     let related = located_related(ctx, &failure.related);
     diagnostic.related_information = (!related.is_empty()).then_some(related);
-    Some(diagnostic)
+    Some(document_events::schema(ctx, diagnostic, &failure.error))
 }
 
 /// The value span of the deepest entry `ast` holds along `path`'s leading
@@ -1901,13 +2237,9 @@ fn standalone_declaration_diagnostic(ctx: &DocumentContext) -> Option<Diagnostic
     let node = standalone_payload_node(ctx.text, payload_key)?;
     let span = invalid_union_arm_span(payload, &node).unwrap_or_else(|| node.span.clone());
     let range = ctx.source_map.byte_range_to_lsp(span)?;
-    Some(diagnostic(
-        range,
-        DiagnosticSeverity::ERROR,
-        source::SCHEMA,
-        code::SCHEMA_INVALID_SHAPE,
-        error.to_string(),
-    ))
+    Some(document_events::schema(ctx, diagnostic(
+        range, DiagnosticSeverity::ERROR, source::SCHEMA, code::SCHEMA_INVALID_SHAPE, error.to_string(),
+    ), &error))
 }
 
 /// The payload key of a standalone document: its exported `$schema`, else
@@ -1983,7 +2315,7 @@ fn classify(
 ) -> Option<(&'static str, DiagnosticSeverity)> {
     Some(match code {
         ValidationProblemCode::MissingRequired => {
-            if !strict && matches!(grading, ProblemGrading::Frontmatter) {
+            if !strict && matches!(grading, ProblemGrading::Frontmatter | ProblemGrading::Prompt) {
                 return None;
             }
             (code::SCHEMA_MISSING_REQUIRED, DiagnosticSeverity::ERROR)
@@ -2092,11 +2424,16 @@ pub(super) fn zero_range() -> Range {
     Range::default()
 }
 
+mod action_calls;
+
 #[cfg(test)]
 mod severity_tests;
 
 #[cfg(test)]
 mod position_parity_tests;
+
+#[cfg(test)]
+mod lifecycle_call_form_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2140,6 +2477,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), encoding);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -3110,6 +3448,7 @@ mod tests {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &crate::context::test_support::workspace_contexts());
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,
@@ -3146,11 +3485,19 @@ mod tests {
             .inspect(|diagnostic| assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR)))
             .map(|diagnostic| {
                 let range = diagnostic.range;
+                let mut data = diagnostic.data.clone();
+                if let Some(object) = data.as_mut().and_then(serde_json::Value::as_object_mut)
+                    && let Some(event) = object.remove("user_event")
+                {
+                    assert!(event["code"].as_str().is_some_and(|code| code.parse::<darkmatter::user_events::Classification>().is_ok()));
+                    assert!(event["title"].is_string() && event["message"].is_string());
+                    if object.is_empty() { data = None; }
+                }
                 (
                     code_of(diagnostic).unwrap(),
                     [range.start.line, range.start.character, range.end.line, range.end.character],
                     diagnostic.message.as_str(),
-                    diagnostic.data.clone(),
+                    data,
                 )
             })
             .collect()

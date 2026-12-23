@@ -1,6 +1,5 @@
 //! Request-scoped launch and repository evidence for Claudine invocations.
 
-use crate::diagnostics::DiagnosticSnapshotExt;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -30,7 +29,7 @@ use crate::composition::lifecycle_executor::DocumentShellRunner;
 use crate::composition::{
     LaunchWorkspaceContext, with_prompt_magic_roots,
 };
-use crate::diagnostics::DiagnosticSnapshot;
+use crate::diagnostics::{DiagnosticSnapshot, RestoredDiagnostic};
 use crate::error::ClaudineError;
 use crate::events::{
     EnvironmentContext, environment_context_from_sniff_result_and_env,
@@ -352,7 +351,7 @@ struct RepositoryEntry {
     git_info: Option<GitInfo>,
     topology: OnceLock<Result<Option<RepoInfo>, Arc<sniff::SniffError>>>,
     failure: Option<Arc<sniff::SniffError>>,
-    diagnostic: OnceLock<DiagnosticSnapshot>,
+    diagnostic: OnceLock<RestoredDiagnostic>,
     source_evidence: Mutex<HashMap<PathBuf, Arc<SourceEvidence>>>,
     /// The tree committed at `HEAD`, pinned from the retained handle on first
     /// use; `None` inside means no (non-bare) repository.
@@ -437,18 +436,16 @@ impl RepositoryEntry {
 
     fn failed(observation: FilesystemObservation, error: sniff::SniffError) -> Self {
         let failure = Arc::new(error);
-        let diagnostic = DiagnosticSnapshot::from_diagnostic(
+        let diagnostic = RestoredDiagnostic::capture(
             &ClaudineError::LaunchContextDetection(failure.clone()),
         );
-        let diagnostic_cell = OnceLock::new();
-        let _ = diagnostic_cell.set(diagnostic);
         Self {
             observation,
             identity: None,
             git_info: None,
             topology: OnceLock::new(),
             failure: Some(failure),
-            diagnostic: diagnostic_cell,
+            diagnostic: OnceLock::from(diagnostic),
             source_evidence: Mutex::new(HashMap::new()),
             committed_tree: OnceLock::new(),
         }
@@ -520,16 +517,14 @@ impl RepositoryEntry {
         })
     }
 
-    fn diagnostic(&self) -> Option<&DiagnosticSnapshot> {
+    fn captured_diagnostic(&self) -> Option<&RestoredDiagnostic> {
         if let Some(diagnostic) = self.diagnostic.get() {
             return Some(diagnostic);
         }
         let failure = self.failure_arc()?;
-        let diagnostic = DiagnosticSnapshot::from_diagnostic(
+        Some(self.diagnostic.get_or_init(|| RestoredDiagnostic::capture(
             &ClaudineError::LaunchContextDetection(failure),
-        );
-        let _ = self.diagnostic.set(diagnostic);
-        self.diagnostic.get()
+        )))
     }
 }
 
@@ -561,7 +556,12 @@ impl RepositoryObservation {
     }
 
     pub fn diagnostic(&self) -> Option<&DiagnosticSnapshot> {
-        self.inner.diagnostic()
+        self.captured_diagnostic().map(RestoredDiagnostic::snapshot)
+    }
+
+    /// The native context failure and its original public occurrence.
+    pub fn captured_diagnostic(&self) -> Option<&RestoredDiagnostic> {
+        self.inner.captured_diagnostic()
     }
 
     pub fn is_absent(&self) -> bool {

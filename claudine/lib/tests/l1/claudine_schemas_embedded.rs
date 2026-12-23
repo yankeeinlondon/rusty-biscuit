@@ -168,8 +168,9 @@ fn judge_memory(schemas: &DarkmatterSchemas, frontmatter: &str) -> (EffectiveSch
 
 #[test]
 fn embedded_files_are_the_repository_files_byte_for_byte() {
-    let repository: [(&str, &str); 15] = [
+    let repository: [(&str, &str); 16] = [
         ("action.yaml", include_str!("../../../registration/action.yaml")),
+        ("blast-radius.yaml", include_str!("../../../registration/blast-radius.yaml")),
         ("claudine-config.yaml", include_str!("../../../registration/claudine-config.yaml")),
         ("composition.yaml", include_str!("../../../registration/composition.yaml")),
         ("content-policy.yaml", include_str!("../../../registration/content-policy.yaml")),
@@ -213,6 +214,41 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");
 }
 
+/// The in-process profile puts off its YAML kinds and its declared-type
+/// check (`load_embedded_deferred`). This is the proof that lets it: for the
+/// compiled format 4 inventory nothing put off refuses, and the kinds it
+/// prepares at their first lookup are the eager load's, as is everything
+/// prepared at once.
+#[test]
+fn the_compiled_profile_defers_nothing_that_refuses() {
+    let deferred = claudine_profile();
+    assert!(deferred.deferred_refusals().is_empty(), "{:#?}", deferred.deferred_refusals());
+    let eager = bundle::profile_of_with(RegistrationInventory::claudine_lists(), &claudine::composition::schema::shipped::registered_payload)
+        .unwrap_or_else(|refusals| panic!("the compiled inventory loads eagerly: {refusals:#?}"));
+
+    let kinds = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Vec<String>, serde_json::Value, String)> {
+        profile
+            .yaml_kinds()
+            .iter()
+            .map(|kind| {
+                let definition = kind.definition();
+                (kind.source().path.clone(), definition.kinds().to_vec(), definition.resolved().json_schema.clone(), kind.sameness().to_string())
+            })
+            .collect()
+    };
+    assert!(!kinds(&eager).is_empty());
+    assert_eq!(kinds(deferred), kinds(&eager));
+    assert_eq!(deferred.list_kinds(), eager.list_kinds());
+
+    let triggers = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {
+        profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), Arc::clone(&trigger.payload.json_schema))).collect()
+    };
+    assert_eq!(triggers(deferred), triggers(&eager));
+    assert_eq!(deferred.catalog_hash(), eager.catalog_hash());
+    assert_eq!(deferred.libraries(), eager.libraries());
+    assert_eq!(deferred.revision(), eager.revision());
+}
+
 /// One export's probes: its library, its name, and a value it accepts and one
 /// it rejects (as YAML flow text).
 type ExportProbe = (&'static str, &'static str, &'static str);
@@ -242,6 +278,10 @@ const LIFECYCLE_PROBES: &[ExportProbe] = &[
     ("cancelled-stack", "[stop, { info: hi }]", "[retry]"),
     ("cancelled-item", "{ shell: ls }", "{ retry: 2 }"),
     ("cancelled-conditional", "{ when: \"ctx.x\", then: [stop] }", "{ when: \"ctx.x\", else: [stop] }"),
+    ("call-action", "info('hi')", "[1]"),
+    ("branch-stack", "[stop, { info: hi }]", "info('hi')"),
+    ("initialize-branch-stack", "[{ info: hi }]", "info('hi')"),
+    ("cancelled-branch-stack", "[stop]", "info('hi')"),
 ];
 
 /// Every export of the recursive container family. Each container type is a
@@ -393,15 +433,17 @@ sequence_export_tests! {
 /// a reason to raise it.
 const PAYLOAD_LIMIT_BYTES: usize = 1_000_000;
 
-/// The recursive event families, each stored once as a definition.
+/// The recursive event families, each stored once as a definition. A
+/// family's cycle runs through its branch type; its root type, which only
+/// adds a call to it, is not in the cycle.
 const EVENT_FAMILIES: &[(&str, &str)] = &[
-    ("lifecycle-events.yaml", "stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
     ("lifecycle-events.yaml", "item"),
     ("lifecycle-events.yaml", "conditional"),
-    ("lifecycle-events.yaml", "initialize-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
     ("lifecycle-events.yaml", "initialize-item"),
     ("lifecycle-events.yaml", "initialize-conditional"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
     ("lifecycle-events.yaml", "cancelled-item"),
     ("lifecycle-events.yaml", "cancelled-conditional"),
 ];
@@ -412,9 +454,9 @@ const CONTAINER_FAMILIES: &[(&str, &str)] = &[
     ("sequence.yaml", "step"),
     ("sequence.yaml", "task"),
     ("sequence.yaml", "group"),
-    ("lifecycle-events.yaml", "stack"),
-    ("lifecycle-events.yaml", "initialize-stack"),
-    ("lifecycle-events.yaml", "cancelled-stack"),
+    ("lifecycle-events.yaml", "branch-stack"),
+    ("lifecycle-events.yaml", "initialize-branch-stack"),
+    ("lifecycle-events.yaml", "cancelled-branch-stack"),
 ];
 
 /// Names of the retired unrolled and loose types, by their authored file.
@@ -1714,23 +1756,26 @@ fn a_shared_lifecycle_helper_reports_each_failing_use_where_it_is_written() {
     bare.assert_untouched();
 }
 
-/// A proxy overlay's lifecycle stack is judged by the flags its author
+/// A proxy `with:` lifecycle stack is judged by the flags its author
 /// wrote, in the schema verdict as in the parser: a stack the overlay
 /// replaces lends it no flag (a `set` the overlay supplies is not refused for
 /// the `no_error` the document wrote at the same place), and the overlay's
 /// own flag beside `then` is refused.
 #[test]
-fn a_proxy_overlays_lifecycle_stack_is_judged_by_its_own_authored_flags() {
+fn a_proxy_with_lifecycle_stack_is_judged_by_its_own_authored_flags() {
     let locations = Locations::new();
     let context = locations.context();
     let prepare = |name: &str, frontmatter: &str, overlay: serde_json::Value| {
         let path = locations.document(name, frontmatter);
         let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context).expect("resolves");
-        let values: indexmap::IndexMap<String, serde_json::Value> = [("start".to_string(), overlay)].into_iter().collect();
-        let options = claudine::composition::PrepareOptions {
-            proxy_overlay: claudine::composition::AnchoredOverlay::new(values, &context.for_source(&path)),
-            ..locations.prepare_options(&context)
-        };
+        let with = serde_json::Map::from_iter([("start".to_string(), overlay)]);
+        let router = context.for_source(&path);
+        let options = claudine::composition::build_child_inputs(
+            &claudine::composition::DocumentInputSnapshot::new(serde_json::Map::new(), router.clone()),
+            claudine::composition::CallInputs::lifecycle("proxy", Some(&with), &router),
+            &claudine::composition::InvocationInputLayers::new(context.clone()),
+        )
+        .apply_to(locations.prepare_options(&context));
         claudine::composition::prepare_direct_with_schema(&source, options).map_err(|error| error.to_string())
     };
 

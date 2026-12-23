@@ -1575,7 +1575,7 @@ mod grammar_tests {
             matches!(
                 error,
                 CompositionError::SequenceSourceSyntax { ref problem, .. }
-                    if problem.contains("only one operator")
+                    if problem.to_string().contains("only one operator")
             ),
             "got: {error}"
         );
@@ -1588,7 +1588,7 @@ mod grammar_tests {
             matches!(
                 error,
                 CompositionError::SequenceSourceSyntax { ref problem, .. }
-                    if problem.contains("trailing text")
+                    if problem.to_string().contains("trailing text")
             ),
             "got: {error}"
         );
@@ -1610,7 +1610,7 @@ mod grammar_tests {
             matches!(
                 error,
                 CompositionError::SequenceSourceSyntax { ref problem, .. }
-                    if problem.contains("closing")
+                    if problem.to_string().contains("closing")
             ),
             "got: {error}"
         );

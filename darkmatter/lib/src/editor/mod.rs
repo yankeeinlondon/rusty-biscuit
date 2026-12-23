@@ -20,7 +20,7 @@ use thiserror::Error;
 
 pub use launch::{EDITOR_TERMINATE_GRACE, LaunchIo, LaunchOptions, LaunchOutput, LaunchPlan, LaunchReport, LaunchStdin};
 pub use resolve::{RejectReason, ResolvedEditor, SurfaceRequest, resolve_editor, resolve_editor_command};
-pub use service::{EditError, EditOutcome, EditRequest, EditorHostFacts, EditorOutput, EditorService, ProcessEditorService};
+pub use service::{EditError, EditOutcome, EditRequest, EditorHostFacts, EditorOutput, EditorService, ProcessEditorService, TerminalShortfall};
 pub use surface::{EnvironmentProbe, TerminalDenyScope, deny_terminal_in_this_thread, terminal_denied};
 
 /// Default editor priority when neither `$EDITOR` nor `$VISUAL` resolve to an

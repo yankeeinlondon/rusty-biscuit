@@ -7,28 +7,37 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.multiple_executables",
+      "code": "sequence/conflict",
+      "type": "sequence",
+      "subtype": "conflict",
       "severity": "error",
-      "message": "this task names more than one executable: `prompt`, `sequence`",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 4,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "keep exactly one executable per task, and move the others into their own tasks",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "both",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "exclusive_executable",
+        "executables": [
+          "prompt",
+          "sequence"
+        ],
+        "certain": false
+      },
+      "title": "Conflicting Sequence Executables",
+      "message": "This task declares more than one executable: prompt, sequence. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own."
     },
     {
       "code": "dm.check.not_checked",
@@ -41,7 +50,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task names more than one executable: `prompt`, `sequence`",
+          "message": "This task declares more than one executable: prompt, sequence. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,

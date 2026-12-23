@@ -2,7 +2,7 @@
 
 The Darkmatter CLI works off of a "subcommand" structure, and **`md FILE …` is `md render FILE …`**: with no subcommand, `md` renders, taking exactly the arguments, output, diagnostics, and exit status of [`md render`](./render.md). A file named like a command needs `./` or `--` (`md ./toc`, `md -- toc`). With no file and a terminal on stdin, `md` prints the help below to stderr and exits with status 1; a redirected stdin is read as the document.
 
-Render options, such as `--style`, `--output`, and the `style…=VALUE` setters, go after `md render` or anywhere on `md` alone, never before another subcommand; `--width`, `-v`, and `--debug` may go anywhere; `--magic-root` and `--completions` go before any subcommand. See [Where options go](./render.md#where-options-go).
+Render options, such as `--style`, `--output`, and the `style…=VALUE` setters, go after `md render` or anywhere on `md` alone, never before another subcommand; `--width`, `--timestamps`, `-v`, and `--debug` may go anywhere; `--magic-root` and `--completions` go before any subcommand. See [Where options go](./render.md#where-options-go).
 
 Here's the layout of the help system you'll get when you run `md --help`. Root help lists the commands, the shared controls, and `--style`; `md render --help` lists every render option.
 
@@ -45,6 +45,9 @@ Shared controls:
           Width the output is wrapped to: N columns, N%, `auto` (`OUTPUT_COLUMNS`, else the
           terminal, else unlimited), `source` (keep authored line breaks), or `unlimited`. `md
           render`'s `style.max-width` caps content inside it
+
+      --timestamps
+          Show local occurrence times in human-readable log entry headers
 
   -v, --verbose...
           Increase verbosity for styled user-facing output (-v summary, -vv detailed)
@@ -133,7 +136,14 @@ An argument is parsed before anything is read, so text that is not valid referen
 $ ls
 @   doc.md
 $ md get @ title --output plain   # a bare `@` is an introducer with no path
-⤫ FileReferenceError: file argument not resolved
+■ Error: Malformed Path for Parameter: @ (parameters/malformed-path)
+┃ The argument `@` cannot be resolved: it is not a valid file reference. Pass the path of a local file.
+┃
+┃ A relative path stays inside the repository, and a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
+┃
+┃ The value comes from the caller.
+┃
+┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
 $ md get ./@ title --output plain # `./` names the literal file
 Literal

@@ -21,6 +21,9 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
+
+use super::EvaluatedValue;
 
 use crate::markdown::Markdown;
 use crate::markdown::types::{MarkdownError, MarkdownResult};
@@ -47,17 +50,26 @@ pub(crate) struct TextEdit {
     pub replacement_len: usize,
     /// Whether the written text is data.
     pub origin: EditOrigin,
+    /// The value an expression evaluated to, when it wrote exactly that
+    /// value's text and a file is bound to it ([`DataRanges::bound_at`]).
+    pub bound: Option<Arc<EvaluatedValue>>,
 }
 
 impl TextEdit {
     /// An edit that writes produced text.
     pub(crate) fn data(range: Range<usize>, replacement_len: usize) -> Self {
-        Self { range, replacement_len, origin: EditOrigin::Data }
+        Self { range, replacement_len, origin: EditOrigin::Data, bound: None }
+    }
+
+    /// An edit that writes produced text: the text of `value`, which holds
+    /// a bound file.
+    pub(crate) fn bound(range: Range<usize>, replacement_len: usize, value: EvaluatedValue) -> Self {
+        Self { range, replacement_len, origin: EditOrigin::Data, bound: Some(Arc::new(value)) }
     }
 
     /// An edit that writes authored text, or deletes.
     pub(crate) fn authored(range: Range<usize>, replacement_len: usize) -> Self {
-        Self { range, replacement_len, origin: EditOrigin::Authored }
+        Self { range, replacement_len, origin: EditOrigin::Authored, bound: None }
     }
 }
 
@@ -359,11 +371,19 @@ impl BodyOrigin {
 /// guards every scanner that reads it, and a mismatch is an error, never a
 /// fallback to "all authored".
 ///
+/// It also keeps, beside the data, the value each bound expression result
+/// was evaluated to ([`Self::bound_at`]): a reader of that text, such as a
+/// transclusion setter, takes the files of the one evaluation that wrote
+/// it instead of evaluating the expression again.
+///
 /// [`ensure_describes`]: Self::ensure_describes
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DataRanges {
     /// Sorted, non-overlapping, non-adjacent, non-empty.
     ranges: Vec<Range<usize>>,
+    /// The runs an expression wrote whose value holds a bound file, sorted
+    /// and non-overlapping. A run any later edit touches is dropped.
+    bound: Vec<(Range<usize>, Arc<EvaluatedValue>)>,
     text_len: usize,
     text_hash: u64,
 }
@@ -385,6 +405,7 @@ impl DataRanges {
         }
         Self {
             ranges: merged,
+            bound: Vec::new(),
             text_len: text.len(),
             text_hash: hash_text(text),
         }
@@ -394,7 +415,28 @@ impl DataRanges {
     pub(crate) fn with_data(&self, text: &str, ranges: &[Range<usize>]) -> Self {
         let mut all: Vec<Range<usize>> = self.ranges.iter().chain(ranges).cloned().collect();
         all.sort_by_key(|range| range.start);
-        Self::covering(text, all)
+        Self { bound: self.bound.clone(), ..Self::covering(text, all) }
+    }
+
+    /// Whether any run holds a bound value ([`Self::bound_at`]).
+    pub(crate) fn has_bound(&self) -> bool {
+        !self.bound.is_empty()
+    }
+
+    /// The bound runs lying inside `range`, in order.
+    pub(crate) fn bound_within<'a>(&'a self, range: &'a Range<usize>) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.bound
+            .iter()
+            .map(|(bound, _)| bound)
+            .filter(|bound| range.start <= bound.start && bound.end <= range.end)
+            .cloned()
+    }
+
+    /// The value the expression that wrote exactly `range` evaluated to,
+    /// when a file is bound to it and no later edit touched that text.
+    pub(crate) fn bound_at(&self, range: &Range<usize>) -> Option<&EvaluatedValue> {
+        let index = self.bound.partition_point(|(bound, _)| bound.start < range.start);
+        self.bound.get(index).filter(|(bound, _)| bound == range).map(|(_, value)| value.as_ref())
     }
 
     /// Whether this map was built for exactly `text`.
@@ -466,7 +508,16 @@ impl DataRanges {
                 }
             }
         }
-        Self::covering(output, ranges)
+        let mut bound = Vec::new();
+        for splice in splices {
+            let end = splice.input.end;
+            for (range, value) in self.bound.iter().filter(|(range, _)| splice.input.start <= range.start && range.end <= end) {
+                let at = splice.output + (range.start - splice.input.start);
+                bound.push((at..at + range.len(), Arc::clone(value)));
+            }
+        }
+        bound.sort_by_key(|(range, _)| range.start);
+        Self { bound, ..Self::covering(output, ranges) }
     }
 
     /// The map for `output`, the text a stage produced by applying `edits`
@@ -488,9 +539,22 @@ impl DataRanges {
                 next += 1;
             }
         };
+        let mut bound = Vec::new();
+        let mut kept = self.bound.iter().peekable();
+        // Carries each bound run inside the kept input run `from` to `to`,
+        // and drops one an edit touches.
+        let mut keep = |from: Range<usize>, to: usize, bound: &mut Vec<(Range<usize>, Arc<EvaluatedValue>)>| {
+            while let Some((range, value)) = kept.next_if(|(range, _)| range.start < from.end) {
+                if from.start <= range.start && range.end <= from.end {
+                    let at = to + (range.start - from.start);
+                    bound.push((at..at + range.len(), Arc::clone(value)));
+                }
+            }
+        };
         let (mut input, mut written) = (0, 0);
         for edit in edits {
             copy(input..edit.range.start, written, &mut ranges);
+            keep(input..edit.range.start, written, &mut bound);
             written += edit.range.start - input;
             let is_data = match edit.origin {
                 EditOrigin::Authored => false,
@@ -500,11 +564,15 @@ impl DataRanges {
             if is_data {
                 ranges.push(written..written + edit.replacement_len);
             }
+            if let Some(value) = &edit.bound {
+                bound.push((written..written + edit.replacement_len, Arc::clone(value)));
+            }
             written += edit.replacement_len;
             input = edit.range.end;
         }
         copy(input..self.text_len, written, &mut ranges);
-        Self::covering(output, ranges)
+        keep(input..self.text_len, written, &mut bound);
+        Self { bound, ..Self::covering(output, ranges) }
     }
 }
 
@@ -520,6 +588,9 @@ impl DataRanges {
 pub(crate) struct AuthoredBody {
     text: std::sync::Arc<str>,
     map: BodyOrigin,
+    /// The inclusion index of `text`, scanned on first use and shared by
+    /// every later version of this body.
+    inclusions: std::sync::Arc<std::sync::OnceLock<super::directive_targets::InclusionSites>>,
 }
 
 impl AuthoredBody {
@@ -527,7 +598,26 @@ impl AuthoredBody {
         Self {
             text: text.into(),
             map: BodyOrigin::identity(text),
+            inclusions: Default::default(),
         }
+    }
+
+    /// The authored inclusions of [`text`](Self::text) and the guards around
+    /// each.
+    pub(crate) fn inclusion_sites(&self) -> &super::directive_targets::InclusionSites {
+        self.inclusions.get_or_init(|| super::directive_targets::InclusionSites::scan(&self.text))
+    }
+
+    /// The authored inclusion a directive of `current` was copied from, given
+    /// the span of its keyword. `None` for a directive inserted as data and
+    /// when this map no longer describes `current`.
+    pub(crate) fn inclusion_at(
+        &self,
+        current: &str,
+        keyword: &Range<usize>,
+    ) -> Option<&super::directive_targets::InclusionSite> {
+        let authored = self.project(current, keyword)?;
+        self.inclusion_sites().at_keyword(authored.start)
     }
 
     /// The body before any stage rewrote it.
@@ -573,6 +663,7 @@ impl AuthoredBody {
         self.map.describes(before).then(|| Self {
             map: self.map.after_splices(splices, after),
             text: self.text,
+            inclusions: self.inclusions,
         })
     }
 
@@ -582,6 +673,7 @@ impl AuthoredBody {
         self.map.describes(before).then(|| Self {
             map: self.map.after_edits(edits, after),
             text: self.text,
+            inclusions: self.inclusions,
         })
     }
 }
@@ -621,6 +713,8 @@ pub(crate) struct ScopeRange {
 pub(crate) struct BodySites {
     pub(crate) scopes: ScopeRanges,
     pub(crate) authored: Option<AuthoredBody>,
+    /// See [`BodyProvenance::unchecked`].
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 impl PartialEq for BodySites {
@@ -767,6 +861,18 @@ impl ScopeRanges {
     }
 }
 
+/// `ranges` carried past `edits` (sorted and non-overlapping), each still
+/// holding whatever an edit inside it wrote.
+pub(crate) fn ranges_after_edits(ranges: &[Range<usize>], edits: &[TextEdit]) -> Vec<Range<usize>> {
+    if edits.is_empty() {
+        return ranges.to_vec();
+    }
+    ranges
+        .iter()
+        .map(|range| map_offset(edits, range.start, false)..map_offset(edits, range.end, true))
+        .collect()
+}
+
 /// `offset` of the text `edits` were applied to, as an offset of the result.
 /// An offset inside a replaced range maps to the replacement's start, or to
 /// its end for `inclusive_end`, so a range that held the replacement still
@@ -805,6 +911,9 @@ pub(crate) struct ExpansionWriter<'a> {
     next_owner: u64,
     /// Output runs copied as inert text (see [`Self::copy_inert`]).
     inert: Vec<Range<usize>>,
+    /// Output runs of blocks a dry run could not decide (see
+    /// [`Self::mark_unchecked`]).
+    unchecked: Vec<Range<usize>>,
 }
 
 /// What an [`ExpansionWriter`] had written at one point, for
@@ -815,6 +924,7 @@ pub(crate) struct WriterMark {
     splices: usize,
     scopes: usize,
     inert: usize,
+    unchecked: usize,
 }
 
 impl<'a> ExpansionWriter<'a> {
@@ -828,6 +938,7 @@ impl<'a> ExpansionWriter<'a> {
             open_ranges: Vec::new(),
             next_owner: 0,
             inert: Vec::new(),
+            unchecked: Vec::new(),
         }
     }
 
@@ -839,6 +950,7 @@ impl<'a> ExpansionWriter<'a> {
             splices: self.splices.len(),
             scopes: self.scopes.len(),
             inert: self.inert.len(),
+            unchecked: self.unchecked.len(),
         }
     }
 
@@ -849,6 +961,19 @@ impl<'a> ExpansionWriter<'a> {
         self.splices.truncate(mark.splices);
         self.scopes.truncate(mark.scopes);
         self.inert.truncate(mark.inert);
+        self.unchecked.truncate(mark.unchecked);
+    }
+
+    /// The output length so far, where a run [`mark_unchecked`](Self::mark_unchecked)
+    /// records starts.
+    pub(crate) fn len(&self) -> usize {
+        self.output.len()
+    }
+
+    /// Records the output from `start` to here as a block a dry run could
+    /// not decide, kept as written ([`BodyProvenance::unchecked`]).
+    pub(crate) fn mark_unchecked(&mut self, start: usize) {
+        self.unchecked.push(start..self.output.len());
     }
 
     /// [`copy`](Self::copy), recording the copy as inert: later stages read
@@ -918,11 +1043,24 @@ impl<'a> ExpansionWriter<'a> {
         }
     }
 
-    /// The text, its splices, the repeated bodies' scopes, and the inert
-    /// runs, in output order.
-    pub(crate) fn finish(self) -> (String, Vec<Splice>, ScopeRanges, Vec<Range<usize>>) {
-        (self.output, self.splices, self.scopes, self.inert)
+    /// What was written, in output order.
+    pub(crate) fn finish(self) -> WrittenExpansion {
+        let mut unchecked = self.unchecked;
+        unchecked.sort_by_key(|range| range.start);
+        WrittenExpansion { output: self.output, splices: self.splices, scopes: self.scopes, inert: self.inert, unchecked }
     }
+}
+
+/// An [`ExpansionWriter`]'s result.
+pub(crate) struct WrittenExpansion {
+    pub(crate) output: String,
+    pub(crate) splices: Vec<Splice>,
+    /// The repeated bodies' scopes.
+    pub(crate) scopes: ScopeRanges,
+    /// The inert runs.
+    pub(crate) inert: Vec<Range<usize>>,
+    /// The undecided blocks, sorted.
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 /// The provenance maps of a body between the stages that scan it.
@@ -935,6 +1073,9 @@ pub(crate) struct BodyProvenance {
     /// Authored expressions body interpolation left for the shell stages,
     /// because they read files and follow a command that has not run yet.
     pub(crate) pending: PendingReads,
+    /// The `::block` regions a dry run could not decide and kept as written,
+    /// wrapper lines included, sorted. No inclusion inside one is read.
+    pub(crate) unchecked: Vec<Range<usize>>,
 }
 
 /// One authored `{{ … }}` expression whose evaluation waits for the commands
@@ -1008,6 +1149,7 @@ impl BodyProvenance {
             authored: Some(AuthoredBody::capture(markdown.content())),
             scopes: ScopeRanges::default(),
             pending: PendingReads::default(),
+            unchecked: Vec::new(),
         }
     }
 
@@ -1044,6 +1186,7 @@ impl BodyProvenance {
         self.data.ensure_describes(before)?;
         self.scopes = self.scopes.after_edits(edits);
         self.pending = self.pending.after_edits(edits);
+        self.unchecked = ranges_after_edits(&self.unchecked, edits);
         self.data = self.data.after_edits(edits, after);
         advance(&mut self.origin, before, edits, after);
         self.authored = self.authored.take().and_then(|authored| authored.advanced(before, edits, after));
@@ -1062,9 +1205,12 @@ impl BodyProvenance {
         splices: &[Splice],
         after: &str,
         scopes: ScopeRanges,
+        unchecked: Vec<Range<usize>>,
     ) -> MarkdownResult<()> {
         self.data.ensure_describes(before)?;
         debug_assert!(self.scopes.is_empty(), "a body is expanded before any scope is recorded");
+        debug_assert!(self.unchecked.is_empty(), "the expansion decides every block it holds");
+        self.unchecked = unchecked;
         self.data = self.data.after_splices(splices, after);
         self.origin = self
             .origin
@@ -1105,10 +1251,10 @@ pub(crate) fn apply_replacements_with_edits(
             && text.ends_with('\n')
             && content[range.clone()].ends_with('\n');
         if keeps_terminator {
-            edits.push(TextEdit { range: range.start..range.end - 1, replacement_len: text.len() - 1, origin });
+            edits.push(TextEdit { range: range.start..range.end - 1, replacement_len: text.len() - 1, origin, bound: None });
             edits.push(TextEdit::authored(range.end - 1..range.end, 1));
         } else {
-            edits.push(TextEdit { range: range.clone(), replacement_len: text.len(), origin });
+            edits.push(TextEdit { range: range.clone(), replacement_len: text.len(), origin, bound: None });
         }
     }
     for (range, text) in replacements.into_iter().rev() {
@@ -1232,7 +1378,7 @@ mod tests {
                 output.push_str(&text[cursor..start]);
                 output.push_str(replacement);
                 cursor = start + needle.len();
-                applied.push(TextEdit { range: start..cursor, replacement_len: replacement.len(), origin: *kind });
+                applied.push(TextEdit { range: start..cursor, replacement_len: replacement.len(), origin: *kind, bound: None });
             }
             output.push_str(&text[cursor..]);
             (origin.after_edits(&applied, &output), output)
@@ -1458,7 +1604,7 @@ mod tests {
                     let end = (start + width).min(len);
                     if start < cursor || start > len { continue; }
                     let origin = [EditOrigin::Authored, EditOrigin::Data, EditOrigin::Inherit][origin as usize];
-                    edits.push(TextEdit { range: start..end, replacement_len, origin });
+                    edits.push(TextEdit { range: start..end, replacement_len, origin, bound: None });
                     cursor = end.max(start + 1);
                 }
                 let mut output = String::new();
@@ -1553,7 +1699,7 @@ mod tests {
                 writer.copy(content, body.clone(), &path).unwrap();
             }
             writer.copy(content, body.end..content.len(), &path).unwrap();
-            let (output, splices, _, _) = writer.finish();
+            let WrittenExpansion { output, splices, .. } = writer.finish();
             assert_eq!(output, "head\nbody {{ x }}\nbody {{ x }}\ntail\n");
             let carried = origin.after_splices(&splices, &output);
             let authored = span_of(loaded, "{{ x }}");
@@ -1591,7 +1737,7 @@ mod tests {
             writer.copy("abcdefgh", 4..5, &path).unwrap();
             writer.close_iteration();
             writer.close_expansion();
-            let (_, _, ranges, _) = writer.finish();
+            let ranges = writer.finish().scopes;
             assert_eq!(ranges.at(0).unwrap().range, 0..5);
             assert_eq!(ranges.at(3).unwrap().range, 2..4);
             assert_eq!(ranges.at(4).unwrap().range, 0..5, "after the inner copy the outer one holds again");
@@ -1608,7 +1754,7 @@ mod tests {
             writer.open_iteration(scope(), path.clone());
             writer.copy("aa{{x}}bb", 0..9, &path).unwrap();
             writer.close_iteration();
-            let (_, _, ranges, _) = writer.finish();
+            let ranges = writer.finish().scopes;
             let carried = ranges.after_edits(&[TextEdit::data(2..7, 1)]);
             assert_eq!(carried.at(0).unwrap().range, 0..5, "the replacement shrinks the copy");
         }
@@ -1626,7 +1772,7 @@ mod tests {
             writer.copy("xxxx", 0..4, &path).unwrap();
             assert_eq!(budget.usage().bytes, 8);
             assert!(writer.copy("x", 0..1, &path).is_err());
-            assert_eq!(writer.finish().0.len(), 8, "the failing copy wrote nothing");
+            assert_eq!(writer.finish().output.len(), 8, "the failing copy wrote nothing");
         }
     }
 }

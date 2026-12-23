@@ -81,7 +81,8 @@ pub enum ListErrorCode {
     State,
     /// Authored shell expansion in a string template.
     TemplateShell,
-    /// A template expression that failed to evaluate.
+    /// A template expression that failed to evaluate. The producer retains
+    /// the typed expression failure as its cause.
     TemplateExpression,
     /// A list that reads itself, directly or through other lists.
     Cycle,
@@ -251,6 +252,8 @@ struct Fields {
     row: Option<usize>,
     id: Option<String>,
     key: Option<String>,
+    suggestion: Option<String>,
+    validator_refusal: Option<crate::user_events::document_schema::ValidatorRefusal>,
     reason: Option<ListReason>,
     document: Option<PathBuf>,
     trail: Vec<PathBuf>,
@@ -258,6 +261,7 @@ struct Fields {
     position: Option<(usize, usize)>,
     reference: Option<(PathBuf, String)>,
     cause: Option<Arc<dyn StdError + Send + Sync>>,
+    event: crate::user_events::catalog::EventAttachment,
 }
 
 #[allow(missing_docs)]
@@ -272,6 +276,8 @@ impl ListError {
             row: None,
             id: None,
             key: None,
+            suggestion: None,
+            validator_refusal: None,
             reason: None,
             document: None,
             trail: Vec::new(),
@@ -279,7 +285,12 @@ impl ListError {
             position: None,
             reference: None,
             cause: None,
+            event: Default::default(),
         }) }
+    }
+
+    pub(crate) fn event(&self) -> &crate::user_events::catalog::EventAttachment {
+        &self.inner.event
     }
 
     /// The file that declares the list.
@@ -313,6 +324,29 @@ impl ListError {
     #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.inner.key = Some(key.into());
+        self
+    }
+
+    /// The key the author meant: the rows property a registered list kind
+    /// keeps its rows under, for a [`ListReason::WrongRowsKey`].
+    #[must_use]
+    pub fn with_suggestion(mut self, suggestion: impl Into<String>) -> Self {
+        self.inner.suggestion = Some(suggestion.into());
+        self
+    }
+
+    /// The JSON Schema validator's own words for a requirement or `$state`
+    /// refusal, quoted by the event.
+    #[must_use]
+    pub fn with_validator_message(self, message: impl Into<String>) -> Self {
+        self.with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::Words(message.into()))
+    }
+
+    /// What the validator said about a requirement or `$state` refusal, as
+    /// the event sends it.
+    #[must_use]
+    pub fn with_validator_refusal(mut self, refusal: crate::user_events::document_schema::ValidatorRefusal) -> Self {
+        self.inner.validator_refusal = Some(refusal);
         self
     }
 
@@ -403,6 +437,16 @@ impl ListError {
     #[must_use]
     pub fn key(&self) -> Option<&str> {
         self.inner.key.as_deref()
+    }
+
+    #[must_use]
+    pub fn suggestion(&self) -> Option<&str> {
+        self.inner.suggestion.as_deref()
+    }
+
+    #[must_use]
+    pub fn validator_refusal(&self) -> Option<&crate::user_events::document_schema::ValidatorRefusal> {
+        self.inner.validator_refusal.as_ref()
     }
 
     #[must_use]

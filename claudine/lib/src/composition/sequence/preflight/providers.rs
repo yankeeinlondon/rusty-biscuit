@@ -49,6 +49,14 @@ impl AgentAdvisory {
         }
     }
 
+    /// The advisory as a `detail.reason` token of its `agent/missing` event.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::ConditionalSet => "conditional_set",
+            Self::UnverifiableTarget => "unverifiable_target",
+        }
+    }
+
     /// Summary shown at the task whose agent is unknown.
     pub const fn message(self) -> &'static str {
         match self {
@@ -101,8 +109,19 @@ pub enum HintLayer {
     With,
     /// A caller `key=value` / `--set` setter.
     CallerSetter,
+    /// A call's `with:` value that a called document's body step receives
+    /// beside the caller's setters, ranking with them.
+    CallInput,
     /// A defined value inherited from the enclosing document.
     Defined,
+}
+
+impl HintLayer {
+    /// Whether the layer ranks with the caller's setters: above the called
+    /// document's own value and any runtime write of the key.
+    pub fn ranks_as_setter(self) -> bool {
+        matches!(self, Self::CallerSetter | Self::CallInput)
+    }
 }
 
 /// Where a hint was written.
@@ -296,8 +315,10 @@ impl ProviderPrediction {
                     && (scope.entry == *key || scope.entry.strip_prefix("\0with.") == Some(*key))
                     && scope.reaches(marked)
             }));
+            // A `with` entry or an invocation setter is the task's winning
+            // value, above any runtime write of the same key.
             let explicit = matches!(state, HintState::Static { source, .. }
-                if source.layer == HintLayer::With || (*key == "model" && source.layer == HintLayer::CallerSetter));
+                if source.layer == HintLayer::With || source.layer.ranks_as_setter());
             if !(reads_written || (written.contains(*key) && !explicit)) {
                 continue;
             }
@@ -315,7 +336,10 @@ impl ProviderPrediction {
 }
 
 pub(super) fn apply_agent_evidence(prediction: &mut ProviderPrediction, evidence: Option<HintSource>) -> Option<AgentAdvisory> {
-    let source = evidence.filter(|_| prediction.class() == TaskProviderClass::Missing)?;
+    // A caller setter (`agent=null`, `agent=[]`) is the task's winning
+    // `agent`, above any runtime write, so no `set` can supply one at launch.
+    let setter_wins = matches!(&prediction.agent, HintState::Static { source, .. } if source.layer.ranks_as_setter());
+    let source = evidence.filter(|_| !setter_wins && prediction.class() == TaskProviderClass::Missing)?;
     prediction.agent = HintState::DecidedAtLaunch { source, reason: LaunchDecision::RuntimeWritten };
     Some(AgentAdvisory::ConditionalSet)
 }
@@ -344,8 +368,19 @@ pub(crate) struct HintLayers<'a> {
     /// The authored values of the keys [`Self::step_frontmatter`] holds as
     /// prepared values: what a dependency closure follows in their place.
     pub(crate) step_authored: &'a Map<String, Value>,
+    /// The invocation's setters, which outrank every other input.
     pub(crate) caller_setters: &'a Map<String, Value>,
-    /// The sequence source, which a caller setter is attributed to.
+    /// The tier of each [`Self::caller_setters`] key, when the layers came
+    /// from a call: an `Input` key is that call's `with:`, not a setter.
+    pub(crate) caller_tiers: Option<&'a std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>>,
+    /// The calling scope's live state the document inherits, below its own
+    /// frontmatter. Always data: a value here is never evaluated.
+    pub(crate) inherited: &'a Map<String, Value>,
+    /// Who wrote each [`Self::inherited`] value, when the call recorded it:
+    /// an inherited hint is attributed to that document.
+    pub(crate) inherited_sources: Option<&'a darkmatter::markdown::compose::ValueSources>,
+    /// The sequence source, which a caller setter, or an inherited value with
+    /// no recorded writer, is attributed to.
     pub(crate) sequence_path: &'a Path,
 }
 
@@ -397,9 +432,10 @@ impl PredictionStates {
     fn authored(&mut self, layers: &HintLayers<'_>) -> &Map<String, Value> {
         self.authored.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
-            let mut state: Map<String, Value> = layers.document.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let mut state = layers.inherited.clone();
+            state.extend(layers.document.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())));
             state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
+            state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
             state
         })
     }
@@ -407,13 +443,11 @@ impl PredictionStates {
     fn early(&mut self, layers: &HintLayers<'_>) -> &Map<String, Value> {
         self.early.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
-            let mut state: Map<String, Value> = layers
-                .document
-                .iter()
-                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
-                .collect();
-            state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            let mut state = layers.inherited.clone();
+            state.extend(layers.document.iter().filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))));
             state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
+            state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
             state
         })
     }
@@ -423,7 +457,7 @@ impl PredictionStates {
 fn reject_empty_agent_list(state: HintState) -> HintState {
     match state {
         HintState::Static { value: Value::Array(entries), source }
-            if entries.is_empty() && source.layer != HintLayer::CallerSetter =>
+            if entries.is_empty() && !source.layer.ranks_as_setter() =>
         {
             HintState::EmptyAgentList { source }
         }
@@ -449,6 +483,18 @@ fn predict_key(
     dependencies: &mut Vec<DependencyScope>,
     evaluate: &mut Evaluator<'_>,
 ) -> Result<HintState, crate::composition::CompositionError> {
+    if let Some(value) = layers.caller_setters.get(key) {
+        let input = layers.caller_tiers.and_then(|tiers| tiers.get(key))
+            == Some(&darkmatter::markdown::compose::SourceTier::Input);
+        return Ok(HintState::Static {
+            value: value.clone(),
+            source: HintSource {
+                layer: if input { HintLayer::CallInput } else { HintLayer::CallerSetter },
+                source_path: layers.sequence_path.to_path_buf(),
+                property: key.to_string(),
+            },
+        });
+    }
     if let Some(value) = layers.with.get(key) {
         let source = HintSource {
             layer: HintLayer::With,
@@ -478,18 +524,27 @@ fn predict_key(
             None => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
         });
     }
-    if let Some(value) = layers.caller_setters.get(key) {
-        return Ok(HintState::Static {
-            value: value.clone(),
-            source: HintSource {
-                layer: HintLayer::CallerSetter,
-                source_path: layers.sequence_path.to_path_buf(),
-                property: key.to_string(),
+    let inherited = layers.inherited.get(key).filter(|value| !value.is_null());
+    // A document value that names no model (`''`, `[]`) still replaces the
+    // inherited one: only `null` or absence lets the caller's value through.
+    let Some(value) = layers.document.get(key).filter(|value| !value.is_null()) else {
+        // The document leaves the key unset, so the caller's live value
+        // fills it, as data.
+        return Ok(match inherited {
+            Some(value) => HintState::Static {
+                value: value.clone(),
+                source: HintSource {
+                    layer: HintLayer::Defined,
+                    source_path: layers
+                        .inherited_sources
+                        .and_then(|sources| sources.source_of(key))
+                        .and_then(|source| source.context().source_path())
+                        .map_or_else(|| layers.sequence_path.to_path_buf(), Path::to_path_buf),
+                    property: key.to_string(),
+                },
             },
+            None => HintState::Absent,
         });
-    }
-    let Some(value) = layers.document.get(key) else {
-        return Ok(HintState::Absent);
     };
     let source = HintSource {
         layer: HintLayer::Document,
@@ -565,9 +620,11 @@ pub(crate) fn with_value_scope(
 /// runtime write can reach is recorded here.
 fn record_document_scopes(key: &str, layers: &HintLayers<'_>, dependencies: &mut Vec<DependencyScope>) {
     let lookup = |name: &str| {
-        if layers.with.contains_key(name) { None } else {
-            layers.caller_setters.get(name).or_else(|| layers.document.get(name))
-        }
+        layers.caller_setters.get(name).or_else(|| {
+            if layers.with.contains_key(name) { None } else {
+                layers.document.get(name).filter(|value| !value.is_null()).or_else(|| layers.inherited.get(name))
+            }
+        })
     };
     let closure = read_closure(key, &lookup);
     let mut fed: BTreeSet<String> = BTreeSet::new();
@@ -720,20 +777,104 @@ fn contains_expression(value: &Value) -> bool {
     value_text(value).is_some_and(|text| text.contains("{{"))
 }
 
-/// Every key a lifecycle `set` (or a `side_effect`'s `set`) in `value` writes,
-/// at any depth, with an `fm.` prefix removed. Over-collects on purpose: a
-/// mapping named `set` that is plain data only moves a hint to the launch.
-pub fn collect_written_keys(value: &Value, written: &mut HashSet<String>) {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::Object(set)) = map.get("set") {
-                written.extend(set.keys().map(|key| key.strip_prefix("fm.").unwrap_or(key).to_string()));
-            }
-            map.values().for_each(|nested| collect_written_keys(nested, written));
+/// Every key a `set` action in `nodes` writes, through both branches of
+/// every conditional, with an `fm.` prefix removed. A mapping
+/// `set: {agent: codex}` and a call `set('agent', 'codex')` write the same
+/// key. Only a parsed action counts: a data property that happens to be
+/// named `set` (inside a `with:` or a frontmatter value) writes nothing.
+pub fn collect_written_keys(nodes: &[darkmatter::lifecycle::actions::LifecycleNode], written: &mut HashSet<String>) {
+    darkmatter::lifecycle::actions::for_each_action(nodes, &mut |action| {
+        if let darkmatter::lifecycle::actions::LifecycleActionKind::RuntimeSet(set) = &action.kind {
+            written.extend(set.iter().map(|(key, _)| key.strip_prefix("fm.").unwrap_or(key).to_string()));
         }
-        Value::Array(items) => items.iter().for_each(|nested| collect_written_keys(nested, written)),
-        _ => {}
+    });
+}
+
+/// [`collect_written_keys`] over `config`'s `signals` stacks.
+pub(crate) fn collect_config_written_keys(
+    config: &crate::composition::LifecycleConfig,
+    signals: &[crate::composition::lifecycle::LifecycleSignal],
+    written: &mut HashSet<String>,
+) {
+    for signal in signals {
+        collect_written_keys(config.stack(*signal), written);
     }
+}
+
+/// [`collect_written_keys`] over the `signals` events of the document or
+/// container mapping `frontmatter`, authored in `origin`, including the
+/// `loop:` block's gate when `signals` holds [`LifecycleSignal::Loop`]. A
+/// mapping whose events do not parse writes nothing here: its parse
+/// failure is reported where the walk reads it.
+///
+/// [`LifecycleSignal::Loop`]: crate::composition::lifecycle::LifecycleSignal::Loop
+pub(crate) fn collect_events_written_keys(
+    frontmatter: &Map<String, Value>,
+    origin: &Path,
+    signals: &[crate::composition::lifecycle::LifecycleSignal],
+    written: &mut HashSet<String>,
+) {
+    use crate::composition::lifecycle::LifecycleSignal;
+    let events: Map<String, Value> = signals
+        .iter()
+        .filter(|signal| **signal != LifecycleSignal::Loop)
+        .filter_map(|signal| frontmatter.get_key_value(signal.property_name()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if !events.is_empty()
+        && let Ok(config) = crate::composition::parse_lifecycle_config(&Value::Object(events), origin)
+    {
+        collect_config_written_keys(&config, signals, written);
+    }
+    if signals.contains(&LifecycleSignal::Loop)
+        && let Some(Value::Object(block)) = frontmatter.get("loop")
+        && let Ok(gate) = crate::composition::lifecycle::parse_loop_gate(block, origin, "loop", &darkmatter::lifecycle::AuthoredOrder::default())
+    {
+        collect_written_keys(&gate, written);
+    }
+}
+
+/// The keys a container's rows write before the walk reaches them: each
+/// `side_effect:` row's one-verb action ([`collect_side_effect_written_keys`]),
+/// and every event of an inline group (`group:`) or inline list
+/// (`sequence: [...]`) row, with that container's own rows. `container` is a
+/// sequence document, an inline list's task entry, or a group object,
+/// authored in `origin`; its rows are its `sequence:` or `tasks:` list.
+pub(crate) fn collect_rows_written_keys(container: &Map<String, Value>, origin: &Path, written: &mut HashSet<String>) {
+    use crate::composition::lifecycle::LifecycleSignal;
+    let rows = ["sequence", "tasks"].into_iter().filter_map(|key| container.get(key).and_then(Value::as_array)).flatten();
+    for row in rows.filter_map(Value::as_object) {
+        if let Some(action) = row.get("side_effect") {
+            collect_side_effect_written_keys(action, origin, written);
+        }
+        if let Some(Value::Object(group)) = row.get("group") {
+            collect_events_written_keys(group, origin, &LifecycleSignal::ALL, written);
+            collect_rows_written_keys(group, origin, written);
+        }
+        if row.get("sequence").is_some_and(Value::is_array) {
+            collect_events_written_keys(row, origin, &LifecycleSignal::ALL, written);
+            collect_rows_written_keys(row, origin, written);
+        }
+    }
+}
+
+/// The keys a `side_effect:` task's action `action`, authored in `origin`,
+/// writes, read through the task's one-verb action parser: a `set:` action's
+/// destinations, and nothing for any other verb or an action that does not
+/// parse.
+pub(crate) fn collect_side_effect_written_keys(action: &Value, origin: &Path, written: &mut HashSet<String>) {
+    if let Some(action) = side_effect_action(action, origin) {
+        collect_written_keys(&[darkmatter::lifecycle::actions::LifecycleNode::Action(action)], written);
+    }
+}
+
+/// A `side_effect:` task's action `action`, authored in `origin`, parsed as
+/// the task parses it; `None` when it does not parse.
+pub(crate) fn side_effect_action(action: &Value, origin: &Path) -> Option<darkmatter::lifecycle::actions::LifecycleAction> {
+    crate::composition::lifecycle::parse_single_action(
+        crate::composition::lifecycle::LifecycleSignal::Start, action, origin, "side_effect",
+    )
+    .ok()
 }
 
 #[cfg(test)]

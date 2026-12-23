@@ -13,8 +13,8 @@ iteration: |-
             ? frontmatter(spec, 'review-iterations') || 1 
             : 1
     }}
-review: {{ dirname(spec) + '/' + 'review-' + iteration + '.md' }}
-plan: {{ dirname(spec) + '/' + 'review-plan-' + iteration + '.md' }}
+review: {{ dirname(absolute(spec)) + '/' + 'review-' + iteration + '.md' }}
+plan: {{ dirname(absolute(spec)) + '/' + 'review-plan-' + iteration + '.md' }}
 ---
 ::file "../_no_formatting.md"
 

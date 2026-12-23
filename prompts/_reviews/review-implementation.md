@@ -21,10 +21,10 @@ baseline: |-
             : !plan
                 ? null
                 : contains(basename(plan), 'review-plan-')
-                    ? dirname(plan) + '/' + replace(basename(plan), 'review-plan-', 'review-')
-                    : file_exists(dirname(plan) + '/review.md')
-                        ? dirname(plan) + '/review.md'
-                        : dirname(plan) + '/review-1.md'
+                    ? dirname(absolute(plan)) + '/' + replace(basename(plan), 'review-plan-', 'review-')
+                    : file_exists(dirname(absolute(plan)) + '/review.md')
+                        ? dirname(absolute(plan)) + '/review.md'
+                        : dirname(absolute(plan)) + '/review-1.md'
     }}
 # The plan: the one passed in, else the plan that sits beside the baseline review.
 baseline-plan: |-
@@ -34,11 +34,12 @@ baseline-plan: |-
             : !baseline
                 ? null
                 : is_indexed_file(baseline)
-                    ? dirname(baseline) + '/review-plan-' + file_index(baseline) + '.md'
-                    : dirname(baseline) + '/plan.md'
+                    ? dirname(absolute(baseline)) + '/review-plan-' + file_index(baseline) + '.md'
+                    : dirname(absolute(baseline)) + '/plan.md'
     }}
 iteration: "{{ baseline && is_indexed_file(baseline) ? file_index(baseline) + 1 : 1 }}"
-output: "{{ baseline ? dirname(baseline) + '/review-' + iteration + '.md' : null }}"
+output: "{{ baseline ? dirname(absolute(baseline)) + '/review-' + iteration + '.md' : null }}"
+yolo: false
 initialize:
     - when: "!baseline || !file_exists(baseline)"
       then:
@@ -52,7 +53,7 @@ success:
       else:
           - message: "⚠️ review #{{iteration}} of `{{parent_dir(baseline)}}` is NOT production ready: {{ code_link(output) }}"
 failure:
-    message: "💥 the implementation review of `{{parent_dir(baseline)}}` failed to complete ({{err.msg}})"
+    message: "💥 the implementation review of `{{parent_dir(baseline)}}` failed to complete ({{err.message}})"
 ---
 
 # Review the Implementation of Review Findings

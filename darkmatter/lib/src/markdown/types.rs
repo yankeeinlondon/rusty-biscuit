@@ -23,6 +23,38 @@ use biscuit_terminal::errors::SourceContext;
 /// are serialized in the same order they appeared in the source document.
 pub type FrontmatterMap = IndexMap<String, serde_json::Value>;
 
+/// What a refused frontmatter text edit could not place, when the refusal
+/// can name it ([`MarkdownError::FrontmatterTextEdit`]'s `refusal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextEditRefusal {
+    /// The edit would change the parsed value of `key`, a top-level property
+    /// it does not manage: an alias there resolves to another declaration of
+    /// an anchor the edit replaced.
+    UnmanagedValueChanged {
+        /// The top-level property whose value would change.
+        key: String,
+    },
+    /// The managed `key` is written in a form that cannot be rewritten in
+    /// place: a YAML anchor or tag, a sequence or mapping, or a block or
+    /// multi-line scalar.
+    UnsupportedValueForm {
+        /// The managed property being rewritten.
+        key: String,
+    },
+    /// The top-level `key` occurs more than once.
+    RepeatedKey {
+        /// The repeated top-level property.
+        key: String,
+    },
+    /// The top-level keys are indented by `indent` spaces instead of
+    /// starting at column 0.
+    IndentedRoot {
+        /// The indentation of the first top-level key, in spaces.
+        indent: usize,
+    },
+}
+
 /// Where an interpolation error's failing expression physically lives.
 ///
 /// `OnDisk` carries a real [`SourceContext`] for a file, so the renderer can
@@ -56,9 +88,8 @@ pub enum SourceRef {
     /// — a command-line override, an agent's edit — so the document is not
     /// where it was defined and no excerpt of it is shown.
     Supplied {
-        /// Who supplied the value, as a noun phrase that completes "The value
-        /// came from …", for example ``a command-line override (`--set`)``.
-        supplier: String,
+        /// Who supplied the value: the operation and the names it proves.
+        supplier: Box<crate::markdown::compose::SupplyFacts>,
     },
     /// Late-binding or body text: no stable on-disk locus; carry the text.
     Effective {
@@ -75,50 +106,82 @@ pub enum SourceRef {
 /// inside a quoted frontmatter value it spans the escaped source bytes, not
 /// the decoded string. `line` and `column` are one-based and describe
 /// `range.start`; the column counts characters, not bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct AuthoredSpan {
-    range: Range<usize>,
-    line: usize,
-    column: usize,
+    // Offsets and coordinates are stored narrow so that retaining the source
+    // does not grow every error that carries a span; no document reaches 4 GiB.
+    start: u32,
+    end: u32,
+    line: u32,
+    column: u32,
+    /// The loaded text `range` indexes, kept by a producer that held it so a
+    /// report can show the lines around the construct. Not part of the
+    /// span's equality or its `Debug` form.
+    source: Option<std::sync::Arc<str>>,
+}
+
+impl PartialEq for AuthoredSpan {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end, self.line, self.column) == (other.start, other.end, other.line, other.column)
+    }
+}
+
+impl Eq for AuthoredSpan {}
+
+impl std::fmt::Debug for AuthoredSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthoredSpan").field("range", &self.range()).field("line", &self.line).field("column", &self.column).finish()
+    }
 }
 
 impl AuthoredSpan {
-    /// Locates `range` in `text`, or `None` when it is empty, out of bounds, or
-    /// splits a character. A host proving where it supplied a value
+    /// Locates `range` in `text`, or `None` when it is empty, out of bounds,
+    /// splits a character, or ends past 4 GiB. A host proving where it supplied a value
     /// ([`Supplier::written_at`](crate::markdown::compose::Supplier::written_at))
     /// locates it in that file's text.
     pub fn locate(text: &str, range: Range<usize>) -> Option<Self> {
-        if range.is_empty() || text.get(range.clone()).is_none() {
+        if range.is_empty() || text.get(range.clone()).is_none() || u32::try_from(range.end).is_err() {
             return None;
         }
         let before = &text[..range.start];
         let line_start = before.rfind('\n').map_or(0, |index| index + 1);
-        Some(Self {
-            line: before.matches('\n').count() + 1,
-            column: before[line_start..].chars().count() + 1,
-            range,
-        })
+        Some(Self::proven(range.clone(), before.matches('\n').count() + 1, before[line_start..].chars().count() + 1))
     }
 
     /// A position another locator already proved: `range` starting at
     /// one-based `line` and character `column`.
     pub(crate) fn proven(range: Range<usize>, line: usize, column: usize) -> Self {
-        Self { range, line, column }
+        let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Self { start: narrow(range.start), end: narrow(range.end), line: narrow(line), column: narrow(column), source: None }
+    }
+
+    /// This span retaining `source`, the loaded text it was located in.
+    /// The text is shared, never copied.
+    #[must_use]
+    pub(crate) fn retaining(mut self, source: &std::sync::Arc<str>) -> Self {
+        self.source = Some(std::sync::Arc::clone(source));
+        self
+    }
+
+    /// The construct's line in `file`, with the retained text around it as
+    /// its site; `None` when no producer retained the text.
+    pub fn excerpt(&self, file: Option<std::path::PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
+        crate::markdown::compose::expression::DiagnosticExcerpt::anchored(file, self.source.as_ref()?, self.range(), self.line(), self.column())
     }
 
     /// Byte range of the `{{ … }}` construct in the loaded document text.
     pub fn range(&self) -> Range<usize> {
-        self.range.clone()
+        self.start as usize..self.end as usize
     }
 
     /// One-based line of the construct's first byte.
     pub fn line(&self) -> usize {
-        self.line
+        self.line as usize
     }
 
     /// One-based character column of the construct's first byte.
     pub fn column(&self) -> usize {
-        self.column
+        self.column as usize
     }
 }
 
@@ -145,6 +208,26 @@ pub struct ExpressionMetadata {
     pub value: serde_json::Value,
 }
 
+/// Where a schema failure's problems were authored
+/// ([`MarkdownError::SchemaValidationFailed`]'s `expression_origins`).
+#[derive(Debug, Clone, Default)]
+pub struct ProblemOrigins {
+    /// For each failing top-level property whose value one whole-value
+    /// `{{ … }}` produced, keyed by the decoded property name: where the
+    /// expression was authored and, for a direct `load_data` result, where
+    /// its data came from. Shared by every problem under that property.
+    pub expressions: std::collections::BTreeMap<String, ExpressionMetadata>,
+    /// Suppliers of failing values, keyed by the full RFC 6901 property pointer
+    /// (including a missing or unknown child key). Their typed sites distinguish
+    /// setters, `with`, and parent state without parsing diagnostic prose.
+    pub suppliers: std::collections::BTreeMap<String, crate::markdown::compose::Supplier>,
+    /// The document's loaded text, which the problems' lines and columns
+    /// (and each expression's span) were located in: the source of the
+    /// authored line a terminal shows under a problem. `None` for a document
+    /// not loaded from a file, whose positions name no file's text.
+    pub(crate) located_in: Option<std::sync::Arc<str>>,
+}
+
 /// Errors that can occur when working with Markdown documents.
 #[derive(Error, Debug)]
 pub enum MarkdownError {
@@ -164,6 +247,11 @@ pub enum MarkdownError {
         ctx: SourceContext,
         #[source]
         source: YamlParseError,
+        /// The loader's own refusal of YAML the parser accepted (a number it
+        /// cannot hold); `None` when `source` is the YAML parser's words.
+        /// Boxed to keep the variant within the error-size budget on
+        /// Windows, where the two paths of `ctx` are wider.
+        fault: Option<Box<simplified_schema::yaml_documents::YamlLoadFault>>,
     },
 
     /// The document opens with a near-miss frontmatter fence (e.g. `----`)
@@ -186,6 +274,8 @@ pub enum MarkdownError {
     FrontmatterTextEdit {
         /// Why applying the requested textual edit would be ambiguous or unsafe.
         reason: String,
+        /// The key or layout the refusal concerns, typed, when it names one.
+        refusal: Option<TextEditRefusal>,
     },
 
     /// Failed to load file.
@@ -196,8 +286,9 @@ pub enum MarkdownError {
     #[error("Failed to fetch URL: {0}")]
     UrlFetch(#[from] reqwest::Error),
 
-    /// Failed to load theme.
-    #[error("Failed to load theme: {0}")]
+    /// Syntax highlighting failed; the payload is the highlighter's own
+    /// message.
+    #[error("Failed to load theme: Syntax highlighting failed: {0}")]
     ThemeLoad(String),
 
     /// Failed to parse AST.
@@ -215,6 +306,34 @@ pub enum MarkdownError {
     /// Transform pipeline error.
     #[error("Transform error: {0}")]
     Transform(String),
+
+    /// A compose-time value reads a property reserved for event-time evaluation.
+    #[error("Transform error: frontmatter key '{property}' references deferred key '{dependency}': a compose-time value must not read a deferred (event-time) key")]
+    DeferredKeyRead {
+        #[allow(missing_docs)]
+        property: String,
+        #[allow(missing_docs)]
+        dependency: String,
+    },
+
+    /// A resolved local link has no lossless portable Markdown spelling.
+    #[error("Transform error: link target '{reference}' resolves to '{}', which has no faithful portable Markdown destination. CommonMark consumes backslash escapes inside a link destination, so the native Windows spelling would not survive a parse, and leaving the authored target would retarget it once this document is transcluded.", resolved.display())]
+    NonPortableLink {
+        #[allow(missing_docs)]
+        reference: String,
+        #[allow(missing_docs)]
+        resolved: PathBuf,
+    },
+
+    /// A directory discovered for `::file-links` vanished or became unusable.
+    #[error("Transform error: failed to create FileSystem for ::file-links{at}: {source}")]
+    FileLinksTree {
+        /// The already-rendered authored line phrase, when proven.
+        at: String,
+        #[source]
+        #[allow(missing_docs)]
+        source: Box<biscuit_terminal::components::filesystem::FileSystemError>,
+    },
 
     /// A frontmatter or body `{{ … }}` interpolation failed to evaluate.
     ///
@@ -294,6 +413,9 @@ pub enum MarkdownError {
         property: String,
         /// Why parsing failed, phrased for a CLI user to act on.
         reason: String,
+        /// The rule broken and its operands; an event sends these, never
+        /// `reason`.
+        fault: Box<crate::markdown::hash::StoredHashFault>,
     },
 
     /// A disclosure block was malformed at render time.
@@ -304,6 +426,9 @@ pub enum MarkdownError {
     MalformedDisclosure {
         /// Human-readable reason the block was rejected.
         reason: String,
+        /// The layout rule the region broke, which an event sends in place
+        /// of `reason`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
         /// Byte range of the disclosure region in the source document.
         range: Range<usize>,
     },
@@ -346,13 +471,11 @@ pub enum MarkdownError {
         /// `Box` itself as the trait object, so that downcast would miss.
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
-        /// For each failing top-level property whose value one whole-value
-        /// `{{ … }}` produced, keyed by the decoded property name: where the
-        /// expression was authored and, for a direct `load_data` result,
-        /// where its data came from. Shared by every problem under that
-        /// property; empty for a preparation failure. Boxed to keep the
-        /// error within the workspace's `large-error-threshold`.
-        expression_origins: Box<std::collections::BTreeMap<String, ExpressionMetadata>>,
+        /// Where the problems were authored: the expressions that produced
+        /// failing properties and the text the problems were located in.
+        /// Empty for a preparation failure. Boxed to keep the error within
+        /// the workspace's `large-error-threshold`.
+        expression_origins: Box<ProblemOrigins>,
     },
 
     /// A present caller override changed file mode after the first
@@ -375,6 +498,31 @@ pub enum MarkdownError {
         path: String,
         /// Why it failed.
         reason: String,
+        /// The typed value or path verdict that refused the setter. Boxed to
+        /// keep `MarkdownError` small.
+        failure: Box<crate::markdown::compose::setters::SetterFailure>,
+        /// The file name of the document the path could not be applied to,
+        /// when the composition knows it.
+        document: Option<String>,
+    },
+
+    /// A call in the document's `md` lifecycle events that the lifecycle
+    /// refuses, found where the schema stage refused the frontmatter. It
+    /// replaces that schema verdict, so a transcluded child or a library
+    /// caller's document reports the registered code at the offending
+    /// operand (or where a missing one belongs), as `md compose` reports it
+    /// for its root.
+    #[error("{error}")]
+    LifecycleCall {
+        /// The refusal: the parser's
+        /// [`LifecycleError::Call`](crate::lifecycle::error::LifecycleError::Call)
+        /// (call shape or operand count) or the call check's
+        /// [`LifecycleError::LifecycleCallRejected`](crate::lifecycle::error::LifecycleError::LifecycleCallRejected)
+        /// (an operand's type).
+        #[source]
+        error: Box<crate::lifecycle::error::LifecycleError>,
+        /// Its classified record, located in the authored event.
+        diagnostic: Box<crate::markdown::compose::expression::Diagnostic>,
     },
 
     /// A caller-supplied schema-typed file value could not be materialized.
@@ -441,6 +589,15 @@ impl MarkdownError {
             error = &failure.error;
         }
         error
+    }
+
+    /// How many spaces the frontmatter's top-level keys are indented, when a
+    /// text edit was refused for that reason.
+    pub fn frontmatter_root_indent(&self) -> Option<usize> {
+        match self {
+            Self::FrontmatterTextEdit { refusal: Some(TextEditRefusal::IndentedRoot { indent }), .. } => Some(*indent),
+            _ => None,
+        }
     }
 
     /// Runs `place` over each list of warnings a policy stop in this failure
@@ -596,6 +753,24 @@ impl MarkdownError {
         None
     }
 
+    /// The lifecycle call refusal ([`Self::LifecycleCall`]) this error is,
+    /// or wraps (a transcluded child's), with its classified record.
+    pub fn lifecycle_call_refusal(
+        &self,
+    ) -> Option<(&crate::lifecycle::error::LifecycleError, &crate::markdown::compose::expression::Diagnostic)> {
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = current {
+            let markdown = error
+                .downcast_ref::<MarkdownError>()
+                .or_else(|| error.downcast_ref::<Box<MarkdownError>>().map(AsRef::as_ref));
+            if let Some(MarkdownError::LifecycleCall { error, diagnostic }) = markdown {
+                return Some((error, diagnostic));
+            }
+            current = error.source();
+        }
+        None
+    }
+
     /// The warnings a blocking policy made fatal, when this error, or one it
     /// wraps (a transcluded child's), is [`Self::BlockedDiagnostics`].
     pub fn blocked_diagnostics(&self) -> Option<&[crate::markdown::compose::ComposeWarning]> {
@@ -623,6 +798,10 @@ impl MarkdownError {
         use crate::markdown::compose::page_blocks::PageBlockError;
         use crate::markdown::compose::TransclusionError;
 
+        // A lifecycle call: already located in its authored event.
+        if let Some((_, diagnostic)) = self.lifecycle_call_refusal() {
+            return Some(diagnostic.clone());
+        }
         let finding = self.rejected_call()?.rejection_diagnostic()?;
         // A condition: located by its text on its line.
         let condition = match self.without_iteration() {
@@ -799,7 +978,7 @@ impl MarkdownError {
     /// ([`SourceRef::Supplied`]) instead of the document.
     ///
     /// Every other variant passes through unchanged.
-    pub(crate) fn with_supplier(self, supplier: impl Into<String>) -> Self {
+    pub(crate) fn with_supplier(self, supplier: crate::markdown::compose::SupplyFacts) -> Self {
         match self {
             MarkdownError::Interpolation {
                 key,
@@ -809,9 +988,7 @@ impl MarkdownError {
             } => MarkdownError::Interpolation {
                 key,
                 expression,
-                source: Box::new(SourceRef::Supplied {
-                    supplier: supplier.into(),
-                }),
+                source: Box::new(SourceRef::Supplied { supplier: Box::new(supplier) }),
                 cause,
             },
             other => other,
@@ -871,7 +1048,8 @@ impl MarkdownError {
             MarkdownError::AstParse(_) => blocks::AST_PARSE_REMEDY.to_string(),
             MarkdownError::InvalidLineRange(_) => blocks::INVALID_LINE_RANGE_REMEDY.to_string(),
             MarkdownError::Serialization(_) => blocks::SERIALIZATION_REMEDY.to_string(),
-            MarkdownError::Transform(_) => blocks::TRANSFORM_REMEDY.to_string(),
+            MarkdownError::Transform(_) | MarkdownError::DeferredKeyRead { .. }
+            | MarkdownError::NonPortableLink { .. } | MarkdownError::FileLinksTree { .. } => blocks::TRANSFORM_REMEDY.to_string(),
             MarkdownError::Interpolation { cause, .. } => blocks::interpolation_remedy(cause),
             MarkdownError::RenderTree(source) => match source {
                 // Darkmatter built the tree the renderer refused.
@@ -890,6 +1068,13 @@ impl MarkdownError {
             MarkdownError::ParameterBinding { .. } => blocks::PARAMETER_BINDING_REMEDY.to_string(),
             MarkdownError::Setter { .. } => blocks::SETTER_REMEDY.to_string(),
             MarkdownError::BlockedDiagnostics { .. } => blocks::BLOCKED_DIAGNOSTICS_REMEDY.to_string(),
+            MarkdownError::LifecycleCall { error, .. } => match error.as_ref() {
+                crate::lifecycle::error::LifecycleError::LifecycleCallRejected { source, .. } => {
+                    blocks::interpolation_remedy(source)
+                }
+                crate::lifecycle::error::LifecycleError::Call(_) => blocks::LIFECYCLE_CALL_REMEDY.to_string(),
+                _ => return Remedy::None(NoRemedy::Internal),
+            },
         };
         Remedy::Fix(text)
     }
@@ -920,14 +1105,14 @@ impl BlockError for MarkdownError {
             MarkdownError::CtxMerge(inner) => inner.status_block(term),
 
             // Leaf variants own their block shape.
-            MarkdownError::FrontmatterParse { ctx, source } => {
+            MarkdownError::FrontmatterParse { ctx, source, .. } => {
                 blocks::frontmatter_parse_block(ctx.clone(), source)
             }
             MarkdownError::FrontmatterFenceMismatch { ctx, found, line } => {
                 blocks::frontmatter_fence_mismatch_block(ctx.as_ref().clone(), found, *line)
             }
             MarkdownError::FrontmatterMerge(message) => blocks::frontmatter_merge_block(message),
-            MarkdownError::FrontmatterTextEdit { reason } => self.remedy().apply(blocks::transform_block(reason)),
+            MarkdownError::FrontmatterTextEdit { reason, .. } => self.remedy().apply(blocks::transform_block(reason)),
             MarkdownError::FileLoad(source) => blocks::file_load_block(source),
             MarkdownError::UrlFetch(source) => blocks::url_fetch_block(source),
             MarkdownError::ThemeLoad(message) => blocks::theme_load_block(message),
@@ -935,6 +1120,8 @@ impl BlockError for MarkdownError {
             MarkdownError::InvalidLineRange(message) => blocks::invalid_line_range_block(message),
             MarkdownError::Serialization(source) => blocks::serialization_block(source),
             MarkdownError::Transform(message) => self.remedy().apply(blocks::transform_block(message)),
+            MarkdownError::DeferredKeyRead { .. } | MarkdownError::NonPortableLink { .. }
+            | MarkdownError::FileLinksTree { .. } => self.remedy().apply(blocks::transform_block(self.to_string().trim_start_matches("Transform error: "))),
             MarkdownError::Interpolation {
                 key,
                 expression,
@@ -942,10 +1129,10 @@ impl BlockError for MarkdownError {
                 cause,
             } => blocks::interpolation_block(key.as_deref(), expression, source, cause),
             MarkdownError::RenderTree(source) => self.remedy().apply(blocks::render_tree_block(&source.to_string())),
-            MarkdownError::MalformedStoredHash { property, reason } => {
+            MarkdownError::MalformedStoredHash { property, reason, .. } => {
                 blocks::malformed_stored_hash_block(property, reason)
             }
-            MarkdownError::MalformedDisclosure { reason, range } => {
+            MarkdownError::MalformedDisclosure { reason, range, .. } => {
                 blocks::malformed_disclosure_block(reason, range)
             }
             MarkdownError::SchemaValidationFailed {
@@ -964,7 +1151,7 @@ impl BlockError for MarkdownError {
                 summary,
                 description.as_deref(),
                 schema_preparation_hint(source.as_deref()),
-                expression_origins,
+                &expression_origins.expressions,
             ),
             MarkdownError::CallerFileClassificationChanged { property } => {
                 blocks::caller_file_classification_changed_block(property)
@@ -974,8 +1161,11 @@ impl BlockError for MarkdownError {
                 provided,
                 reason,
             } => blocks::parameter_binding_block(property, provided, reason),
-            MarkdownError::Setter { argument, path, reason } => blocks::setter_block(argument, path, reason),
+            MarkdownError::Setter { argument, path, reason, .. } => blocks::setter_block(argument, path, reason),
             MarkdownError::BlockedDiagnostics { blocking, .. } => blocks::blocked_diagnostics_block(blocking),
+            MarkdownError::LifecycleCall { error, .. } => {
+                self.remedy().apply(blocks::lifecycle_call_block(&error.to_string()))
+            }
         }
     }
 

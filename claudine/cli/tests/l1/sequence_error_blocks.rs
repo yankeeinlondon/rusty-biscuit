@@ -111,7 +111,7 @@ fn cases() -> Vec<(&'static str, CompositionError)> {
         ),
         (
             "invalid",
-            CompositionError::sequence_invalid("step 3 must be a string or object, got number", *site()),
+            CompositionError::sequence_invalid(claudine::composition::Fault::of(claudine::composition::SequenceRule::StepType).item(3).actual_type("number"), "step 3 must be a string or object, got number", *site()),
         ),
         ("empty", CompositionError::SequenceEmpty { site: site() }),
         ("step_name_missing", CompositionError::SequenceStepNameMissing { index: 0, site: site() }),
@@ -169,7 +169,7 @@ fn site_rows_follow_the_site() {
 /// the `composition.failed` code, its facets, and a null detail base.
 #[test]
 fn reshaped_sequence_variants_keep_their_identity() {
-    let before = CompositionError::sequence_invalid("anything", SequenceSite::unlocated());
+    let before = CompositionError::sequence_invalid(claudine::composition::Fault::of(claudine::composition::SequenceRule::TaskListUnreadable), "anything", SequenceSite::unlocated());
     for (name, err) in cases() {
         assert_eq!(err.code(), "composition.failed", "{name}");
         assert_eq!(err.category(), before.category(), "{name}");

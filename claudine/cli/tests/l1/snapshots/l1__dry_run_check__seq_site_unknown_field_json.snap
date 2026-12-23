@@ -7,28 +7,42 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.schema.unknown_key",
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "Additional properties are not allowed ('whem' was unexpected)",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/t.yaml",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "did you mean `when`?",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "t",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "unknown_key",
+        "property": "/whem",
+        "via": "frontmatter",
+        "schema_path": "/additionalProperties",
+        "suggestions": [
+          "when"
+        ],
+        "offending_properties": [
+          "whem"
+        ],
+        "certain": false
+      },
+      "title": "Unknown Parameter: /whem",
+      "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `when`\n\nThe value comes from the document's frontmatter."
     },
     {
       "code": "dm.check.not_checked",
@@ -41,7 +55,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Additional properties are not allowed ('whem' was unexpected)",
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
           "source": {
             "file": "/work/t.yaml",
             "line": 3,
@@ -70,7 +84,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Additional properties are not allowed ('whem' was unexpected)",
+          "message": "The schema does not declare whem (at `/whem`). Remove each undeclared key, or rename it to a key the schema declares.",
           "source": {
             "file": "/work/t.yaml",
             "line": 3,

@@ -35,7 +35,8 @@ fn compose_answers_file_predicates_and_warns_for_an_always_false_call() {
 
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "[true false false]\n\n[Target]\n\n[Target]\n\n[false true]", "stderr: {stderr}");
-    assert_eq!(stderr.matches("always false").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning: Invalid Argument Value: file_exists (expression/arguments/invalid-value)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("so this call is always `false`").count(), 1, "{stderr}");
     assert!(stderr.contains("doc.md:12"), "the call's file and line: {stderr}");
-    assert!(!stdout.contains("always false"), "warnings stay on stderr: {stdout}");
+    assert!(!stdout.contains("always `false`"), "warnings stay on stderr: {stdout}");
 }

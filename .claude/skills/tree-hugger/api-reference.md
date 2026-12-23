@@ -154,7 +154,7 @@ let (cached, source) = cache.query_retaining(source, &query)?;
 let query = SymbolQuery::new()                          // every kind, Declarations only
     .kinds([SymbolKindV2::Function, SymbolKindV2::Method])
     .capabilities([Capability::Containment]);
-SymbolQuery::complete_index();                          // what symbol_index_v2() runs: ALL but Comparison
+SymbolQuery::complete_index();                          // what symbol_index_v2() runs: ALL but Comparison and InputReads
 SymbolQuery::for_passes(&[AnalysisPass::Bind]);         // what symbol_index_with_passes runs
 
 // Predicates and naming inputs: applied after analysis and the cache
@@ -286,14 +286,25 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `occurrence_resolutions`, `reexport_extractions`, `base_source_reads`,
 `base_inventory_walks`, `current_comparison_captures`, `inventory_source_reads`,
 `live_config_reads`, `manifest_reads`, `index_rebuilds`,
-`name_index_fallbacks`, `package_occurrence_loads`); diff two snapshots with
+`name_index_fallbacks`, `package_occurrence_loads`, `name_match_queries`,
+`name_lookup_keys_checked`, `package_evidence_index_entries`,
+`package_evidence_match_entries`, `package_search_seeds`); diff two snapshots with
 `WorkCounters::since`. `index_rebuilds` counts cache name indexes rebuilt
 from a served analysis's sections (one per projection),
 `name_index_fallbacks` the package-search candidates whose use/import index
 could not answer (analyzed instead of excluded), `package_occurrence_loads`
 the files a package search loaded with occurrences (candidates and the file
 `package_targets` was asked about; never a judged target, hop or consulted
-file). `base_source_reads`, `base_inventory_walks` and
+file). `name_match_queries` counts executed set-based name-index
+statements (per projection, key batch and name batch),
+`name_lookup_keys_checked` the distinct analysis keys whose index trust a
+lookup decided, and `package_evidence_index_entries` /
+`package_evidence_match_entries` the evidence a package search indexed per
+eligible file and visited while matching seeds; the last two grow with the
+files' evidence, not with the number of absent seeds. `package_search_seeds`
+counts the declarations package searches looked up, one per declaration per
+search level: a declaration that several changes, or both the dependent and
+the test search, reach at one level counts once. `base_source_reads`, `base_inventory_walks` and
 `current_comparison_captures` count changed-source capture I/O:
 base entries read for candidate paths (ignore files excluded), base tree
 inventories (`PackageInventory::capture_base`, one per blast-radius run
@@ -393,6 +404,8 @@ selection.collect() / collect_identities() / admits_deleted(&GitPath, &Committed
 
 manifest::classify_package_root(dir) -> Result<Option<PackageBoundary>, ManifestError>
 manifest::classify_manifest(path, bytes) / load_cargo_manifest(path, bytes) / load_node_manifest(path, bytes)
+// CargoTarget { kind: CargoTargetKind::{Lib, ProcMacro, Bin, Test, Example, Bench}, name, path, edition,
+//     test, harness, required_features, proc_macro }   // Cargo defaults applied; effective_required_features() is [] for a library
 ```
 
 `StatusPolicy::FileOnly` keeps Sniff's filtered `changed_paths` (one status
@@ -450,8 +463,20 @@ use tree_hugger::{blast_radius, BlastRadiusRequest, DependentSearch, package_ref
 use tree_hugger::package::references::{PackageScope, PackageInventory, ReferenceSeed, package_targets};
 
 blast_radius(BlastRadiusRequest { start, base, selection, cache, query, has_declaration_selectors, changes,
-    classes, include_formatting, dependents: DependentSearch::Search { depth: NonZeroUsize, include_name_only } })
-    -> Result<BlastRadiusReport, ChangeRequestError>   // coverage.config_limits; Dependent::{tier, distance, dangling}
+    classes, include_formatting,
+    dependents: DependentSearch::Search { depth: NonZeroUsize, include_name_only, include_name_only_test_paths } })
+    -> Result<BlastRadiusReport, ChangeRequestError>   // coverage.{config_limits, test_search}; Dependent::{tier, distance, dangling}
+// BlastEntry::{Symbol(Box<SymbolBlast>), FileLevel(FileBlast { change, test_discovery })}
+// SymbolBlast { language, change, dependents, tests: Option<Vec<TestDependent>>, test_discovery: TestDiscoveryCoverage }
+// TestDependent { file, owner: DependentOwner, span, selection: TestSelection, distance, tier: Option<Tier>,
+//     evidence: Vec<TestEvidenceStep { file, owner, span, site, dangling }>, placement: TestPlacement }
+// TestPlacement::{Placed(RunnerPlacement::Nextest(NextestPlacement)), Unplaced { reason: UnplacedReason, nextest: Option<_> }}
+// NextestPlacement { package, target: Option<NextestTarget { kind, name, root, test, harness, required_features, proc_macro }>,
+//     test_name, name_match: Option<NameMatch::{Exact, Prefix}>, filter }   // all Option; all Some when placed
+// TestDiscoveryCoverage { status: TestDiscoveryStatus::{Searched, Skipped, FormattingOnly, FileLevel}, depth: Option<usize>,
+//     include_name_only_test_paths, name_only_helper_sites_unfollowed, unexpanded_helpers,
+//     ownerless_sites_without_tests, unresolved_placement_sites }
+// DependentOwner { id, name, qualified_name, kind, is_test, is_runnable_test }  (DependentOwner::from_record needs Flags)
 
 let scope = PackageScope::discover(start_dir, checkout_root)?;          // Package | Directory
 let current = PackageInventory::capture(scope, captured)?;  // HashMap<PathBuf, CapturedSource::{Source, Bytes, Unreadable}>; .config: PackageConfig
@@ -478,7 +503,11 @@ hash, never stored). `ChangeReport::base_tree`
 inventory. Tests: `lib/tests/l1/{blast_radius,blast_depth,tsconfig_loader}.rs` and
 one `resolution_<family>.rs` per family (`resolution_c.rs`/`resolution_cpp.rs`
 for `Native`, `resolution_shell.rs` for Bash and Zsh; helpers in
-`resolution_support.rs`).
+`resolution_support.rs`); test discovery in
+`lib/tests/l1/{blast_radius_tests,blast_radius_test_placements,runnable_nextest}.rs`.
+The report types are in `blast_radius/tests_report.rs`; `package_references`
+itself never searches tests (the crate-private `package_references_with_tests`
+does, for `blast_radius` only).
 
 ### SymbolInfo
 

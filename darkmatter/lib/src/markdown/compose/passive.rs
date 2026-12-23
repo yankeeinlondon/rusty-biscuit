@@ -72,6 +72,13 @@ pub enum DeferralReason {
         /// The function's name.
         function: String,
     },
+    /// A function would compare the checkout's working tree with Git
+    /// (`blast_radius`); a dry run, validation, and the editor never start
+    /// a repository-wide comparison.
+    RepositoryComparison {
+        /// The function's name.
+        function: String,
+    },
     /// A URL the captured `permissions.network: ask` leaves needing an
     /// approval this run did not give; a dry run asks nothing, so the read
     /// is not made and what depends on it is not checked.
@@ -137,6 +144,9 @@ impl DeferralReason {
             }
             Self::ProviderQuery { function } => {
                 format!("`{function}()` queries a provider's API, which a dry run does not do")
+            }
+            Self::RepositoryComparison { function } => {
+                format!("`{function}()` compares the checkout with Git, which a dry run does not do")
             }
             Self::NetworkNeedsApproval { url } => {
                 format!("fetching `{url}` needs network approval (`permissions.network: ask`), which a dry run does not ask for")
@@ -401,6 +411,22 @@ impl PassiveSession {
     pub fn forking_declarations(&self) -> Self {
         let declared = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         Self { inner: Arc::clone(&self.inner), observations: self.observations.clone(), created: Arc::new(Mutex::new(declared)) }
+    }
+
+    /// A session with this one's declared values, absent values, written
+    /// values less `names`, observations, and file writes, recording
+    /// deferrals of its own: a pass in which a host knows `names` although
+    /// the rest of its run does not (a called document that decides a value
+    /// its caller writes).
+    #[must_use]
+    pub fn lifting_written<S: AsRef<str>>(&self, names: &[S]) -> Self {
+        let state = self.lock();
+        let mut written = state.written.clone();
+        for name in names {
+            written.remove(name.as_ref());
+        }
+        let lifted = State { values: state.values.clone(), absent: state.absent.clone(), written, ..State::default() };
+        Self { inner: Arc::new(Mutex::new(lifted)), observations: self.observations.clone(), created: Arc::clone(&self.created) }
     }
 
     /// The sources this session's dry run has read.

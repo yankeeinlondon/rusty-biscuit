@@ -6,14 +6,9 @@
 //! reference is authoring-fatal (real-errors ratified decision), so composition
 //! aborts before the provider launches and renders the cause-driven report.
 //!
-//! Asserts the user-visible report reaches the rendered terminal surface: the
-//! root-cause "invalid file path" headline (NOT the mechanism word
-//! "transform"/"interpolation"), the receiving `iteration` key, the focused
-//! excerpt surfacing the involved keys (`spec:` and `iteration:`) while
-//! excluding the unrelated `agent:` key, an OSC8 link to the prompt file plus
-//! the filename in plain text, the `$schema` structural parent when the document
-//! declares one, the "Did you mean?" suggestion when a near-miss sibling exists,
-//! and styling in `raw`.
+//! Checks the classified missing-file heading, receiving `iteration` key, and
+//! focused source line and caret. The capture also checks its OSC 8 location,
+//! styling, actual nearby file candidates, and that the provider never launches.
 //!
 //! This mirrors the Darkmatter `md compose` capture
 //! (`darkmatter/cli/tests/level2/level2_errors.rs`) so the same failure renders
@@ -35,9 +30,8 @@ use common::{
 };
 
 // `iteration` evaluates `frontmatter(spec, …)` against a file that does not
-// exist; the present-but-unresolvable reference is authoring-fatal. `spec` is a
-// sibling key the expression references, so the focused excerpt surfaces both
-// `spec` and the receiving `iteration` key. `agent` is unrelated and excluded.
+// exist; the present-but-unresolvable reference is authoring-fatal. The excerpt
+// marks the receiving `iteration` line and shows its neighbors unmarked.
 // Top-level keys (not nested under `$schema`) are used because `$schema` values
 // are type specifications, not interpolation expressions.
 const INVALID_FILE_REFERENCE_DOC: &str = "\
@@ -101,9 +95,8 @@ const STALE_DIRECTORY_SUGGESTION: &str = "2026-06-28-real-errors/spec.md";
 // interpolation runs BEFORE schema validation in the compose pipeline, so the
 // top-level `iteration` reference fails with the file-reference error first — the
 // `$schema:` type specs never get a chance to raise a competing schema error.
-// Because the `$schema:` block is present in the source, the focused excerpt
-// unions the involved keys' `$schema`-nested paths and surfaces the `$schema`
-// structural parent alongside the top-level keys (real-errors spec, lines 54/172).
+// The excerpt stays the marked `iteration` line and its neighbors; the
+// `$schema:` key, more than two lines above, is not shown.
 const INVALID_FILE_REFERENCE_WITH_SCHEMA_DOC: &str = "\
 ---
 agent: \"codex\"
@@ -246,9 +239,24 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    let frame = wait_for_pane_marker(harness, "invalid file path", Duration::from_secs(15));
-    let _ = biscuit_test_harness::wait_for_prompt(harness);
+    wait_for_pane_marker(harness, "No file exists at", Duration::from_secs(15));
+    let frame = biscuit_test_harness::capture_settled(harness).expect("settled reference report");
+    assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
     frame
+}
+
+/// The excerpt marks exactly the `iteration` line, puts its one caret under the
+/// proven column (the expression's `{{`), and carries no line-number gutter.
+fn assert_only_the_proven_line_is_marked(plain: &str) {
+    let body: Vec<&str> = plain.lines().filter_map(|line| line.trim_start().strip_prefix("┃")).collect();
+    let marked: Vec<&str> = body.iter().copied().filter(|line| line.trim_start().starts_with('▶')).collect();
+    let [marked] = marked.as_slice() else { panic!("exactly one marked line, got {marked:?}:\n{plain}") };
+    assert!(marked.trim_start().starts_with("▶ iteration:"), "the proven receiving line is the marked one:\n{plain}");
+    let carets: Vec<&str> = body.iter().copied().filter(|line| line.trim() == "^").collect();
+    let [caret] = carets.as_slice() else { panic!("exactly one caret, got {carets:?}:\n{plain}") };
+    let column = |line: &str, needle: &str| line.find(needle).map(|byte| line[..byte].chars().count());
+    assert_eq!(column(caret, "^"), column(marked, "{{"), "the caret sits under the proven column:\n{plain}");
+    assert!(!plain.contains('│'), "an excerpt has no line-number gutter:\n{plain}");
 }
 
 #[test]
@@ -260,11 +268,10 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
     let staged = stage("claudine-invalid-file-ref-l2");
     let frame = capture_command(&mut harness, &staged);
 
-    // Root-cause headline — the mechanism word "interpolation"/"transform" must
-    // NOT be the headline; the cause ("invalid file path") is.
+    // The body states the missing file.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body. plain:\n{}",
         frame.plain
     );
 
@@ -276,34 +283,10 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
         frame.plain
     );
 
-    // Focused excerpt: assert the FOCUSED nature, not merely that the bare words
-    // appear. The YAML excerpt renders each involved key as a `key:` line, so
-    // `spec:` and `iteration:` (with the trailing colon) prove the focused
-    // excerpt LINES are present — distinct from the bare-key scope sentence,
-    // which has no colon. `spec:` is the referenced sibling; `iteration:` is the
-    // receiving key.
-    for needle in ["spec:", "iteration:"] {
-        assert!(
-            frame.plain.contains(needle),
-            "invalid-file-reference report missing focused excerpt line {needle:?}.\nplain:\n{}",
-            frame.plain
-        );
-    }
-
-    // The unrelated `agent` key MUST be excluded from the focused excerpt. The
-    // fixture has `agent: "codex"`, but the focused slice surfaces only the
-    // involved keys (`spec`/`iteration`). Assert on the literal `agent:` YAML
-    // line (the `key:` shape the gutter excerpt renders) rather than the bare
-    // word "agent", which can legitimately appear elsewhere (e.g. provider
-    // naming). The only way `agent:` reaches this report is the whole-block
-    // fallback excerpt — the report's scope sentence and body never emit a
-    // colon-suffixed `agent`, so asserting its absence over the captured frame
-    // is a precise, non-flaky check that the slice stayed focused.
-    assert!(
-        !frame.plain.contains("agent:"),
-        "focused excerpt leaked the unrelated `agent:` YAML line.\nplain:\n{}",
-        frame.plain
-    );
+    assert!(frame.plain.contains("■ Error: Missing File for Transclusion: does-not-exist-spec.md (transclude/missing-file)"), "{}", frame.plain);
+    assert!(frame.plain.contains("plan.md:4:13"), "the proven receiving line and column: {}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame.plain);
+    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
 
     // OSC8 hyperlink to the prompt file. macOS aliases `/var` to `/private/var`;
     // the binary embeds whichever spelling reaches it, so accept either form.
@@ -325,7 +308,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
 
     assert_row_is_styled(
         &frame.raw,
-        "invalid file path",
+        "■ Error",
         "invalid-file-reference report",
     );
     assert!(
@@ -355,29 +338,20 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion_in_tmux() {
     );
     let frame = capture_command(&mut harness, &staged);
 
-    // Same authoring-fatal headline as the no-sibling case — the suggestion is an
-    // addition to the report, not a replacement for the root cause.
+    // The suggestion accompanies the same root-cause verdict.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 
-    // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("Did you mean?"),
-        "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
-        frame.plain
-    );
-
-    // The real near-miss sibling is named as a candidate.
-    assert!(
-        frame.plain.contains(SIBLING_CANDIDATE_NAME),
+        frame.plain.contains(&format!("did you mean: {SIBLING_CANDIDATE_NAME}")),
         "expected the candidate filename {SIBLING_CANDIDATE_NAME:?} in the suggestions.\nplain:\n{}",
         frame.plain
     );
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "suggestion report");
+    assert_row_is_styled(&frame.raw, "■ Error", "suggestion report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"
@@ -408,46 +382,36 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
     );
     let frame = capture_command(&mut harness, &staged);
 
-    // Same authoring-fatal headline — the suggestion is an addition to the
-    // report, not a replacement for the root cause.
+    // The suggestion accompanies the same root-cause verdict.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 
-    // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("Did you mean?"),
-        "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
-        frame.plain
-    );
-
-    // The relative path of the real sibling (sibling_dir/leaf) is named as a
-    // candidate.
-    assert!(
-        frame.plain.contains(STALE_DIRECTORY_SUGGESTION),
+        frame.plain.contains(&format!("did you mean: {STALE_DIRECTORY_SUGGESTION}")),
         "expected the candidate relative path {STALE_DIRECTORY_SUGGESTION:?} in the suggestions.\nplain:\n{}",
         frame.plain
     );
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "suggestion report");
+    assert_row_is_styled(&frame.raw, "■ Error", "suggestion report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"
     );
 }
 
-/// Level 2 capture proving the focused excerpt surfaces the `$schema` structural
-/// parent when the document declares one (real-errors spec, lines 54/172): drives
+/// Level 2 capture proving the entry marks only the proven receiving line
+/// when the document also declares a schema: drives
 /// `claudine compose` against a fixture whose top-level `iteration` interpolation
 /// fails (file reference) AND whose `$schema:` block types `spec`/`iteration`.
-/// Frontmatter interpolation runs before schema validation, so the file-reference
-/// error wins; because the `$schema:` block is present, the focused excerpt unions
-/// the involved keys' `$schema`-nested paths and shows the `$schema:` parent.
+/// Frontmatter interpolation fails before schema validation. The excerpt marks
+/// the receiving expression with its caret and shows at most two neighbors on
+/// each side.
 #[test]
 #[serial(level2_terminal)]
-fn level2_invalid_file_reference_excerpt_includes_schema_parent_in_tmux() {
+fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
@@ -462,24 +426,17 @@ fn level2_invalid_file_reference_excerpt_includes_schema_parent_in_tmux() {
     // Root cause still wins over the `$schema` type specs (interpolation runs
     // before schema validation in the compose pipeline).
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 
-    // The focused excerpt surfaces the `$schema` structural parent plus the
-    // involved keys. `$schema:` proves the parent block is shown; `spec:` and
-    // `iteration:` are the involved keys (present both top-level and under the
-    // `$schema` parent — the excerpt unions whichever paths resolve).
-    for needle in ["$schema:", "spec:", "iteration:"] {
-        assert!(
-            frame.plain.contains(needle),
-            "focused excerpt missing {needle:?}.\nplain:\n{}",
-            frame.plain
-        );
-    }
+    assert!(frame.plain.contains("plan.md:7:13"), "{}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame.plain);
+    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
+    assert!(!frame.plain.contains("$schema:"), "no line beyond two neighbors, and no frontmatter appendix: {}", frame.plain);
 
-    assert_row_is_styled(&frame.raw, "invalid file path", "schema-parent report");
+    assert_row_is_styled(&frame.raw, "■ Error", "schema-parent report");
     assert!(
         !staged.launch_count.exists(),
         "invalid file reference should fail before provider launch"

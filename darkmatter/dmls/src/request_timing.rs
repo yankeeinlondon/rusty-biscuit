@@ -9,10 +9,11 @@
 //!
 //! A request is measured from dequeue to sending its response; a notification
 //! has no response and is measured through its handler's completion. Work the
-//! handler hands to another thread (debounced diagnostics publishing, the
-//! startup file-list walk, a trigger-registry preparation it queued) is not
-//! part of a notification's figure; a request that waits for such work
-//! includes the wait, and records it as a [`Wait`].
+//! handler hands to another thread (the startup file-list walk, a
+//! trigger-registry preparation it queued) or leaves to the next flush (the
+//! diagnostics it asked for) is not part of a notification's
+//! figure; a request that waits for such work includes the wait, and records
+//! it as a [`Wait`].
 //!
 //! `trigger_registry_wait_ms` is the time a request spent parked on trigger
 //! registry jobs: queueing and preparation together, summed over every
@@ -21,6 +22,9 @@
 //! (cancellation, shutdown), so handler work and index waits between them
 //! are not part of it. The field is present only for a request that parked.
 //!
+//! Publishing pending diagnostics is not a message, so each flush emits its
+//! own [`BatchEvent`] (`diagnostics batch`, a `warn` at the same threshold).
+//!
 //! ## Stage nesting
 //!
 //! Stage figures are elapsed times, not a breakdown of the total:
@@ -28,10 +32,14 @@
 //! - `overlay_build_ms` contains `schema_assembly_ms`, which contains
 //!   `trigger_registry_ms`. A schema-trigger file being authored times its
 //!   registry lookup directly under the overlay build.
-//! - `provider_chain_ms` is a sibling of the overlay build.
+//! - `provider_chain_ms` and `index_ms` are siblings of the overlay build.
+//!   `index_ms` is the time spent applying an opened, edited, or closed
+//!   buffer to the workspace index and to the registries and schema caches
+//!   that read it. An edit is applied by whatever first needs its text: the
+//!   next request or notification, or else the flush that publishes it.
 //!
-//! A stage that runs more than once in a message (a notification that
-//! refreshes every open document) reports the sum of its runs. A stage that
+//! A stage that runs more than once (a flush that refreshes every open
+//! document) reports the sum of its runs. A stage that
 //! did not run is omitted from the event.
 //!
 //! The event carries the method, document URI, request id, and outcome. It
@@ -53,14 +61,16 @@ pub enum Stage {
     SchemaAssembly,
     TriggerRegistry,
     ProviderChain,
+    IndexBuild,
 }
 
 impl Stage {
-    const ALL: [Stage; 4] = [
+    const ALL: [Stage; 5] = [
         Stage::OverlayBuild,
         Stage::SchemaAssembly,
         Stage::TriggerRegistry,
         Stage::ProviderChain,
+        Stage::IndexBuild,
     ];
 
     fn index(self) -> usize {
@@ -109,7 +119,7 @@ impl Outcome {
 pub struct RequestTimings {
     clock: Arc<dyn Clock>,
     started: Instant,
-    stages: Mutex<[Option<Duration>; 4]>,
+    stages: Mutex<[Option<Duration>; Stage::ALL.len()]>,
     waited_for_file_list: AtomicBool,
     waited_for_index: AtomicBool,
     waited_for_trigger_registry: AtomicBool,
@@ -132,7 +142,7 @@ impl RequestTimings {
         Self {
             clock,
             started,
-            stages: Mutex::new([None; 4]),
+            stages: Mutex::new([None; Stage::ALL.len()]),
             waited_for_file_list: AtomicBool::new(false),
             waited_for_index: AtomicBool::new(false),
             waited_for_trigger_registry: AtomicBool::new(false),
@@ -149,11 +159,15 @@ impl RequestTimings {
     pub fn time<R>(&self, stage: Stage, body: impl FnOnce() -> R) -> R {
         let start = self.clock.now();
         let result = body();
-        let elapsed = self.clock.now().saturating_duration_since(start);
+        self.add(stage, self.clock.now().saturating_duration_since(start));
+        result
+    }
+
+    /// Adds `elapsed` to `stage`.
+    pub fn add(&self, stage: Stage, elapsed: Duration) {
         let mut stages = self.stages.lock().expect("request timings poisoned");
         let slot = &mut stages[stage.index()];
         *slot = Some(slot.unwrap_or_default() + elapsed);
-        result
     }
 
     /// Records that the message blocked on `wait`.
@@ -268,6 +282,7 @@ macro_rules! completion_event {
             schema_assembly_ms = $timings.stage(Stage::SchemaAssembly).map(millis),
             trigger_registry_ms = $timings.stage(Stage::TriggerRegistry).map(millis),
             provider_chain_ms = $timings.stage(Stage::ProviderChain).map(millis),
+            index_ms = $timings.stage(Stage::IndexBuild).map(millis),
             waited_for_file_list = $timings.waited(Wait::FileList),
             waited_for_index = $timings.waited(Wait::Index),
             waited_for_trigger_registry = $timings.waited(Wait::TriggerRegistry),
@@ -308,6 +323,42 @@ impl CompletionEvent<'_> {
                     );
                 }
             }
+        }
+    }
+}
+
+/// One flush of the pending diagnostics refresh.
+#[derive(Clone, Copy, Debug)]
+pub struct BatchEvent {
+    /// The open documents it was asked to refresh.
+    pub documents: usize,
+}
+
+macro_rules! batch_event {
+    ($level:expr, $batch:expr, $elapsed:expr, $timings:expr) => {
+        tracing::event!(
+            $level,
+            documents = $batch.documents,
+            elapsed_ms = millis($elapsed),
+            overlay_build_ms = $timings.stage(Stage::OverlayBuild).map(millis),
+            schema_assembly_ms = $timings.stage(Stage::SchemaAssembly).map(millis),
+            trigger_registry_ms = $timings.stage(Stage::TriggerRegistry).map(millis),
+            provider_chain_ms = $timings.stage(Stage::ProviderChain).map(millis),
+            index_ms = $timings.stage(Stage::IndexBuild).map(millis),
+            "diagnostics batch"
+        )
+    };
+}
+
+impl BatchEvent {
+    /// Emits the event, a `warn` at [`SLOW_THRESHOLD`] and a `debug` below.
+    pub fn emit(&self, timings: &RequestTimings) {
+        use tracing::Level;
+        let elapsed = timings.elapsed();
+        if elapsed >= SLOW_THRESHOLD {
+            batch_event!(Level::WARN, self, elapsed, timings);
+        } else {
+            batch_event!(Level::DEBUG, self, elapsed, timings);
         }
     }
 }
@@ -387,7 +438,7 @@ mod tests {
         }
         // No stage ran, so none is reported, and an answered request is not
         // marked cancelled.
-        for stage in ["overlay_build_ms", "schema_assembly_ms", "trigger_registry_ms", "provider_chain_ms"] {
+        for stage in ["overlay_build_ms", "schema_assembly_ms", "trigger_registry_ms", "provider_chain_ms", "index_ms"] {
             assert!(!line.contains(stage), "{stage} did not run: {line}");
         }
         assert!(!line.contains("cancelled"), "{line}");

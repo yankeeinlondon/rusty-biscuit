@@ -2,8 +2,9 @@
 //! verified bundle: a named type a slot returns is read from the listed
 //! member's verified bytes, and a slot that names an unlisted file or one
 //! outside the bundle is refused at the slot, even when the read itself was
-//! granted and the target exists on the disk. Slot reads still need their
-//! grants.
+//! granted and the target exists on the disk. Slot reads of an installed
+//! bundle still need their grants; an embedded bundle's members name no host
+//! file and are served from its verified bytes without one.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -163,16 +164,15 @@ fn a_template_in_a_yaml_kind_or_namespace_is_refused_at_registration() {
     assert!(message.contains("does not resolve") && message.contains("unresolved `{{ … }}` slot"), "{message}");
 }
 
-/// An embedded registration's template keeps its virtual bundle: its
-/// pending payload is bound to `<acme>` at the snapshot's revision, and it
-/// never resolves through a host file (no disk fallback for `<acme>/…`).
-#[test]
-fn an_embedded_template_keeps_its_embedded_boundary() {
+/// The `acme` bundle embedded, its widget trigger typing `widget` with the
+/// slot returning `reference`, and the schemas of [`DOCUMENT`] in a fixture
+/// whose disk holds nothing under the virtual `<acme>` root.
+fn embedded_case(reference: &str) -> (DarkmatterSchemas, darkmatter::markdown::Markdown) {
     use darkmatter::config::registration::bundle::VerifiedSnapshot;
     use darkmatter::config::registration::{LoadedRegistrations, RegisteredHosts, load_embedded, md_owned_names};
 
-    let trigger = "kind: schema-trigger\nmatch:\n    widget: object(required)\n$schema:\n    widget: \"{{ 'widget@./library.yaml' }}\"\n";
-    let bundle = Bundle::acme().with_file("schemas/widget.yaml", trigger);
+    let trigger = format!("kind: schema-trigger\nmatch:\n    widget: object(required)\n$schema:\n    widget: \"{{{{ '{reference}' }}}}\"\n");
+    let bundle = Bundle::acme().with_file("schemas/widget.yaml", &trigger);
     let members = bundle.members.iter().map(|(path, text)| (path.clone(), Arc::from(text.as_bytes()))).collect();
     let snapshot = VerifiedSnapshot::from_embedded("acme", MANIFEST_NAME, bundle.manifest().as_bytes(), &members).expect("verifies");
     let revision = snapshot.revision().to_string();
@@ -186,8 +186,35 @@ fn an_embedded_template_keeps_its_embedded_boundary() {
     let loaded = LoadedRegistrations { profiles: vec![Arc::new(profile)], diagnostics: Vec::new(), watches: Vec::new() };
     let hosts = Arc::new(RegisteredHosts::new(Arc::new(loaded)));
     let (markdown, context) = fixture.document(&fixture.context(), "work/doc.md", DOCUMENT);
+    // No grant: an embedded member names no host file to grant.
     let schemas = DarkmatterSchemas::new(context)
         .with_registered_hosts(hosts)
         .with_slot_session(Arc::new(SlotSession::new(DataRuntime::new())));
-    assert!(matches!(schemas.validate(&markdown), Err(SchemaError::UnresolvedSlots(_))), "no file origin, no resolution");
+    (schemas, markdown)
+}
+
+/// An embedded registration's template keeps its virtual bundle: a slot
+/// naming a listed member resolves from the compiled-in verified bytes,
+/// with no grant asked for and no host file probed or read for `<acme>/…`.
+#[test]
+fn an_embedded_template_resolves_a_listed_member_from_its_verified_bytes() {
+    let (schemas, markdown) = embedded_case("widget@./library.yaml");
+    let report = schemas.validate(&markdown).expect("the template resolves without a grant");
+    let paths: Vec<&str> = report.problems.iter().map(|problem| problem.path.as_str()).collect();
+    assert_eq!(paths, ["/widget/size"], "the listed library's number judges: {:#?}", report.problems);
+}
+
+/// An embedded registration's template is held to its bundle's boundary as
+/// an installed one is: an unlisted sibling is refused at the slot.
+#[test]
+fn an_embedded_template_refuses_an_unlisted_sibling() {
+    let (schemas, markdown) = embedded_case("widget@./stray.yaml");
+    let result = schemas.validate(&markdown);
+    let Err(SchemaError::SlotResolution(failure)) = &result else { panic!("refused at the slot: {result:?}") };
+    let message = failure.to_string();
+    // The virtual member path is shown with the host's separators, as an
+    // installed member's path is.
+    let named = message.contains("stray.yaml") && message.contains("in bundle `acme`");
+    assert!(named && message.contains("no listed member"), "{message}");
+    assert!(!message.contains("approval"), "no host read is asked for: {message}");
 }

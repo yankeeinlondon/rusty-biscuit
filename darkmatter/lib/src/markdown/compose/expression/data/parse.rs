@@ -66,8 +66,9 @@ pub(crate) fn utf8_failure(identity: &DataSourceIdentity, format: DataFormat, of
     DataError::Malformed {
         identity: identity.clone(),
         format,
+        kind: Box::new(super::MalformedKind::NotUtf8),
         message: format!("the file is not valid UTF-8 (byte {offset})"),
-        location: DataSourceLocation { byte_offset: Some(offset), ..DataSourceLocation::default() },
+        location: Box::new(DataSourceLocation { byte_offset: Some(offset), ..DataSourceLocation::default() }),
     }
 }
 
@@ -105,11 +106,13 @@ pub(crate) fn parse_text(
             Err(Failure::new("not a data format", DataSourceLocation::default()))
         }
     };
+    let not_data = matches!(format, DataFormat::Markdown | DataFormat::Pdf | DataFormat::Text);
     parsed.map_err(|failure| DataError::Malformed {
         identity: identity.clone(),
         format,
+        kind: Box::new(if not_data { super::MalformedKind::NotADataFormat } else { super::MalformedKind::Syntax }),
         message: failure.message,
-        location: failure.location,
+        location: Box::new(failure.location),
     })
 }
 
@@ -138,6 +141,12 @@ impl LocalDataDocument {
     /// The BOM-stripped text the value was parsed from.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// [`Self::text`] as the shared allocation, which [`Self::positions`]
+    /// count lines and columns of.
+    pub fn shared_text(&self) -> Arc<str> {
+        Arc::clone(&self.text)
     }
 
     /// The 1-based line and character column at which the value at each of
@@ -409,7 +418,7 @@ mod tests {
 
     fn malformed(text: &str, format: DataFormat) -> (String, DataSourceLocation) {
         match parse_text(text, format, None, &identity()) {
-            Err(DataError::Malformed { message, location, .. }) => (message, location),
+            Err(DataError::Malformed { message, location, .. }) => (message, *location),
             other => panic!("{text:?} as {format:?}: expected malformed, got {other:?}"),
         }
     }
@@ -452,7 +461,7 @@ mod tests {
         let bytes = b"\xEF\xBB\xBFab\xFF".to_vec();
         match decode_local(bytes, &identity(), DataFormat::Json) {
             Err(DataError::Malformed { location, .. }) => {
-                assert_eq!(location, DataSourceLocation { byte_offset: Some(5), ..DataSourceLocation::default() });
+                assert_eq!(*location, DataSourceLocation { byte_offset: Some(5), ..DataSourceLocation::default() });
             }
             other => panic!("{other:?}"),
         }
@@ -464,7 +473,7 @@ mod tests {
         let offset = decode_bytes(bytes).expect_err("not UTF-8");
         assert_eq!(offset, 7, "the offset counts the byte-order mark");
         let named = |format| match utf8_failure(&identity(), format, offset) {
-            DataError::Malformed { format, message, location, .. } => (format, message, location),
+            DataError::Malformed { format, message, location, .. } => (format, message, *location),
             other => panic!("{other:?}"),
         };
         let (csv, csv_message, csv_location) = named(DataFormat::Csv);

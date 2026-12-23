@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::executor::ShellOutcome;
+use super::syntax::{ShellSyntax, ShellSyntaxRule};
 use thiserror::Error;
 
 use crate::markdown::Markdown;
@@ -373,6 +374,11 @@ pub struct ShellCommandEntry {
     pub source_file: PathBuf,
     /// Where this command originates (body line or frontmatter key).
     pub origin: ShellCommandOrigin,
+    /// `source_file`'s context, held when `origin` is
+    /// [`ShellCommandOrigin::Authored`] or a frontmatter key: a refusal of the
+    /// command is reported in the file that wrote it, which for a transcluded
+    /// child is not the document discovery started from.
+    pub context: Option<Box<SourceContext>>,
 }
 
 /// Error handling options parsed from `::shell` directive flags.
@@ -690,13 +696,64 @@ pub enum ShellApprovalDecision {
 use biscuit_terminal::errors::SourceContext;
 use super::template::ApprovalKey;
 
+/// The operation and resource involved in policy or approval I/O.
+#[derive(Debug, Clone)]
+pub enum PolicyIoTarget {
+    /// A policy file the handler reads.
+    ReadFile(PathBuf),
+    /// A policy file the handler writes.
+    WriteFile(PathBuf),
+    /// The stream supplying approval answers.
+    ApprovalInput,
+    /// The stream receiving approval prompts.
+    ApprovalOutput,
+}
+
+impl PolicyIoTarget {
+    pub(crate) fn operation(&self) -> &'static str {
+        match self {
+            Self::ReadFile(_) | Self::ApprovalInput => "read",
+            Self::WriteFile(_) | Self::ApprovalOutput => "write",
+        }
+    }
+
+    pub(crate) fn file(&self) -> Option<&Path> {
+        match self {
+            Self::ReadFile(path) | Self::WriteFile(path) => Some(path),
+            Self::ApprovalInput | Self::ApprovalOutput => None,
+        }
+    }
+
+    pub(crate) fn stream(&self) -> Option<&'static str> {
+        match self {
+            Self::ApprovalInput => Some("stdin"),
+            Self::ApprovalOutput => Some("stderr"),
+            Self::ReadFile(_) | Self::WriteFile(_) => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PolicyIoTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(path) = self.file() {
+            write!(formatter, "{}", path.display())
+        } else {
+            formatter.write_str(self.stream().expect("approval stream"))
+        }
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ShellExpansionError {
     #[error("Shell directive parse error at {origin}: {message}")]
     ParseDirective {
         ctx: Box<SourceContext>,
         origin: ShellCommandOrigin,
+        /// The parser's native message, for `Display`.
         message: String,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
     },
 
     /// A frontmatter `$()` ternary's condition or branch expression failed to
@@ -880,10 +937,11 @@ pub enum ShellExpansionError {
     #[error("shell commands cannot run: {0}")]
     Config(Box<crate::config::load::ConfigError>),
 
-    /// Reading an approval answer or writing its prompt failed.
-    #[error("Policy I/O error for {path}: {source}")]
+    /// Reading or writing a policy file or approval stream failed.
+    #[error("could not {} {target}: {source}", .target.operation())]
     PolicyIo {
-        path: PathBuf,
+        target: PolicyIoTarget,
+        #[source]
         source: std::io::Error,
     },
 
@@ -976,6 +1034,16 @@ impl ShellExpansionError {
             | Self::PolicyIo { .. }
             | Self::Config(_)
             | Self::Preflight(_) => None,
+        }
+    }
+
+    /// The grammar rule a parse failure broke; another failure that reached
+    /// a parse boundary reads as [`ShellSyntaxRule::Unparsed`].
+    #[must_use]
+    pub fn parse_syntax(&self) -> ShellSyntax {
+        match self {
+            Self::ParseDirective { syntax, .. } => syntax.clone(),
+            _ => ShellSyntax::of(ShellSyntaxRule::Unparsed),
         }
     }
 
@@ -1097,7 +1165,12 @@ impl ShellExpansionError {
             Self::Timeout { .. } => "raise the timeout, or pass `--allow shell-timeout` to warn instead of fail",
             Self::ExecutionFailed { .. } => "run the command directly to reproduce the failure",
             Self::Config(_) => "fix the `permissions` block; until then no shell command runs",
-            Self::PolicyIo { .. } => "check that the terminal can be read from and written to",
+            Self::PolicyIo { target, .. } => match target {
+                PolicyIoTarget::ReadFile(_) => "check that the policy file can be read",
+                PolicyIoTarget::WriteFile(_) => "check that the policy file can be written",
+                PolicyIoTarget::ApprovalInput => "check that the approval terminal can read an answer",
+                PolicyIoTarget::ApprovalOutput => "check that the approval terminal can display prompts",
+            },
             Self::Preflight(inner) => return inner.remedy(),
         };
         Remedy::fix(text)
@@ -1135,6 +1208,7 @@ impl ShellExpansionError {
                 ctx,
                 origin,
                 message,
+                ..
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "ShellExpansionError",
@@ -1414,12 +1488,12 @@ impl ShellExpansionError {
                 .error_header(ErrorHeader::new("ShellExpansionError", "permissions invalid"))
                 .body(Prose::new(error.to_string())),
 
-            ShellExpansionError::PolicyIo { path, source } => StatusBlock::new(StatusState::Error)
+            ShellExpansionError::PolicyIo { target, source } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("ShellExpansionError", "policy I/O error"))
                 .body(Prose::new(format!(
-                    "<dim>Path:</dim> {}\n<dim>Kind:</dim> {:?}\n{source}",
-                    path.display(),
-                    source.kind()
+                    "<dim>{}:</dim> {target}\n<dim>Operation:</dim> {}\n<dim>Kind:</dim> {:?}\n{source}",
+                    if target.file().is_some() { "Path" } else { "Stream" },
+                    target.operation(), source.kind()
                 )).with_line_breaks(LineBreaks::Hard)),
 
             // Delegate to the wrapped rich error so its styled block (excerpt,
@@ -1976,7 +2050,8 @@ pub(crate) fn save_user_rule(
     use crate::config::permissions::persist::{PersistentApproval, save_user_approval};
     let approval = PersistentApproval::ShellRule { rule: rule.clone(), command };
     save_user_approval(policy, &approval).err().map(|not_saved| {
-        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string());
+        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string())
+            .with_event_facts("system/file/not-writable".parse().expect("registered classification"), not_saved.event_detail());
         warning.code = Some(not_saved.code().to_string());
         warning.source = Some(NOT_SAVED_SOURCE.to_string());
         warning.path = not_saved.file;
@@ -2273,7 +2348,7 @@ mod tests {
         let runtime = ShellExpansionRuntime::new();
         let failed = runtime.cached_outcome("key", || {
             Err(ShellExpansionError::PolicyIo {
-                path: PathBuf::from("x"),
+                target: PolicyIoTarget::ApprovalOutput,
                 source: std::io::Error::other("spawn"),
             })
         });
@@ -2906,7 +2981,7 @@ mod tests {
         assert_eq!(located.origin(), Some(&origin));
 
         let unscoped = ShellExpansionError::PolicyIo {
-            path: std::path::PathBuf::from("/policy.toml"),
+            target: PolicyIoTarget::ReadFile(PathBuf::from("/policy.toml")),
             source: std::io::Error::other("unreadable"),
         };
         assert_eq!(unscoped.origin(), None);
@@ -2931,7 +3006,7 @@ mod tests {
         assert_eq!(located.context(), Some(&full_file_source_context()));
 
         let mut unscoped = ShellExpansionError::PolicyIo {
-            path: std::path::PathBuf::from("/policy.toml"),
+            target: PolicyIoTarget::ReadFile(PathBuf::from("/policy.toml")),
             source: std::io::Error::other("unreadable"),
         };
         assert!(unscoped.location_mut().is_none());

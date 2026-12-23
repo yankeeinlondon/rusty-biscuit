@@ -508,7 +508,7 @@ Every loop is bounded so a runaway condition cannot hang indefinitely.
 - **Per-loop override:** `loop.max: <N>` on the primitive.
 - **Per-run override:** `--max-iterations <N>` on the CLI, or the `CLAUDINE_MAX_ITERATIONS` environment variable.
 
-Precedence is **CLI > environment > frontmatter > built-in default**. A `CLAUDINE_MAX_ITERATIONS` that is not a positive integer (`0`, `ten`) fails a looping run that would use it before its first iteration, rather than being ignored; under `--max-iterations` the variable is never read.
+Precedence is **CLI > environment > frontmatter > built-in default**. A `CLAUDINE_MAX_ITERATIONS` that is not a positive integer (`0`, `ten`) fails a looping run that would use it before its first iteration, rather than being ignored; under `--max-iterations` the variable is never read. The failure is `config/invalid-value` located at the looping document, with `detail.reason` `loop_max_iterations_zero` or `loop_max_iterations_not_integer`, `detail.name` `CLAUDINE_MAX_ITERATIONS`, and the value in `detail.value`.
 
 `max` may be a whole-value template. It is resolved **once**, before the first iteration, against the values the document's frontmatter resolves with: its own defaults, with the caller's setters and `--set` applied.
 
@@ -566,7 +566,7 @@ A loop has no fail-fast switch (see [Frontmatter shape](#frontmatter-shape)), an
 | The pass cannot complete (for example, a refused `proxy`: missing target, cycle, hop limit) | The loop ends with that error, reported once. |
 | An explicit `error` in the gate | The loop owner fails with `LifecycleLoopGateFailed`, naming the pass; the condition is not read. |
 | An action in the gate fails (for example a write outside the mutation root) | Not a failure: a warning names the action's reason, and the loop goes on to its condition. `no_error: true` silences it. |
-| The condition cannot be parsed or evaluated, or an action cannot be staged | The loop owner fails with `LoopEvaluationFailed`, naming the `loop:` key and the pass; nothing of the action is committed. Its `err.code` and `err.detail` are the inner failure's when that has a code of its own, else `composition.failed`. |
+| The condition cannot be parsed or evaluated, or an action cannot be staged | The loop owner fails with `LoopEvaluationFailed`, naming the `loop:` key and the pass; nothing of the action is committed. Its `err.code` and `err.detail` are the inner failure's when that has a code of its own, else the typed cause classification. |
 | A container action is refused when writing runtime state | `LoopActionWriteRefused` names the action and the pass; the staged writes are not committed. |
 
 To keep repeating past a failure, recover it in the pass's own `failure` event (`retry`), and to tolerate a group leg's failure, use the group's `fail_fast: false`.
@@ -598,6 +598,8 @@ claudine compose loop_example.md iteration=1 --claude
 …is equivalent to authoring the document with `iteration: 1` in the frontmatter. Subsequent iterations carry that value through unless an action explicitly overwrites it.
 
 A setter is authored text, so a template in it fills in on every iteration: `--set '{"label":"{{ title }}"}'` renders the current `title` each time. Once an action overwrites that key, the key holds the action's result, which is data.
+
+A file setter keeps the file it selected on every pass. `claudine compose docs/loop.md spec=sub/mod.md`, run from the repository root, binds `spec` to the repository's `sub/mod.md` once, and each pass reads `{{ spec }}` as `sub/mod.md` and opens that file through `absolute(spec)` or `::file {{ spec }}`, even if `docs/sub/mod.md` exists. A `retry` or `resume` of a pass keeps the binding too. An action or `set` that copies the value whole (`spec: "{{ spec }}"`) keeps it; one that writes new text replaces it, and the new text is found by ordinary lookup from the document that wrote it. See [Composition — Spelling and identity](../composition.md#spelling-and-identity).
 
 ## Common errors
 

@@ -35,11 +35,9 @@ claudine sequence @research.md topic="async traits" retries=3
 claudine sequence topic="async traits" @research.md
 ```
 
-A command with setters but no file fails:
-
-```text
-Error: missing file reference: expected exactly one file reference plus optional key=value setters
-```
+A command with setters but no file fails with `command/invalid-value` and
+asks for a file reference. For example, `claudine sequence topic=rust` has
+a setter and needs a document argument.
 
 ### Setters
 
@@ -51,6 +49,16 @@ Error: missing file reference: expected exactly one file reference plus optional
   `tags='["a","b"]'` is an array.
 - `--set '{"key": "value"}'` sets several values at once. An inline setter
   wins over `--set` for the same key.
+- A setter for a property the document types `file` is resolved from the
+  directory you run the command in, and its value reads as the file's path
+  from the repository root. Run from `sub/`, `spec=mod.md` reads as
+  `sub/mod.md` in every step, and each task that receives `spec` opens that
+  file, even when a file of the same name sits beside the task's document
+  (rows a root `sequence:` reference names are the
+  [known exception](../topics/flow-control/sequences.md#what-a-referenced-sequence-reads)).
+  Shell commands receive that text, so a command that runs outside the
+  repository root should use `{{ absolute(spec) }}`. See
+  [Composition — Spelling and identity](../topics/composition.md#spelling-and-identity).
 - Setters sit above the document's frontmatter and below runtime mutations.
   The read-only `seq` root carries the current row, neighbors, outputs, and
   run ID separately from frontmatter. See
@@ -92,10 +100,12 @@ sequence:
       shell: just check
 ```
 
-The Markdown child starts from its own frontmatter and inherits caller
-values that its schema and the caller's schema allow to pass down.
+The Markdown child starts from its own frontmatter and inherits the caller's
+values for every key it leaves unset, except keys the caller's schemas mark
+`isolated`. Only the caller's schemas decide that; see the
+[precedence diagram](../topics/flow-control/flow-control-reference.md#precedence).
 An executable `prompt: ./review.md` can call it too. Whole list files
-are refused at executable targets with `composition.list_not_runnable`.
+are refused at executable targets with `sequence/not-allowed`.
 See [Sequences](../topics/flow-control/sequences.md) for source and task
 options.
 
@@ -103,8 +113,9 @@ options.
 
 A file without a `sequence` key is not a sequence, whatever else it holds.
 `claudine sequence` refuses it after its `initialize` event and before any
-task, with the code `composition.sequence_undefined`; `--dry-run` reports the
-same error and checks no tasks. An empty list (`sequence: []`) is a sequence
+task, with the code `sequence/missing` and `err.detail.reason`
+`sequence_undefined`; `--dry-run` reports the same error and checks no
+tasks. An empty list (`sequence: []`) is a sequence
 with no steps and runs nothing successfully. An empty Markdown sequence
 still needs an authored body, document-level `prompt:`, `prologue:`, or
 `epilogue:`. To run a prompt document on its own, use `claudine compose`.
@@ -114,7 +125,7 @@ The refusal happens before `start`, so a `blocked` handler sees it:
 ```yaml
 ---
 blocked:
-    - when: "err.code == 'composition.sequence_undefined'"
+    - when: "err.code == 'sequence/missing' && err.detail.reason == 'sequence_undefined'"
       say: "That file is a prompt, not a sequence."
 ---
 ```
@@ -171,15 +182,16 @@ flowchart TD
     T -->|No| N["Report unresolved agent before any task starts"]
 ```
 
-A task’s `with.agent` takes precedence over inherited live `agent` and the
-prompt’s authored `agent`. A cleared or missing value can use
-`default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
+A task’s `with.agent` takes precedence over the prompt’s authored `agent`,
+which takes precedence over the `agent` inherited from the sequence. A
+caller's `agent=` setter outranks all three. A cleared or missing value can
+use `default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
 
 A task that relies on its own or an ancestor’s `initialize`, or an earlier
 sequential `set: { agent: ... }`, reports
-`composition.agent_conditional_set`. Claudine resolves the agent at the
-task’s turn. A deferred file target without upstream agent evidence reports
-`composition.agent_unverifiable_target`. Both are warnings. See
+`agent/missing` with `detail.certain: false`. Claudine resolves the agent at
+the task’s turn. A deferred file target without upstream agent evidence reports
+the same uncertain warning. See
 [Supplied selection inputs](#supplying-agent-and-model-from-the-command-line)
 for how flags and setters affect this walk.
 
@@ -203,11 +215,22 @@ Each task falls into one of three classes:
 | **decided at launch** | its `agent` reads `seq.outputs`, `loop.*`, `group.*`, `current.*`, a key a lifecycle `set` writes (even one with no value before that write), or a `$( … )` | evaluated when the task is prepared; an unusable value fails that task before it spawns, after earlier tasks ran |
 | **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | an interactive terminal reviews the missing choice; a headless or `--silent` run fails |
 
-Use `with: {agent: null}` to clear the defined agent for one call. Claudine
-then checks that call's `default-values.agent` and any inherited fallback.
+Use `with: {agent: null}` to clear the defined agent for one call: the
+prompt's own `agent` and the inherited one are both masked. Claudine then
+checks that call's `default-values.agent` and any inherited fallback.
+The same holds for a `sequence:` call: its `null` masks the called
+document's own `agent` for every task inside it. An `agent` the sender
+marks `isolated` in its `$schema` is withheld the same way. Inside a root
+that runs a whole referenced file (`sequence: ./rows.yaml`) the root's
+`agent` and `model` are inherited like any sender's, so a mask there is
+never undone by reading the root's own frontmatter.
 An empty string `""` is an invalid provider name, not an empty hint. A caller
-setter also applies to the sequence document, so `agent=null` or `agent=[]`
-leaves nothing to inherit.
+setter `agent=null` clears the agent in every document the run reaches: it
+outranks a task's `with: {agent: …}` and masks each document's own and
+inherited `agent`, so only a declared fallback (`default-values.agent`) can
+select a provider, and without one the task is missing a provider.
+`agent=[]` is a value that names no provider, so every document reaches the
+missing-provider gate.
 
 `agent: []` in a task's prompt frontmatter or its `with:` is not an empty
 hint: the [launch schema](../topics/schemas.md#when-the-schemas-apply) requires
@@ -218,12 +241,28 @@ launches, naming where the list was written (`tasks[1].with.agent`, or
 `agent=` replaces it. A root sequence document's `agent: []` fails its own
 schema check before any task launches. `model: []` is valid and means no model.
 
+An empty `model` (`''`, `[]`, or `['']`) in a task's prompt still replaces
+the model the task would inherit from the sequence: it names no model, so
+the `MODEL` environment, the provider's configured model, or its default
+decides, in the dry run's prediction and at launch alike. Only `model: null`
+or no `model` takes the enclosing sequence's model.
+
+A caller setter is the task's `agent` above any lifecycle `set`: with
+`agent=null` or `agent=[]`, an `initialize` that writes `agent` (the root's
+or the task document's own) cannot supply a provider, so the task is
+missing a provider, and the dry run reports that rather than an agent
+decided at launch.
+
 A task naming a provider that isn't installed fails before any task
 launches, even when its `when:` is false:
 
 ```text
-⤫ CompositionError: task provider selection failed
-  step 2 (`later`) in seq.yaml names its provider with tasks[1].with.agent in seq.yaml.
+task later (sequence[1])
+  ■ Error: Agent Is Not Installed: goose (agent/not-installed)
+  ┃ The `goose` provider is not installed: `goose` is not on `PATH`. Install
+  ┃ it, or choose an installed provider.
+  ┃
+  ┃ The run fails before any task starts.
 ```
 
 A hint that reads the provider it selects (`agent: "{{ env.AGENT }}"`, or
@@ -254,9 +293,10 @@ A hint written as a plain value, with no `{{ … }}` and no `$( … )`, is
 taken as written: `agent: codex` in any layer is predicted without
 evaluating anything. Only a hint that reads another value is evaluated, and
 only against what is known before the run: the prompt document's
-frontmatter under the caller’s live values and the task’s evaluated `with:`. A
+frontmatter over the caller’s live values, under the task’s evaluated `with:`. A
 plain value is still decided at launch when a lifecycle `set` writes that
-key, and a hint that reads a plain-text key a lifecycle `set` writes is
+key (unless the task's `with:` or a caller setter supplies it, since either
+outranks the write), and a hint that reads a plain-text key a lifecycle `set` writes is
 decided at launch too, whatever that key holds now. Provider and model
 dependencies are checked independently.
 
@@ -283,8 +323,9 @@ sequence:
   - { name: reader, prompt: plain.md, with: { agent: "{{ choice }}" } }
 ```
 
-A prompt whose schema marks `choice` as isolated uses its own `choice`
-when predicting `agent: "{{ choice }}"`. A prompt hint that reads a `with:`
+A prompt that authors its own `choice` uses it when predicting
+`agent: "{{ choice }}"`, because a document's own value beats the one it
+inherits. A prompt hint that reads a `with:`
 key (`agent: "{{ who }}"`
 with `with: { who: "{{ choice }}" }`) follows that key into the sequence's
 properties, where `with:` is evaluated.
@@ -378,6 +419,12 @@ sequence:
       prompt: "@prompts/review.md"      # declares agent: codex: row "3 review" shows Codex, read-only
 ```
 
+Before the screen opens, Claudine explains the first task left without a
+provider when its own `agent` needs it: an unknown name, or a list with no
+installed provider, is shown with the document that wrote it. That is the
+task's own value after every call and setter is applied, never the root
+document's `agent` when a call cleared it (`with: { agent: null }`).
+
 A choice is stored for that one task, so two tasks with the same name in
 different containers never share it. It is a fallback, not an `agent`: if
 the task's document names an `agent` when it launches (a `proxy` target,
@@ -405,32 +452,38 @@ A run that stops at preflight (a missing `prompt:` or `sequence:` file, an
 invalid group, a task without a usable provider, a missing input) prints the
 same report a [dry run](#dry-run) prints, with every error and warning it can
 prove at that point, instead of a single error block. The last line names
-the error the run returned, unless a row already says it:
+the error the run returned, unless an entry already says it:
 
 ```text
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ✗ `topic` (string) is required and has no value; a non-interactive run fails
-    here
-      in needs.md
-      hint: add `topic` to the task's `with:`, or pass `topic=<value>`
-            after the file
+  ■ Error (parameters/missing)
+  ┃ `topic` (string) is required and has no value; a non-interactive run fails
+  ┃ here
+  ┃
+  ┃ needs.md
+  ┃
+  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
+  ┃ file
 
 task two (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./missing.md
-      resolved to missing.md (relative to seq.yaml)
-      at seq.yaml:7:13
-      hint: create missing.md before a real run, or correct the
-            `prompt:` reference
+  ■ Error (sequence/missing-file)
+  ┃ The `prompt:` reference `./missing.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
+  ┃
+  ┃ prompt: ./missing.md
+  ┃ resolved to missing.md (relative to seq.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ seq.yaml:7:13
 
-The run stopped at: <the error the run returned>
+The run stopped at: prompt file `./missing.md` could not be resolved: file not found
 ```
 
 The exit status is still `1`, and the root's `blocked`, `failure`, and
 `finalize` handlers see that returned error in `err.*`, not the report's
-first row. Here the run met task two's missing file while loading the task
+first entry. Here the run met task two's missing file while loading the task
 graph, before it collected inputs, so `err.*` describes the missing file.
 See [Pre-Flight Checks — When preflight stops a sequence](../topics/pre-flight-checks.md#when-preflight-stops-a-sequence).
 
@@ -446,13 +499,13 @@ for common authoring problems:
 
 | Code | What to check |
 | --- | --- |
-| `usage.invalid_argument` | Supply each selection key through either a flag or a setter. |
-| `composition.operation_mismatch` | Choose a task executable that accepts the target's class. |
-| `composition.task_target_invalid` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
-| `composition.task_option_invalid` | Check which options the executable accepts. |
-| `composition.default_values_invalid` | Use a mapping of fallback inputs and omit reserved sequence keys. |
-| `composition.agent_conditional_set` | Check that the eligible agent assignment runs before the task. |
-| `composition.agent_unverifiable_target` | Provide an agent upstream or check the target when its path resolves. |
+| `command/invalid-value` | Supply each selection key through either a flag or a setter. |
+| `sequence/invalid-type` | Choose a task executable that accepts the target's class. |
+| `sequence/not-allowed` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
+| `sequence/not-allowed` | Check which options the executable accepts. |
+| `sequence/invalid-type`, `sequence/not-allowed` | Use a mapping of fallback inputs and omit reserved sequence keys. |
+| `parameters/invalid-type` at `/sequence/N/default-values` | Write the task's `default-values` as a mapping; a list or scalar is also reported as `sequence/invalid-type`. |
+| `agent/missing` with `detail.certain: false` | Check the eligible agent assignment or provide an agent upstream before the deferred target runs. |
 | `config.provider_default_unreadable` | Inspect the reported native config candidate. Claudine can still look in lower-priority sources. |
 
 ## Interactive sessions
@@ -479,8 +532,8 @@ A `prompt:` task's own document, its `with: interactive`, and an
 task whose document says `interactive: true` runs interactively. Such a
 session is refused before its provider starts when it composes inline on a
 provider that cannot capture the final assistant message
-(`composition.inline_interactive_unsupported`), or when a timeout was asked
-for (`composition.interactive_timeout_conflict`); the dry run reports both
+(`agent/unsupported`), or when a timeout was asked
+for (`session/conflict`); the dry run reports both
 as errors under the task. Both read the task's prepared document, so an
 `interactive` or a timeout given by a `$schema` default or a `{{ … }}`
 expression counts as a literal one does. A task's own `initialize` editing
@@ -495,22 +548,29 @@ A step that launches a provider sets these variables for its session:
 |---|---|
 | `AGENT` | the provider that launched, such as `codex` |
 | `MODEL` | the model forwarded on the provider command line, when present |
-| `YOLO` | `true` when `--yolo` is set |
+| `YOLO` | `true` when the launch requested the provider's permission bypass: `--yolo`, `CLAUDINE_YOLO=true`, or the task document's effective `yolo: true` (its own, the task's `with:`, or the sequence's, passed down) |
 | `OPERATION` | the composition task's [operation](claudine/docs/topics/flow-control/sequences.md#operations), including a group default when applicable, or `--operation` |
 
 ### Supplying agent and model from the command line
 
-For a Markdown sequence, `--claude` and `--model sonnet` define the root
-`agent` and `model`. For a YAML, JSON, JSON5, JSONL or NDJSON sequence, they update the
-matching root `default-values` entries. For example, given a data sequence
-with one task that names Goose and one without an agent,
+For a Markdown sequence, `--claude` and `--model sonnet` are invocation
+setters: they apply to every document the run reaches, and outrank a task's
+`with.agent` or `with.model`, even `with: {model: null}`. For a YAML, JSON,
+JSON5, JSONL or NDJSON sequence, they update the matching root
+`default-values` entries instead, so they stay fallbacks: a document's own
+value or a task's `with:` beats them, and a later `proxy` or `prep` target
+receives them as fallbacks too. For example, given a data sequence with one
+task that names Goose and one without an agent,
 `claudine sequence jobs.yaml --claude` runs the first on Goose and the
-second on Claude. `claudine sequence jobs.yaml agent=claude` defines the
-root agent, so both tasks inherit Claude. A task's explicit `with.agent`
-takes priority over either form.
+second on Claude. `claudine sequence jobs.yaml agent=claude` is an
+invocation setter on any sequence, so both tasks run on Claude, including a
+task whose `with.agent` names another provider. To give individual tasks
+different models, leave the model off the command line (or use a data
+sequence's `--model` fallback) and set it on the owning document or the
+task's `with:`.
 
 Supply each key once. `--claude agent=goose` and
-`--model sonnet --set '{"model":null}'` both report `usage.invalid_argument` and exit 2.
+`--model sonnet --set '{"model":null}'` both report `command/invalid-value` and exit 2.
 
 ## Dry run
 
@@ -579,31 +639,51 @@ a dry run, with stderr redirected, reports every problem of both tasks:
 Dry run of renderers/_fleet.yaml (no commands run)
 
 task find (sequence[0])
-  ⚠ `agent: opencode` is step data (read as `seq.agent`), not the task's
-    provider
-      at renderers/_fleet.yaml:5:7
-      hint: to choose the provider, set `agent:` in the task's `with:`
-  ⚠ `model: gemini/neon` is step data (read as `seq.model`), not the task's
-    model
-      at renderers/_fleet.yaml:6:7
-      hint: to choose the model, set `model:` in the task's `with:`
-  ✗ no provider for this task; a non-interactive run fails here
-      1. --provider flag             not given
-      2. agent= setter               not given
-      3. with.agent                  not set (see `agent:` above)
-      4. _find.md frontmatter agent  not set
-      5. _fleet.yaml agent           not set
-      hint: set `agent:` to an installed provider in the task's `with:`, or
-            run with `--provider <provider>`
+  ■ Warning (parameters/invalid-value)
+  ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
+  ┃ provider
+  ┃
+  ┃ renderers/_fleet.yaml:5:7
+  ┃
+  ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
+  ┃ a fallback in `default-values:`
+
+  ■ Warning (parameters/invalid-value)
+  ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
+  ┃ model
+  ┃
+  ┃ renderers/_fleet.yaml:6:7
+  ┃
+  ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`
+
+  ■ Error: Agent Selection Is Missing (agent/missing)
+  ┃ Nothing selects a provider here.
+  ┃
+  ┃ The step's own `agent:` is not read by the prompt it runs.
+  ┃
+  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with
+  ┃ `--provider <provider>`.
+  ┃
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - agent= setter: not given
+  ┃ - with.agent: not set
+  ┃ - _find.md frontmatter agent: not set
+  ┃ - enclosing frontmatter agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
+
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
-  ✗ this task has no executable, so it would compose the body of
-    renderers/_fleet.yaml, and a YAML file has no body
-      at renderers/_fleet.yaml:10:7
-      hint: add an executable that names a document: a compose file
-            (`compose: ./metadata.md`), an inline-compose file (`inline-
-            compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)
+  ■ Error (sequence/missing)
+  ┃ This task declares no executable, so it would compose the body of
+  ┃ `renderers/_fleet.yaml`, and a YAML file has no body. Add an executable
+  ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
+  ┃
+  ┃ renderers/_fleet.yaml:10:7
+
   ℹ not checked: provider, inputs (no executable)
 
 Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.
@@ -611,23 +691,48 @@ Dry run found 2 errors and 2 warnings; 3 checks not run. Previewed 1 of 2 tasks.
 
 The exit status is `2`, and `find`'s composed prompt follows on stdout. Add
 `prompt: ./_frontmatter.md` to `metadata` before that file exists, and the
-`find` rows are unchanged while `metadata` reports the missing file:
+`find` entries are unchanged while `metadata` reports the missing file:
 
 ```text
 task metadata (sequence[1])
-  ✗ the prompt file does not exist
-      prompt: ./_frontmatter.md
-      resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
-      at renderers/_fleet.yaml:12:15
-      hint: create renderers/_frontmatter.md before a real run, or
-            correct the reference
+  ■ Error (sequence/missing-file)
+  ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
+  ┃
+  ┃ prompt: ./_frontmatter.md
+  ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
+  ┃ failure: no-match
+  ┃
+  ┃ renderers/_fleet.yaml:12:15
+
   ℹ not checked: provider, inputs (the prompt file could not be read)
 ```
 
-Each row has a severity (`✗` error, `⚠` warning, `ℹ` info), a message that
-names what failed and why, the place it was written when that is known, and
-a hint with the next step. A check that could not run is an `ℹ not checked`
-row that says what blocked it, instead of silence.
+Real sequence preflight reports use these same entries, with task headings,
+grouped skipped checks, and a stopping footer when no entry states the failure
+that stopped the run. A document failure during a task also uses an entry.
+The lifecycle handler still receives the original typed failure in `err.*`;
+its code can differ from the report code. Provider runtime errors and approval
+prompts keep their existing presentation. See
+[Error architecture](../topics/error-architecture.md#findings-one-record-for-a-report).
+
+Each finding is an entry headed by its severity and code
+(`■ Error (…)`, `■ Warning (…)`, `■ Info (…)`), the same entry `md`
+prints. Beside the `┃` bar come a message that names what failed and why,
+any evidence (the reference as written, `resolved to …`, `failure: <class>`,
+the sources a provider was looked for in), the place it was written when that
+is known, and a `hint:` with the next step, last. When the exact authored
+position is known, the location is followed by that source line, marked,
+between its neighboring lines, with a caret under the column; a value
+supplied from elsewhere, such as a task's `with:` or a `key=value` setter,
+shows its location alone. A real run reports a refusal at the same location
+as the dry run; see
+[Where a refusal is located](../topics/error-architecture.md#where-a-refusal-is-located).
+Entries under a
+heading are separated by one blank line, and on a terminal the severity is
+colored (red error, orange warning, blue info). A check that could not run
+is a one-line `ℹ not checked` row after the entries that says what blocked
+it, instead of silence.
 
 A missing prompt leaves the provider and input checks unchecked, including
 when `task: ./review.yaml` reads `prompt: ./review.md` from the task file.
@@ -650,12 +755,12 @@ absent.
 
 What the check does:
 
-- No command runs, even with `--yolo`: `$( … )` values, `::shell` lines, and
+- No command runs, whatever the YOLO setting: `$( … )` values, `::shell` lines, and
   `shell:` and `side_effect:` tasks are skipped and reported as not checked,
   no approval is asked for, and no cache is read or written. No lifecycle
   event, `prep` target, or loop pass runs. A command the built-in blacklist
   refuses (a `shell:` task, a `::shell` line, or a lifecycle `shell` action)
-  is still an error row (`composition.shell_approval`), because the real run
+  is still an error entry (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), because the real run
   refuses it before any task.
 - A remote read (`load_data`, a read-side function, `::file`, `::code`, a
   `prologue`, or a `$schema` slot given an `http`/`https` URL) follows
@@ -665,7 +770,7 @@ What the check does:
   | --- | --- |
   | `allow` | fetches it, without storing it |
   | `ask` | sends no request; the read is one `ℹ not checked` row, and what depends on it stays as written in the preview, marked `[not evaluated in a dry run]` |
-  | `deny` | sends no request; the real run's refusal is an error row |
+  | `deny` | sends no request; the real run's refusal is an error entry |
 
   ```text
   doc.md
@@ -680,12 +785,12 @@ What the check does:
 - Each file and URL is read once per dry run. The check looks at a prompt
   several times (its inputs, its inclusions, its preview, and a second
   preview past a missing inclusion), and a sequence may run the same prompt
-  in several tasks; all of them use the one read, so every row judges the
+  in several tasks; all of them use the one read, so every finding judges the
   same bytes. The same holds for the files a prompt reads (a `::file` or
   `::code` target, a `prologue`/`epilogue`, its `$schema` file) and for a
   referenced sequence, task, group, or catalog file. For example, two tasks running `./ask.md`, whose body calls
   `load_data('https://example.com/data.json')`, read `ask.md` once and send
-  one request, and each task still gets its own rows. A URL that one
+  one request, and each task still gets its own findings. A URL that one
   setting allowed is never served to a read whose `network` setting refuses
   it: that read gets its own refusal. A prompt's schema is likewise prepared
   once and reused by every check and task that uses it, while each task's
@@ -697,25 +802,44 @@ What the check does:
   stops at, located at the value, under the root or the task that references
   the document. Its tasks' providers are still checked; their inputs and
   previews read the refused values, so they are `not checked`.
+  With two or more remaining problems, the JSON event's
+  `detail.validation_problems` gives each one's code, property pointer,
+  `reason` token (`type_mismatch`, `constraint_violation`,
+  `missing_required`, …), and available constraint and location. For example, `count: abc` and
+  `limit: 0` under a schema that requires a numeric count and sets a minimum
+  limit of 1 appear together in validator order. The event's primary code
+  still comes from the first reported problem.
 - Each task is checked for a step-level `agent:`/`model:` (step data, not the
   provider), a missing executable over a body-less document, a missing
   `prompt:` file (with the resolved path and up to three nearby files), the
   provider, a model the provider requires, and provider switches before `--`
-  the provider cannot take (`composition.provider_tail_mismatch`).
+  the provider cannot take (`agent/unsupported`).
 - The provider is chosen by the same rules a real run uses, and the finding
   lists each source it read, in order, up to the one that decided:
 
   ```text
   task find (sequence[0])
-    ✗ no provider for this task; a non-interactive run fails here
-        1. --provider flag             not given
-        2. agent= setter               not given
-        3. with.agent                  not set (see `agent:` above)
-        4. _find.md frontmatter agent  not set
-        5. _fleet.yaml agent           not set
-        hint: set `agent:` to an installed provider in the task's `with:`, or
-              run with `--provider <provider>`
+    ■ Error: Agent Selection Is Missing (agent/missing)
+    ┃ Nothing selects a provider here.
+    ┃
+    ┃ The step's own `agent:` is not read by the prompt it runs.
+    ┃
+    ┃ Set `agent:` to an installed provider in the task's `with:`, or run with
+    ┃ `--provider <provider>`.
+    ┃
+    ┃ The places read for a provider, in order:
+    ┃
+    ┃ - agent= setter: not given
+    ┃ - with.agent: not set
+    ┃ - _find.md frontmatter agent: not set
+    ┃ - enclosing frontmatter agent: not set
+    ┃
+    ┃ A non-interactive run fails here.
   ```
+
+  A body step of a called Markdown sequence document lists its call's
+  `with:` value as `with.agent`; only a `key=value` setter on the command
+  line is listed as `agent= setter`.
 
   On a terminal the same finding is a warning, because a real run opens the
   provider review screen and asks. An unknown provider name, or a provider
@@ -792,12 +916,12 @@ What the check does:
   A missing `::file`, `::code`, `::toc-linking`, `prologue:`, or
   `epilogue:` target in the document's body or inline `prompt`, a
   `{{ 10 / divisor }}` with `divisor: 0`, or an unterminated `::block` is
-  therefore an error row under the document, as it stops the real run
+  therefore an error entry under the document, as it stops the real run
   before any task. A target the root's `initialize` creates is
   `not checked`. Every root step's position is probed, even past one that
   refuses, which is where the real run stops: a step composing the
   document's body is probed by its own preview, and every other step's
-  position under the document, each row naming the step it was met at, so
+  position under the document, each entry naming the step it was met at, so
   a `{{ seq.index == 2 ? 10 / divisor : 1 }}` is still an error when step 2
   names an executable and step 1 composes the body. A missing `::file`
   beside the division is reported too: the composition leaves the missing
@@ -808,7 +932,10 @@ What the check does:
   instead, under that step's provider, as the real run judges it.
 - Each pass composes with the launch environment its real stage has. Once
   a task's provider is chosen, `env.AGENT`, `env.MODEL`, `ctx.agent`, and
-  `ctx.model` name it, and `env.YOLO` is `--yolo`, for the pre-run probe of
+  `ctx.model` name it, and `env.YOLO` is the bypass the launch would
+  request (`true` under `--yolo` or `CLAUDINE_YOLO=true`, else the
+  document's effective `yolo`, read from frontmatter alone, or `not checked`
+  when that cannot be read before launch), for the pre-run probe of
   each root step (under that step's provider), for a root body step and a
   `prompt:` task at their turn, and for a task's input check. A body wholly
   guarded by `::block when="env.AGENT == 'goose'"` is previewed for a Goose
@@ -831,7 +958,7 @@ What the check does:
 - Approval discovery also refuses a document's shape, whatever its values:
   `::file ./{{ topic }}.md` beside its own `topic: "{{ has_alias('zz') }}"`
   names a file the walk cannot know, so a `prompt:` task or a root body
-  step built that way is an error row (`dm.shell.failure`, "dynamic
+  step built that way is an error entry (`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`, "dynamic
   command shape") in the dry run and stops the real run; a division by
   zero beside it is still reported. The same probe in
   the task's `with:` is data the walk reads, so that inclusion is only
@@ -840,23 +967,44 @@ What the check does:
   property whose value fails its schema is dropped with a warning where the
   real command drops it (`compose`, `inline-compose`, the sequence
   document's own values, and a root step composing its body), so the dry run
-  reports the same warning as a `composition.optional_dropped` row and
+  reports the same warning as a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` entry and
   previews without the value. Here `topic: missing` sits beside
   `$schema: { topic: enum(a) }`:
 
   ```text
   doc.md
-    ⚠ dropped optional schema property `topic` (from frontmatter, at pre-
-      validation): "missing" is not one of "a"
-        at doc.md:3:8
-        hint: give `topic` a value its schema accepts, or remove it
+    ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+    ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+    ┃ the rule.
+    ┃
+    ┃ The validator reported: `"missing" is not one of "a"`
+    ┃
+    ┃ The run discarded this optional value and goes on without it.
+    ┃
+    ┃ It was discarded when the launch checked the document against its schema.
+    ┃
+    ┃ The value comes from the document's frontmatter.
+    ┃
+    ┃ doc.md:3:8
+    ┃ ▶ topic: missing
+    ┃          ^
   ```
+
+  The warning's `detail.property` is always the top-level property the run
+  discards. When the problem is one member of an optional object, the title
+  and message name that member and `detail.pointer` holds its JSON Pointer:
+  with `settings: {keeep: x}` under a schema that declares only `keep`, the
+  entry is `Unknown Parameter: /settings/keeep`, suggests `keep`
+  (`detail.suggestions`), and says the optional `settings` value was
+  discarded. See
+  [When one member of an optional object fails](../topics/composition.md#when-one-member-of-an-optional-object-fails).
 
   A sequence `prompt:` task's document, and a body step of a nested or
   referenced sequence, are composed by the task's pre-launch check, which
   refuses the value, so there it is the schema's error, as the task fails in
-  a real run. A required property's invalid or missing value is an error on
-  every route.
+  a real run. A required property's invalid value, or a missing one that is
+  due at launch, is an error on every route; a missing required, non-eager
+  property of a prompt is graded by its completion check instead.
 - The whole tree is read the way a real run's preflight reads it: every root
   task, group leg, nested or referenced sequence, `task:` file, and selected
   catalog entry. A problem is reported under the task or leg it belongs to,
@@ -866,14 +1014,21 @@ What the check does:
 
   ```text
   task first → inner (sequence[0])
-    ✗ the prompt file does not exist
-        prompt: ./gone.md
-        resolved to gone.md (relative to child.yaml)
-        at child.yaml:4:13
+    ■ Error (sequence/missing-file)
+    ┃ The `prompt:` reference `./gone.md` names no document. Create the
+    ┃ document before a real run, or correct the reference.
+    ┃
+    ┃ prompt: ./gone.md
+    ┃ resolved to gone.md (relative to child.yaml)
+    ┃ failure: no-match
+    ┃
+    ┃ child.yaml:4:13
+    ┃ …
 
   task again → inner (sequence[0])
-    ✗ the prompt file does not exist
-    ...
+    ■ Error (sequence/missing-file)
+    ┃ The `prompt:` reference `./gone.md` names no document. Create the
+    ┃ …
   ```
 
   This holds for every list whose rows can be told apart, wherever it comes
@@ -883,7 +1038,7 @@ What the check does:
   and `prompt:`, is reported at its own position, and the rows before and
   after it are still checked and previewed. A row from a referenced
   sequence document or data file is located in that file, at the row's line
-  and column (`at rows.yaml:3:3`); a row computed by an expression is
+  and column (`rows.yaml:3:3`); a row computed by an expression is
   located only by the file that holds the expression.
 
   An invalid list value still leaves its document available for inspection.
@@ -911,15 +1066,18 @@ What the check does:
 
   ```text
   task l (sequence[3])
-    ✗ sequence `…/bad.jsonl` has a record that is not valid JSON: line
-      2: EOF while parsing a value at line 1 column 8
-        at bad.jsonl:2:8
-        hint: Fix line 2 of `…/bad.jsonl`: each line holds one JSON value.
+    ■ Error (lifecycle/failed)
+    ┃ sequence `…/bad.jsonl` has a record that is not valid JSON: line 2:
+    ┃ EOF while parsing a value at line 1 column 8
+    ┃
+    ┃ bad.jsonl:2:8
+    ┃
+    ┃ hint: Fix line 2 of `…/bad.jsonl`: each line holds one JSON value.
   ```
 
   A list built by `$( … )` is reported as not checked, since only running its
   command can produce it. A command the built-in blacklist refuses is an
-  error at the root (`composition.shell_approval`), as the real run refuses
+  error at the root (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), as the real run refuses
   it before any task starts; the command is never run.
 
   The same holds for every expression that decides the tasks: a
@@ -950,27 +1108,35 @@ What the check does:
 
   ```text
   task a → s (sequence[0])
-    ⚠ key `wth` is not a declared field, so it is kept as data
-        at child.yaml:5:5
-        hint: did you mean `with`?
+    ■ Warning (parameters/unknown)
+    ┃ key `wth` is not a declared field, so it is kept as data
+    ┃
+    ┃ child.yaml:5:5
+    ┃
+    ┃ hint: did you mean `with`?
 
   task b → s (sequence[0])
-    ⚠ key `wth` is not a declared field, so it is kept as data
-        at child.yaml:5:5
-        hint: did you mean `with`?
+    ■ Warning (parameters/unknown)
+    ┃ key `wth` is not a declared field, so it is kept as data
+    ┃
+    ┃ child.yaml:5:5
+    ┃
+    ┃ hint: did you mean `with`?
   ```
 
-  In `--json` output every row of a task, including its `not checked`
+  In `--json` output every finding of a task, including its `not checked`
   rows, carries the task's `trail`, so the two occurrences stay apart.
-- Each missing required input is one `composition.missing_properties` finding
+- Each missing required input is one `parameters/missing` finding
   under its task: a warning when an interactive run could ask for every
   missing value (`prompt_for_missing` is on, both stdin and stderr are
   terminals, and every missing value has a type the input prompt can
   collect), otherwise an error, since a run that cannot ask fails there.
-  A value that comes from a skipped command still counts as given. An
-  `inline-compose` prompt, or a sequence step with a string `prompt:`, is
-  judged as its launch judges it: a `required` value that is not `eager`
-  may stay absent for the agent to fill in, and is not reported.
+  A value that comes from a skipped command still counts as given. A
+  prompt, whether `compose` or `inline-compose`, is judged as its launch
+  judges it: a `required` value that is not `eager` is not a missing input,
+  since something before its completion check may supply it. Its completion
+  is graded instead, as an `output/required-property` finding (see the next
+  item). A sequence document's own `required` inputs are all missing inputs.
   For a task file reference, the hint names the file where the prompt
   task accepts `with:`. A body step can take a caller setter or a
   schema default.
@@ -984,7 +1150,7 @@ What the check does:
   ```yaml
   ---
   $schema:
-    topic: string(required)
+    topic: string(required; eager)
   ---
   Static intro.
 
@@ -995,12 +1161,26 @@ What the check does:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
-        ::file ./gone.md
-        ...
-    ✗ `topic` (string) is required and has no value; a non-interactive run
-      fails here
-        hint: pass `topic=<value>` after the file, or give it a default
+    ■ Error (transclude/missing-file)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./gone.md
+    ┃ resolved to gone.md
+    ┃ failure: no-match
+    ┃
+    ┃ doc.md:9:1
+    ┃ 9 │ ::file ./gone.md
+    ┃   │ ^
+    ┃
+    ┃ hint: create gone.md, or correct the `::file` reference
+
+    ■ Error (parameters/missing)
+    ┃ `topic` (string) is required and has no value; a non-interactive run fails
+    ┃ here
+    ┃
+    ┃ doc.md
+    ┃
+    ┃ hint: pass `topic=<value>` after the file, or give it a default
   ```
 
   ```text
@@ -1031,8 +1211,27 @@ What the check does:
   sequence, and the task's preview marks what reads it, including a
   `with:` value derived from it, while the task's other checks still run.
   This works the same for `compose` and `inline-compose`.
+- A required, non-eager property each prompt needs at completion is
+  checked as a real run checks it before `start`, and reported as one
+  `output/required-property` finding under its task, located at the
+  property's declaration in `$schema` (for a referenced schema file, at the
+  document's `$schema` with the file's declaration as a related location).
+  `detail` carries `property`, `problem` (`missing` or `invalid`), and
+  `certainty` (`certain` or `possible`):
+
+  | Finding | Reported as |
+  | --- | --- |
+  | a `compose` prompt (a `prompt:` task or a body step) certain to miss the property, which a real run refuses | error |
+  | any other finding, including every finding of an `inline-compose` prompt that does not name the property in its `prompt` | warning |
+  | a property an earlier task or an enclosing event writes first | ``ℹ not checked: completion of `…` ``, no change to the exit status |
+
+  A `set` in a non-looping prompt's own `initialize` does not supply the
+  property, so it is still the error a real run refuses with. A nested body
+  step is graded with its document's events masked, since they run around
+  the sequence and not around the step. See
+  [Sequences → Container inputs and prompt inputs](../topics/flow-control/sequences.md#container-inputs-and-prompt-inputs).
 - A file the real command would ask you to choose is a pending choice, a
-  `composition.file_choice_pending` warning that lists the files it found;
+  `parameters/ambiguous` warning that lists the files it found;
   no chooser opens. Two routes ask: a bare file name such as `plan.md`,
   which the real command looks up in your prompt folders, and a value such
   as `spec=review` that names no file for a `file(eager; match(…))` input of
@@ -1041,12 +1240,16 @@ What the check does:
 
   ```text
   doc.md
-    ⚠ `spec=review` names no file, so an interactive run asks which file to
-      use; 1 file matches
-        specs/review.md
-        in doc.md
-        hint: pass the file's path, such as `spec=specs/review.md`, to run
-              without the choice
+    ■ Warning (parameters/ambiguous)
+    ┃ `spec=review` names no file, so an interactive run asks which file to use;
+    ┃ 1 file matches
+    ┃
+    ┃ specs/review.md
+    ┃
+    ┃ doc.md
+    ┃
+    ┃ hint: pass the file's path, such as `spec=specs/review.md`, to run without
+    ┃ the choice
   ```
 
   The input stays absent in the preview (`[missing input]`). Where the real
@@ -1110,8 +1313,10 @@ What the check does:
   can still produce its own finding.
 - The invocation document and explicit `prompt:` tasks have an inclusion
   check before any task starts. It checks `::file`, `::code`, `prologue:`,
-  `epilogue:`, and their inclusions without reading conditions, including
-  a broken inclusion inside a `::block` whose condition is false. A nested
+  `epilogue:`, and their inclusions through their guards, as composition
+  reaches them: an inclusion that a false `when=` leaves out (its own, or an
+  enclosing `::block`, `::map`, or `::filter`) is not checked, and one whose
+  guard needs a value known only at launch is `not checked`. A nested
   body step reads its document at its own turn, so its inclusion check
   accounts for writes that can reach that step. A preview that fails can
   still report an independently broken inclusion:
@@ -1126,19 +1331,36 @@ What the check does:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
-        ::file ./missing.md
-        ...
-    ✗ interpolation of `3 / 0` failed: division(): Division by zero
+    ■ Error (transclude/missing-file)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ doc.md:3:1
+    ┃ 3 │ ::file ./missing.md
+    ┃   │ ^
+    ┃
+    ┃ hint: create missing.md, or correct the `::file` reference
+
+    ■ Error (expression/arguments/invalid-value)
+    ┃ interpolation of `3 / 0` failed: division(): Division by zero
+    ┃
+    ┃ doc.md:5:7
+    ┃ 5 │ Value {{ 3 / 0 }}
+    ┃   │       ^
+    ┃
+    ┃ hint: review the expression and the values it references
   ```
 
-  Repairing either removes only its own row; a preview that stops at the
+  Repairing either removes only its own entry; a preview that stops at the
   broken inclusion itself is not reported a second time, nor is the
   approval check's refusal of a `::toc-linking` none of whose alternatives
   exists (the walk reports it at its first alternative), and neither is a
   failure that both the input check and the preview meet (an
   `inline-compose` `prompt:` is read as a frontmatter value first): it is
-  one row, at the line where it is written. A retired `{{ outputs }}`
+  one entry, at the line where it is written. A retired `{{ outputs }}`
   read in the invocation document is likewise one finding, even when several
   steps check that document. If the read appears on two lines, both lines are
   reported. A nested document used by two tasks keeps a finding for each
@@ -1164,17 +1386,30 @@ What the check does:
   ```
 
   If `child.md` writes nothing (or `ignore_invalid: false`), its broken
-  `::file` is an error; if it writes `ignore_invalid: true`, the row is the
-  real run's warning:
+  `::file` is an error; if it writes `ignore_invalid: true`, the entry is
+  the real run's warning:
 
   ```text
   doc.md
-    ✗ file not found in `::file`
+    ■ Error (transclude/missing-file)
+    ┃ file not found in `::file`
+    ┃ …
   ```
 
   ```text
   doc.md
-    ⚠ Transclusion error: …/child.md:6:1: I/O error: File not found: ./missing.md
+    ■ Warning (transclude/missing-file)
+    ┃ file not found in `::file`
+    ┃
+    ┃ ::file ./missing.md
+    ┃ resolved to missing.md
+    ┃ failure: no-match
+    ┃
+    ┃ child.md:6:1
+    ┃
+    ┃ included from doc.md:4
+    ┃
+    ┃ hint: create missing.md, or correct the `::file` reference
   ```
 
   The warning stays when another inclusion is broken too. If `doc.md`
@@ -1196,8 +1431,12 @@ What the check does:
 
   ```text
   doc.md
+    ■ Error (parameters/missing)
+    ┃ `topic` (string) is required and has no value; a non-interactive run fails
+    ┃ here
+    ┃ …
+
     ℹ not checked: transclusion (reads `topic`, which has no value)
-    ✗ `topic` (string) is required and has no value; …
   ```
 
   ```text
@@ -1212,29 +1451,40 @@ What the check does:
   | Shared prerequisite | Reported as |
   |---|---|
   | `~/.claudine/config.yaml` (or the repository's) does not load | one error at the problem; the check goes on with the defaults |
-  | `~/.darkmatter.yaml` does not load (broken YAML, a duplicate key, a second document) | one `dm.config.invalid` error at the problem; each task's inputs and preview are `not checked (the configuration does not load)` |
+  | `~/.darkmatter.yaml` does not load (broken YAML, a duplicate key, a second document) | one `config/invalid-value` error at the problem; each task's inputs and preview are `not checked (the configuration does not load)` |
   | a `permissions` setting is invalid (`network: aswk`, `network: ""`, `network: [allow]`, a bad `file-read` or `shell-commands` entry) | one error at the value, even when the prompt reads nothing remote; a remote read the setting refuses is still its own error, with the configuration problem as its related location, and no request is sent |
-  | a schema trigger in a schema root fails to load | one `dm.schema.invalid_trigger` warning naming the trigger file |
+  | a schema trigger in a schema root fails to load | one the typed cause classification warning naming the trigger file |
   | `.claudine/inline-compose.md` still holds retired instructions | one warning at that file, however many inline prompts read it |
   | the launch directory's `.git` names no repository | one error, since a real run refuses to start |
-  | the launch directory cannot be read | one `io.read_failed` error, still in the dry run's report |
-  | a `--timeout`, `--step-timeout`, or `--stall-timeout` value is not a duration (`--step-timeout abc`) | one `composition.lifecycle_invalid` error naming the flag, since a real run refuses it before it reads the document |
+  | the launch directory cannot be read | one `system/file/not-readable` error, still in the dry run's report |
+  | a `--timeout`, `--step-timeout`, or `--stall-timeout` value is not a duration (`--step-timeout abc`) | one the typed cause classification error naming the flag, since a real run refuses it before it reads the document |
 
   An absent or `null` setting is never an error: it takes its default. A
   `permissions` block in `~/.claudine/config.yaml` that `~/.darkmatter.yaml`
   points to is reported once, by Claudine's own configuration check.
 
   For example, with `network: aswk` in `~/.darkmatter.yaml`, a dry run of a
-  local prompt exits 2 with one row, although a real run of that prompt
+  local prompt exits 2 with one entry, although a real run of that prompt
   succeeds (it reads nothing remote):
 
   ```text
   doc.md
-    ✗ ~/.darkmatter.yaml:2:12 at `/permissions/network`: "aswk" is not one
-      of "allow", "ask" or "deny"
-        hint: fix the setting; a real run refuses every read and command
-              that needs the permission
+    ■ Error (config/invalid-value)
+    ┃ The value at `/permissions/network` does not match the configuration
+    ┃ schema. The validator reported: `"aswk" is not one of "allow", "ask" or
+    ┃ "deny"`.
+    ┃
+    ┃ This is a dry run: a real run refuses every read and command that needs
+    ┃ the permission.
+    ┃
+    ┃ ~/.darkmatter.yaml:2:12
   ```
+
+  In `--json`, that entry's `detail.reason` is `schema_violation`,
+  `detail.property` is `/permissions/network`, and `detail.real_run` is
+  `refuses_permission` (`refuses_file` when a real run refuses the whole
+  configuration before it starts). A real run reports the same code and
+  reason without `real_run`.
 - No configuration, cache, or other file is created, and nothing is
   migrated.
 
@@ -1247,7 +1497,7 @@ empty:
 {
   "file": "/work/renderers/_fleet.yaml",
   "outcome": "failure",
-  "diagnostics": [{ "code": "composition.provider_unresolved", "severity": "error", "...": "..." }],
+  "diagnostics": [{ "code": "agent/missing", "severity": "error", "...": "..." }],
   "summary": { "errors": 1, "warnings": 0, "info": 1 },
   "models": []
 }
@@ -1307,7 +1557,7 @@ Flags shared with `compose`:
 | Group | Flags |
 |---|---|
 | Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>`. A provider flag conflicts with an `agent` setter and a model flag conflicts with a `model` setter. |
-| Session | `-y`/`--yolo` (the provider's auto-approval mode, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
+| Session | `-y`/`--yolo` (the provider's permission bypass, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
 | Timeouts | `-t`/`--timeout <DURATION>`, `--step-timeout <DURATION>`, `--stall-timeout <DURATION>` |
 | Loops | `--max-iterations <N>` (caps every loop's iterations, overriding `loop.max`; `CLAUDINE_MAX_ITERATIONS` applies when the flag is absent), `--on-rate-limit pause\|abort\|continue` (overrides `loop.on_rate_limit` in a looping prompt document) |
 | Resources | `--mcp`, `--use <ID,…>`, `--strict`, `--repo` |
@@ -1316,10 +1566,14 @@ Flags shared with `compose`:
 | Values | `--set <JSON>`, `--operation`/`--op <OP>` |
 | Rehearsal | `--dry-run` (exit 0 clean or info-only, 1 warnings only, 2 errors), `--json` (with `--dry-run`) |
 
-`-y` is `--yolo`, not "answer yes". It turns on each provider's own
-auto-approval mode, and it approves every shell command during preflight
-without prompting. Blocked commands are still refused. It does not skip the
-provider review screen.
+`-y` is `--yolo`, not "answer yes". It requests each provider's own
+permission bypass for every task that launches one, and approves no shell
+command: `shell:` tasks and the commands in task documents still need saved
+rules, or answers on a terminal, before the first task (see
+[Pre-Flight — YOLO and unattended runs](claudine/docs/topics/pre-flight-checks.md#yolo-and-unattended-runs)).
+It does not skip the provider review screen. To request the bypass from the
+file instead, author `yolo: true` in the sequence; its tasks inherit it (see
+[Sequences — Provider permission bypass](claudine/docs/topics/flow-control/sequences.md#provider-permission-bypass-yolo)).
 
 ## Performance report
 

@@ -11,8 +11,9 @@
 //! watched change, save, rescan, or configuration change invalidates them.
 //!
 //! A [`DocumentOverlay`] is the per-request snapshot handed to providers through
-//! [`DocumentContext`](crate::providers::DocumentContext); no provider ever
-//! touches the YAML parser or the schema library directly.
+//! [`DocumentContext`](crate::providers::DocumentContext). Event-template
+//! identity survives a missing or malformed envelope, so authoring providers
+//! can use the passive catalog parser without entering document composition.
 
 pub mod analysis;
 pub mod collections;
@@ -34,7 +35,7 @@ pub mod suggestions;
 pub mod yaml_document;
 mod yaml_contract;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -201,6 +202,9 @@ fn selected_standalone_document(
 /// The per-request overlay snapshot for one open document.
 #[derive(Clone)]
 pub struct DocumentOverlay {
+    /// A template selected by the authoring trigger, retained even when its
+    /// envelope is absent or malformed and no effective schema can be built.
+    pub user_event_template: Option<String>,
     /// The frontmatter tree. `None` when the current buffer failed to parse and
     /// no previous good tree exists.
     pub ast: Option<Arc<FrontmatterAst>>,
@@ -211,6 +215,14 @@ pub struct DocumentOverlay {
     pub parse_error: Option<YamlParseError>,
     /// The effective schema, or the failure that prevented it.
     pub schema: SchemaOutcome,
+    /// [`schema`](Self::schema)'s bundle assembled under the editor's
+    /// compatibility projection, which stores only named types used at two
+    /// or more authored sites: what [`presentation`](Self::presentation)
+    /// shows. Completion labels, validation, and diagnostics read the bundle
+    /// itself; completion's type details read this. `None` when the bundle
+    /// stores no definition (the two would be equal) or the projection
+    /// failed.
+    pub projection: Option<Arc<SchemaBundle>>,
     /// Suggestion-lint state for `suggest(...)` candidate diagnostics.
     pub suggestions: SuggestionState,
     /// Parsed semantic schema-authoring regions and standalone state.
@@ -288,7 +300,7 @@ impl DocumentOverlay {
     }
 
     /// This overlay as hover presents it: its bundle and analysis replaced
-    /// by their compatibility projections ([`SchemaBundle::presentation`]),
+    /// by their compatibility projections ([`Self::projection`]),
     /// and its host view by the view's
     /// ([`HostView::presentation`](hosts::HostView::presentation)), where a
     /// named type used at one authored site shows inline as it is written.
@@ -296,9 +308,10 @@ impl DocumentOverlay {
     /// the host view has a projection, so hover reads this overlay.
     pub fn presentation(&self) -> Option<DocumentOverlay> {
         let projected = self
-            .bundle()
-            .and_then(|bundle| bundle.presentation.as_ref())
-            .zip(self.analysis.presentation());
+            .projection
+            .as_ref()
+            .filter(|_| self.bundle().is_some())
+            .and_then(|bundle| Some((bundle, self.analysis.presentation(bundle)?)));
         let host = self.host.as_ref().map(hosts::HostView::presentation);
         let host_projected = matches!((&host, &self.host), (Some(projected), Some(own)) if !Arc::ptr_eq(projected, own));
         if projected.is_none() && !host_projected {
@@ -307,7 +320,7 @@ impl DocumentOverlay {
         let mut overlay = self.clone();
         if let Some((bundle, analysis)) = projected {
             overlay.schema = SchemaOutcome::Ready(Some(Arc::clone(bundle)));
-            overlay.analysis = Arc::clone(analysis);
+            overlay.analysis = analysis;
         }
         overlay.host = host;
         Some(overlay)
@@ -320,6 +333,7 @@ impl DocumentOverlay {
         self.ast = yaml.ast.clone();
         self.stale = yaml.stale;
         self.schema = SchemaOutcome::Ready(yaml.bundle.clone());
+        self.projection = yaml.projection.clone();
         self.analysis = Arc::clone(&yaml.analysis);
         self.host = yaml.host.clone();
         self.schema_references = Arc::clone(&yaml.schema_references);
@@ -339,10 +353,12 @@ impl DocumentOverlay {
         let schema = SchemaOutcome::Ready(yaml.bundle.clone());
         let schema_authoring = schema::frontmatter_authoring(yaml.ast.as_deref(), &schema);
         DocumentOverlay {
+            user_event_template: None,
             ast: None,
             stale: false,
             parse_error: None,
             schema: SchemaOutcome::Ready(None),
+            projection: None,
             suggestions: if yaml.suggestions.is_empty() {
                 SuggestionState::Inactive
             } else {
@@ -362,11 +378,10 @@ impl DocumentOverlay {
         .with_yaml(yaml)
     }
 
-    /// Whether the root `$schema` names the document's schema (Markdown
-    /// frontmatter, or a YAML document on its root-`$schema` route) rather
-    /// than being data of a YAML document its `kind` selected.
+    /// Whether the root `$schema` names the document's schema. A selected
+    /// YAML kind and a matched event template hold it as declaration data.
     pub fn schema_key_is_reference(&self) -> bool {
-        !self.yaml_document.as_ref().is_some_and(|yaml| yaml.kind_route())
+        !self.yaml_document.as_ref().is_some_and(|yaml| yaml.kind_route()) && self.user_event_template.is_none()
     }
 
     /// Whether `offset` lies in the root `$schema` declaration a whole YAML
@@ -438,6 +453,129 @@ struct OverlayCache {
     /// The host view of each document whose overlay carries none, by path
     /// ([`OverlayState::unframed_host`]).
     unframed_hosts: HashMap<PathBuf, CachedUnframedHost>,
+    /// The schema locations each document's diagnostics read or searched
+    /// themselves, beyond its cached schema
+    /// ([`OverlayState::record_schema_reads`]).
+    schema_reads: HashMap<String, SchemaReads>,
+    /// How often a change made a document's cached schema stale. Part of the
+    /// schema's cache key, so whatever is cached under that key renews too.
+    input_epochs: HashMap<String, u64>,
+}
+
+/// The documents whose recorded schema inputs a change touched.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InputOwners {
+    /// By document URI.
+    pub uris: BTreeSet<String>,
+    /// By document path.
+    pub paths: BTreeSet<PathBuf>,
+    /// Whether the change reached a trigger registry or a host registration,
+    /// which no record ties to the documents it serves.
+    pub registries_stale: bool,
+}
+
+impl InputOwners {
+    pub fn extend(&mut self, other: InputOwners) {
+        self.uris.extend(other.uris);
+        self.paths.extend(other.paths);
+        self.registries_stale |= other.registries_stale;
+    }
+}
+
+/// What is installed for a document, as counters: two equal stamps mean
+/// nothing was installed for it in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstalledStamp {
+    registries: u64,
+    hosts: u64,
+    contracts: u64,
+    presentations: u64,
+    /// The slot view's generation, and whether it serves an observation,
+    /// which ends at a deadline that advances no generation.
+    slots: (u64, bool),
+}
+
+impl InstalledStamp {
+    /// Whether nothing but a host presentation was installed between the
+    /// two: diagnostics read none.
+    pub fn analyzes_like(self, other: Self) -> bool {
+        self == Self { presentations: self.presentations, ..other }
+    }
+}
+
+/// How the file at a changed path came to differ.
+#[derive(Clone, Copy)]
+enum InputChange {
+    /// A watched event or a save.
+    Disk,
+    /// An open buffer's text, or its opening or closing.
+    Buffer,
+}
+
+/// Files read, with the hash of what was read, and locations probed, with
+/// whether a source was there. Every path is a [`buffers::SourceBuffers::key`].
+#[derive(Clone, Copy)]
+struct RecordedInputs<'a> {
+    deps: &'a [(PathBuf, u64)],
+    probes: &'a [(PathBuf, bool)],
+    /// Probes that never consult an open buffer.
+    disk_probes: &'a [(PathBuf, bool)],
+    /// [`keyed_roots`] of the folders recursive references searched.
+    search_roots: &'a [PathBuf],
+}
+
+impl RecordedInputs<'_> {
+    /// Whether `change` at `path` makes these stale.
+    ///
+    /// WHY a disk change at a probed location is not compared with what was
+    /// recorded there: it was recorded after resolution, so a file created
+    /// while resolution ran is recorded as present though the resolution
+    /// never saw it.
+    fn touched(self, path: &Path, change: InputChange, sources: &buffers::SourceBuffers) -> bool {
+        if let Some((_, recorded)) = self.deps.iter().find(|(dep, _)| dep == path) {
+            return yaml_document::source_hash(path, sources) != Some(*recorded);
+        }
+        match change {
+            InputChange::Disk => {
+                self.probes.iter().chain(self.disk_probes).any(|(probe, _)| probe.starts_with(path))
+                    || found_by_search(path, self.search_roots, self.deps.iter().map(|(dep, _)| dep.as_path()))
+            }
+            InputChange::Buffer => self
+                .probes
+                .iter()
+                .any(|(probe, existed)| probe == path && yaml_document::present(path, sources) != *existed),
+        }
+    }
+}
+
+/// Whether a recursive (`%`) schema reference that searched `roots` may now
+/// select another file, given a change at `path`. Nothing records the name it
+/// wanted, so a file below a root must look like a schema or share its name
+/// with a file in `read`. A folder stands for everything in it, so one that is
+/// above a root, holds a file in `read`, or exists below a root counts.
+pub(crate) fn found_by_search<'a>(path: &Path, roots: &[PathBuf], mut read: impl Iterator<Item = &'a Path>) -> bool {
+    if roots.iter().any(|root| root.starts_with(path)) {
+        return true;
+    }
+    roots.iter().any(|root| path.starts_with(root))
+        && (is_schema_source_path(path)
+            || read.any(|file| file.file_name() == path.file_name() || file.starts_with(path))
+            || path.is_dir())
+}
+
+/// The searched folders `roots` in the spelling a
+/// [`buffers::SourceBuffers::key`] of a file below one has, or will have once
+/// a missing folder is created.
+pub(crate) fn keyed_roots(roots: BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    roots
+        .into_iter()
+        .map(|root| biscuit_file::canonicalize_simplified(&root).unwrap_or_else(|_| buffers::SourceBuffers::key(&root)))
+        .collect()
+}
+
+/// `entries` with each path as a [`buffers::SourceBuffers::key`].
+fn keyed<T>(entries: Vec<(PathBuf, T)>) -> Vec<(PathBuf, T)> {
+    entries.into_iter().map(|(path, value)| (buffers::SourceBuffers::key(&path), value)).collect()
 }
 
 /// A cached [`OverlayState::unframed_host`] view, valid while its key (the
@@ -502,7 +640,13 @@ struct CachedSchema {
     /// Every location the resolver probed during assembly, with whether a
     /// file or open buffer was there, so creating a missing import refreshes.
     searched: Vec<(PathBuf, bool)>,
+    /// [`keyed_roots`] of the folders its recursive references searched.
+    search_roots: Vec<PathBuf>,
     outcome: SchemaOutcome,
+    /// [`DocumentOverlay::projection`].
+    projection: Option<Arc<SchemaBundle>>,
+    /// Set until the presentation of the hosts it was assembled under is.
+    awaited: Option<AwaitedPresentation>,
     named_types: Arc<NamedTypeCatalog>,
     schema_references: Arc<SchemaReferenceFacts>,
     /// Invalid `suggest(...)` candidates written on the inline `$schema`'s
@@ -513,9 +657,93 @@ struct CachedSchema {
     host: Option<Arc<hosts::HostView>>,
 }
 
+/// What presenting a cached schema again takes.
+struct AwaitedPresentation {
+    /// The [`hosts::InstalledHosts::version`] it was assembled under.
+    hosts: u64,
+    /// `None` when only its host view has a presentation.
+    assembly: Option<Box<ProjectionAssembly>>,
+}
+
+/// The inputs a [`DocumentOverlay::projection`] was assembled from.
+struct ProjectionAssembly {
+    path: PathBuf,
+    text: String,
+    config: DmlsConfig,
+    workspace_roots: Vec<PathBuf>,
+    registry: Option<simplified_schema::triggers::TriggerRegistry>,
+    context: FileResolutionContext,
+    session: Option<Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    /// The texts the schema read and the files it selected.
+    sources: buffers::SourceBuffers,
+}
+
+impl ProjectionAssembly {
+    /// The projection under `hosts`. Reads nothing the schema did not.
+    fn assemble(&self, hosts: &Arc<darkmatter::config::registration::RegisteredHosts>) -> Option<Arc<SchemaBundle>> {
+        let slots = self.session.as_ref().map_or(schema::SlotUse::None, schema::SlotUse::Pins);
+        over_retained_reads(&self.sources, || {
+            with_legacy_sharing(|| {
+                schema::assemble(
+                    &self.path,
+                    &self.text,
+                    &self.config,
+                    &self.workspace_roots,
+                    self.registry.clone(),
+                    Some(hosts),
+                    &self.context,
+                    slots,
+                )
+            })
+        })
+        .ok()
+        .flatten()
+        .map(Arc::new)
+    }
+}
+
+/// Runs `resolve` over the schema texts in `sources` alone: a read of any
+/// other file fails, so a projection never describes bytes its diagnostics
+/// did not judge.
+fn over_retained_reads<T>(sources: &buffers::SourceBuffers, resolve: impl FnOnce() -> T) -> T {
+    let retained = sources.clone();
+    let guard: buffers::ReadGuard = std::rc::Rc::new(move |path| retained.get(path).is_some());
+    buffers::with(sources, || buffers::guarded(guard, resolve))
+}
+
+impl CachedSchema {
+    /// Presents the schema and its host again, if the presentation it waits
+    /// for is installed.
+    fn present(&mut self, installed: &hosts::InstalledHosts) {
+        let Some(awaited) = self.awaited.as_ref().filter(|awaited| awaited.hosts == installed.version) else { return };
+        match &installed.presentation {
+            hosts::HostPresentation::Pending => return,
+            hosts::HostPresentation::Ready(presented) => {
+                if let Some(projection) = awaited.assembly.as_ref().and_then(|assembly| assembly.assemble(presented)) {
+                    self.projection = Some(projection);
+                }
+                self.host = self.host.as_ref().map(|host| host.presented_by(installed));
+            }
+            hosts::HostPresentation::Failed => {}
+        }
+        self.awaited = None;
+    }
+
+    /// Whether `overlay` was built from this schema.
+    fn serves(&self, overlay: &DocumentOverlay) -> bool {
+        match (&self.outcome, &overlay.schema) {
+            (SchemaOutcome::Ready(Some(own)), SchemaOutcome::Ready(Some(served))) => Arc::ptr_eq(own, served),
+            (SchemaOutcome::Failed(own), SchemaOutcome::Failed(served)) => Arc::ptr_eq(own, served),
+            (SchemaOutcome::Ready(None), SchemaOutcome::Ready(None)) => true,
+            _ => false,
+        }
+    }
+}
+
 /// What [`OverlayCache::schema_for`] assembled for a Markdown document.
 struct FrontmatterSchema {
     outcome: SchemaOutcome,
+    projection: Option<Arc<SchemaBundle>>,
     named_types: Arc<NamedTypeCatalog>,
     schema_references: Arc<SchemaReferenceFacts>,
     reference_suggestions: Arc<Vec<SuggestionLintProblem>>,
@@ -536,6 +764,7 @@ impl FrontmatterSchema {
     fn new(outcome: SchemaOutcome) -> Self {
         Self {
             outcome,
+            projection: None,
             named_types: Arc::default(),
             schema_references: Arc::default(),
             reference_suggestions: Arc::default(),
@@ -550,11 +779,22 @@ impl FrontmatterSchema {
 
 /// One standalone schema document's named-type resolution and the files it
 /// read, cached like [`CachedSchema`].
+/// The schema locations a document's diagnostics read or searched.
+#[derive(Default)]
+struct SchemaReads {
+    /// [`buffers::SourceBuffers::key`] of each file.
+    locations: BTreeSet<PathBuf>,
+    /// [`keyed_roots`] of the folders recursive references searched.
+    search_roots: Vec<PathBuf>,
+}
+
 struct CachedStandalone {
     key: u64,
     deps: Vec<(PathBuf, u64)>,
     /// Every location resolution probed, and whether a source was there.
     probes: Vec<(PathBuf, bool)>,
+    /// [`keyed_roots`] of the folders its recursive references searched.
+    search_roots: Vec<PathBuf>,
     resolved: StandaloneNamedTypes,
 }
 
@@ -582,8 +822,8 @@ impl OverlayState {
     ///
     /// ## Returns
     ///
-    /// `None` for a document with no frontmatter block and no standalone
-    /// SimplifiedSchema envelope. `Some` otherwise, carrying the (possibly
+    /// `None` for a document with no frontmatter block, standalone schema
+    /// envelope, or matched event-template trigger. `Some` otherwise, carrying the (possibly
     /// stale) tree, the current parse error, effective schema outcome,
     /// suggestion-lint state, and semantic schema-authoring state.
     pub fn for_document(
@@ -628,6 +868,7 @@ impl OverlayState {
         resolution: &DocumentResolution,
         timings: &RequestTimings,
     ) -> Option<DocumentOverlay> {
+        crate::work_counters::record_overlay_build();
         // A whole YAML document: a leading `---` is its document marker,
         // never a frontmatter fence.
         if is_yaml_path(path) {
@@ -647,6 +888,8 @@ impl OverlayState {
                 None => DocumentOverlay::yaml_only(&yaml),
             });
         }
+
+        let user_event_template = self.user_event_template_prefix(text, path, workspace_roots, resolution);
 
         // Markdown frontmatter path.
         if let Some(parse) = FrontmatterAst::parse(text) {
@@ -673,6 +916,7 @@ impl OverlayState {
             let schema_text = schema_text.to_string();
             let FrontmatterSchema {
                 outcome: schema,
+                projection,
                 named_types,
                 schema_references,
                 reference_suggestions,
@@ -692,6 +936,7 @@ impl OverlayState {
                         resolution,
                         timings,
                         (uri, &self.slots),
+                        user_event_template.is_some(),
                     )
                 });
             let text_hash = xx_hash_bytes(text.as_bytes());
@@ -734,10 +979,12 @@ impl OverlayState {
             }
             let schema_authoring = schema::frontmatter_authoring(ast.as_deref(), &schema);
             return Some(DocumentOverlay {
+                user_event_template,
                 ast,
                 stale,
                 parse_error,
                 schema,
+                projection,
                 suggestions,
                 schema_authoring,
                 named_types,
@@ -752,6 +999,28 @@ impl OverlayState {
             });
         }
 
+        if let Some(prefix) = user_event_template {
+            return Some(DocumentOverlay {
+                user_event_template: Some(prefix),
+                ast: None,
+                stale: false,
+                parse_error: None,
+                schema: SchemaOutcome::Ready(None),
+                projection: None,
+                suggestions: SuggestionState::Inactive,
+                schema_authoring: SchemaAuthoringState::Inactive,
+                named_types: Arc::default(),
+                schema_references: Arc::default(),
+                standalone_resolution: None,
+                file_failures: FileFailures::default(),
+                analysis: Arc::new(FrontmatterAnalysis::detached()),
+                yaml_document: None,
+                slots: None,
+                host: None,
+                properties: None,
+            });
+        }
+
         // A Markdown body is prose, never a schema envelope: reading it as one
         // would let a column-zero `$schema:` inside a fenced example claim the
         // whole page.
@@ -759,6 +1028,26 @@ impl OverlayState {
             return None;
         }
         self.envelope_overlay(uri, text, path, workspace_roots, resolution, timings, None)
+    }
+
+    fn user_event_template_prefix(
+        &self,
+        text: &str,
+        path: &Path,
+        workspace_roots: &[PathBuf],
+        resolution: &DocumentResolution,
+    ) -> Option<String> {
+        darkmatter::user_events::authoring::template_prefix(path)?;
+        schema::trigger_boundary(path, workspace_roots)?;
+        let context = resolution.context().ok()?;
+        let installed = match self.inner.lock().expect("overlay lock poisoned").triggers.lookup(path) {
+            Ok(Some(installed)) => installed,
+            _ => return None,
+        };
+        let markdown = darkmatter::markdown::Markdown::from(text)
+            .with_source(darkmatter::markdown::compose::ComposeSource::File(path.to_path_buf()));
+        darkmatter::markdown::schemas::DarkmatterSchemas::new(context.clone())
+            .with_trigger_registry(installed.registry).user_event_template_prefix(&markdown)
     }
 
     /// The overlay of a schema-trigger or standalone SimplifiedSchema
@@ -801,10 +1090,12 @@ impl OverlayState {
             match simplified_schema::triggers::parse_trigger_envelope_from_str(text) {
                 Err(error) if !judged => {
                     return Some(DocumentOverlay {
+                        user_event_template: None,
                         ast: None,
                         stale: false,
                         parse_error: None,
                         schema: SchemaOutcome::Ready(None),
+                        projection: None,
                         suggestions: SuggestionState::TriggerError(Arc::new(error)),
                         schema_authoring: SchemaAuthoringState::Inactive,
                         named_types: Arc::default(),
@@ -834,10 +1125,12 @@ impl OverlayState {
                     }
                     if let Some(finding) = cache.triggers.finding_for(path) {
                         return Some(DocumentOverlay {
+                            user_event_template: None,
                             ast: None,
                             stale: false,
                             parse_error: None,
                             schema: SchemaOutcome::Ready(None),
+                            projection: None,
                             suggestions: SuggestionState::TriggerWarning(Arc::new(finding.clone())),
                             schema_authoring: SchemaAuthoringState::Inactive,
                             named_types: Arc::default(),
@@ -897,10 +1190,12 @@ impl OverlayState {
                 };
                 problems.extend(resolved.suggestions.iter().cloned());
                 return Some(DocumentOverlay {
+                    user_event_template: None,
                     ast: None,
                     stale: false,
                     parse_error: None,
                     schema: SchemaOutcome::Ready(None),
+                    projection: None,
                     suggestions: SuggestionState::Standalone {
                         envelope,
                         problems,
@@ -946,6 +1241,7 @@ impl OverlayState {
                             message: malformed.to_string(),
                             source: None,
                             span: None,
+                            parser_message: None,
                         })
                     }
                     Ok(Some(_)) => unreachable!("handled above"),
@@ -954,10 +1250,12 @@ impl OverlayState {
                 let model = cache.standalone_last_good.get(uri.as_str()).map(Arc::clone);
                 let stale = model.is_some();
                 return Some(DocumentOverlay {
+                    user_event_template: None,
                     ast: None,
                     stale: false,
                     parse_error: None,
                     schema: SchemaOutcome::Ready(None),
+                    projection: None,
                     suggestions: SuggestionState::Standalone {
                         envelope,
                         problems: Vec::new(),
@@ -985,6 +1283,51 @@ impl OverlayState {
         None
     }
 
+    /// `overlay`, the one last built for the document at `path`, as the host
+    /// presentations installed since show it. Assembles no schema anew,
+    /// prepares no contract, and reads nothing from disk.
+    ///
+    /// Its analysis stays the same one, so an event a diagnostic of it
+    /// reported is still found there.
+    ///
+    /// ## Returns
+    ///
+    /// `None` when what it was built from is no longer cached, so it must be
+    /// built again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn present_again(
+        &self,
+        uri: &Uri,
+        revision: Option<i32>,
+        text: &str,
+        path: &Path,
+        workspace_roots: &[PathBuf],
+        resolution: &DocumentResolution,
+        overlay: &Arc<DocumentOverlay>,
+    ) -> Option<Arc<DocumentOverlay>> {
+        let mut cache = self.inner.lock().expect("overlay lock poisoned");
+        let (projection, host) = match &overlay.yaml_document {
+            Some(judged) => {
+                let kinds =
+                    schema::trigger_boundary(path, workspace_roots).and_then(|_| cache.triggers.lookup_kinds(path));
+                let yaml = cache.yaml_document(uri.as_str(), revision, text, path, resolution, kinds);
+                if !Arc::ptr_eq(&yaml.overlay, judged) {
+                    return None;
+                }
+                (yaml.projection, yaml.host)
+            }
+            // Nothing in it comes from a registered host.
+            None if overlay.host.is_none() => return Some(Arc::clone(overlay)),
+            None => {
+                let installed = cache.hosts.lookup(resolution.context().ok()?)?;
+                let cached = cache.schema.get_mut(uri.as_str()).filter(|cached| cached.serves(overlay))?;
+                cached.present(&installed);
+                (cached.projection.clone(), cached.host.clone())
+            }
+        };
+        Some(Arc::new(DocumentOverlay { projection, host, ..DocumentOverlay::clone(overlay) }))
+    }
+
     /// Drops a closed document's cached state.
     pub fn forget(&self, uri: &Uri) {
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
@@ -995,6 +1338,8 @@ impl OverlayState {
         cache.standalone_resolution.remove(uri.as_str());
         cache.analysis.remove(uri.as_str());
         cache.yaml_documents.remove(uri.as_str());
+        cache.schema_reads.remove(uri.as_str());
+        cache.input_epochs.remove(uri.as_str());
         if let Some(path) = crate::workspace::uri_to_file_path(uri) {
             cache.unframed_hosts.remove(&path);
             cache.contracts.forget(&path);
@@ -1012,14 +1357,42 @@ impl OverlayState {
     /// resolution for YAML documents, and slot jobs read in place of the
     /// file; a registry that read the file with other text, or could read a
     /// new one there, goes stale.
-    pub fn set_schema_buffer(&self, path: &Path, text: Option<&str>) {
+    ///
+    /// ## Returns
+    ///
+    /// The documents the change reaches.
+    pub fn set_schema_buffer(&self, path: &Path, text: Option<&str>) -> InputOwners {
         // Every buffer, not only YAML and JSON: what a resolution depends on
         // (a `load_data` file in any format, a Markdown file `frontmatter()`
         // reads, an import of any extension) is known only once it runs.
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
-        cache.triggers.set_buffer(path, text.map(Arc::from));
+        let registries_stale = cache.triggers.set_buffer(path, text.map(Arc::from));
         let OverlayCache { triggers, contracts, .. } = &mut *cache;
-        contracts.set_buffer(path, triggers.source_buffers());
+        let paths = contracts.set_buffer(path, triggers.source_buffers());
+        let uris = cache.invalidate_schema_inputs(&[path.to_path_buf()], InputChange::Buffer);
+        InputOwners { uris, paths, registries_stale }
+    }
+
+    /// Records schema locations the diagnostics of the document at `uri`
+    /// read or searched outside its cached schema, so a change at one
+    /// reaches the document.
+    ///
+    /// Adds to what is recorded rather than replacing it: a pass that
+    /// answers from a cache observes nothing, and its earlier reads still
+    /// hold.
+    pub fn record_schema_reads(&self, uri: &Uri, observed: observed::Observed) {
+        let observed::Observed { read, searched, search_roots, .. } = observed;
+        if read.is_empty() && searched.is_empty() && search_roots.is_empty() {
+            return;
+        }
+        let mut cache = self.inner.lock().expect("overlay lock poisoned");
+        let reads = cache.schema_reads.entry(uri.as_str().to_string()).or_default();
+        reads.locations.extend(read.iter().chain(&searched).map(|path| buffers::SourceBuffers::key(path)));
+        for root in keyed_roots(search_roots) {
+            if !reads.search_roots.contains(&root) {
+                reads.search_roots.push(root);
+            }
+        }
     }
 
     /// The published warning for trigger file `path`, when a prepared
@@ -1038,23 +1411,33 @@ impl OverlayState {
     /// Marks stale every trigger registry a change at one of `paths` can
     /// affect: a watched-file event or a saved YAML file. Each known file is
     /// re-read and compared with its recorded xxHash first, so an unchanged
-    /// file invalidates nothing.
-    pub fn invalidate_trigger_inputs(&self, paths: &[PathBuf]) {
+    /// file invalidates nothing. Every cached document schema that read or
+    /// searched one of them is dropped too.
+    ///
+    /// ## Returns
+    ///
+    /// The documents the changes reach.
+    pub fn invalidate_trigger_inputs(&self, paths: &[PathBuf]) -> InputOwners {
         let now = self.slots.clock().now();
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
-        cache.triggers.invalidate_paths(paths);
-        cache.hosts.invalidate_paths(paths, now);
+        let triggers_stale = cache.triggers.invalidate_paths(paths);
+        let hosts_stale = cache.hosts.invalidate_paths(paths, now);
         let OverlayCache { triggers, contracts, .. } = &mut *cache;
-        contracts.invalidate_paths(paths, triggers.source_buffers());
+        let contract_owners = contracts.invalidate_paths(paths, triggers.source_buffers());
+        let uris = cache.invalidate_schema_inputs(paths, InputChange::Disk);
+        InputOwners { uris, paths: contract_owners, registries_stale: triggers_stale || hosts_stale }
     }
 
     /// Marks every trigger registry stale: a server rescan, a configuration
-    /// change, or a package-manifest change.
+    /// change, or a package-manifest change. Every cached document schema a
+    /// recursive search selected is dropped too: a lookup compares the files
+    /// it read, but not what the search would find now.
     pub fn invalidate_all_trigger_registries(&self) {
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
         cache.triggers.invalidate_all();
         cache.hosts.invalidate_all();
         cache.contracts.invalidate_all();
+        cache.invalidate_searched_schemas();
     }
 
     /// The folders the prepared trigger registries read from or searched,
@@ -1064,6 +1447,19 @@ impl OverlayState {
         let mut folders = cache.triggers.watch_folders();
         folders.extend(cache.contracts.watch_folders());
         folders
+    }
+
+    /// Every folder a recursive (`%`) reference searched for something now in
+    /// use, for schema-location watches.
+    pub fn watched_search_roots(&self) -> BTreeSet<PathBuf> {
+        let mut roots = self.slots.search_roots();
+        let cache = self.inner.lock().expect("overlay lock poisoned");
+        roots.extend(cache.triggers.search_roots().chain(cache.hosts.search_roots()).chain(cache.contracts.search_roots()).cloned());
+        let schema = cache.schema.values().map(|cached| &cached.search_roots);
+        let standalone = cache.standalone_resolution.values().map(|cached| &cached.search_roots);
+        let observed = cache.schema_reads.values().map(|reads| &reads.search_roots);
+        roots.extend(schema.chain(standalone).chain(observed).flatten().cloned());
+        roots
     }
 
     /// Schedules a reload, after the settle window
@@ -1079,7 +1475,8 @@ impl OverlayState {
         self.inner.lock().expect("overlay lock poisoned").hosts.invalidate_paths(paths, now);
     }
 
-    /// Marks every trigger registry and YAML contract stale and schedules
+    /// Marks every trigger registry and YAML contract stale, drops every
+    /// cached document schema a recursive search selected, and schedules
     /// every host registration's reload after the settle window: a save on
     /// a client whose watches cannot report schema or registration inputs.
     pub fn invalidate_unwatched_inputs(&self) {
@@ -1088,6 +1485,7 @@ impl OverlayState {
         cache.triggers.invalidate_all();
         cache.hosts.schedule_all(now);
         cache.contracts.invalidate_all();
+        cache.invalidate_searched_schemas();
     }
 
     /// How long changed registration inputs must be quiet before they
@@ -1151,6 +1549,35 @@ impl OverlayState {
         self.inner.lock().expect("overlay lock poisoned").hosts.generation()
     }
 
+    /// The stamp of what background preparation has installed that an
+    /// overlay of the document at `path` reads. A lookup: it reads no
+    /// source.
+    pub fn installed_stamp(&self, path: &Path) -> InstalledStamp {
+        let cache = self.inner.lock().expect("overlay lock poisoned");
+        InstalledStamp {
+            registries: cache.triggers.installs(),
+            hosts: cache.hosts.generation(),
+            contracts: cache.contracts.installs(),
+            presentations: cache.hosts.presentation_revision(),
+            slots: self.slot_stamp(path),
+        }
+    }
+
+    /// `stamp`, taken before a build of the overlay of the document at
+    /// `path`, as of the slot job that build demanded.
+    ///
+    /// WHY only this part may be taken late: slot views change on the
+    /// dispatch thread alone, and the overlay already describes the demand
+    /// as refreshing. Anything else may have installed while it was built.
+    pub fn after_build(&self, stamp: InstalledStamp, path: &Path) -> InstalledStamp {
+        InstalledStamp { slots: self.slot_stamp(path), ..stamp }
+    }
+
+    fn slot_stamp(&self, path: &Path) -> (u64, bool) {
+        let view = self.slots.view(path);
+        (view.generation, view.properties.is_some())
+    }
+
     /// The session-level notices of the installed configurations' passive
     /// loads (a missing user file, a legacy policy file awaiting migration).
     pub fn host_config_notices(&self) -> std::collections::BTreeSet<hosts::ConfigNotice> {
@@ -1178,17 +1605,16 @@ impl OverlayState {
         let Some(installed) = cache.hosts.lookup(context) else {
             return Some(Arc::new(hosts::HostView::md()));
         };
-        let installed = Some(installed);
         let key = file_resolution_context_identity(context)
             ^ xx_hash_bytes(resolution.generation().to_string().as_bytes())
-            ^ installed.as_ref().map_or(0, |installed| hosts_key_part(installed.version));
+            ^ hosts_key_part(installed.version);
         if let Some(cached) = cache.unframed_hosts.get(path)
             && cached.key == key
         {
             return Some(Arc::clone(&cached.view));
         }
         let empty = serde_json::Value::Object(serde_json::Map::new());
-        let view = Arc::new(hosts::HostView::select(installed.as_ref(), &empty, path, context));
+        let view = Arc::new(hosts::HostView::select(Some(&installed), &empty, path, context));
         let entry = CachedUnframedHost { key, view: Arc::clone(&view) };
         cache.unframed_hosts.insert(path.to_path_buf(), entry);
         Some(view)
@@ -1217,6 +1643,28 @@ impl OverlayState {
         };
         let prepared = preparation.run();
         self.inner.lock().expect("overlay lock poisoned").hosts.install(prepared, clock.now())
+    }
+
+    /// The presentation of each installed registration that awaits one, for
+    /// [`prepare_presentation`](Self::prepare_presentation); each is handed
+    /// out once. A lookup only.
+    pub fn take_presentation_jobs(&self) -> Vec<hosts::PresentationJob> {
+        self.inner.lock().expect("overlay lock poisoned").hosts.take_presentation_jobs()
+    }
+
+    /// Prepares and installs a registered host's presentation, unless its
+    /// registrations have been replaced since it was taken. The overlay lock
+    /// is held only to check and to install.
+    ///
+    /// ## Returns
+    ///
+    /// Whether it was installed.
+    pub fn prepare_presentation(&self, job: hosts::PresentationJob) -> bool {
+        if !self.inner.lock().expect("overlay lock poisoned").hosts.presents_installed(&job) {
+            return false;
+        }
+        let prepared = job.run();
+        self.inner.lock().expect("overlay lock poisoned").hosts.install_presentation(prepared)
     }
 
     /// The probe documents of the workspace scopes (see [`workspace_probes`]),
@@ -1327,10 +1775,10 @@ impl OverlayState {
     /// its current declaration and installed registrations
     /// ([`yaml_contract`]), inside a workspace folder or not.
     ///
-    /// A document without frontmatter never waits: it is analyzed under
-    /// the registrations installed for its configuration
-    /// ([`unframed_host`](Self::unframed_host)), which the workspace
-    /// preparation loads for every workspace scope.
+    /// An inventory-shaped event-template path waits even without frontmatter,
+    /// so a matched authoring trigger can diagnose its missing envelope.
+    /// Other documents without frontmatter use the registrations already
+    /// installed for their configuration ([`unframed_host`](Self::unframed_host)).
     pub fn registry_demand(
         &self,
         text: &str,
@@ -1341,7 +1789,8 @@ impl OverlayState {
         let yaml = is_yaml_path(path);
         let has_frontmatter =
             matches!(darkmatter::markdown::extract_frontmatter_block(text), Ok(Some(_)));
-        if !has_frontmatter && !yaml {
+        let template_candidate = darkmatter::user_events::authoring::template_prefix(path).is_some();
+        if !has_frontmatter && !yaml && !template_candidate {
             return None;
         }
         let context = resolution.context().ok()?;
@@ -1489,7 +1938,8 @@ impl OverlayState {
     }
 
     /// [`prepare_need`](Self::prepare_need) for what
-    /// [`registry_demand`](Self::registry_demand) says the document needs.
+    /// [`registry_demand`](Self::registry_demand) says the document needs,
+    /// and the host presentations the server's worker would prepare.
     pub fn prepare_for_document(
         &self,
         text: &str,
@@ -1499,6 +1949,9 @@ impl OverlayState {
     ) {
         if let Some(need) = self.registry_demand(text, path, workspace_roots, resolution) {
             self.prepare_need(&need, workspace_roots);
+        }
+        for job in self.take_presentation_jobs() {
+            self.prepare_presentation(job);
         }
     }
 
@@ -1510,6 +1963,64 @@ impl OverlayState {
 }
 
 impl OverlayCache {
+    /// Drops every document's cached schema that `change` at one of `paths`
+    /// makes stale.
+    ///
+    /// ## Returns
+    ///
+    /// The URIs of the documents affected.
+    fn invalidate_schema_inputs(&mut self, paths: &[PathBuf], change: InputChange) -> BTreeSet<String> {
+        let paths: Vec<PathBuf> = paths.iter().map(|path| buffers::SourceBuffers::key(path)).collect();
+        let sources = self.triggers.source_buffers();
+        let touched = |inputs: RecordedInputs| paths.iter().any(|path| inputs.touched(path, change, sources));
+        let schema = self.schema.iter().filter(|(_, cached)| {
+            touched(RecordedInputs { deps: &cached.deps, probes: &cached.searched, disk_probes: &cached.probes, search_roots: &cached.search_roots })
+        });
+        let standalone = self.standalone_resolution.iter().filter(|(_, cached)| {
+            touched(RecordedInputs { deps: &cached.deps, probes: &cached.probes, disk_probes: &[], search_roots: &cached.search_roots })
+        });
+        let observed = self.schema_reads.iter().filter(|(_, reads)| {
+            paths.iter().any(|path| match change {
+                InputChange::Disk => {
+                    reads.locations.iter().any(|location| location.starts_with(path))
+                        || found_by_search(path, &reads.search_roots, reads.locations.iter().map(PathBuf::as_path))
+                }
+                InputChange::Buffer => reads.locations.contains(path),
+            })
+        });
+        let owners: BTreeSet<String> =
+            schema.map(|(uri, _)| uri).chain(standalone.map(|(uri, _)| uri)).chain(observed.map(|(uri, _)| uri)).cloned().collect();
+        self.drop_schemas(&owners);
+        owners
+    }
+
+    /// Drops every document's cached schema that a recursive search
+    /// selected.
+    fn invalidate_searched_schemas(&mut self) {
+        let schema = self.schema.iter().filter(|(_, cached)| !cached.search_roots.is_empty()).map(|(uri, _)| uri);
+        let standalone =
+            self.standalone_resolution.iter().filter(|(_, cached)| !cached.search_roots.is_empty()).map(|(uri, _)| uri);
+        let observed = self.schema_reads.iter().filter(|(_, reads)| !reads.search_roots.is_empty()).map(|(uri, _)| uri);
+        let owners = schema.chain(standalone).chain(observed).cloned().collect();
+        self.drop_schemas(&owners);
+    }
+
+    fn drop_schemas(&mut self, owners: &BTreeSet<String>) {
+        for uri in owners {
+            self.schema.remove(uri);
+            self.standalone_resolution.remove(uri);
+            self.schema_reads.remove(uri);
+            *self.input_epochs.entry(uri.clone()).or_default() += 1;
+        }
+    }
+
+    /// The part of a document's schema cache keys its input epoch
+    /// contributes.
+    fn input_epoch_key(&self, uri: &str) -> u64 {
+        let epoch = self.input_epochs.get(uri).copied().unwrap_or_default();
+        xx_hash_bytes(format!("input-epoch:{epoch}").as_bytes())
+    }
+
     /// Returns the cached schema outcome, reassembling only when the document
     /// content or the schema configuration changed.
     #[allow(clippy::too_many_arguments)]
@@ -1523,6 +2034,7 @@ impl OverlayCache {
         resolution: &DocumentResolution,
         timings: &RequestTimings,
         (uri, slots): (&Uri, &crate::slot_jobs::SlotSnapshots),
+        event_template: bool,
     ) -> FrontmatterSchema {
         validation_timing::note_assembly(false);
         // A document whose context failed resolves no `$schema` reference or
@@ -1564,13 +2076,14 @@ impl OverlayCache {
         // A replaced registration installs a new version, so the document's
         // host is selected again and never served from the replaced one.
         let hosts_key = installed_hosts.as_ref().map_or(0, |installed| hosts_key_part(installed.version));
-        let base_key = schema_cache_key(text, config) ^ registry_key ^ context_key ^ hosts_key;
+        let base_key =
+            schema_cache_key(text, config) ^ registry_key ^ context_key ^ hosts_key ^ self.input_epoch_key(uri_key);
         // A template is served from the slot worker's installed snapshot, so
         // the key also carries the snapshot's state.
         let view = slots.view(path);
         let key = base_key ^ slot_key_part(view.generation);
         let sources = self.triggers.source_buffers().clone();
-        if let Some(cached) = self.schema.get(uri_key)
+        if let Some(cached) = self.schema.get_mut(uri_key)
             && cached.key == key
             && yaml_document::deps_unchanged(&cached.deps, &sources)
             && probes_unchanged(&cached.probes)
@@ -1579,8 +2092,12 @@ impl OverlayCache {
             if matches!(cached.outcome, SchemaOutcome::Ready(Some(_))) {
                 validation_timing::note_assembly(true);
             }
+            if let Some(installed) = &installed_hosts {
+                cached.present(installed);
+            }
             return FrontmatterSchema {
                 outcome: cached.outcome.clone(),
+                projection: cached.projection.clone(),
                 named_types: Arc::clone(&cached.named_types),
                 schema_references: Arc::clone(&cached.schema_references),
                 reference_suggestions: Arc::clone(&cached.reference_suggestions),
@@ -1621,30 +2138,32 @@ impl OverlayCache {
         // built from (`read_sources`), never from a later read that a save
         // could already have changed. A template is served by replaying the
         // pinned slot values in the projection's shape.
-        let ((assembled, observed), read, selections) = buffers::with(&sources, || {
+        let projected_registry = presentation_registry.or_else(|| job_registry.clone());
+        let ((assembled, projection, mut observed), read, selections) = buffers::with(&sources, || {
             buffers::with_reads_retained(|| buffers::recording_with_selections(|| {
                 let (assembled, observed) = observed::collect(|| {
                     validation_timing::part(|| {
                         schema::assemble(path, text, config, workspace_roots, registry, registered, context, slot_use)
                     })
                 });
-                let assembled = assembled.map(|bundle| {
-                    bundle.map(|mut bundle| {
-                        if bundle.stores_definitions() {
-                            let registry = presentation_registry.or_else(|| job_registry.clone());
-                            let hosts =
-                                installed_hosts.as_ref().and_then(|installed| installed.presentation.as_ref()).or(registered);
-                            bundle.presentation = with_legacy_sharing(|| {
-                                schema::assemble(path, text, config, workspace_roots, registry, hosts, context, slot_use)
-                            })
-                            .ok()
-                            .flatten()
-                            .map(Arc::new);
-                        }
-                        bundle
-                    })
-                });
-                (assembled, observed)
+                let projection = match &assembled {
+                    Ok(Some(bundle)) if bundle.stores_definitions() => {
+                        let hosts = installed_hosts
+                            .as_ref()
+                            .and_then(|installed| installed.presentation.ready())
+                            .or(registered);
+                        with_legacy_sharing(|| {
+                            schema::assemble(
+                                path, text, config, workspace_roots, projected_registry.clone(), hosts, context, slot_use,
+                            )
+                        })
+                        .ok()
+                        .flatten()
+                        .map(Arc::new)
+                    }
+                    _ => None,
+                };
+                (assembled, projection, observed)
             }))
         });
         let mut read_sources = sources.clone();
@@ -1657,6 +2176,24 @@ impl OverlayCache {
         // describe the files and texts the assembly selected, never a
         // closer match created since.
         read_sources.insert_selections(&selections);
+        let awaited = installed_hosts
+            .as_ref()
+            .filter(|installed| !installed.hosts.is_empty() && installed.presentation.is_pending())
+            .map(|installed| AwaitedPresentation {
+                hosts: installed.version,
+                assembly: matches!(&assembled, Ok(Some(bundle)) if bundle.stores_definitions()).then(|| {
+                    Box::new(ProjectionAssembly {
+                        path: path.to_path_buf(),
+                        text: text.to_string(),
+                        config: config.clone(),
+                        workspace_roots: workspace_roots.to_vec(),
+                        registry: projected_registry,
+                        context: context.clone(),
+                        session: view.session.clone(),
+                        sources: read_sources.clone(),
+                    })
+                }),
+            });
         let (outcome, pins_missed, template_shape, template) = match assembled {
             Ok(bundle) => (SchemaOutcome::Ready(bundle.map(Arc::new)), false, None, None),
             Err(schema::AssemblyError { error, template }) => match crate::slot_jobs::find_unresolved(&error) {
@@ -1700,7 +2237,7 @@ impl OverlayCache {
         let mut key = key;
         // Eligible whole-value properties are observed by the slot worker
         // too, so a document whose schema is no template still gets a job.
-        let mut property_sites = properties::sites_to_observe(text);
+        let mut property_sites = if event_template { Vec::new() } else { properties::sites_to_observe(text) };
         let host = select_host(text, path, context, installed_hosts.as_ref());
         let registered_sequence = host.markdown_sequence_states().is_some();
         if registered_sequence {
@@ -1709,8 +2246,12 @@ impl OverlayCache {
         let observes_sequence = registered_sequence
             && matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if sequence_states::has_literal_source(&bundle.frontmatter_json));
         let observes = !property_sites.is_empty() || observes_sequence;
-        let demanded = (templated || observes)
-            && slots.demand_with(path, base_key, pins_missed, observes, || crate::slot_jobs::JobInputs {
+        // An additive layer whose template no pin serves was layered with no
+        // suggestions: the document is valid as it is, and the slot worker
+        // resolves the suggestions for the next request.
+        let withheld = matches!(&outcome, SchemaOutcome::Ready(Some(bundle)) if bundle.effective.layers().withheld > 0);
+        let demanded = (templated || observes || withheld)
+            && slots.demand_with(path, base_key, pins_missed || withheld, observes, || crate::slot_jobs::JobInputs {
                 uri: uri.clone(),
                 text: text.to_string(),
                 config: config.clone(),
@@ -1718,7 +2259,7 @@ impl OverlayCache {
                 registry: job_registry,
                 context: context.clone(),
                 buffers: self.triggers.source_buffers().clone(),
-                templated,
+                templated: templated || withheld,
                 property_sites,
                 registered_hosts: registered.cloned(),
             });
@@ -1736,7 +2277,10 @@ impl OverlayCache {
             template_shape,
             template,
         });
-        let (named_types, schema_references, reference_suggestions) = buffers::with(&read_sources, || {
+        let ((named_types, schema_references, reference_suggestions), selected) = buffers::with(&read_sources, || observed::collect(|| {
+            if event_template {
+                return (Arc::new(NamedTypeCatalog::default()), Arc::new(SchemaReferenceFacts::default()), Arc::new(Vec::new()));
+            }
             let named_types = Arc::new(frontmatter_named_types(text, path, &schema_roots, context));
             let schema_references = Arc::new(SchemaReferenceFacts::select(
                 text,
@@ -1755,7 +2299,10 @@ impl OverlayCache {
                     }),
             );
             (named_types, schema_references, reference_suggestions)
-        });
+        }));
+        observed.read.extend(selected.read);
+        observed.searched.extend(selected.searched);
+        observed.search_roots.extend(selected.search_roots);
         let searched = observed
             .searched
             .into_iter()
@@ -1778,6 +2325,7 @@ impl OverlayCache {
         };
         let schema = FrontmatterSchema {
             outcome,
+            projection,
             named_types,
             schema_references,
             reference_suggestions,
@@ -1791,10 +2339,13 @@ impl OverlayCache {
             uri_key.to_string(),
             CachedSchema {
                 key,
-                deps,
-                probes,
-                searched,
+                deps: keyed(deps),
+                probes: keyed(probes),
+                searched: keyed(searched),
+                search_roots: keyed_roots(observed.search_roots),
                 outcome: schema.outcome.clone(),
+                projection: schema.projection.clone(),
+                awaited,
                 named_types: Arc::clone(&schema.named_types),
                 schema_references: Arc::clone(&schema.schema_references),
                 reference_suggestions: Arc::clone(&schema.reference_suggestions),
@@ -1829,7 +2380,8 @@ impl OverlayCache {
         };
         let key = xx_hash_bytes(text.as_bytes())
             ^ file_resolution_context_identity(context)
-            ^ xx_hash_bytes(resolution.generation().to_string().as_bytes());
+            ^ xx_hash_bytes(resolution.generation().to_string().as_bytes())
+            ^ self.input_epoch_key(uri_key);
         let sources = self.triggers.source_buffers().clone();
         if let Some(cached) = self.standalone_resolution.get(uri_key)
             && cached.key == key
@@ -1852,7 +2404,13 @@ impl OverlayCache {
             .collect();
         self.standalone_resolution.insert(
             uri_key.to_string(),
-            CachedStandalone { key, deps, probes, resolved: resolved.clone() },
+            CachedStandalone {
+                key,
+                deps: keyed(deps),
+                probes: keyed(probes),
+                search_roots: keyed_roots(observed.search_roots),
+                resolved: resolved.clone(),
+            },
         );
         resolved
     }
@@ -1936,6 +2494,12 @@ pub fn is_yaml_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml"))
+}
+
+/// Whether `path` is spelled as a file a `$schema` can name: YAML or JSON.
+pub fn is_schema_source_path(path: &Path) -> bool {
+    is_yaml_path(path)
+        || path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 /// The document name a workspace scope's registry is prepared under (see
@@ -2249,6 +2813,74 @@ mod tests {
 
     fn uri(s: &str) -> Uri {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn user_event_template_never_schedules_property_reads_or_schema_imports() {
+        let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+        let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
+        let directory = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(directory.path()).unwrap();
+        std::fs::create_dir_all(root.join("schemas")).unwrap();
+        std::fs::write(root.join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
+        let path = root.join("user-events/interpolate/undefined-untyped/event.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.parent().unwrap().join("unread.yaml"), "kind: schema\ntypes:\n  Missing: string\n").unwrap();
+        let resolution = crate::context::test_support::resolution_in_repository(&root, &path);
+        let state = OverlayState::default();
+        let text = template.replace(
+            template.lines().find(|line| line.starts_with("title:")).unwrap(),
+            r#"title: "{{ load_data('missing.yaml') }}""#,
+        ).replace(
+            template.lines().find(|line| line.trim_start().starts_with("name: string(required)")).unwrap(),
+            "        name: 'Missing@./unread.yaml'",
+        );
+        assert!(!properties::sites_to_observe(&text).is_empty(), "the control must be eligible outside template authoring");
+        let imports = frontmatter_named_types(&text, &path, &[root.join("schemas")], resolution.context().unwrap());
+        assert_eq!(imports.externals().len(), 1, "the declaration would otherwise read the fixture schema");
+        let document_uri = url::Url::from_file_path(&path).unwrap();
+        let overlay = state.for_document(
+            &uri(document_uri.as_str()), &text, &path, &DmlsConfig::default(),
+            std::slice::from_ref(&root), &resolution,
+        ).unwrap();
+        assert!(overlay.bundle().is_some(), "the template declaration is envelope data");
+        assert_eq!(overlay.user_event_template.as_deref(), Some("interpolate/undefined-untyped"));
+        assert!(!overlay.schema_key_is_reference());
+        assert!(overlay.named_types.externals().is_empty());
+        assert!(overlay.schema_references.entries.is_empty());
+        assert!(overlay.properties.is_none());
+        assert!(overlay.slots.is_none());
+        assert!(!state.slots().view(&path).refreshing, "no read job was demanded");
+
+        let misspelled = root.join("user-events/interpolate/misspelled/event.md");
+        let resolution = crate::context::test_support::resolution_in_repository(&root, &misspelled);
+        let document_uri = url::Url::from_file_path(&misspelled).unwrap();
+        let overlay = state.for_document(
+            &uri(document_uri.as_str()), &text, &misspelled, &DmlsConfig::default(),
+            std::slice::from_ref(&root), &resolution,
+        ).unwrap();
+        assert!(overlay.bundle().is_some(), "an invalid prefix stays on the passive authoring route");
+        assert!(overlay.named_types.externals().is_empty());
+        assert!(overlay.schema_references.entries.is_empty());
+        assert!(!state.slots().view(&misspelled).refreshing);
+    }
+
+    /// Files below a searched folder are reported under their canonical
+    /// spelling, so a linked or still missing folder is recorded under it.
+    #[cfg(unix)]
+    #[test]
+    fn a_searched_folder_is_recorded_as_its_files_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let roots = keyed_roots(BTreeSet::from([root.join("link"), root.join("link/absent")]));
+        assert_eq!(roots, [root.join("real"), root.join("real/absent")]);
+        for file in ["link/types.yaml", "link/absent/types.yaml"] {
+            let reported = buffers::SourceBuffers::key(&root.join(file));
+            assert!(found_by_search(&reported, &roots[1..], std::iter::empty()) == file.contains("absent"));
+            assert!(found_by_search(&reported, &roots, std::iter::empty()));
+        }
     }
 
     #[test]
@@ -3264,6 +3896,63 @@ mod tests {
     }
 
     #[test]
+    fn each_kind_of_install_changes_the_stamp_and_a_lookup_does_not() {
+        use darkmatter::markdown::schemas::slots::grants::{Grant, GrantDecision, GrantScope, GrantTarget};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        write_trigger_fixture(&root);
+        std::fs::write(root.join("contract.yaml"), "$schema:\n  port: number\n").unwrap();
+        let state = OverlayState::default();
+        let roots = [root.clone()];
+        let (doc, data) = (root.join("doc.md"), root.join("data.yaml"));
+        let context = |path: &Path| crate::context::test_support::resolution_in_repository(&root, path);
+        let look_up = |path: &Path, text: &str| {
+            let uri = uri(url::Url::from_file_path(path).unwrap().as_str());
+            let untimed = RequestTimings::untimed();
+            state.for_document_timed(&uri, None, text, path, &DmlsConfig::default(), &roots, &context(path), &untimed);
+            state.registry_demand(text, path, &roots, &context(path));
+            state.unframed_host(path, &context(path));
+        };
+        let resolution = context(&doc);
+        let resolved = resolution.context().unwrap();
+        let contract = YamlNeed {
+            text: Arc::from("$schema: ./contract.yaml\nport: 1\n"),
+            generation: context(&data).generation(),
+        };
+
+        let mut stamp = state.installed_stamp(&doc);
+        let mut step = |name: &str, install: &dyn Fn()| {
+            look_up(&doc, "---\nprompt: hello\n---\n\nbody\n");
+            look_up(&data, &contract.text);
+            assert_eq!(state.installed_stamp(&doc), stamp, "looking up before {name}");
+            install();
+            let installed = state.installed_stamp(&doc);
+            assert_ne!(installed, stamp, "{name}");
+            stamp = installed;
+        };
+        step("a trigger registry", &|| assert!(state.prepare_registry(&doc, &roots, resolved)));
+        step("host registrations", &|| assert!(state.prepare_hosts(resolved)));
+        step("a YAML contract", &|| {
+            let resolution = context(&data);
+            assert!(state.prepare_yaml_contract(&data, &contract, &roots, resolution.context().unwrap()));
+        });
+        std::fs::remove_dir_all(root.join("schemas")).unwrap();
+        std::fs::write(root.join("schemas"), "not a folder").unwrap();
+        state.invalidate_all_trigger_registries();
+        step("a trigger registry that failed", &|| {
+            state.prepare_registry(&doc, &roots, resolved);
+        });
+        step("a slot grant", &|| {
+            state.slots().add_once(Grant {
+                decision: GrantDecision::Allow,
+                target: GrantTarget::File(root.join("contract.yaml")),
+                scope: GrantScope::Once,
+            });
+        });
+    }
+
+    #[test]
     fn trigger_payload_edit_skips_the_trigger_without_failing_the_document() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -3839,5 +4528,112 @@ mod tests {
             "the target file's failure is located: {error:?} / {:?}",
             overlay.file_failures.keys().collect::<Vec<_>>()
         );
+    }
+
+    const IMPORTER: &str = "---\n$schema:\n  order: '{ ...base@./types.yaml, price: number }'\n---\n";
+
+    /// A state holding the overlay of `doc.md` ([`IMPORTER`]) beside a
+    /// `types.yaml` it read, under the returned root.
+    fn imported() -> (tempfile::TempDir, PathBuf, OverlayState) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::write(root.join("types.yaml"), "$schema:\n  base: '{ id: string }'\n").unwrap();
+        let state = OverlayState::default();
+        assert!(composition_overlay(&state, &root, IMPORTER).bundle().is_some());
+        (dir, root, state)
+    }
+
+    fn importer_owns() -> InputOwners {
+        InputOwners { uris: BTreeSet::from(["file:///w/doc.md".to_string()]), ..InputOwners::default() }
+    }
+
+    #[test]
+    fn a_disk_report_reaches_the_documents_that_read_a_changed_file_and_no_others() {
+        let (_dir, root, state) = imported();
+        let types = root.join("types.yaml");
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), InputOwners::default(), "unchanged bytes");
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("notes.txt")]), InputOwners::default(), "never read");
+
+        std::fs::write(&types, "$schema:\n  base: '{ id: number }'\n").unwrap();
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), importer_owns());
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&types)), InputOwners::default(), "already dropped");
+    }
+
+    /// A closer match created while a schema assembles is recorded as
+    /// present though the assembly never saw it, so presence alone would
+    /// keep the farther file.
+    #[test]
+    fn a_disk_report_of_a_searched_location_recorded_as_present_reassembles_the_schema() {
+        let (_dir, root, state) = imported();
+        let closer = root.join("closer.yaml");
+        std::fs::write(&closer, "x: 1\n").unwrap();
+        state.inner.lock().unwrap().schema.get_mut("file:///w/doc.md").unwrap().searched.push((closer.clone(), true));
+        let before = composition_overlay(&state, &root, IMPORTER);
+        assert!(Arc::ptr_eq(&ready_bundle(&before), &ready_bundle(&composition_overlay(&state, &root, IMPORTER))), "cached");
+
+        assert_eq!(state.invalidate_trigger_inputs(std::slice::from_ref(&closer)), importer_owns());
+        let after = composition_overlay(&state, &root, IMPORTER);
+        assert!(!Arc::ptr_eq(&ready_bundle(&before), &ready_bundle(&after)));
+        assert!(!Arc::ptr_eq(&before.analysis, &after.analysis), "what is cached under the schema's key renews too");
+    }
+
+    #[test]
+    fn a_disk_report_of_a_folder_reaches_what_was_searched_below_it() {
+        let (_dir, root, state) = imported();
+        state.inner.lock().unwrap().schema.get_mut("file:///w/doc.md").unwrap().searched.push((root.join("later/types.yaml"), false));
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("later")]), importer_owns());
+    }
+
+    #[test]
+    fn a_buffer_reaches_the_documents_that_read_its_file_once_its_text_differs() {
+        let (_dir, root, state) = imported();
+        let types = root.join("types.yaml");
+        let saved = std::fs::read_to_string(&types).unwrap();
+        assert_eq!(state.set_schema_buffer(&types, Some(&saved)), InputOwners::default(), "the file's own text");
+        assert_eq!(state.set_schema_buffer(&types, Some("$schema:\n  base: number\n")), importer_owns());
+        composition_overlay(&state, &root, IMPORTER);
+        assert_eq!(state.set_schema_buffer(&types, None), importer_owns(), "closing it");
+        composition_overlay(&state, &root, IMPORTER);
+        assert_eq!(state.set_schema_buffer(&root.join("other.yaml"), Some("a: 1\n")), InputOwners::default());
+    }
+
+    #[test]
+    fn a_location_the_diagnostics_themselves_read_reaches_their_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let state = OverlayState::default();
+        let doc = uri("file:///w/doc.md");
+        let record = || {
+            let read = BTreeSet::from([root.join("read.yaml")]);
+            state.record_schema_reads(&doc, observed::Observed { read, ..Default::default() });
+        };
+        record();
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("other.yaml")]), InputOwners::default());
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("read.yaml")]), importer_owns());
+        record();
+        assert_eq!(state.set_schema_buffer(&root.join("read.yaml"), Some("a: 1\n")), importer_owns());
+        record();
+        state.forget(&doc);
+        assert_eq!(state.invalidate_trigger_inputs(&[root.join("read.yaml")]), InputOwners::default(), "closed");
+    }
+
+    #[test]
+    fn any_disk_report_reaches_a_yaml_document_whose_contract_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        let state = OverlayState::default();
+        let prepare = |name: &str, text: &str| {
+            let path = root.join(name);
+            let resolution = crate::context::test_support::resolution_in(&root, &path);
+            let uri = uri(url::Url::from_file_path(&path).unwrap().as_str());
+            state.for_document(&uri, text, &path, &DmlsConfig::default(), std::slice::from_ref(&root), &resolution);
+            path
+        };
+        std::fs::write(root.join("contract.yaml"), "$schema:\n  port: number\n").unwrap();
+        prepare("sound.yaml", "$schema: ./contract.yaml\nport: 1\n");
+        let failed = prepare("failed.yaml", "$schema: ./missing.yaml\nport: 1\n");
+
+        let owners = state.invalidate_trigger_inputs(&[root.join("notes.txt")]);
+        assert_eq!(owners.paths, BTreeSet::from([failed]));
     }
 }

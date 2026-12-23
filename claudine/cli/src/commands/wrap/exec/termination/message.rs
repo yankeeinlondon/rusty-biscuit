@@ -65,10 +65,7 @@ pub(super) fn render_exit_expression_message(pattern: &str, scope: Option<&str>)
 /// Render the error message for an [`EarlyTermination::RunawayRepetition`]
 /// trip, naming the detected cycle length and observed repeat count.
 pub(super) fn render_runaway_repetition_message(cycle_len: usize, repeats: usize) -> String {
-    format!(
-        "runaway repetition detected (cycle length {cycle_len}, {repeats} repeats); \
-         terminated to stop the loop"
-    )
+    format!("{}; terminated to stop the loop", claudine::diagnostics::user_events::repetition_guard_message(cycle_len, repeats))
 }
 
 /// Render the error message for an [`EarlyTermination::RunawayVolume`] trip,

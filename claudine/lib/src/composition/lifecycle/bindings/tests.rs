@@ -242,7 +242,7 @@ fn an_omitted_entry_fails_association_but_an_explicit_unavailable_entry_does_not
 #[test]
 fn approval_diagnostics_name_late_globals_and_namespaces_in_any_branch() {
     for (scope, raw, root) in [
-        (LifecycleScope::LifecycleShellApproval, "echo {{ err.msg }}", "err"),
+        (LifecycleScope::LifecycleShellApproval, "echo {{ err.message }}", "err"),
         (LifecycleScope::LifecycleShellApproval, "echo {{ false ? timing : 'x' }}", "timing"),
         (LifecycleScope::LifecycleShellApproval, "echo {{ group.label }}", "group"),
         (LifecycleScope::LifecycleShellApproval, "echo {{ current.branch }}", "current"),
@@ -294,7 +294,7 @@ fn prepared_approval_diagnostics_equal_the_text_entry_point() {
     use darkmatter::markdown::compose::expression::PreparedInterpolation;
     for scope in [LifecycleScope::LifecycleShellApproval, LifecycleScope::SequenceShellApproval] {
         for raw in [
-            "echo {{ err.msg }} {{ x }}",
+            "echo {{ err.message }} {{ x }}",
             "echo {{ false ? timing : 'x' }}",
             "echo {{ x || current.os }} {{ seq.outputs[0] }}",
             "echo {{ nope(1) }}",
@@ -302,7 +302,7 @@ fn prepared_approval_diagnostics_equal_the_text_entry_point() {
             "echo {{ x }} {{ x }}",
             "plain",
             "echo {{ 1 + }}",
-            "echo {{ err.msg }} {{ 1 + }} {{ also bad ( }}",
+            "echo {{ err.message }} {{ 1 + }} {{ also bad ( }}",
         ] {
             let by_text = approval_diagnostics(raw, scope);
             let by_prepared = approval_diagnostics_prepared(&PreparedInterpolation::new(raw), scope);
@@ -327,7 +327,7 @@ fn prepared_approval_diagnostics_equal_the_text_entry_point() {
 #[test]
 fn a_malformed_occurrence_suppresses_every_approval_diagnostic() {
     use darkmatter::markdown::compose::expression::PreparedInterpolation;
-    let prepared = PreparedInterpolation::new("echo {{ err.msg }} {{ 1 + }}");
+    let prepared = PreparedInterpolation::new("echo {{ err.message }} {{ 1 + }}");
     let error = approval_diagnostics_prepared(&prepared, LifecycleScope::LifecycleShellApproval).unwrap_err();
     assert_eq!(error.text, "1 +");
 }

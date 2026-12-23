@@ -1,5 +1,5 @@
 //! A dry run observes each external source once per invocation (L1): its
-//! passes (input check, the condition-blind reference walk, the preview and
+//! passes (input check, the reference walk, the preview and
 //! its retry) and every task occurrence of one prompt share the source's
 //! bytes, so a report never validates one version of a remote input and
 //! previews another. Each case counts every request a loopback responder
@@ -79,7 +79,7 @@ fn task_labels(envelope: &Value, needle: &str) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["message"].as_str().is_some_and(|message| message.contains(needle)))
+        .filter(|row| row["detail"]["name"].as_str().is_some_and(|name| name == needle) || row["message"].as_str().is_some_and(|message| message.contains(needle)))
         .filter_map(|row| row["trail"].as_array()?.last()?["label"].as_str().map(str::to_string))
         .collect()
 }
@@ -158,9 +158,9 @@ fn failed_preview_shares_schema_slot_reads_with_the_launch_verdict() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let errors: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter()
         .filter(|row| row["severity"] == "error")
-        .map(|row| (row["code"].as_str().unwrap(), row["source"]["line"].as_u64().unwrap()))
+        .map(|row| (row["code"].as_str().unwrap(), row["location"]["line"].as_u64().unwrap()))
         .collect();
-    assert_eq!(errors, [("dm.expression.evaluation_failure", 7), ("composition.schema_validation", 5)], "{envelope:#}");
+    assert_eq!(errors, [("expression/arguments/invalid-value", 7), ("parameters/invalid-value", 5)], "{envelope:#}");
     assert_eq!(server.hits("/os.yaml"), 1, "{envelope:#}");
     assert_eq!(server.requests(), 1, "{envelope:#}");
 }
@@ -316,7 +316,7 @@ mod one_open_per_source {
             sequence_of(&fixture, &vec!["ask.md"; occurrences]);
             let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &PROMPT_SOURCES);
             assert_eq!(code, Some(2), "{rows:#?}");
-            let missing = rows.iter().filter(|(code, _, _)| code == "dm.reference.missing_transclusion").count();
+            let missing = rows.iter().filter(|(code, _, _)| code == "transclude/missing-file").count();
             assert_eq!(missing, occurrences, "{rows:#?}");
             assert_eq!(opened, [1; 7], "{occurrences} occurrence(s) of {PROMPT_SOURCES:?}: {rows:#?}");
         }
@@ -353,7 +353,7 @@ mod one_open_per_source {
         fs::remove_file(fixture.cwd().join("inc.md")).unwrap();
         let (code, rows, _) = opens(&fixture, "compose", "doc.md", &[]);
         assert_eq!(code, Some(2), "{rows:#?}");
-        assert_eq!(rows.iter().filter(|(code, _, _)| code == "dm.reference.missing_transclusion").count(), 1, "{rows:#?}");
+        assert_eq!(rows.iter().filter(|(code, _, _)| code == "transclude/missing-file").count(), 1, "{rows:#?}");
     }
 
     /// R3-F4.4: a referenced sequence, task, group, and selected catalog
@@ -380,7 +380,7 @@ mod one_open_per_source {
         let (code, rows, opened) = opens(&fixture, "sequence", "seq.yaml", &watched);
 
         assert_eq!(code, Some(2), "{rows:#?}");
-        let keys = rows.iter().filter(|(code, _, message)| code == "dm.schema.unknown_key" && message.contains("whem")).count();
+        let keys = rows.iter().filter(|(code, _, message)| code == "parameters/unknown" && message.contains("whem")).count();
         assert_eq!(keys, occurrences, "{rows:#?}");
         assert_eq!(opened, [1; 6], "{occurrences} occurrence(s) of {watched:?}: {rows:#?}");
     }
@@ -470,7 +470,7 @@ mod one_preparation_per_schema {
             .unwrap()
             .iter()
             .filter(|row| row["code"] == code)
-            .filter_map(|row| row["trail"].as_array()?.iter().find(|frame| frame["host"] == "task")?["label"].as_str().map(String::from))
+            .filter_map(|row| row["trail"].as_array()?.iter().find(|frame| frame["frame"] == "task")?["label"].as_str().map(String::from))
             .collect()
     }
 
@@ -499,7 +499,7 @@ mod one_preparation_per_schema {
         assert_eq!(code, Some(2), "{rows:#?}");
         assert!(prepared.iter().all(|count| *count >= 1), "{prepared:?}");
         assert_eq!(prepared[0], prepared[1], "each schema file is prepared as often as the other: {prepared:?}");
-        let mut refused = tasks_with(&envelope, "dm.schema.constraint");
+        let mut refused = tasks_with(&envelope, "parameters/invalid-value");
         refused.sort();
         assert_eq!(refused, ["bad", "over"], "{rows:#?}");
     }

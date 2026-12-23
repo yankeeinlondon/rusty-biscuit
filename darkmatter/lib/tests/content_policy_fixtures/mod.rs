@@ -41,25 +41,28 @@ pub const RULE_SUGGESTIONS: [&str; 7] = [
 ];
 
 /// The baseline declaration the `fm` partial carries, with its import
-/// written relative to `darkmatter/schemas/partials/fm.yaml`.
+/// written relative to `darkmatter/registration/partials/fm.yaml`.
 pub const BASELINE_DECLARATION_LINE: &str =
     "        content_policy: \"policy[](min(1); isolated)@../../../content-policy/schemas/content-policy.yaml\"\n";
 
 /// Where the runtime baseline's `fm` definition lives, relative to the
 /// repository root.
-pub const BASELINE_PATH: &str = "darkmatter/schemas/partials/fm.yaml";
+pub const BASELINE_PATH: &str = "darkmatter/registration/partials/fm.yaml";
 
-/// Where Darkmatter's global catalog lives, relative to the repository root.
-/// The runtime baseline is its resolved `fm` declaration.
-pub const CATALOG_PATH: &str = "darkmatter/schemas/darkmatter.yaml";
+/// Where the aggregate-catalog fixture (`fixtures/aggregate_catalog.yaml`) is
+/// placed, relative to the repository root, so it imports the shipped
+/// partials. A baseline registered from it is its resolved `fm` declaration.
+pub const CATALOG_PATH: &str = "darkmatter/registration/aggregate-catalog.yaml";
 
 /// The catalog's other partials, relative to the repository root, in the
 /// order a caller passes their texts.
-pub const OTHER_PARTIAL_PATHS: [&str; 4] = [
-    "darkmatter/schemas/partials/style.yaml",
-    "darkmatter/schemas/partials/context-variables.yaml",
-    "darkmatter/schemas/partials/error.yaml",
-    "darkmatter/schemas/partials/timing.yaml",
+pub const OTHER_PARTIAL_PATHS: [&str; 6] = [
+    "darkmatter/registration/partials/style.yaml",
+    "darkmatter/registration/partials/context-variables.yaml",
+    "darkmatter/registration/partials/error.yaml",
+    "darkmatter/registration/partials/timing.yaml",
+    "darkmatter/registration/partials/classification.yaml",
+    "darkmatter/registration/partials/user-event.yaml",
 ];
 
 /// Where Content Policy's editor schema lives, relative to the repository

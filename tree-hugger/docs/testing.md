@@ -128,6 +128,7 @@ tree-hugger/
 │       ├── symbols/              # one primary file per language, plus extras
 │       │   ├── multi/            # a 16-language tree for multi-file and golden tests
 │       │   └── test_files/       # one file per "is this a test file?" naming rule
+│       ├── runnable_nextest/     # a Cargo package and its frozen nextest listing
 │       └── lint/                 # lint fixtures
 └── cli/tests/
     ├── cli.rs                    # command-line behavior
@@ -149,6 +150,19 @@ fixtures they need into a scratch Git repository first and run `hug` there
 with an isolated home and temporary directory, and with `TREE_HUGGER_DB`
 pointed at a database inside the test's own directory, so no test reads or
 writes your persistent cache.
+
+### The frozen nextest listing
+
+`lib/tests/fixtures/runnable_nextest/` is a small Cargo package (a library
+and a binary with the same name, an integration test binary that declares
+modules, `rstest` cases and raw identifiers) and `listing.json`, one
+`cargo nextest list --all-targets --message-format json` of it, trimmed to
+package, kind, binary, test name and ignored flag. The blast-radius selector
+tests compile each nextest filter with nextest's own filterset parser and
+match it against every row, so no L1 run builds the package. Refresh the
+listing only when the fixture package changes: copy the package to a
+temporary directory, run the same `cargo nextest list` there with its own
+`--target-dir` and `--locked`, and record the nextest version in the file.
 
 ### Golden files
 

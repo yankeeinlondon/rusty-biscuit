@@ -155,7 +155,7 @@ Phase 7 of the centralized providers refactor introduced first-class ACP metadat
 
 ### Migration History
 
-The centralized-providers refactor (`features/2026-04-26-centralized-providers/`) closed nearly all of the gaps that this document originally listed as "future improvements":
+The registry now owns provider identity, typed metadata, and behavior dispatch. These migration notes explain where the current interfaces came from.
 
 - **Phase 0** unified `AgentId` and `Provider` into a single `Provider` enum.
 - **Phase 1** introduced `crate::provider`, the `ProviderInfo` struct, and the four behavior traits (`ProviderBehavior`, `McpBehavior`, `AdapterBehavior`, `ConfiguratorBehavior`). `provider_info(p)` is the single registry that all per-domain dispatch flows through.

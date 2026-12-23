@@ -38,7 +38,7 @@ exit 0
         .assert()
         .code(1)
         .stderr(contains(
-            "inline-compose in interactive mode (from --interactive) is not supported",
+            "`inline-compose` cannot run Gemini interactively",
         ));
 }
 

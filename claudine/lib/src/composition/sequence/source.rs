@@ -76,6 +76,38 @@ pub fn resolve_sequence_reference(
     }
 }
 
+/// [`resolve_sequence_reference`] for a reference that may be bound to a
+/// selected file (`file`): a bound reference opens that entry after the
+/// containment check of the reference that selected it, never a same-named
+/// neighbor of `source_path`; a missing entry fails as an unbound one does.
+///
+/// ## Errors
+///
+/// As [`resolve_sequence_reference`].
+pub fn resolve_bound_sequence_reference(
+    raw: &str,
+    file: Option<&darkmatter::markdown::compose::FileValue>,
+    field: ExecutableField,
+    source_path: &Path,
+    request_context: &FileResolutionContext,
+) -> Result<PathBuf, CompositionError> {
+    let Some(file) = file else {
+        return resolve_sequence_reference(raw, field, source_path, request_context);
+    };
+    let failure = |source: SequenceLoadCause| CompositionError::SequenceReferenceResolution {
+        field,
+        reference: raw.to_string(),
+        resolution: None,
+        site: Box::new(SequenceSite::unlocated()),
+        source,
+    };
+    match file.target().probe_file() {
+        Ok(biscuit_file::ProbeDisposition::Matched) => Ok(file.path().to_path_buf()),
+        Ok(_) => Err(failure(SequenceLoadCause::NotFound { glob_hint: None })),
+        Err(error) => Err(failure(error.into())),
+    }
+}
+
 /// The [`missing_document`] finding for `raw`, authored in `source_path`,
 /// when [`resolve_sequence_reference`] would fail because no candidate
 /// exists: what a check reports in place of the typed failure. Any other
@@ -137,6 +169,7 @@ pub(crate) fn changed_reference(path: &Path) -> Option<darkmatter::markdown::com
 /// the walk reports the deferral beside it, never this error.
 pub(crate) fn changed_reference_failure(path: &Path) -> CompositionError {
     CompositionError::sequence_invalid(
+        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::WrittenBeforeRead),
         "the run's initializer writes this file before it is read",
         crate::composition::SequenceSite::file(path),
     )
@@ -272,6 +305,14 @@ fn plan_referenced(
             root.iter().map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect(),
         );
         let keys = formal::formal_keys(root, path)?;
+        // The referrer is prepared only where the referenced document is: a
+        // template that fills nothing reads authored values on both sides.
+        let prepared = formal::template_reads_values(&keys);
+        let received = options.owner
+            .map(|referrer| super::caller_values::whole_reference_layers(referrer, options, prepared))
+            .transpose()?;
+        let called = SequenceSourceOptions { caller_layers: received.as_ref().or(options.caller_layers), ..*options };
+        let options = &called;
         let own = super::document::owner_values(&authored, &keys, options, Some(path), || {
             if data::is_markdown(path)
                 && let Some(sources) = options.sources
@@ -281,9 +322,6 @@ fn plan_referenced(
             }
             whole_document_source(path, root, &orders).map(std::borrow::Cow::Owned)
         })?;
-        // Only the document's own values and the caller's inputs: the
-        // referrer's `frontmatter` never enters them (it serves the data
-        // operators above), so a key neither defines stays undefined.
         let values = Arc::new(own);
         let owner = formal::FormalOwner { keys, declaring_path: path, list_property: "sequence", values: &*values };
         let source = SequenceSource::External { path: path.to_path_buf() };
@@ -625,10 +663,10 @@ fn plan_list_document(
         if let Some(session) = options.slot_session() {
             resolution = resolution.with_slot_session(std::sync::Arc::clone(session));
         }
-        // A caller file value the invoking document prepared keeps its caller's
-        // origin, as the document's own composition reads it.
-        if let Some(origins) = caller.caller_file_origins() {
-            resolution = resolution.with_caller_file_origins(origins);
+        // A file value the invoking document prepared keeps the file it
+        // selected, as the document's own composition reads it.
+        if let Some(files) = caller.file_values() {
+            resolution = resolution.with_file_values(files);
         }
         let lookup = SourceExpressionLookup::new(caller, file_resolution_context, invocation_path);
         let caller = ListCaller::new(&lookup, &resolution)

@@ -371,15 +371,39 @@ const LOGGED_SECRET: &str = "logged-session-secret-51c7";
 /// Runs `dmls --log-level debug <extra>` through open, hover, and shutdown,
 /// writing the whole conversation up front and reading both streams to EOF.
 fn run_logged_session(workspace: &std::path::Path, extra: &[&str]) -> LoggedSession {
-    for name in ["home", "cache", "config", "data"] {
-        std::fs::create_dir_all(workspace.join(name)).unwrap();
-    }
     let doc = workspace.join("doc.md");
     let text = format!("---\ntitle: {LOGGED_SECRET}\n---\n\n# Heading\n\n{LOGGED_SECRET} body\n");
     std::fs::write(&doc, &text).unwrap();
     let root_uri = url::Url::from_directory_path(workspace).unwrap().to_string();
     let doc_uri = url::Url::from_file_path(&doc).unwrap().to_string();
 
+    let (status, session) = run_to_exit(workspace, extra, &[
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "processId": null, "rootUri": root_uri, "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": {
+                "uri": doc_uri, "languageId": "markdown", "version": 1, "text": text } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {
+                "textDocument": { "uri": doc_uri }, "position": { "line": 4, "character": 3 } } }),
+        json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+        json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
+    ], b"");
+    assert!(status.success(), "dmls exited unsuccessfully: {status}");
+    session
+}
+
+/// Runs `dmls --log-level debug <extra>` in `workspace`, writing `messages`
+/// and then the raw `tail` up front, closing its input, and reading both
+/// streams to EOF. Panics if it has not exited within 20 seconds.
+fn run_to_exit(
+    workspace: &std::path::Path,
+    extra: &[&str],
+    messages: &[Value],
+    tail: &[u8],
+) -> (ExitStatus, LoggedSession) {
+    for name in ["home", "cache", "config", "data"] {
+        std::fs::create_dir_all(workspace.join(name)).unwrap();
+    }
     let child = Command::new(bin_exe!("dmls"))
         .args(["--log-level", "debug"])
         .args(extra)
@@ -409,30 +433,25 @@ fn run_logged_session(workspace: &std::path::Path, extra: &[&str]) -> LoggedSess
         text
     });
 
-    for message in [
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                "params": { "processId": null, "rootUri": root_uri, "capabilities": {} } }),
-        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": {
-                "uri": doc_uri, "languageId": "markdown", "version": 1, "text": text } } }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {
-                "textDocument": { "uri": doc_uri }, "position": { "line": 4, "character": 3 } } }),
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
-        json!({ "jsonrpc": "2.0", "method": "exit", "params": null }),
-    ] {
-        write_message(&mut stdin, &message);
+    let mut input = Vec::new();
+    for message in messages {
+        write_message(&mut input, message);
     }
+    input.extend_from_slice(tail);
+    // Ignored: a server that has already stopped reading is one of the
+    // outcomes a caller checks.
+    let _ = stdin.write_all(&input);
     drop(stdin);
 
     let status = child
         .wait_timeout(Duration::from_secs(20))
         .expect("wait for dmls")
         .unwrap_or_else(|| panic!("dmls did not exit within 20 seconds"));
-    assert!(status.success(), "dmls exited unsuccessfully: {status}");
-    LoggedSession {
+    let session = LoggedSession {
         stdout: stdout_reader.join().unwrap(),
         stderr: stderr_reader.join().unwrap(),
-    }
+    };
+    (status, session)
 }
 
 /// The records DMLS and the Darkmatter library wrote, continuation lines
@@ -502,4 +521,100 @@ fn a_log_file_receives_request_logs_instead_of_stderr() {
     let own = own_records(&log);
     assert!(own.contains("dmls::request_timing"), "{own}");
     assert!(!own.contains(LOGGED_SECRET), "source text reached the log: {own}");
+}
+
+/// A session that opens `doc.md` and edits it more times than the server
+/// reads ahead, so whatever follows waits behind a full inbox.
+fn burst(workspace: &std::path::Path) -> Vec<Value> {
+    let doc_uri = url::Url::from_file_path(workspace.join("doc.md")).unwrap().to_string();
+    let mut messages = vec![
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "processId": null, "rootUri": null, "capabilities": {} } }),
+        json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": {
+                "uri": doc_uri, "languageId": "markdown", "version": 1, "text": "# One\n" } } }),
+    ];
+    messages.extend((2..=100).map(|version| {
+        json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": { "uri": doc_uri, "version": version },
+                "contentChanges": [{ "text": format!("# Version {version}\n") }] } })
+    }));
+    messages
+}
+
+fn shutdown() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null })
+}
+
+fn exit() -> Value {
+    json!({ "jsonrpc": "2.0", "method": "exit", "params": null })
+}
+
+/// The responses to the burst's `shutdown`.
+fn shutdown_responses(session: &LoggedSession) -> Vec<Value> {
+    strict_frames(&session.stdout).unwrap().into_iter().filter(|frame| frame["id"] == json!(2)).collect()
+}
+
+#[test]
+fn shutdown_and_exit_queued_behind_a_burst_end_the_process_cleanly() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut messages = burst(workspace.path());
+    messages.extend([shutdown(), exit()]);
+    let (status, session) = run_to_exit(workspace.path(), &[], &messages, b"");
+    assert!(status.success(), "{status}: {}", session.stderr);
+    let responses = shutdown_responses(&session);
+    assert_eq!(responses.len(), 1, "{responses:?}");
+    assert_eq!(responses[0].get("result"), Some(&Value::Null), "{responses:?}");
+}
+
+#[test]
+fn nothing_is_published_after_the_shutdown_response() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut messages = burst(workspace.path());
+    messages.extend([shutdown(), exit()]);
+    let (status, session) = run_to_exit(workspace.path(), &[], &messages, b"");
+    assert!(status.success(), "{status}: {}", session.stderr);
+    let frames = strict_frames(&session.stdout).unwrap();
+    let answered = frames.iter().position(|frame| frame["id"] == json!(2)).expect("the shutdown response");
+    let published: Vec<_> =
+        frames[answered..].iter().filter(|frame| frame["method"] == json!("textDocument/publishDiagnostics")).collect();
+    assert!(published.is_empty(), "{published:#?}");
+}
+
+#[test]
+fn exit_without_shutdown_behind_a_burst_is_a_failure() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut messages = burst(workspace.path());
+    messages.push(exit());
+    let (status, session) = run_to_exit(workspace.path(), &[], &messages, b"");
+    assert_eq!(status.code(), Some(1), "{}", session.stderr);
+    assert!(session.stderr.contains("`exit` before `shutdown`"), "{}", session.stderr);
+}
+
+#[test]
+fn closing_stdin_behind_a_burst_ends_the_process() {
+    let workspace = tempfile::tempdir().unwrap();
+    let (status, session) = run_to_exit(workspace.path(), &[], &burst(workspace.path()), b"");
+    assert_eq!(status.code(), Some(1), "{}", session.stderr);
+    assert!(session.stderr.contains("disconnected without `exit`"), "{}", session.stderr);
+}
+
+#[test]
+fn closing_stdin_inside_a_message_ends_the_process() {
+    let workspace = tempfile::tempdir().unwrap();
+    let cut = b"Content-Length: 500\r\n\r\n{\"jsonrpc\":\"2.0\",";
+    let (status, session) = run_to_exit(workspace.path(), &[], &burst(workspace.path()), cut);
+    assert_eq!(status.code(), Some(1), "{}", session.stderr);
+    assert!(session.stderr.contains("disconnected without `exit`"), "{}", session.stderr);
+}
+
+#[test]
+fn a_message_other_than_exit_after_shutdown_is_a_protocol_error() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut messages = burst(workspace.path());
+    messages.extend([shutdown(), json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }), exit()]);
+    let (status, session) = run_to_exit(workspace.path(), &[], &messages, b"");
+    assert_eq!(status.code(), Some(1), "{}", session.stderr);
+    assert!(session.stderr.contains("unexpected message during shutdown"), "{}", session.stderr);
+    assert_eq!(shutdown_responses(&session).len(), 1);
 }

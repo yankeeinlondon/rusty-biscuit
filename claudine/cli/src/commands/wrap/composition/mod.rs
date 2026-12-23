@@ -31,6 +31,7 @@ use claudine::provider::{PROVIDERS_DISPLAY_ORDER, Provider};
 use claudine::stream::stderr::Verbosity;
 use color_eyre::eyre::{Result, eyre};
 use darkmatter::effects::EffectEngine;
+use darkmatter::user_events::catalog::EventAttachment;
 use inquire::Select;
 use sniff::programs::InstalledAiClients;
 
@@ -38,7 +39,7 @@ use super::env;
 use super::exec::switch_process_cwd;
 use super::profile::{self, WrapperProfile};
 use super::{
-    HarnessPromptMode, HarnessPromptState, apply_composition_shell_overrides,
+    HarnessPromptMode, HarnessPromptState,
     materialized_harness_prompt_from_prepared, resolve_binary_path_direct, run_harness_loop,
     structured_verbosity, wrap_terminal,
 };
@@ -92,7 +93,8 @@ pub(crate) struct SingleCompositionOutcome {
     /// Execution perf metadata, when `--perf` was enabled.
     pub agent_perf: Option<crate::perf::AgentExecutionPerf>,
     /// Iteration-level summary signals lifted from the structured stream
-    /// for consumption by the `compose --loop` orchestrator.
+    /// for consumption by the `compose --loop` orchestrator, and by
+    /// [`Self::completed`] for a failed exit's cause.
     ///
     /// The harness loop's terminal-attempt structured summary signals when
     /// available (the rate-limit trailer or watchdog `error_kind`).
@@ -144,6 +146,58 @@ pub(crate) struct SingleCompositionOutcome {
     /// owning loop's gate and condition read. `None` when the harness never
     /// installed one (a run ended before its provider attempt).
     pub pass_preparation: Option<crate::commands::wrap::harness_orch::LoopPassPreparation>,
+}
+
+impl SingleCompositionOutcome {
+    /// This run's result as its document's completed result. A run that
+    /// surfaced a `handoff` has none of its own: the target's result
+    /// supersedes its status, output, and signals.
+    pub(crate) fn completed(&self) -> CompletedDocumentRun {
+        CompletedDocumentRun {
+            exit_code: self.exit_code,
+            final_output: self.final_output.clone(),
+            failed_exit_cause: failed_exit_cause(
+                self.exit_code,
+                self.iteration_signals.as_ref().map(|signals| &signals.event),
+            ),
+        }
+    }
+}
+
+/// What one active document finished with, after its own recovery and any
+/// handoff chain it raised: the final run's status and output, and the
+/// classified occurrence that decided an unsuccessful exit.
+#[derive(Debug, Default)]
+pub(crate) struct CompletedDocumentRun {
+    pub exit_code: i32,
+    /// The final provider run's captured text, when one completed. A
+    /// `prompt:` task publishes it itself, after `teardown`.
+    pub final_output: Option<String>,
+    /// Empty for a success, an interruption, and an exit whose only verdict
+    /// is the generic `agent/exited`; the sequence task wraps this as its
+    /// failure's `err.cause`.
+    pub failed_exit_cause: EventAttachment,
+}
+
+impl CompletedDocumentRun {
+    /// A result no provider run classified: a skip, a cancellation, or a loop.
+    pub(crate) fn status(exit_code: i32) -> Self {
+        Self { exit_code, ..Self::default() }
+    }
+}
+
+/// The occurrence that decided a failed, non-interrupted exit, when it says
+/// more than the generic `agent/exited` the sequence task already reports.
+pub(crate) fn failed_exit_cause(exit_code: i32, event: Option<&EventAttachment>) -> EventAttachment {
+    if exit_code == 0 || exit_code == crate::commands::compose::interrupt::USER_INTERRUPT_EXIT_CODE {
+        return EventAttachment::default();
+    }
+    event
+        .filter(|event| event.occurrence().is_some_and(|occurrence| {
+            !matches!(occurrence.facts().classification.as_str(), "agent/exited" | "session/interrupted")
+        }))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Execute a composition request through the wrapper-grade pipeline, returning

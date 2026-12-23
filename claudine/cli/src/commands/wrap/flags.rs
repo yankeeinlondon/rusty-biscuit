@@ -1,6 +1,6 @@
 use clap::Args;
 use claudine::provider::{OutputFormatSelector, Provider, SwitchAttachment, match_switch_token, provider_info};
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 
 /// Shared wrapper args for provider subcommands.
 ///
@@ -163,6 +163,48 @@ fn has_flag_value(args: &[String], flag: &str, value: &str) -> bool {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{flag} has been retired; use `{replacement}` instead")]
+pub(crate) struct RetiredCompositionFlag {
+    pub(crate) flag: &'static str,
+    pub(crate) replacement: &'static str,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WrapperArgumentError {
+    #[error("{option} requires an interactive terminal")]
+    InteractiveTerminalRequired { option: &'static str },
+    #[error("do not pass `{argument}` directly to claudine {provider}; use Claudine's `--yolo` or `-y` switches instead. Claudine uses this CLI convention for all agents it provides a wrapper to.")]
+    DirectYolo { provider: claudine::provider::Provider, argument: String },
+    #[error("--non-interactive conflicts with interactive prompt mode for {}", .provider.as_slug())]
+    InteractivePromptConflict { provider: Provider, option: &'static str },
+    #[error("--yolo conflicts with existing '--approval-mode {value}' for {}", .provider.as_slug())]
+    ApprovalModeConflict { provider: Provider, value: String },
+}
+
+impl WrapperArgumentError {
+    pub(crate) fn occurrence(&self) -> darkmatter::user_events::catalog::EventOccurrence {
+        // The template writes the explanation from these typed facts.
+        let detail = match self {
+            Self::InteractiveTerminalRequired { option } => serde_json::json!({"reason":"interactive_terminal_required", "option":option}),
+            Self::DirectYolo { provider, argument } => serde_json::json!({"reason":"direct_yolo", "provider":provider.as_slug(),
+                "option":claudine::secrets::mask_secrets(argument).into_owned()}),
+            Self::InteractivePromptConflict { provider, option } => serde_json::json!({"reason":"interactive_prompt_conflict",
+                "provider":provider.as_slug(), "option":option}),
+            Self::ApprovalModeConflict { provider, value } => serde_json::json!({"reason":"approval_mode_conflict",
+                "provider":provider.as_slug(), "option":"--approval-mode", "value":claudine::secrets::mask_secrets(value).into_owned()}),
+        };
+        crate::output::error_walker::capture_cli_error(
+            "command/invalid-value", detail, darkmatter::user_events::EventOrigin::Caller,
+        )
+    }
+
+    pub(crate) fn into_captured_report(self) -> color_eyre::eyre::Report {
+        claudine::diagnostics::user_events::CapturedOccurrence::new(self.occurrence())
+            .with_source(self).into()
+    }
+}
+
 /// Reject retired composition flags that should no longer be forwarded to
 /// wrapped providers. Users should migrate to `claudine compose` or
 /// `claudine inline-compose`.
@@ -184,9 +226,7 @@ pub(crate) fn reject_retired_composition_flags(args: &[String]) -> Result<()> {
             .iter()
             .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
         {
-            return Err(eyre!(
-                "{flag} has been retired; use `{replacement}` instead"
-            ));
+            return Err(RetiredCompositionFlag { flag, replacement }.into());
         }
     }
 
@@ -353,7 +393,8 @@ fn consume_passthrough_separator_at(args: &mut Vec<String>, dash_boundary: Optio
     Some(boundary.protected_from())
 }
 
-/// Describe the direct wrapper's forwarded passthrough for reporting.
+/// Describe the direct wrapper's forwarded passthrough, for reporting and for
+/// resume assembly.
 ///
 /// `args` is the passthrough after wrapper-flag and prompt extraction;
 /// `dash_boundary` is [`ExtractedWrapperFlags::dash_boundary`] already

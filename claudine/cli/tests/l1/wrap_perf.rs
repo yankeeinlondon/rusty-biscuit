@@ -132,7 +132,7 @@ exit 0
         "the failure tree should reconcile its preparation window; got: {plain}"
     );
     assert!(
-        plain.contains("--timeout can only be used in non-interactive mode"),
+        plain.contains("`--timeout` applies only to a non-interactive run"),
         "the original typed failure should still be rendered; got: {plain}"
     );
 }

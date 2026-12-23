@@ -237,21 +237,35 @@ impl<'d> TypeScope<'d> {
 
     /// The type of `subject` at this site.
     pub fn type_of(&self, subject: &Subject) -> ScopedType {
+        let (fact, written) = self.fact(subject);
+        if let Some(fact) = fact {
+            // A guard on a record member may come before the one that proves
+            // which record it is: what it proved holds of the member's type
+            // all the same.
+            if matches!(fact.shape(), Shape::Unknown { .. })
+                && let Some(shape) = self.event_member_shape(subject, fact.declared())
+            {
+                return fact.typed_as(&shape);
+            }
+            return fact.clone();
+        }
+        let (declared, shape) = self.projected(subject);
+        ScopedType::declared_base(declared, shape, self.declared.has_static_scalar(subject), written)
+    }
+
+    /// What the guards at this site recorded for `subject` itself, and
+    /// whether a write ended an older record.
+    fn fact(&self, subject: &Subject) -> (Option<&ScopedType>, bool) {
         let mut link = self.head.as_deref();
-        let mut written = false;
         while let Some(current) = link {
             match &current.step {
-                Step::Fact { subject: fact, ty } if fact == subject => return ty.as_ref().clone(),
-                Step::Write(writes) if writes.touches(subject) => {
-                    written = true;
-                    break;
-                }
+                Step::Fact { subject: fact, ty } if fact == subject => return (Some(ty), false),
+                Step::Write(writes) if writes.touches(subject) => return (None, true),
                 _ => {}
             }
             link = current.parent.as_deref();
         }
-        let (declared, shape) = self.projected(subject);
-        ScopedType::declared_base(declared, shape, self.declared.has_static_scalar(subject), written)
+        (None, false)
     }
 
     /// The type of the stable subject `expr` reads, or `None` when it reads
@@ -264,7 +278,9 @@ impl<'d> TypeScope<'d> {
     /// layers, anything else from the declared layer.
     fn projected(&self, subject: &Subject) -> (DeclaredType, Shape) {
         let BindingId::Local(id) = subject.binding() else {
-            return self.declared.projected(subject);
+            let (declared, shape) = self.declared.projected(subject);
+            let shape = self.event_member_shape(subject, &declared).unwrap_or(shape);
+            return (declared, shape);
         };
         let Some((base, covered)) = self.lexical.as_ref().and_then(|layer| layer.shape_below(*id, subject.path())) else {
             return (DeclaredType::NoProjection, Shape::Unknown { non_null: false });
@@ -274,6 +290,56 @@ impl<'d> TypeScope<'d> {
             Some(def) => (DeclaredType::Property(def), shape),
             None => (DeclaredType::NoProjection, shape),
         }
+    }
+
+    /// The type of a member of `err`, from the host's contract index. Reads
+    /// recorded facts only, never another member's projection, so a site no
+    /// guard encloses prepares no contract.
+    fn event_member_shape(&self, subject: &Subject, declared: &DeclaredType) -> Option<Shape> {
+        use crate::lifecycle::registry::ERROR_GLOBAL;
+        use crate::markdown::compose::expression::Availability;
+        use crate::user_events::inspection::selected_type;
+        use simplified_schema::completion::PathStep;
+
+        let catalog = self.declared.event_types?;
+        let available = match (subject.binding(), declared) {
+            (BindingId::Global(root), DeclaredType::Host(availability)) if root == ERROR_GLOBAL && !self.declared.event_template => match availability {
+                Availability::Unavailable(_) => return None,
+                availability => matches!(availability, Availability::Available),
+            },
+            (BindingId::Document(root), _) if root == ERROR_GLOBAL && self.declared.event_template => {
+                if !matches!(subject.path(), [Member::Field(cause), ..] if cause == "cause") { return None; }
+                true
+            }
+            _ => return None,
+        };
+        let path: Vec<PathStep<'_>> = subject.path().iter().map(|member| match member {
+            Member::Field(name) => PathStep::Key(name),
+            Member::Index(_) => PathStep::Index(0),
+        }).collect();
+        let facts = |record: &[PathStep<'_>]| self.record_facts(subject, record.len());
+        let member = selected_type(&path, |parent| catalog.record_members(parent, &facts))?;
+        // A member equal to a value of its own is present.
+        let proven = |length| {
+            let facts = self.record_facts(subject, length);
+            facts.present || !facts.selectors.is_empty()
+        };
+        let nullable = member.optional && !proven(path.len())
+            || !available && !proven(0);
+        let shape = Shape::of_type(&simplified_schema::PropertyDef::Union(member.arms));
+        Some(if nullable { shape.with_null() } else { shape })
+    }
+
+    /// What the guards at this site prove about the record `length` steps
+    /// down `subject`'s path.
+    fn record_facts(&self, subject: &Subject, length: usize) -> crate::user_events::inspection::RecordFacts {
+        let record = &subject.path()[..length];
+        let selectors = ["code", "type", "subtype", "kind"].into_iter().filter_map(|member| {
+            let (fact, _) = self.fact(&subject.global_member(record, member));
+            Some((member, fact?.equal_text()?.to_string()))
+        }).collect();
+        let (fact, _) = self.fact(&subject.global_path(record));
+        crate::user_events::inspection::RecordFacts { selectors, present: fact.is_some_and(|fact| fact.guard_presence().is_some()) }
     }
 
     /// Every subject a guard proves present at this site, in no particular
@@ -349,6 +415,12 @@ impl<'d> TypeScope<'d> {
     /// arms of a stored union as it would the same union written inline. A
     /// guard that removes nothing leaves the shape as declared.
     fn refine(&self, subject: &Subject, origin: &GuardOrigin, narrow: impl FnOnce(&Shape) -> Shape) -> Self {
+        self.refine_as(subject, origin, narrow, None)
+    }
+
+    /// [`Self::refine`], recording the string a true `==` guard compared
+    /// `subject` with.
+    fn refine_as(&self, subject: &Subject, origin: &GuardOrigin, narrow: impl FnOnce(&Shape) -> Shape, equal: Option<&str>) -> Self {
         // `current` is observed afresh by every expression, so what a guard
         // saw is no fact about the next read.
         if projection::is_current(subject) {
@@ -364,7 +436,7 @@ impl<'d> TypeScope<'d> {
         let incoming = current.shape().with_references_opened(self.definitions());
         let narrowed = narrow(&incoming);
         let narrowed = if narrowed == incoming { current.shape().clone() } else { narrowed };
-        match current.refined(narrowed, origin) {
+        match current.refined(narrowed, origin).map(|ty| ty.equal_to_text(equal)) {
             Some(ty) if ty != current => self.push(Step::Fact {
                 subject: subject.clone(),
                 ty: Box::new(ty),

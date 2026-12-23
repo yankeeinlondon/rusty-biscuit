@@ -114,7 +114,7 @@ fn a_whole_list_renders_with_the_callers_setter_and_initialize_writes() {
 }
 
 /// A list's caller requirement the run does not supply is the typed
-/// `dm.list.requirement`. The list is rendered before any task starts, so
+/// `list/invalid-value`. The list is rendered before any task starts, so
 /// the root's `blocked` handler, the reachable failure event there, selects
 /// it by code and reads its original detail (the property, the reason, the
 /// calling document, and the list source); `failure` does not run and no
@@ -126,7 +126,7 @@ fn a_list_requirement_reaches_the_blocked_handler_with_its_code_and_detail() {
     let root = write(
         &workspace,
         "flow.md",
-        "---\nsequence: ./lists/roster.yaml\nblocked:\n  - when: \"err.code == 'dm.list.requirement'\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }}|{{ err.detail.key }}|{{ err.detail.property }}|{{ err.detail.reason }}|{{ err.detail.document }}|{{ err.detail.source }}\"]\nfailure:\n  - append_line: [handled.txt, \"failure ran\"]\n---\nStep {{ seq.name }}.\n",
+        "---\nsequence: ./lists/roster.yaml\nblocked:\n  - when: \"(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }}|{{ err.detail.key }}|{{ err.detail.property }}|{{ err.detail.reason }}|{{ err.detail.document }}|{{ err.detail.file }}\"]\nfailure:\n  - append_line: [handled.txt, \"failure ran\"]\n---\nStep {{ seq.name }}.\n",
     );
 
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
@@ -138,7 +138,7 @@ fn a_list_requirement_reaches_the_blocked_handler_with_its_code_and_detail() {
     let lines: Vec<&str> = handled.lines().collect();
     let [line] = lines.as_slice() else { panic!("one handler line: {handled}") };
     let fields: Vec<&str> = line.split('|').collect();
-    assert_eq!(fields[..4], ["dm.list.requirement", "research_prompt", "/$schema/research_prompt", "missing"], "{handled}");
+    assert_eq!(fields[..4], ["list/invalid-value", "research_prompt", "/$schema/research_prompt", "missing"], "{handled}");
     assert_eq!(Path::new(fields[4]).file_name().and_then(|name| name.to_str()), Some("flow.md"), "{handled}");
     let source = Path::new(fields[5]);
     assert_eq!(source.file_name().and_then(|name| name.to_str()), Some("roster.yaml"), "{handled}");
@@ -217,7 +217,8 @@ fn markdown_row_action_precedes_initialize_and_provider_launch() {
     );
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(!success, "{stderr}");
-    assert!(stderr.contains("action in a Markdown state row"), "{stderr}");
+    assert!(stderr.contains("■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)"), "{stderr}");
+    assert!(stderr.contains("Row 1 (refused) of this Markdown sequence declares the `shell` action"), "{stderr}");
     assert!(prompts.is_empty());
     assert!(!workspace.cwd().join("trace.log").exists());
 }
@@ -227,7 +228,7 @@ fn markdown_expression_row_refusal_reaches_blocked_after_initialize() {
     let workspace = CliProcessFixture::named("sequence-state-blocked");
     let root = write(
         &workspace, "flow.md",
-        "---\nsequence: '{{ rows }}'\ninitialize:\n  - set: {rows: [{name: refused, shell: null}]}\n  - append_line: [trace.log, initialized]\nstart: [{append_line: [trace.log, started]}]\nblocked:\n  - when: \"err.code == 'composition.markdown_row_action'\"\n    then:\n      - append_line: [trace.log, '{{ err.detail.row }} {{ err.detail.property }}']\nfinalize: [{append_line: [trace.log, finalized]}]\n---\nStep {{ seq.name }}.\n",
+        "---\nsequence: '{{ rows }}'\ninitialize:\n  - set: {rows: [{name: refused, shell: null}]}\n  - append_line: [trace.log, initialized]\nstart: [{append_line: [trace.log, started]}]\nblocked:\n  - when: \"(err.code == 'sequence/not-allowed')\"\n    then:\n      - append_line: [trace.log, '{{ err.detail.row }} {{ err.detail.property }}']\nfinalize: [{append_line: [trace.log, finalized]}]\n---\nStep {{ seq.name }}.\n",
     );
     let (success, stderr, prompts) = run(&workspace, &root, &[]);
     assert!(!success, "{stderr}");
@@ -380,7 +381,7 @@ sequence: ./rows.yaml
 initialize: [{append_line: [events.log, initialized]}]
 start: [{append_line: [events.log, started]}]
 blocked:
-  - when: "err.code == 'composition.markdown_row_action'"
+  - when: "(err.code == 'sequence/not-allowed')"
     then:
       - append_line: [events.log, '{{ as_json([err.detail]) }}']
 finalize: [{append_line: [events.log, finalized]}]
@@ -395,11 +396,11 @@ Review {{ seq.name }}.
     let lines: Vec<_> = events.lines().collect();
     let ["initialized", detail, "finalized"] = lines.as_slice() else { panic!("{events}\n{stderr}") };
     let detail: serde_json::Value = serde_json::from_str(detail).unwrap();
-    assert_eq!(detail[0], serde_json::json!({
-        "document": biscuit_file::to_forward_slash_string(&root),
-        "source": biscuit_file::to_forward_slash_string(&list),
-        "property": "shell", "row": null, "name": null,
-    }));
+    assert_eq!(detail[0]["document"], biscuit_file::to_forward_slash_string(&root));
+    assert_eq!(detail[0]["source"], biscuit_file::to_forward_slash_string(&list));
+    assert_eq!(detail[0]["property"], "shell");
+    assert!(detail[0].get("row").is_none(), "{detail:#}");
+    assert!(detail[0].get("name").is_none(), "{detail:#}");
 }
 
 #[test]
@@ -412,7 +413,7 @@ initialize:
   - set: {rows: [{name: refused, shell: null}]}
 start: [{append_line: [events.log, child-started]}]
 blocked:
-  - when: "err.code == 'composition.markdown_row_action'"
+  - when: "(err.code == 'sequence/not-allowed')"
     then:
       - append_line: [events.log, 'child-blocked {{ err.detail.row }} {{ err.detail.property }}']
 finalize: [{append_line: [events.log, child-finalized]}]
@@ -433,7 +434,7 @@ sequence:
     let events = fs::read_to_string(workspace.cwd().join("events.log")).unwrap_or_else(|error| panic!("{error}: {stderr}"));
     assert_eq!(events.lines().collect::<Vec<_>>(), [
         "parent-started", "child-initialized", "child-blocked 1 shell", "child-finalized",
-        "parent-failure composition.markdown_row_action", "parent-finalized",
+        "parent-failure sequence/not-allowed", "parent-finalized",
     ], "{stderr}");
 }
 
@@ -463,7 +464,45 @@ Step {{ seq.name }}.
         .arg("sequence").arg(&root).output().unwrap();
     let stderr = String::from_utf8_lossy(&live.stderr);
     assert!(!live.status.success(), "{stderr}");
-    assert!(stderr.contains("shell command denied") && stderr.contains("record-rows"), "{stderr}");
+    assert!(stderr.contains("(shell/not-approved/non-interactive)") && stderr.contains("record-rows"), "{stderr}");
     assert_eq!(fs::read_to_string(workspace.cwd().join("events.log")).unwrap().trim(), "initialized");
     assert!(!marker.exists());
+}
+
+/// A list of prompt rows launches the same prompts, on the same provider,
+/// with the same results whether it is written inline or in a plain list
+/// file, at the root or in a nested call. No provider flag is passed: every
+/// row's provider is the sender's fallback, and each row's document keeps the
+/// value it authors, takes the call's `with:` over it, and inherits the rest.
+#[rstest::rstest]
+#[case::root_inline(false, false)]
+#[case::root_extracted(false, true)]
+#[case::nested_inline(true, false)]
+#[case::nested_extracted(true, true)]
+fn an_extracted_list_launches_as_its_inline_list_does(#[case] nested: bool, #[case] extracted: bool) {
+    const ROWS: &str = "- { name: inherits, prompt: ./leaf.md }\n- { name: explicit, prompt: ./own.md, with: { topic: explicit } }\n- { name: own, prompt: ./own.md }\n";
+    let workspace = CliProcessFixture::named("sequence-extracted-list-launches");
+    install_goose(&workspace);
+    write(&workspace, "leaf.md", "Step {{ topic }} {{ region }} via {{ agent }}.\n");
+    write(&workspace, "own.md", "---\ntopic: own\n---\nStep {{ topic }} {{ region }} via {{ agent }}.\n");
+    write(&workspace, "rows.yaml", ROWS);
+    let indent = if nested { "      " } else { "  " };
+    let list = match extracted {
+        true => " ./rows.yaml\n".to_string(),
+        false => format!("\n{}", ROWS.lines().map(|line| format!("{indent}{line}\n")).collect::<String>()),
+    };
+    let call = if nested { format!("sequence:\n  - name: outer\n    sequence:{list}") } else { format!("sequence:{list}") };
+    let root = write(&workspace, "flow.yaml", &format!(
+        "kind: sequence\ntopic: parent\ndefault-values: {{ agent: goose, region: fallback }}\nsuccess: [{{ append_line: [outputs.log, '{{{{ as_json(seq.outputs) }}}}'] }}]\n{call}"
+    ));
+    let launches = workspace.home().join("fake-goose");
+    let output = workspace.command().env("FAKE_DIR", &launches).args(["sequence", "--yolo"]).arg(root).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let prompts: Vec<String> = (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect();
+    assert_eq!(step_lines(&prompts), ["parent fallback via goose", "explicit fallback via goose", "own fallback via goose"], "{stderr}");
+    let outputs: serde_json::Value = serde_json::from_str(&fs::read_to_string(workspace.cwd().join("outputs.log")).unwrap()).unwrap();
+    let rows = if nested { &outputs[0] } else { &outputs };
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{outputs}");
+    assert_eq!(outputs.as_array().map(Vec::len), Some(if nested { 1 } else { 3 }), "{outputs}");
 }

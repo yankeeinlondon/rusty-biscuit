@@ -130,7 +130,7 @@ file:
 {
   "dmls": {
     "wiki": { "enable": false },
-    "diagnostics": { "debounce_ms": 300 },
+    "schema": { "slow_validation_ms": 300 },
     "formatting": { "markdown": { "fixed-width": 80 } }
   }
 }
@@ -178,7 +178,7 @@ appended), `include` keeps the file's value, and both code-action categories
 are disabled (the tables merged).
 
 If the merged result is not a valid configuration, for example
-`"debounce_ms": "fast"`, DMLS ignores the editor settings for every section
+`"slow_validation_ms": "fast"`, DMLS ignores the editor settings for every section
 but `formatting`, keeps the file layer, and shows an error. Bad editor
 settings cannot wedge the server. A `null` value replaces the value below it
 like any other: on an optional key (`workspace.root`, `wiki.wiki_root`) it
@@ -235,7 +235,6 @@ these; see [Who wins](../topics/markdown-formatting.md#who-wins-precedence).
 | `formatting.fixed_width` (legacy) | unset | translated |
 | `symbols.frontmatter` | `false` | yes |
 | `semantic_tokens.enable` | `true` | yes |
-| `diagnostics.debounce_ms` | `200` | **parsed only** |
 
 "Parsed only" means DMLS accepts and type-checks the key, so a file that sets
 it stays valid, but nothing in the server reads it yet. Setting it changes
@@ -294,7 +293,8 @@ always on:
   still lists YAML)
 - `.gitignore`, `.ignore`, and `.dmls.toml` are watched, because a change to
   one re-lists the workspace
-- package manifests and `.git/config` are watched, because they change how
+- package manifests, workspace files (`pnpm-workspace.yaml`, `go.work`, ...),
+  and `.git/config` are watched, because they change how
   references resolve
 - the folders the trigger registries read are watched, for clients that
   support folder-rooted watches
@@ -431,8 +431,8 @@ strict = false
 ```
 
 `strict` (default `false`) is **parsed only**. Unknown and deprecated
-`style:` keys are reported (`dm.style.unknown_key`,
-`dm.style.deprecated_key`) whatever its value.
+`style:` keys are reported (`style/unknown`,
+`style/deprecated`) whatever its value.
 
 ## `[expressions]`
 
@@ -445,8 +445,8 @@ strict = true
 
 `strict` (default `false`) decides which call arguments warn. Off: an argument
 that might not convert to its parameter's type warns
-(`dm.expression.uncertain_call`), and one that can never bind is an error
-(`dm.expression.incompatible_call`). On: an argument that may be `null` where
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`), and one that can never bind is an error
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`). On: an argument that may be `null` where
 the parameter does not accept `null`, or whose type is unknown, warns as well.
 
 ```markdown
@@ -465,7 +465,7 @@ Both calls are silent by default and warn in strict mode: `maybe` may be
 
 Two call warnings ignore `strict` and appear either way:
 
-- `dm.expression.always_false_call`: a `file_exists` call on literal text
+- `expression/arguments/invalid-value`: a `file_exists` call on literal text
   that can never be a file reference (`file_exists("https://")`).
 - `dm.expression.incomplete_analysis`: a call to a host function (one a host
   such as Claudine registers) whose facts artifact, `<catalog>.facts.json`
@@ -606,16 +606,6 @@ enable = false
 `false`, every semantic-token request returns an empty stream, which clears
 the editor's existing tokens. Wiki-link tokens are also controlled by
 `wiki.enable`.
-
-## `[diagnostics]`
-
-```toml
-[diagnostics]
-debounce_ms = 200
-```
-
-`debounce_ms` (default `200`) is **parsed only**. DMLS publishes diagnostics
-as soon as each change is applied; no debounce delays them.
 
 ## `DMLS_CACHE_DIR`: the index store directory
 

@@ -56,10 +56,9 @@ fn a_missing_nested_transclusion_is_reported_with_slash_paths_and_crlf_keeps_its
     assert_eq!(status, Some(1), "{stderr}");
     assert_eq!(stdout, "");
     let report = stderr.replace("\r\n", "\n");
-    // The document heading is the launch-relative path; its rows name the
-    // file under it.
+    // The document heading and the entry's location are launch-relative.
     assert!(report.contains("\ndocs/guide.md\n"), "{report}");
-    assert!(report.contains("`./parts/missing.md`  guide.md:9:1"), "{report}");
+    assert!(report.contains("┃ docs/guide.md:9:1\n"), "{report}");
     assert!(!report.contains('\\'), "a human path is never written with `\\`:\n{report}");
 
     fixture.write_file("cwd/docs/guide.md", &GUIDE.replace('\n', "\r\n"));
@@ -73,8 +72,8 @@ fn a_missing_nested_transclusion_is_reported_with_slash_paths_and_crlf_keeps_its
     // `file` echoes the document argument as given.
     assert_eq!(file, "docs/guide.md", "{envelope:#}");
     let missing = &envelope["diagnostics"][0];
-    assert_eq!(missing["code"], "dm.reference.missing_transclusion", "{envelope:#}");
-    assert_eq!(missing["reference"], "./parts/missing.md");
-    assert!(missing["resolved"].as_str().is_some_and(|path| path.ends_with("/cwd/docs/parts/missing.md")), "{envelope:#}");
-    assert_eq!((&missing["source"]["line"], &missing["source"]["column"]), (&Value::from(9), &Value::from(1)), "{envelope:#}");
+    assert_eq!(missing["code"], "transclude/missing-file", "{envelope:#}");
+    assert_eq!(missing["detail"]["reference"], "./parts/missing.md");
+    assert!(missing["detail"]["resolved"].as_str().is_some_and(|path| path.ends_with("/cwd/docs/parts/missing.md")), "{envelope:#}");
+    assert_eq!((&missing["location"]["line"], &missing["location"]["column"]), (&Value::from(9), &Value::from(1)), "{envelope:#}");
 }

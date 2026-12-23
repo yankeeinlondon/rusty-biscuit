@@ -142,7 +142,7 @@ impl Protection {
             MalformedRegion { offset: line_number_offset(source, line), message }
         })?;
         scan_disclosures_with_code_regions(source, &code.all).map_err(|error| match error {
-            MarkdownError::MalformedDisclosure { reason, range } => {
+            MarkdownError::MalformedDisclosure { reason, range, .. } => {
                 MalformedRegion { offset: range.start, message: reason }
             }
             other => MalformedRegion { offset: 0, message: other.to_string() },

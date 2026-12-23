@@ -265,7 +265,7 @@ fn bootstrap_frontmatter_shells_ignore_approval_handlers_and_cached_commands() {
         ..PrepareOptions::new(crate::test_support::context())
     };
     let error = preflight_bootstrap_shell(
-        &source, CompositionMode::ChainedDocument, &options, &gate,
+        &source, &options, &gate,
     ).unwrap_err();
     assert!(matches!(error, CompositionError::LifecycleInvalid { .. }), "{error:?}");
     assert!(handler.0.lock().unwrap().is_empty(), "prohibition must not request approval");
@@ -284,7 +284,7 @@ fn a_malformed_lifecycle_fails_bootstrap_and_full_preparation_identically() {
     );
     let late_binding = source_at(
         dir.path(),
-        "---\nstart:\n  - shell: \"rm {{err.msg}}\"\n---\nbody\n",
+        "---\nstart:\n  - shell: \"rm {{err.message}}\"\n---\nbody\n",
     );
 
     for mode in [CompositionMode::ChainedDocument, CompositionMode::InlineFrontmatterPrompt] {
@@ -304,7 +304,7 @@ fn a_malformed_lifecycle_fails_bootstrap_and_full_preparation_identically() {
             match err {
                 CompositionError::LifecycleShellResolution { property, raw, .. } => {
                     assert_eq!(property, "start[0].shell.command");
-                    assert_eq!(raw, "rm {{err.msg}}");
+                    assert_eq!(raw, "rm {{err.message}}");
                 }
                 other => panic!("expected LifecycleShellResolution, got {other:?}"),
             }
@@ -366,7 +366,7 @@ fn bootstrap_always_withholds_the_schema_verdict() {
     let dir = TempDir::new().unwrap();
     let source = source_at(
         dir.path(),
-        "---\n$schema:\n  count: 'number(required)'\n---\nbody\n",
+        "---\n$schema:\n  count: 'number(required; eager)'\n---\nbody\n",
     );
     let options = || PrepareOptions {
         defer_schema_verdict: false,

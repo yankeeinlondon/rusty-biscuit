@@ -44,18 +44,30 @@ This keeps the Property and Type columns and replaces Description with
 **Value**. It gathers one snapshot and uses it throughout the report. A variable
 with an unavailable value remains visible as `null`.
 
-The reports group variables by purpose. Common examples include:
+Both reports print one heading and one table per category, in this order.
+Within a category, variables appear in the order they are declared, and a
+category with no variables is left out.
 
-| Information | Examples |
+| Category | Examples |
 |---|---|
-| Invocation directory | `ctx.cwd` |
-| Date and time | `ctx.today`, `ctx.now`, `ctx.timezone` |
-| Repository and package scope | `ctx.repo`, `ctx.is_monorepo`, `ctx.current_package`, `ctx.area` |
-| Languages and tools | `ctx.programming_language`, `ctx.package_manager` |
-| Operating system | `ctx.os`, `ctx.os_distro`, `ctx.os_version` |
-| Hardware | `ctx.cpu_cores`, `ctx.gpu` |
+| Invocation | `ctx.cwd` |
+| Document | `ctx.self`, `ctx.id`, `ctx.last_updated` |
+| Date and Time | `ctx.today`, `ctx.now`, `ctx.timezone` |
+| Repository | `ctx.repo`, `ctx.branch`, `ctx.recent_commits`, `ctx.current_package`, `ctx.area` |
+| File Changes | `ctx.dirty_files`, `ctx.staged_files`, `ctx.merge_conflicts` |
+| Languages | `ctx.programming_language`, `ctx.package_manager` |
+| Documents | `ctx.docs_readme`, `ctx.docs_skill` |
+| Operating System | `ctx.os`, `ctx.os_distro`, `ctx.os_version` |
+| Hardware | `ctx.cpu_cores`, `ctx.gpu`, `ctx.memory_total` |
+| Network | `ctx.tailnet`, `ctx.gateway` |
+| Agent | `ctx.agent`, `ctx.model` |
 
 The command is the complete reference; this table is a starting point.
+
+Categories only arrange the report; they do not decide what is captured.
+Composition still gathers just what a document reads: `ctx.branch` and
+`ctx.recent_commits` share the Repository heading, but a document that reads
+only `ctx.branch` does not collect commit history.
 
 ## Understand the types and missing values
 
@@ -286,9 +298,9 @@ listing and reads its `null` placeholder. The checker types it `null` too, so
 **A misspelled member stops the run with its own code.** A dotted read of a
 member `current` does not have, such as `current.claudine_pidd`, fails
 instead of rendering empty. Its `err.code` is
-`composition.unknown_current_member`, with the full path in
-`err.detail.path` (`--dry-run` reports such a read in a body or frontmatter
-as `dm.expression.unknown_current_member`, the code the editor shows as you
+`expression/unknown`, with the full path in
+`err.detail.name` and `err.detail.what: member` (`--dry-run` reports such a read in a body or frontmatter
+as `expression/unknown`, the code the editor shows as you
 type). The code and path are the same wherever the read is: a task's
 `when:`, `with:`, `timeout:`, or a group's `variables`; a lifecycle guard
 or action; a `prep` call's `with:` or the document it runs (its body, a
@@ -299,9 +311,9 @@ raised by a task's `when:` guard:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "err.code == 'expression/unknown'"
     then:
-      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+      - append_line: [run.log, "misspelled {{ err.detail.name }}"]
 sequence:
   - name: report
     when: "current.claudine_pidd > 0"
@@ -319,9 +331,9 @@ start:
     then:
       - info: "wrapper is running"
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "err.code == 'expression/unknown'"
     then:
-      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+      - append_line: [run.log, "misspelled {{ err.detail.name }}"]
 ---
 ```
 
@@ -385,17 +397,19 @@ The remaining sections are for contributors adding or maintaining variables.
 
 ### Where descriptions and values come from
 
-The context catalog is derived from the `ctx` declaration of Darkmatter's
-embedded global catalog, typed by its
-[context-variables partial](../../../../darkmatter/schemas/partials/context-variables.yaml).
+The context catalog is derived from Darkmatter's built-in `ctx` namespace
+(`darkmatter/registration/ctx.yaml`), typed by its
+[context-variables partial](darkmatter/registration/partials/context-variables.yaml).
 It supplies each variable's name, type, description, required/generated flags,
-and any default. The
-[catalog module](../../../../darkmatter/lib/src/markdown/compose/context/catalog.rs)
-adds presentation categories through `CONTEXT_VARIABLE_GROUPING`.
+any default, and its report category: the one `category(...)` written on the
+variable in the partial. The `categories:` list in `ctx.yaml` names the
+headings and their order, and Darkmatter refuses a built-in `ctx` whose list
+is missing or whose member has no listed category, or more than one.
 
-`context_variable_descriptors()` exposes those records. The first access parses
-the compiled-in schema and caches the result; it does not capture runtime
-context or read a schema file from disk. Descriptors implement the shared
+`context_variable_descriptors()` exposes those records in declaration order,
+and `context_variable_groups()` groups them by category in list order. The
+first access reads the prepared global catalog and caches the result; it does
+not capture runtime context or read a schema file from disk. Descriptors implement the shared
 `Described` trait for exact lookup, suggestions, and error descriptions.
 
 Actual values are collected by the
@@ -410,12 +424,17 @@ The compose cache deliberately excludes volatile `memory_used` and
 
 ### How to add a context variable
 
-1. Declare it in the embedded base schema's `ctx` block with an accurate type,
-   description, and applicable flags or default.
-2. Add its category and subsection to `CONTEXT_VARIABLE_GROUPING`.
+1. Declare it in the shared `context` type of
+   `darkmatter/registration/partials/context-variables.yaml` with an accurate
+   type, description, and applicable flags or default.
+2. Give it one `category(...)` from the `categories:` list in
+   `darkmatter/registration/ctx.yaml`, after its other markers, for example
+   `"string[](generated; required; category(File Changes)) -> …"`. Add a
+   heading to that list, in display order, when no existing one fits.
 3. Populate its runtime value in the appropriate capture module, including
    handling unavailable data and capture-group selection.
-4. Run the relevant catalog and capture tests.
+4. Regenerate the shipped artifacts with `just shipped-schemas` from the
+   repository root, then run the relevant catalog and capture tests.
 
 The schema name and captured key must match exactly. The CLI reads the catalog,
 so its report needs no separate variable entry.
@@ -425,7 +444,7 @@ so its report needs no separate variable entry.
 | Test | What it checks |
 |---|---|
 | `projected_descriptors_match_base_schema` | Descriptor metadata matches the schema. |
-| `grouping_map_is_total` | Every schema variable has a presentation group, with no obsolete entries. |
+| `categories_follow_the_prepared_annotations` | Each variable's category is its one listed `category(...)`, and the groups hold every variable once, in list and then declaration order. |
 | `every_descriptor_has_a_captured_runtime_key` | Catalog names and captured keys match in both directions. |
 | `capture_shape_matches_projected_type` | Captured values have the expected general JSON shapes, allowing `null` for optional variables. |
 | `values_report_captures_context_exactly_once` | The live report reuses a single capture. |

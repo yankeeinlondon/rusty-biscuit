@@ -212,7 +212,7 @@ fn a_normal_edit_and_an_unrelated_schema_change_are_not_held() {
         json!({ "textDocument": { "uri": session.markdown.uri, "version": 2 }, "contentChanges": [{ "text": edited }] }),
     );
     let published = session.fixture.wait_for_diagnostics(&session.markdown.uri);
-    assert!(published.iter().all(|diagnostic: &Value| diagnostic["code"] != json!("dm.lifecycle.unknown_host")), "{published:#?}");
+    assert!(published.iter().all(|diagnostic: &Value| !crate::common::matches_event_code(diagnostic, "lifecycle/unknown")), "{published:#?}");
     session.markdown.text = edited;
     assert!(offers_seq(&mut session.fixture, &session.markdown), "the edit is analyzed under the installed host");
     assert_eq!(host_loads(), loads, "neither change reloaded the registrations");

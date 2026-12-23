@@ -4,6 +4,7 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod claimed_values;
+mod keyword_faults;
 mod alias_positions;
 mod arm_reference_scope;
 mod bundle_resolution;
@@ -18,9 +19,13 @@ mod declaration_narrowing;
 mod deferred_positions;
 mod dependency_direction_guard;
 mod dynamic_slots;
+mod embedded_namespaces;
 mod envelope_admission;
+mod error_records;
 mod envelope_null_carriers;
+mod exact_ranges;
 mod isolated_constraint;
+mod registration_mode;
 mod expression_regions;
 mod expression_scanner;
 mod expression_syntax;
@@ -32,6 +37,7 @@ mod list_rendering_envelope;
 mod located_failures;
 mod located_schema_errors;
 mod member_envelope;
+mod namespace_categories;
 mod no_coerce_strings;
 mod not_empty_values;
 mod object_composition;

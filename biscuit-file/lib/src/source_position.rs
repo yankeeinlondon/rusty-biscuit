@@ -93,6 +93,38 @@ impl<T: AsRef<str>> SourcePositions<T> {
         }
         Some((line, column))
     }
+
+    /// The text of the 1-based `line`, without its line ending: the CR of a
+    /// CRLF terminator is dropped, while a lone CR stays, since it does not
+    /// end a line.
+    ///
+    /// ## Examples
+    ///
+    /// ```rust
+    /// use biscuit_file::SourcePositions;
+    ///
+    /// let positions = SourcePositions::new("a: 1\r\nb: 2\n");
+    /// assert_eq!(positions.line(1), Some("a: 1"));
+    /// assert_eq!(positions.line(2), Some("b: 2"));
+    /// assert_eq!(positions.line(3), Some(""));
+    /// assert_eq!(positions.line(4), None);
+    /// ```
+    ///
+    /// ## Returns
+    ///
+    /// `None` for line `0` or a line past the end of the text.
+    #[must_use]
+    pub fn line(&self, one_based_line: usize) -> Option<&str> {
+        let text = self.text();
+        let start = *self.line_starts.get(one_based_line.checked_sub(1)?)?;
+        Some(match self.line_starts.get(one_based_line) {
+            Some(next) => {
+                let line = &text[start..next - 1];
+                line.strip_suffix('\r').unwrap_or(line)
+            }
+            None => &text[start..],
+        })
+    }
 }
 
 fn character_column(text: &str, before: &str, line_start: usize) -> usize {

@@ -220,7 +220,7 @@ fn an_absent_caller_value_fails_preflight_before_step_one() {
 /// `err`, `timing`, and `current` are not late values: a command reading one
 /// is still refused at preflight, even beside an allowed late root.
 #[rstest::rstest]
-#[case::err("{{ err.msg }}", "err")]
+#[case::err("{{ err.message }}", "err")]
 #[case::timing("{{ timing.total }}", "timing")]
 #[case::current_beside_late_root("{{ last(seq.outputs) }} {{ current.branch }}", "current")]
 fn forbidden_roots_are_still_refused(#[case] read: &str, #[case] root: &str) {
@@ -309,7 +309,7 @@ fn a_prompt_documents_invalid_late_value_fails_before_prompt_launch() {
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("array or object"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("with a list or a mapping"), "{}", outcome.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["first"])]);
 }
 
@@ -395,7 +395,7 @@ fn an_invalid_late_primary_value_prevents_the_step_commands() {
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("array or object"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("with a list or a mapping"), "{}", outcome.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["first"])]);
 }
 
@@ -681,8 +681,8 @@ macro_rules! referenced_lifecycle_barrier {
 }
 referenced_lifecycle_barrier!(referenced_shell_missing_barrier, "start", "shell", "last(seq.outputs).missing", "missing");
 referenced_lifecycle_barrier!(referenced_set_missing_barrier, "start", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_shell_array_barrier, "start", "shell", "seq.outputs", "array or object");
-referenced_lifecycle_barrier!(referenced_set_array_barrier, "start", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_shell_array_barrier, "start", "shell", "seq.outputs", "with a list or a mapping");
+referenced_lifecycle_barrier!(referenced_set_array_barrier, "start", "set", "seq.outputs", "with a list or a mapping");
 
 macro_rules! referenced_group_lifecycle {
     ($name:ident, $form:literal, $read:literal, $success:literal) => {
@@ -722,8 +722,8 @@ referenced_lifecycle_known_refusal!(referenced_shell_absent_known, "shell", "out
 referenced_lifecycle_known_refusal!(referenced_set_absent_known, "set", "out", "");
 referenced_lifecycle_known_refusal!(referenced_shell_null_known, "shell", "out", "out: null\n");
 referenced_lifecycle_known_refusal!(referenced_set_null_known, "set", "out", "out: null\n");
-referenced_lifecycle_known_refusal!(referenced_shell_compound_err, "shell", "last(seq.outputs) }} {{ err.msg", "");
-referenced_lifecycle_known_refusal!(referenced_set_compound_err, "set", "last(seq.outputs) }} {{ err.msg", "");
+referenced_lifecycle_known_refusal!(referenced_shell_compound_err, "shell", "last(seq.outputs) }} {{ err.message", "");
+referenced_lifecycle_known_refusal!(referenced_set_compound_err, "set", "last(seq.outputs) }} {{ err.message", "");
 referenced_lifecycle_known_refusal!(referenced_shell_compound_current, "shell", "last(seq.outputs) }} {{ current.branch", "");
 referenced_lifecycle_known_refusal!(referenced_set_compound_current, "set", "last(seq.outputs) }} {{ current.branch", "");
 
@@ -750,25 +750,25 @@ fn referenced_lifecycle_parameter_overrides_the_child_default() {
 }
 
 referenced_lifecycle_barrier!(referenced_success_shell_missing_barrier, "success", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_success_shell_array_barrier, "success", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_success_shell_array_barrier, "success", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_success_set_missing_barrier, "success", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_success_set_array_barrier, "success", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_success_set_array_barrier, "success", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_finalize_shell_missing_barrier, "finalize", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_finalize_shell_array_barrier, "finalize", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_finalize_shell_array_barrier, "finalize", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_finalize_set_missing_barrier, "finalize", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_finalize_set_array_barrier, "finalize", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_finalize_set_array_barrier, "finalize", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_blocked_shell_missing_barrier, "blocked", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_blocked_shell_array_barrier, "blocked", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_blocked_shell_array_barrier, "blocked", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_blocked_set_missing_barrier, "blocked", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_blocked_set_array_barrier, "blocked", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_blocked_set_array_barrier, "blocked", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_failure_shell_missing_barrier, "failure", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_failure_shell_array_barrier, "failure", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_failure_shell_array_barrier, "failure", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_failure_set_missing_barrier, "failure", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_failure_set_array_barrier, "failure", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_failure_set_array_barrier, "failure", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_loop_shell_missing_barrier, "loop", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_loop_shell_array_barrier, "loop", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_loop_shell_array_barrier, "loop", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_loop_set_missing_barrier, "loop", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_loop_set_array_barrier, "loop", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_loop_set_array_barrier, "loop", "set", "seq.outputs", "with a list or a mapping");
 
 referenced_lifecycle_known_refusal!(referenced_shell_group_outside, "shell", "group.label", "");
 referenced_lifecycle_known_refusal!(referenced_set_group_outside, "set", "group.label", "");
@@ -831,9 +831,9 @@ macro_rules! group_barrier_case {
             #[test]
             fn parallel_missing() { assert_group_entry_barrier("parallel", $surface, "group.missing", "missing"); }
             #[test]
-            fn serial_execution_with_array_input_is_rejected() { assert_group_entry_barrier("serial", $surface, "seq.outputs", "array or object"); }
+            fn serial_execution_with_array_input_is_rejected() { assert_group_entry_barrier("serial", $surface, "seq.outputs", "with a list or a mapping"); }
             #[test]
-            fn parallel_array() { assert_group_entry_barrier("parallel", $surface, "seq.outputs", "array or object"); }
+            fn parallel_array() { assert_group_entry_barrier("parallel", $surface, "seq.outputs", "with a list or a mapping"); }
         }
     };
 }
@@ -1112,7 +1112,7 @@ macro_rules! byte_grammar_first_late_refusal {
 }
 byte_grammar_first_late_refusal!(byte_grammar_first_late_program, "{{ last(seq.outputs) }} probe", "invalid shell template grammar");
 byte_grammar_first_late_refusal!(byte_grammar_first_late_chain, "argv-recorder {{ last(seq.outputs) }}; argv-recorder tail", "invalid shell template grammar");
-byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_error, "{{ tool }} {{ last(seq.outputs) }} {{ err.msg }}", "err");
+byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_error, "{{ tool }} {{ last(seq.outputs) }} {{ err.message }}", "err");
 byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_current, "{{ tool }} {{ current.branch }}", "current");
 
 /// A sequence task's quoted empty words are empty arguments: the first
@@ -1143,4 +1143,108 @@ sequence:
     let approved = sequence.run(&[]);
     assert!(approved.success, "{}", approved.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["-m", ""]), argv(&["second", ""])]);
+}
+
+const SCHEMA_OWNER_INPUT: &str = "input with space.md";
+
+/// A referenced sequence file whose inline list holds a template reading a
+/// property that file declares as `file`, reached as a later task. The root
+/// declares the same property, so the value is admitted at both documents.
+fn schema_owner_fixture(name: &str) -> Sequence {
+    let fixture = CliProcessFixture::named(name);
+    fixture.install_argv_recorder("argv-recorder");
+    let schema = "kind: sequence\n$schema:\n    input: file(required) -> any existing file\nsequence:\n";
+    std::fs::write(
+        fixture.cwd().join("root.yaml"),
+        format!("{schema}    - name: first\n      shell: \"argv-recorder first\"\n    - name: nested\n      sequence: ./nested.yaml\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.cwd().join("nested.yaml"),
+        format!("{schema}    - name: inline\n      sequence:\n          - name: inner\n            shell: \"argv-recorder inner {{{{ input }}}}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(fixture.cwd().join(SCHEMA_OWNER_INPUT), "input\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    Sequence { document_name: "root.yaml", fixture, records }
+}
+
+/// Exit code, stdout, and stderr of one run; the setter is a single argument
+/// whose value contains a space.
+fn schema_owner_run(sequence: &Sequence, options: &[&str]) -> (Option<i32>, String, String) {
+    let output = sequence
+        .fixture
+        .command()
+        .env(ARGV_RECORDER_FILE, &sequence.records)
+        .args(["sequence", sequence.document_name])
+        .arg(format!("input={SCHEMA_OWNER_INPUT}"))
+        .args(options)
+        .output()
+        .expect("claudine runs");
+    assert!(!sequence.fixture.audio_spool().exists(), "shell acceptance must publish no audio");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+    )
+}
+
+fn assert_schema_owner_ran(sequence: &Sequence, (code, stdout, stderr): (Option<i32>, String, String)) {
+    let runs = sequence.runs();
+    assert_eq!(code, Some(0), "recorded: {runs:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(runs.len(), 2, "{runs:?}\nstderr:\n{stderr}");
+    assert_eq!(runs[0], argv(&["first"]));
+    // Two elements: the path, spaces included, arrived as one argument.
+    assert_eq!(runs[1].len(), 2, "{runs:?}");
+    assert_eq!(runs[1][0], "inner");
+    let path = std::path::Path::new(&runs[1][1]);
+    assert!(path.is_absolute(), "{runs:?}");
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(path).expect("the recorded path exists"),
+        biscuit_file::canonicalize_simplified(&sequence.fixture.cwd().join(SCHEMA_OWNER_INPUT)).unwrap(),
+    );
+}
+
+/// The inline container's reread types the placeholder from the same
+/// declaration as the upfront approval, so the unchanged command runs.
+/// `--yolo` grants no shell approval; a program rule does.
+#[test]
+fn shell_schema_owner_yolo() {
+    let sequence = schema_owner_fixture("shell-schema-owner-yolo");
+    sequence.whitelist("prefix argv-recorder\n");
+    let outcome = schema_owner_run(&sequence, &["--yolo"]);
+    assert_schema_owner_ran(&sequence, outcome);
+}
+
+/// A saved rule typed `file` covers the command, because pre-flight reads the
+/// declaration of the sequence document that owns the inline list.
+#[test]
+fn shell_schema_owner_saved_file() {
+    let sequence = schema_owner_fixture("shell-schema-owner-saved-file");
+    sequence.whitelist("exact argv-recorder first\ntemplate argv-recorder inner {{ file }}\n");
+    let outcome = schema_owner_run(&sequence, &[]);
+    assert_schema_owner_ran(&sequence, outcome);
+}
+
+/// A dry run reports both commands as never run and runs neither.
+#[test]
+fn shell_schema_owner_passive_cli() {
+    let sequence = schema_owner_fixture("shell-schema-owner-passive-cli");
+    let (code, stdout, stderr) = schema_owner_run(&sequence, &["--yolo", "--dry-run", "--json"]);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    assert_eq!(report["outcome"], "success", "{report:#}");
+    assert_eq!(report["summary"]["errors"], 0, "{report:#}");
+    assert_eq!(report["summary"]["warnings"], 0, "{report:#}");
+    let unchecked = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["code"] == "dm.check.not_checked"
+                && row["message"].as_str().is_some_and(|message| message.contains("command"))
+        })
+        .count();
+    assert_eq!(unchecked, 2, "{report:#}");
+    assert!(sequence.runs().is_empty(), "a dry run executes no command");
 }

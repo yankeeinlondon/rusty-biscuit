@@ -2,17 +2,14 @@
 title: Rendezvous — Current State
 date: 2026-07-16
 status: orientation / state-of-the-world
-parent_feature: 2026-05-24-remote-signal
 blast_radius: ""
 ---
 
 # Rendezvous — Current State
 
-> **Naming note.** This package was originally specced as **`remote-signal`**
-> (see `claudine/features/_completed/2026-05-24-remote-signal/spec.md`). It has
-> since been renamed to **`rendezvous`**. The crates, binaries, endpoint env
-> vars, and mDNS service labels all use the new name; some research docs under
-> `claudine/docs/research/external-crates/rendezvous/` still carry the old phrasing in prose.
+> **Naming note.** The crates, binaries, endpoint environment variables, and
+> mDNS service labels all use **`rendezvous`**. The earlier name for the
+> project was **`remote-signal`**.
 
 > **Local IPC.** The local control plane described below is documented
 > authoritatively in [`local-ipc.md`](./local-ipc.md) — transport selection,

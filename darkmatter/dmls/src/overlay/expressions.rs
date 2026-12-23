@@ -23,7 +23,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 use simplified_schema::expression::scan::expression_region_at;
 use simplified_schema::simplified::serialize_property_atom;
-use simplified_schema::{PropertyDef, TypeExpr};
+use simplified_schema::{Constraint, PropertyDef, TypeExpr};
 use simplified_schema::{DecodedScalar, decode_scalar, decode_scalar_node};
 use darkmatter::markdown::span::SourceSpan;
 use serde::{Deserialize, Serialize};
@@ -186,6 +186,14 @@ impl ScalarProjection {
             _ => return Some(whole()),
         };
         Some((Self { scalar: entry.value_span.clone(), mode: exact, cursor_map: None }, scalar.clone()))
+    }
+
+    /// The projection and analyzed text of an alias (`*name`) to a scalar:
+    /// the definition's text, ranged on the alias, where the value is used.
+    /// Never exact. `None` for any other entry or an unresolved alias.
+    pub fn for_alias(entry: &FmEntry) -> Option<(Self, String)> {
+        let target = entry.alias_target.as_ref().filter(|_| entry.kind == FmValueKind::Alias)?;
+        Some((Self { scalar: entry.value_span.clone(), mode: ProjectionMode::Whole, cursor_map: None }, target.to_string()))
     }
 
     /// Whether ranges and edits in this scalar are exact.
@@ -1214,6 +1222,10 @@ fn member_summary(def: &PropertyDef) -> String {
             _ => {
                 let mut bare = (*atom).clone();
                 bare.description = None;
+                // A `category(...)` only places the member under a report
+                // heading; it is not part of the type a reader writes against.
+                bare.constraints.retain(|constraint| !matches!(constraint, Constraint::Category(_)));
+                bare.array_constraints.retain(|constraint| !matches!(constraint, Constraint::Category(_)));
                 serialize_property_atom(&bare)
             }
         })
@@ -1255,6 +1267,41 @@ pub fn current_member_candidates(partial: &str, catalog: &GlobalCatalog) -> Vec<
         .collect()
 }
 
+/// Where one of Darkmatter's built-in globals, or one of its members, is
+/// declared among the compiled-in schema sources.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltInDeclaration<'a> {
+    /// The declaring file's repository-relative path.
+    pub source: &'a str,
+    /// 1-based.
+    pub line: usize,
+    /// 1-based, in characters.
+    pub column: usize,
+    /// The text declared there.
+    pub label: &'a str,
+}
+
+/// Where the built-in global `root`, or its member `member`, is declared.
+/// `None` for any other root, and for a member its declaration does not name.
+pub fn built_in_declaration<'a>(root: &'a str, member: Option<&'a str>) -> Option<BuiltInDeclaration<'a>> {
+    let provenance = GlobalCatalog::darkmatter().global(root)?.provenance()?;
+    Some(match member {
+        None => BuiltInDeclaration { source: &provenance.source, line: provenance.line, column: provenance.column, label: root },
+        Some(member) => {
+            let at = provenance.members.get(member)?;
+            BuiltInDeclaration { source: &at.source, line: at.line, column: at.column, label: member }
+        }
+    })
+}
+
+/// The hover line naming the compiled-in file that declares the built-in
+/// global or member `name` (`env`, `err.code.x`), if one does.
+fn declared_in(name: &str) -> Option<String> {
+    let mut segments = name.split('.');
+    let at = built_in_declaration(segments.next()?, segments.next())?;
+    Some(format!("Declared in `{}`.", at.source))
+}
+
 /// The hover block for `current.<member>` (and a path below it) under the
 /// selected catalog: the member's declared type and description, observed
 /// when the expression is evaluated. `None` for a path the catalog does not
@@ -1263,7 +1310,9 @@ pub fn current_member_hover(name: &str, catalog: &GlobalCatalog) -> Option<Strin
     let path = current_member_path(name)?;
     let member = catalog.current_member(path.split('.').next().unwrap_or(path))?;
     let declared = match member.origin {
-        CurrentMemberOrigin::Base => format!(" Declared in `{}`.", darkmatter::markdown::schemas::catalog::CURRENT_BASE_PATH),
+        CurrentMemberOrigin::Base => {
+            built_in_declaration(CURRENT_ROOT, Some(member.name)).map(|at| format!(" Declared in `{}`.", at.source)).unwrap_or_default()
+        }
         CurrentMemberOrigin::Extension => String::new(),
     };
     Some(format!(
@@ -1335,7 +1384,7 @@ pub fn event_global_hover(name: &str, event: &StackEvent) -> Option<String> {
     if let Some(member) = member
         && let Some(def) = GlobalCatalog::darkmatter()
             .global(root)
-            .and_then(|declaration| declaration.member(member.split('.').next().unwrap_or(member)))
+            .and_then(|declaration| declaration.member(member))
     {
         block.push_str(&format!("\n\n**`{root}.{member}`** — {}", member_summary(def)));
     }
@@ -1535,6 +1584,9 @@ fn hover_markdown_from(
                 "\n\n{}\n\nThe `ctx` variable is evaluated at _compose_ time (rather than now).",
                 format_ctx_hover_block(descriptor)
             ));
+            if let Some(line) = declared_in(&name) {
+                value.push_str(&format!(" {line}"));
+            }
         }
     } else if let Some(block) = current_member_path(&name)
         .is_some()
@@ -1549,9 +1601,15 @@ fn hover_markdown_from(
         // A reserved root shadows a same-named frontmatter key, so its catalog
         // description wins over any static value.
         value.push_str(&format!("\n\n**`{}`** — {}", root.name, root.description));
+        if let Some(line) = declared_in(&name) {
+            value.push_str(&format!("\n\n{line}"));
+        }
     } else if let Some(block) = event.and_then(|event| event_global_hover(&name, event)) {
         // An event's global shadows a same-named frontmatter key.
         value.push_str(&format!("\n\n{block}"));
+        if let Some(line) = declared_in(&name) {
+            value.push_str(&format!("\n\n{line}"));
+        }
     } else if let Some(member) = frontmatter_member {
         if let Some(scalar) = frontmatter_scalar(member) {
             value.push_str(&format!("\n\nStatic value: `{scalar}` (from frontmatter `{member}`)"));
@@ -1725,6 +1783,20 @@ pub fn unavailable_global_reads(expr: &SpannedExpr, view: &BindingView) -> Vec<(
             _ => None,
         })
         .collect()
+}
+
+/// Typed unavailable bindings for event classification at the editor boundary.
+pub(crate) fn unavailable_global_findings(
+    expr: &SpannedExpr,
+    view: &BindingView,
+) -> Vec<(SourceSpan, darkmatter::markdown::compose::expression::binding::UnavailableBinding)> {
+    validate_expression(expr, view).into_iter().filter_map(|(span, error)| match error {
+        ExpressionError::Binding(binding) => match *binding {
+            BindingError::Unavailable(unavailable) => Some((span, *unavailable)),
+            _ => None,
+        },
+        _ => None,
+    }).collect()
 }
 
 /// The message for a `dm.expression.unknown_function` diagnostic.

@@ -323,7 +323,12 @@ fn compose_partial(root: &Path, options: ComposeOptions) -> PartialCompose {
             .warnings
             .iter()
             .filter(|warning| warning.message.contains("Partial runtime capture"))
-            .map(|warning| warning.message.clone())
+            .map(|warning| {
+                let diagnostic = darkmatter::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+                assert!(diagnostic.event.occurrence().is_none());
+                assert_eq!(diagnostic.severity, darkmatter::findings::Severity::Warning);
+                warning.message.clone()
+            })
             .collect(),
         hits: report.cache_stats.map_or(0, |stats| stats.hits),
     }

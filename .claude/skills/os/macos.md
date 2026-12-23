@@ -21,6 +21,23 @@ repository defects.
   you compare (see `launched_spelling` in
   `claudine/cli/tests/l1/ctx_launch_anchor.rs`). This is the macOS form of the
   Windows short-name trap ([windows-paths.md](windows-paths.md)).
+- **Reproduce the `/var` split on Linux** by pointing `TMPDIR` at a symlink:
+  `mkdir -p /tmp/real && ln -sfn /tmp/real /tmp/link && TMPDIR=/tmp/link just
+  test-slice '…'`. Fixtures then spell paths `/tmp/link/…` while the CLI
+  resolves `/tmp/real/…`, and a lexical path comparison fails exactly as on
+  macOS (the Claudine dry-run check's "root wrote this inherited value" test
+  reproduced all three of its macOS failures this way).
+- **The `/var/…` spelling is a substring of `/private/var/…`.** A helper that
+  asks "which spelling does this message contain" and tries the raw one first
+  always answers "raw" here, even when the message holds the canonical one.
+  Try the canonical spelling first (`reported_source` in
+  `claudine/lib/src/composition/sequence/task/tests.rs`).
+- **A temp path here is about 50 characters longer than on Linux**
+  (`/var/folders/<2>/<30>/T/…`). A log entry that prints one wraps earlier in
+  an 80-column test terminal, so a sentence the test looks for can be split
+  across two lines with a `┃` bar between them. Linux, Windows, and WSL do not
+  show it. Before `contains`, replace `┃` with a space and collapse
+  whitespace; `replace('\n', " ")` alone leaves the bar in.
 - **The same split happens in production.** `current_dir()` is physical
   (`/private/var/…`), while `$HOME` keeps the spelling it was set with
   (`/var/…`). A lexical `launch == home` check silently misses. An in-process
@@ -39,6 +56,17 @@ repository defects.
   context and the path judged against it in one spelling
   (`SourceRepositories::own_repository_derivation`, `schemas::base_dir_for`).
   Linux CI never sees this; reproduce on `BUILD_MACOS`.
+- **A selected file crosses requests in either spelling.** A sequence opened
+  as `/var/…` hands its task a file below `/var/…` while Git, and so the
+  task's launch root, reports `/private/var/…`. The task then spells the file
+  absolute instead of checkout-relative, or (when the sequence's own
+  `for_source` context fails containment) reports `missing-context`. Launching
+  `claudine sequence` through a symlinked parent on Linux
+  (`workspace/alias -> cwd`, `ambient_context(&alias)`) reproduces both; see
+  `with_file_provenance::file_value_a_sequence_*_through_an_aliased_checkout_*`.
+  Fixing it by respelling a document's path changes what reports print for it
+  (`reference_report_baselines` on macOS), so check those baselines whenever
+  path spelling changes.
 - **macOS sweeps old files under `/tmp` but leaves populated directories.** A
   git worktree there loses its small `.git` pointer file first, and
   `git worktree list` then shows it as `prunable`. That is not corruption: run
@@ -122,6 +150,15 @@ Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
 `/Library/Developer/CommandLineTools/usr/bin/git`, which a fixture that
 takes `git` from `PATH` pays on every call.
+
+## Loopback connections
+
+- **Connecting to a TCP port that is bound but not listening times out here**
+  (`ETIMEDOUT`, error 60, after about 8 s); Linux refuses at once. A test that
+  wants "connection refused" must connect to a closed port: bind a listener,
+  read its address, and drop it before connecting, as
+  `http_connection_failure_is_unreachable` in
+  `claudine/lib/src/diagnostics/user_events/tests.rs` does.
 
 ## Process groups
 
@@ -317,9 +354,10 @@ no longer watches files, so its user docs no longer describe fseventsd.
 ## Host conditions that look like repo failures
 
 - **`just cross-check … --os macos` fails with `line N: just: command not
-  found` after the archive builds (seen 2026-11-30 on `bolt`).** The remote
+  found` after the archive builds (seen 2026-11-30 on `bolt`; fixed there on
+  2026-12-07 by installing `just` into `~/.cargo/bin`).** The remote
   run is `bash -lc`, and `bolt`'s bash login profile puts `~/.cargo/bin` on
-  `PATH` but not `/opt/homebrew/bin`, where `just` lives. The clone is already
+  `PATH` but not `/opt/homebrew/bin`, where `just` used to live. The clone is already
   checked out at the tested revision, so run the same tests there directly:
   `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit && cargo nextest run -p <pkg> --features … <filters>'`.
   On the same host, every `CliProcessFixture` spawn of `claudine context` or

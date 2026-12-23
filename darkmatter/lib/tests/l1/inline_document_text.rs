@@ -129,7 +129,7 @@ fn restore_refuses_an_indented_root_through_the_public_api() {
 
     for (current, snapshot) in [(indented, column_zero), (column_zero, indented)] {
         match restore_properties_text(current, snapshot, &["prompt", "hash", "last_updated"]) {
-            Err(MarkdownError::FrontmatterTextEdit { reason }) => assert!(
+            Err(MarkdownError::FrontmatterTextEdit { reason, .. }) => assert!(
                 reason.starts_with("frontmatter root mapping is indented by 4 spaces")
                     && reason.contains("md clean --save"),
                 "{reason}"

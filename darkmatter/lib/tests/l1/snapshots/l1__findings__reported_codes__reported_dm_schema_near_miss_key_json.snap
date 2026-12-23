@@ -1,24 +1,36 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.schema.near_miss_key",
-      "severity": "warning",
-      "message": "key `promt` is not a declared field, so it is kept as data",
-      "source": {
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
+      "severity": "warn",
+      "app": "md",
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/doc.md",
         "line": 6,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "did you mean `prompt`?"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "near_miss_key",
+        "property": "/promt",
+        "via": "frontmatter",
+        "suggestions": [
+          "prompt"
+        ],
+        "certain": true
+      },
+      "title": "Unknown Parameter: /promt",
+      "message": "`/promt` is not a declared key, so its value is kept as plain data. If you meant a declared key, rename it.\n\nDid you mean:\n\n- `prompt`\n\nThe value comes from the document's frontmatter."
     }
   ],
   "counts": {

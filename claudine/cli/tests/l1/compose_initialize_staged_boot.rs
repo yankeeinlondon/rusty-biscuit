@@ -148,7 +148,7 @@ fn compose_initialize_creates_a_file_the_body_includes() {
     );
     assert!(
         !output.contains("approval"),
-        "`-y` approves every staged command without a prompt:\n{output}"
+        "a staged document without a shell command asks for no approval:\n{output}"
     );
     assert!(!staged.fixture.audio_spool().exists());
 }
@@ -314,7 +314,7 @@ fn a_file_still_missing_after_initialize_blocks_once_without_launching() {
 
     assert!(!success, "a missing include after initialize must fail:\n{output}");
     assert_eq!(
-        output.matches("File not found").count(),
+        output.matches("(transclude/missing-file)").count(),
         1,
         "the typed missing-file diagnostic renders exactly once:\n{output}"
     );
@@ -342,7 +342,7 @@ fn a_document_without_initialize_still_fails_eagerly_on_a_missing_include() {
 
     assert!(!success, "{output}");
     assert!(
-        output.contains("TransclusionError") && output.contains(&format!("File not found: {GENERATED}")),
+        output.contains("(transclude/missing-file)") && output.contains(GENERATED),
         "the eager boundary keeps its typed diagnostic:\n{output}"
     );
     assert!(
@@ -415,7 +415,21 @@ fn an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered() {
     let (success, output) = staged.run(&["compose", doc.to_str().unwrap(), "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains("is not valid in") && output.contains("initialize"), "{output}");
+    const EXPLANATION: &str = "The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.";
+    const REMEDY: &str = "Move the command to `start` or a later event.";
+    const OVERLAY: &str = "If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.";
+    const UNPREPARED: &str = "The message for this event could not be prepared.";
+    let entry = output.find("■ Error: Shell Not Allowed in Initialize").map(|at| &output[at..]).unwrap_or_else(|| panic!("{output}"));
+    let words = common::report_words(entry);
+    assert!(words.starts_with("■ Error: Shell Not Allowed in Initialize: initialize[0].shell (lifecycle/not-allowed/shell)"), "{output}");
+    assert!(words.contains(&format!("{EXPLANATION} {REMEDY} {OVERLAY} doc.md")), "{output}");
+    assert_eq!(output.matches("(lifecycle/not-allowed/shell)").count(), 1, "{output}");
+    assert!(!output.contains(UNPREPARED), "{output}");
+    // The producer captures no source site, so the entry ends at its one location link.
+    let rows: Vec<&str> = entry.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows.iter().filter(|row| **row == "┃ doc.md").count(), 1, "{output}");
+    assert_eq!(rows.last(), Some(&"┃ doc.md"), "{output}");
+    assert!(!entry.contains('▶') && !entry.contains('│') && !entry.contains("touch"), "{output}");
     assert_no_early_discovery(&output);
     assert!(!effect.exists(), "the unapproved command ran:\n{output}");
     assert!(
@@ -423,6 +437,33 @@ fn an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered() {
         "a refused gate precedes the document's lifecycle, so nothing is caught:\n{output}"
     );
     assert!(!staged.prompt.exists(), "{output}");
+
+    // The refusal precedes the document's lifecycle, so no handler reads it: the
+    // passive check's envelope is its machine view.
+    let checked = staged.fixture.command().args(["compose", doc.to_str().unwrap(), "--claude", "--dry-run", "--json"]).output().unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&checked.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&checked.stderr)));
+    let rows: Vec<&serde_json::Value> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == "lifecycle/not-allowed/shell").collect();
+    let [row] = rows.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(row["title"], "Shell Not Allowed in Initialize: initialize[0].shell", "{row:#}");
+    // Closed detail: the members the template declares, and no prose member.
+    assert_eq!(
+        row["detail"],
+        serde_json::json!({
+            "reason": "initialize_shell",
+            "property": "initialize[0].shell",
+            "action": "shell",
+            "event": "initialize",
+            "certain": true,
+        }),
+        "{row:#}"
+    );
+    let message = row["message"].as_str().unwrap();
+    assert_eq!(message, format!("{EXPLANATION}\n\n{REMEDY}\n\n{OVERLAY}"), "the message is the template's prose alone");
+    assert!(!message.contains("::code") && !message.contains("touch"), "{message}");
+    assert!(row.get("hint").is_none() && row.get("notes").is_none(), "{row:#}");
+    assert!(!effect.exists() && staged.events().is_empty() && !staged.prompt.exists(), "the check ran or launched something: {envelope:#}");
 }
 
 #[test]
@@ -448,7 +489,8 @@ fn initialize_shells_are_forbidden_even_with_yolo_across_entry_paths() {
         let entry = if command == "sequence" { "seq.yaml" } else if proxy { "router.md" } else { "target.md" };
         let (success, output) = staged.run(&[command, entry, "--claude", "-y"]);
         assert!(!success, "{command}, proxy={proxy}, looping={looping}: {output}");
-        assert!(output.contains("is not valid in") && output.contains("initialize"), "{output}");
+        let words = common::report_words(&output);
+        assert!(words.contains("(lifecycle/not-allowed/shell)") && words.contains("Initialization is shell-free"), "{output}");
         assert!(!effect.exists(), "{output}");
         assert!(!staged.prompt.exists(), "provider launched: {output}");
     }
@@ -521,7 +563,7 @@ mod early_catch_shells_cannot_run_or_enable_another_catch_shell {
             if yolo { args.push("-y"); }
             let (success, output) = staged.run(&args);
             assert!(!success, "{trigger}, yolo={yolo}: {output}");
-            assert!(output.contains("shell commands are forbidden"), "{trigger}: {output}");
+            assert!(common::report_words(&output).contains("before the shell preflight approved any command"), "{trigger}: {output}");
             for event in ["blocked", "failure", "finalize"] {
                 assert!(!staged.fixture.workspace_path().join(format!("{event}-shell")).exists(), "{trigger}: {output}");
                 assert!(staged.events().iter().filter(|value| *value == event).count() <= 1, "catch repeated: {output}");
@@ -542,39 +584,66 @@ mod early_catch_shells_cannot_run_or_enable_another_catch_shell {
 /// shells before any approval. Each entry that reaches the shared staged boot —
 /// direct, an adopted proxy target, and a loop-owning target — must refuse
 /// both, route each catch once, and never launch the provider.
-#[test]
-fn the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path() {
+fn the_reviewed_early_catch_shell_trigger_is_refused(entry: &str, looping: bool, yolo: bool) {
     const LOOP: &str = "phase: 1\nloop:\n  until: 'phase > 1'\n  action: 'increment(phase)'\n  max: 5\n";
-    for (entry, looping) in [("doc.md", false), ("router.md", false), ("doc.md", true), ("router.md", true)] {
-        for yolo in [false, true] {
-            let staged = Staged::new("reviewed-early-catch-shell");
-            staged.install_compose_provider();
-            let blocked = staged.fixture.workspace_path().join("unapproved-blocked");
-            let finalize = staged.fixture.workspace_path().join("unapproved-finalize");
-            staged.write_doc("doc.md", &format!(
-                "---\n{}initialize:\n    - {{ensure_file: marker.md}}\n\
-                 blocked:\n    - {{append_line: ['events.log', 'blocked']}}\n    \
-                 - {{shell: \"touch {}\"}}\n\
-                 finalize:\n    - {{append_line: ['events.log', 'finalize']}}\n    \
-                 - {{shell: \"touch {}\"}}\n---\n::file ./missing.md\n",
-                if looping { LOOP } else { "" }, blocked.display(), finalize.display(),
-            ));
-            staged.write_doc("router.md", "---\ninitialize:\n    - {proxy: './doc.md'}\n---\nRouter\n");
-            let mut args = vec!["compose", entry, "--claude"];
-            if yolo {
-                args.push("-y");
-            }
-
-            let (success, output) = staged.run(&args);
-
-            let case = format!("{entry}, looping={looping}, yolo={yolo}");
-            assert!(!success, "{case}: {output}");
-            assert_eq!(output.matches("shell commands are forbidden").count(), 2, "{case}: {output}");
-            assert!(!blocked.exists() && !finalize.exists(), "{case}: a catch shell ran:\n{output}");
-            assert_eq!(staged.events(), ["blocked", "finalize"], "{case}: {output}");
-            assert!(!staged.prompt.exists(), "{case}: provider launched:\n{output}");
-        }
+    let staged = Staged::new("reviewed-early-catch-shell");
+    staged.install_compose_provider();
+    let blocked = staged.fixture.workspace_path().join("unapproved-blocked");
+    let finalize = staged.fixture.workspace_path().join("unapproved-finalize");
+    staged.write_doc("doc.md", &format!(
+        "---\n{}initialize:\n    - {{ensure_file: marker.md}}\n\
+         blocked:\n    - {{append_line: ['events.log', 'blocked']}}\n    \
+         - {{shell: \"touch {}\"}}\n\
+         finalize:\n    - {{append_line: ['events.log', 'finalize']}}\n    \
+         - {{shell: \"touch {}\"}}\n---\n::file ./missing.md\n",
+        if looping { LOOP } else { "" }, blocked.display(), finalize.display(),
+    ));
+    staged.write_doc("router.md", "---\ninitialize:\n    - {proxy: './doc.md'}\n---\nRouter\n");
+    let mut args = vec!["compose", entry, "--claude"];
+    if yolo {
+        args.push("-y");
     }
+
+    let (success, output) = staged.run(&args);
+
+    assert!(!success, "{output}");
+    assert_eq!(common::report_words(&output).matches("before the shell preflight approved any command").count(), 2, "{output}");
+    assert!(!blocked.exists() && !finalize.exists(), "a catch shell ran:\n{output}");
+    assert_eq!(staged.events(), ["blocked", "finalize"], "{output}");
+    assert!(!staged.prompt.exists(), "provider launched:\n{output}");
+}
+
+// One test per entry path: each spawns the CLI, and eight spawns in one test
+// pass 5 s on a loaded runner.
+macro_rules! early_catch_shell_entries {
+    ($($name:ident: ($entry:literal, $looping:literal, $yolo:literal),)+) => {
+        mod the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path {
+            $(#[test] fn $name() { super::the_reviewed_early_catch_shell_trigger_is_refused($entry, $looping, $yolo); })+
+
+            #[test]
+            fn every_entry_path_has_a_test() {
+                let mut expected = Vec::new();
+                for entry in ["doc.md", "router.md"] {
+                    for looping in [false, true] {
+                        for yolo in [false, true] {
+                            expected.push((entry, looping, yolo));
+                        }
+                    }
+                }
+                assert_eq!(vec![$(($entry, $looping, $yolo)),+], expected);
+            }
+        }
+    };
+}
+early_catch_shell_entries! {
+    direct: ("doc.md", false, false),
+    direct_yolo: ("doc.md", false, true),
+    direct_looping: ("doc.md", true, false),
+    direct_looping_yolo: ("doc.md", true, true),
+    proxied: ("router.md", false, false),
+    proxied_yolo: ("router.md", false, true),
+    proxied_looping: ("router.md", true, false),
+    proxied_looping_yolo: ("router.md", true, true),
 }
 
 #[test]
@@ -586,6 +655,13 @@ fn approved_start_shell_runs_once_after_shell_free_initialization() {
         "---\n{CREATING_INITIALIZE}start:\n    - {{shell: \"printf 'ran\\n' >> {}\"}}\n---\n::file {GENERATED}\n",
         effect.display(),
     ));
+    // The rule's command holds a newline, which `write_shell_permissions`
+    // would read as two rules.
+    let rule = format!("exact printf 'ran\n' >> {}", effect.display());
+    common::write(
+        &staged.fixture.home().join(".darkmatter.yaml"),
+        &format!("permissions:\n  shell-commands: [{}]\n", serde_json::to_string(&rule).unwrap()),
+    );
     let (success, output) = staged.run(&["compose", "doc.md", "--claude", "-y"]);
     assert!(success, "{output}");
     assert_eq!(fs::read_to_string(effect).unwrap(), "ran\n", "{output}");

@@ -17,7 +17,7 @@ use common::{CliProcessFixture, strip_ansi, write_executable};
 #[cfg(unix)]
 #[test]
 fn sequence_aggregates_missing_required_properties_across_steps() {
-    // A non-TTY sequence run with `$schema` declaring a required property
+    // A non-TTY sequence run with `$schema` declaring an eager required property
     // that no step supplies must abort BEFORE any provider session is
     // launched, surfacing every failing step in a single error.
     let fixture = CliProcessFixture::named("sequence-unsupported-shape");
@@ -28,7 +28,7 @@ fn sequence_aggregates_missing_required_properties_across_steps() {
         &md_file,
         r#"---
 $schema:
-  topic: 'string(required)'
+  topic: 'string(required; eager)'
 sequence:
   - alpha
   - beta
@@ -141,7 +141,7 @@ fn sequence_unsupported_shape_surfaces_typed_error_under_tty_pref() {
         &md_file,
         r#"---
 $schema:
-  config: 'object(required)'
+  config: 'object(required; eager)'
 sequence:
   - alpha
   - beta
@@ -359,7 +359,7 @@ Step {{seq}} with tier {{tier}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        plain.contains("parameters/invalid-value"),
         "expected SchemaValidation surface for shell-expanded sequence step; stderr:\n{plain}"
     );
     assert!(
@@ -425,17 +425,15 @@ Step {{{{ seq.name }}}}: {{{{ loaded_title }}}}
     // The prose renderer hard-wraps the error inside a box at the terminal
     // width, so the message can be split across rows. Drop the box borders and
     // collapse whitespace runs before matching — the assertion is that the
-    // typed fence error reaches the operator, not that it fits on one line.
+    // typed parse refusal reaches the operator, not that it fits on one line.
     let collapsed = plain
         .replace('┃', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        collapsed.contains("frontmatter fence must be exactly")
-            || collapsed.contains("FrontmatterFenceMismatch")
-            || collapsed.contains("exactly three dashes"),
-        "expected typed malformed-fence error from the step document; stderr:\n{plain}"
+        collapsed.contains("(expression/arguments/invalid-value)") && collapsed.contains("as Markdown. Correct that file."),
+        "expected the typed Markdown-parse refusal of the step document; stderr:\n{plain}"
     );
     assert!(
         collapsed.contains("bad.md"),
@@ -443,8 +441,7 @@ Step {{{{ seq.name }}}}: {{{{ loaded_title }}}}
     );
     assert!(
         !plain.contains("missing properties")
-            && !plain.contains("No model specified")
-            && !plain.contains("No runnable providers"),
+            && !plain.contains("(agent/missing)"),
         "malformed step document must not degrade to a generic sequence/provider error; stderr:\n{plain}"
     );
     assert!(
@@ -531,7 +528,7 @@ Step {{ seq }}.
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        collapsed.to_ascii_lowercase().contains("schema validation failed for"),
+        collapsed.contains("parameters/missing-file"),
         "expected the typed schema surface; stderr:\n{plain}"
     );
     assert!(
@@ -543,7 +540,7 @@ Step {{ seq }}.
         "the diagnostic must name the target's own property; stderr:\n{plain}"
     );
     assert!(
-        collapsed.contains("no existing file matched reference"),
+        collapsed.contains("no file exists there"),
         "expected the actionable unresolved-file reason; stderr:\n{plain}"
     );
     assert!(
@@ -565,4 +562,205 @@ Step {{ seq }}.
         !count_path.exists(),
         "no provider session may launch for an unresolved supplied partial"
     );
+}
+
+// ============================================================================
+// Declaration shapes at each admission route
+// ============================================================================
+//
+// One sequence writes every accepted special shape (an empty
+// `default-values`, a null fallback entry, an empty `with`, a null `with`
+// entry, an action with no `with`, and an empty typed list) and runs. Each
+// refusal is that sequence with one declaration changed: the run names the
+// registered code and where the declaration was written, and launches
+// nothing. The full matrix of shapes is proven in-process by
+// `composition::sequence::preflight::declaration_shapes_tests`.
+
+#[cfg(feature = "test-fixtures")]
+mod declaration_shapes {
+    use super::*;
+
+    const SEQUENCE: &str = "kind: sequence\ndefault-values: {}\nstart: [{ append_line: [events.log, started] }]\nsequence:\n  - name: typed\n    prompt: ./typed.md\n    with: { ranks: [] }\n  - name: cleared\n    prompt: ./leaf.md\n    default-values: { region: null }\n    with: { topic: null }\n  - name: empty\n    prompt: ./leaf.md\n    with: {}\n  - name: routed\n    prompt: ./router.md\n";
+    const LEAF: &str = "---\nagent: goose\n$schema: { topic: string }\ntopic: own\n---\nLeaf [{{ topic }}].\n";
+    const TYPED: &str = "---\nagent: goose\n$schema:\n  ranks: 'number[]'\n---\nRanks {{ ranks }}.\n";
+    const ROUTER: &str = "---\nagent: goose\ninitialize:\n  - proxy: { target: ./leaf.md }\n---\nRouter.\n";
+
+    struct Run {
+        code: Option<i32>,
+        /// Stderr without color, frame, or wrapping.
+        report: String,
+        prompts: Vec<String>,
+        started: bool,
+    }
+
+    /// Runs [`SEQUENCE`] with `from` replaced by `to` in `file`.
+    fn run(file: &str, from: &str, to: &str) -> Run {
+        let fixture = CliProcessFixture::named("sequence-declaration-shapes");
+        for (name, text) in [("seq.yaml", SEQUENCE), ("leaf.md", LEAF), ("typed.md", TYPED), ("router.md", ROUTER)] {
+            let text = if name == file { assert!(text.contains(from), "{name} has no `{from}`"); text.replace(from, to) } else { text.to_string() };
+            fs::write(fixture.cwd().join(name), text).unwrap();
+        }
+        spawn(&fixture, "sequence", "seq.yaml")
+    }
+
+    /// Runs `claudine <command> --yolo <entry>` over the fixture's files.
+    fn spawn(fixture: &CliProcessFixture, command: &str, entry: &str) -> Run {
+        fixture.install_fake_provider("goose");
+        let launches = fixture.cwd().join("launches");
+        let output = fixture.command().env("FAKE_DIR", &launches)
+            .args([command, "--yolo"]).arg(fixture.cwd().join(entry)).output().unwrap();
+        assert!(!fixture.audio_spool().exists());
+        let report = strip_ansi(&String::from_utf8_lossy(&output.stderr)).replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        Run {
+            code: output.status.code(),
+            report,
+            prompts: (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect(),
+            started: fixture.cwd().join("events.log").exists(),
+        }
+    }
+
+    #[test]
+    fn every_accepted_shape_runs() {
+        let run = run("seq.yaml", "kind: sequence\n", "kind: sequence\n");
+        assert_eq!(run.code, Some(0), "{}", run.report);
+        let bodies: Vec<&str> = run.prompts.iter().flat_map(|prompt| prompt.lines())
+            .filter(|line| line.starts_with("Leaf") || line.starts_with("Ranks")).collect();
+        assert_eq!(bodies, ["Ranks [].", "Leaf [].", "Leaf [own].", "Leaf [own]."], "{}", run.report);
+    }
+
+    /// The run failed with `code` at `location` before any provider launched.
+    fn assert_refused(run: &Run, code: &str, location: &str) {
+        assert_ne!(run.code, Some(0), "{}", run.report);
+        assert!(run.prompts.is_empty(), "launched {:?}: {}", run.prompts, run.report);
+        assert!(run.report.contains(&format!("({code})")), "{}", run.report);
+        assert!(run.report.contains(location), "no `{location}`: {}", run.report);
+    }
+
+    #[test]
+    fn a_null_root_default_values_is_refused_where_it_is_written() {
+        let run = run("seq.yaml", "default-values: {}\n", "default-values: null\n");
+        assert_refused(&run, "sequence/invalid-type", "seq.yaml:2:17");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    #[test]
+    fn a_list_task_default_values_is_refused_where_it_is_written() {
+        let run = run("seq.yaml", "default-values: { region: null }\n", "default-values: [west]\n");
+        assert_refused(&run, "sequence/invalid-type", "seq.yaml:10:21");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    #[test]
+    fn a_null_task_with_is_refused_at_its_property() {
+        let run = run("seq.yaml", "    with: {}\n", "    with: null\n");
+        assert_refused(&run, "lifecycle/invalid-type", "Invalid Lifecycle Shape: sequence[2].with");
+        assert!(run.report.contains("seq.yaml"), "{}", run.report);
+        assert!(!run.started, "{}", run.report);
+    }
+
+    #[test]
+    fn a_null_action_with_is_refused_where_it_is_written() {
+        let run = run("router.md", "target: ./leaf.md }", "target: ./leaf.md, with: null }");
+        assert_refused(&run, "lifecycle/invalid-type", "router.md:4:39");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    /// A prompt document's own `default-values` is judged by the contract
+    /// every document shares, on each route that admits the document:
+    /// `entry.md` composed directly, and `target.md` when `handoff` names
+    /// the directive (`proxy` or `prep`) that hands off to it from
+    /// `initialize`, with the target's declaration.
+    fn compose(own: &str, handoff: Option<(&str, &str)>) -> Run {
+        let fixture = CliProcessFixture::named("prompt-declaration-shapes");
+        let directive = handoff.map_or(String::new(), |(directive, _)| format!("initialize:\n  - {directive}: ./target.md\n"));
+        fs::write(fixture.cwd().join("entry.md"), format!("---\nagent: goose\ndefault-values: {own}\n{directive}---\nEntry [{{{{ region }}}}].\n")).unwrap();
+        if let Some((_, target)) = handoff {
+            fs::write(fixture.cwd().join("target.md"), format!("---\nagent: goose\ndefault-values: {target}\n---\nTarget [{{{{ region }}}}].\n")).unwrap();
+        }
+        spawn(&fixture, "compose", "entry.md")
+    }
+
+    #[test]
+    fn a_composed_prompts_own_fallback_reaches_it() {
+        let run = compose("{ region: west, other: null }", None);
+        assert_eq!(run.code, Some(0), "{}", run.report);
+        assert_eq!(run.prompts.len(), 1, "{}", run.report);
+        assert!(run.prompts[0].contains("Entry [west]."), "{:?}", run.prompts);
+    }
+
+    #[test]
+    fn a_handoff_targets_own_fallback_reaches_it() {
+        let run = compose("{}", Some(("proxy", "{ region: west }")));
+        assert_eq!(run.code, Some(0), "{}", run.report);
+        assert_eq!(run.prompts.len(), 1, "{}", run.report);
+        assert!(run.prompts[0].contains("Target [west]."), "{:?}", run.prompts);
+    }
+
+    #[test]
+    fn a_list_default_values_in_a_composed_prompt_is_refused_where_it_is_written() {
+        let run = compose("[west]", None);
+        assert_refused(&run, "parameters/invalid-type", "entry.md:3");
+        assert!(run.report.contains("Wrong Type for Parameter: /default-values"), "{}", run.report);
+    }
+
+    /// A handoff target's preparation judges its declaration before the
+    /// launch's schema verdict reads it.
+    #[test]
+    fn a_scalar_default_values_in_a_handoff_target_is_refused_where_it_is_written() {
+        let run = compose("{}", Some(("proxy", "west")));
+        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
+    }
+
+    #[test]
+    fn a_null_default_values_in_a_composed_prompt_is_refused_where_it_is_written() {
+        let run = compose("null", None);
+        assert_refused(&run, "sequence/invalid-type", "entry.md:3:17");
+    }
+
+    #[test]
+    fn a_reserved_default_values_entry_in_a_composed_prompt_is_refused_where_it_is_written() {
+        let run = compose("{ seq: 1 }", None);
+        assert_refused(&run, "sequence/not-allowed", "entry.md:3:19");
+    }
+
+    #[test]
+    fn a_null_default_values_in_a_proxy_target_is_refused_before_it_launches() {
+        let run = compose("{}", Some(("proxy", "null")));
+        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
+    }
+
+    /// The caller's own prompt never launches after the refused `prep`. A
+    /// failed `prep` is placed at the directive, as for any target failure.
+    #[test]
+    fn a_null_default_values_in_a_prep_target_is_refused_before_it_launches() {
+        let run = compose("{}", Some(("prep", "null")));
+        assert_refused(&run, "sequence/invalid-type", "`prep` of `./target.md` failed");
+    }
+
+    /// A task's prompt is judged by the sequence's pre-flight, so no task
+    /// runs.
+    #[test]
+    fn a_scalar_default_values_in_a_task_prompt_is_refused_before_any_task() {
+        let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: west\n");
+        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    #[test]
+    fn a_null_default_values_in_a_task_prompt_is_refused_before_any_task() {
+        let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: null\n");
+        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    /// The receiving document's `$schema` judges the list at the task's
+    /// turn: the report names the element, the document, and the `with:`
+    /// that supplied it.
+    #[test]
+    fn an_invalid_typed_list_element_is_refused_by_the_receiving_schema() {
+        let run = run("seq.yaml", "ranks: []", "ranks: [1, x]");
+        assert_refused(&run, "parameters/invalid-type", "Wrong Type for Parameter: /ranks/1");
+        assert!(run.report.contains("The value comes from the task's `with.ranks`."), "{}", run.report);
+        assert!(run.report.contains("typed.md"), "{}", run.report);
+    }
 }

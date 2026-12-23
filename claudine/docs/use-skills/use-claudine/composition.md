@@ -68,7 +68,9 @@ Go deep: read every caller.
 
 - **`ctx.*`** is Darkmatter's runtime context: dates, repository, packages,
   git state, OS, and hardware. `claudine context --values` lists every key
-  with its current value. `current.*` reads every `ctx` key live, at the
+  with its current value, one table per category (Date and Time,
+  Repository, File Changes, …). Categories only arrange the report: a
+  document still captures just the keys it reads. `current.*` reads every `ctx` key live, at the
   moment of evaluation, plus Claudine's two process-ID members below.
   `env.*` is the environment captured once per
   document.
@@ -85,8 +87,8 @@ Go deep: read every caller.
   example `items: "{ name: string }[]"`.
 - **A `::file` child** sees eligible parent frontmatter. A parent's
   `title`, `max_turns`, `prompt`, `prologue` and lifecycle events stay
-  local. Your own keys, `agent` and `model` pass down unless the schema
-  marks them `isolated`.
+  local. Your own keys, `agent` and `model` pass down unless the parent's
+  schema marks them `isolated`, and a value the child writes itself wins.
 - **`claudine context --expressions`** lists every function.
 
 ## Choosing the provider and model
@@ -99,9 +101,13 @@ Go deep: read every caller.
 - **Model.** The order is an explicit caller model, the provider's model
   environment variable, `MODEL`, effective frontmatter, data or schema
   defaults, then native provider configuration. `ctx.model` and the report
-  show the selected model. A task's `with.model` takes precedence over
-  a CLI model, which otherwise keeps its tier in each eligible nested
-  call. `with: {model: null}` clears that pin for one call. The child
+  show the selected model. A command-line model (`--model`, or `model=`
+  on a Markdown document) applies to every document the run reaches and
+  outranks a task's or handoff's `with.model`, even `with: {model: null}`.
+  Without one, `with.model` pins the model for that call only; the
+  called document passes it on as ordinary state. `with: {model: null}`
+  clears the document's and the caller's model for one call, so the
+  environment, fallbacks, and provider configuration decide. The child
   receives `MODEL` only when the launch forwards a model. OpenCode
   needs a model when non-interactive.
 - **Conflicts.** Supply each selection key once. `--claude agent=goose` and
@@ -115,7 +121,7 @@ Go deep: read every caller.
 | `prompt` | the prompt for `inline-compose` |
 | `sections` | the prompt as a heading → content mapping; schema-checked only, since `inline-compose` can't run it yet |
 | `interactive` | run interactively (not allowed in a sequence document) |
-| `yolo` | turn on the provider's permission bypass; it does **not** approve shell |
+| `yolo` | turn on the provider's permission bypass; it passes to called documents and does **not** approve shell |
 | `argv` | reserved: the extra bare words from the command line |
 | `timeout`, `step_timeout` (+ `_warn` variants) | run limits |
 | `loop`, `sequence` | repetition and orchestration |
@@ -130,7 +136,11 @@ Claudine's trigger schemas type these keys automatically, even with no
 - An invalid lifecycle stack, `loop`, `agent`, `model`, or timeout **blocks
   the launch**: `blocked` and `finalize` run, and no agent starts.
 - A schema problem with an optional key that your own `$schema` declares
-  is dropped with a warning.
+  is dropped with a warning. The whole top-level property is dropped
+  (`detail.property`); when one member of an object failed, the warning
+  names that member and `detail.pointer` holds its JSON Pointer
+  (`/settings/keeep`), with `detail.suggestions` or `detail.replacement`
+  when the schema offers one.
 - Redeclaring a Claudine key in your `$schema` takes it over.
 - An inline composition (`prompt`, `sections`, or `kind: inline-compose`,
   and no `sequence`) must set exactly one of `prompt` and `sections`. Both,
@@ -144,14 +154,65 @@ In your own `$schema`, a missing key and `null` are the same value:
 $schema:
   depth: number(default(2))             # missing or null → 2 (optional defaults are filled too)
   retries: number(required; default(3)) # missing or null → 3; never prompted
-  count: number(required)               # missing → prompted or MissingProperties; `count: null` → fails the type
+  topic: string(required; eager)        # missing → prompted or MissingProperties
+  count: number(required)               # missing → left for the agent; `count=null` from a caller → fails the type
 ```
 
 - **`required` only asks whether the key was written.** A written `null`
   meets it and is then judged by the type.
-- **`inline-compose` at launch** leaves a missing required, non-`eager`
-  value to the agent, but a value that resolves to `null` is type-checked
-  then: `foo: string(required)` holding `null` refuses the launch.
+- **At launch, `compose` and `inline-compose` collect only `required; eager`
+  values.** A missing required, non-`eager` value is left to the agent (or a
+  lifecycle `set`) and checked when the run completes; so is a `null` the
+  document itself writes for one, such as `foo: "{{{ spec ? spec : null }}}"`.
+  A value a caller supplies, `null` included, is type-checked at launch.
+- **A sequence or group needs its own `required` inputs before it starts**,
+  whether its task list is inline or in a referenced file. A body step that
+  sends the document's own prompt follows the prompt rule above.
+
+### When a deferred value arrives
+
+The body is composed before `start`, so give a value that `start` sets a
+fallback, or declare it `eager` if the prompt needs the real value:
+
+```markdown
+---
+$schema:
+  revision: string(required)
+start:
+  - set: { revision: ready }
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+The agent reads `Revision: (pending)`; the completion check sees
+`revision: ready`. What counts before that check: caller setters, `with:`,
+a `start` `set` or frontmatter write to the document, and, for
+`inline-compose` only, the agent's own edit. A `set` in a non-looping
+document's `initialize` does not count, and neither does anything in
+`success`, `finalize`, or `blocked`.
+
+Before `start`, each attempt checks whether every required, non-eager value
+can still arrive. It runs nothing to find out:
+
+| Finding | `compose` | `inline-compose` |
+|---|---|---|
+| may be missing or invalid | warning, runs | warning, runs; none if the authored `prompt` names the property as a whole word (`release-id` does not name `id`) |
+| certainly missing, no route out (`skip`, `proxy`, …) and no `retry`/`resume`/`proxy` left in `failure` or `finalize` | refused before `start`: `blocked`, then `finalize` | warning, runs |
+
+```yaml
+blocked:
+  - when: "err.code == 'output/required-property'"   # detail: property, problem (missing|invalid), certainty (certain|possible)
+    then:
+      - warn: "Pass {{ err.detail.property }}=<value>."
+failure:
+  - when: "err.code == 'output/invalid-value'"       # the completion check failed after launch
+    then:
+      - set_frontmatter: ["./doc.md", "revision", "fixed"]
+      - retry: 1
+```
+
+`blocked` cannot `retry` or `proxy`. A `prep` target runs its own check and
+its own `blocked`; the caller's `failure` sees the same `err.code`.
 
 ## Overrides from the command line
 
@@ -161,9 +222,110 @@ claudine compose @review.md --set '{target: "lib"}' depth=3     # setters beat -
 ```
 
 Values are parsed as JSON5 and fall back to a string. A relative file value
-resolves from the launch folder. Setters reach transcluded children, as in
+resolves from the launch folder. Once the schema selects the file, the
+document reads its Git-style path from the launch checkout's root (run from
+`sub/`, `spec=mod.md` reads `sub/mod.md`; a file outside the checkout reads
+as an absolute path), so `contains(ctx.dirty_files, spec)` works. File
+operations (`absolute(spec)`, `file_exists(spec)`, `::file {{{ spec }}}`,
+lifecycle file actions, `proxy`/`prep` targets) open the selected file, even
+when a same-named file sits beside the document. Shell placeholders receive
+the text, so a command that may run outside the repository root passes
+`{{{ absolute(spec) }}}`, and a sibling path is built as
+`{{{ dirname(absolute(spec)) + '/plan.md' }}}`. Setters reach transcluded children, as in
 `md compose`. If `prompt_for_missing` is `true` in config, Claudine asks for
-missing required values on a terminal.
+missing values it collects at launch on a terminal.
+
+## What a called document receives
+
+A sequence task, a `proxy`, and a `prep` each call another document. The
+called document starts with its own frontmatter, and its caller passes its
+state down. From highest to lowest:
+
+1. **Command-line setters** (`key=value`, `--set`, and `--claude`/`--model`
+   on a Markdown document) apply to every document the run reaches,
+   `prep` targets included.
+2. **The call's `with:`.** Each entry replaces the whole top-level key,
+   for that target only. `with: {key: null}` clears both the document's
+   and the caller's value, so only a fallback can fill the key.
+3. **The called document's own frontmatter.**
+4. **The caller's live state** at the call: what it wrote or inherited,
+   the `with:` it was called with, and its runtime `set` writes.
+
+A key still unset takes a fallback, nearest first: the task's own
+`default-values`, the caller's, those the caller received, the called
+document's own, then schema defaults. A `null` fallback entry supplies
+nothing. On any document, `default-values` is absent or a mapping: a whole
+`null`, list, or scalar is refused as `sequence/invalid-type` (reason
+`default_values_not_mapping`), and a key sequences reserve (`seq`,
+`group`, `loop`, `template`, …) as `sequence/not-allowed`, before the
+document launches. Where the document's schema check runs first, a list
+or scalar is refused instead as `parameters/invalid-type` (reason
+`type_mismatch`) at `/default-values`, as when you compose the prompt
+directly; a `null` is always `sequence/invalid-type`. A handler for a
+malformed declaration should match either code.
+
+- **The caller decides isolation.** A key any schema of the caller marks
+  `isolated` is not passed, nor is its fallback. Claudine isolates
+  `timeout`, `mode`, lifecycle events, and the other run controls; `agent`,
+  `model`, and `yolo` pass. A `with:` entry or a setter can still supply an
+  isolated key. The called document's own `isolated` marker blocks the
+  key only on the calls it makes.
+- **Mappings merge.** At each depth the called document's keys come first.
+  A scalar or list it writes replaces the caller's; a `null` it writes
+  takes the caller's.
+- **Passed values are data.** A `{{{ … }}}` or `$( … )` inside a passed
+  value stays literal.
+- **Files resolve beside their supplier.** An inherited `./spec.md`
+  resolves from the file that wrote it, however many calls it crosses; a
+  `set` value from the document that wrote it; a `with:` value from the
+  file that holds the call; a setter from the launch folder.
+- **A selected file passes as that file.** An inherited file, or a
+  whole-value copy such as `with: {spec: "{{{ spec }}}"}`, keeps the file
+  the caller selected through `proxy`, `prep`, sequence tasks, retries,
+  resumes, and loop passes. An explicit `with:` value brings its own file
+  and outranks the called document's default. Writing the same text as a
+  plain string (`set: {spec: "sub/mod.md"}`) drops the binding, and the
+  text is looked up again from the document that wrote it.
+- **`with:` lasts one hop.** When the target calls on without a `with:`
+  of its own, the value passes as ordinary state, and the next document's
+  own value wins over it.
+- **A value the caller only took from `default-values`** is passed as a
+  fallback, never as state.
+
+```yaml
+# router.md: target.md reads `topic` as auth and runs on Codex with
+# gpt-6.2-sol, unless it writes its own agent, model, or topic
+agent: codex
+model: gpt-6.2-sol
+topic: auth
+initialize:
+    - proxy: ./target.md
+```
+
+To make a value outrank what the target writes, pass it in `with:`. The
+full rule, with a precedence diagram, is "What a called document receives"
+in `claudine/docs/topics/flow-control/flow-control-reference.md`.
+
+`yolo` follows the same rule, under `--yolo` and `CLAUDINE_YOLO`, which
+outrank everything. To keep one called document supervised under a
+`yolo: true` caller, have it author `yolo: false`, or pass
+`with: { yolo: false }` at the call:
+
+```yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A caller whose `yolo` should go no further declares `yolo: boolean(isolated)`
+in its own `$schema`.
 
 ## The system prompt
 
@@ -191,17 +353,55 @@ to check the included section's commands.
   `$(…)`, and lifecycle `shell:`. Pre-flight asks for them all at once,
   before the run starts, including commands in branches that won't run.
 - **Choices:** exact command, typed shape
-  (`template git log origin/{{{ string }}}..HEAD`), whole program, once,
-  deny, or blacklist.
-- **Where approvals are saved:** `.darkmatter-shell-whitelist` and
-  `.darkmatter-shell-blacklist`, at the prompt's repository root.
+  (`template git log origin/{{{ string }}}..HEAD`), whole program, once, or
+  deny.
+- **Where approvals are saved:** `permissions.shell-commands` in your user
+  configuration: `~/.darkmatter.yaml`, or the file its `permissions` points
+  to (typically `~/.claudine/config.yaml`). A repository's own rules count
+  when its committed and working-copy configuration both allow the command.
 - **Without a terminal** on stdin and stderr, nothing is asked: an
-  unapproved command fails the run. `--yolo` or `CLAUDINE_YOLO` approves
-  everything for this run without saving anything, but the built-in
-  blacklist still refuses `rm`, `mv`, `curl`, `sudo`, `git push`, and
-  others.
+  unapproved command fails the run with `shell/not-approved/non-interactive`
+  (`err.detail.reason` is `approval_required`). Save the rules first for an
+  unattended run. The built-in blacklist refuses dangerous commands (`rm`,
+  `dd`, `chmod`, …) whatever is approved.
 - **A placeholder that evaluates to `null`** fails pre-flight. A command
   never runs with a missing value.
+
+**YOLO approves no shell command.** `--yolo`, `-y`, `CLAUDINE_YOLO=true`, and
+`yolo: true` only request the provider's own permission bypass:
+
+| Setting | Provider permission bypass | Claudine shell approval |
+| --- | --- | --- |
+| `--yolo` or `-y` | yes, for the invocation's launches | no |
+| `CLAUDINE_YOLO=true` | yes, for the invocation's launches | no |
+| `yolo: true` | yes, for that document and the documents it calls | no |
+
+When a document's own preflight refuses a missing approval just before a
+launch that asked for YOLO, `err.detail.provider_bypass_requested` is `true`
+and the message adds that YOLO covers only the provider's tool permissions.
+A refusal made before the launch settings are known, such as a sequence's
+audit of its whole task graph, carries neither, even under YOLO, so the
+field's absence does not mean YOLO was off. Handle the refusal by code and
+reason, which works either way: in `blocked` for the document's own command,
+or in the caller's `failure` when a called document's command was refused.
+
+```yaml
+failure:
+    - when: "err.code == 'shell/not-approved/non-interactive' && err.detail.reason == 'approval_required'"
+      warn: "Review shell approval for {{ err.detail.command }} before running again."
+```
+
+For an unattended run, save the rules ahead of time:
+
+```yaml
+# ~/.darkmatter.yaml, or the file its `permissions` points to
+permissions:
+    shell-commands:
+        - exact git --version
+```
+
+The full rules are in `claudine/docs/topics/pre-flight-checks.md`, under
+"YOLO and unattended runs".
 
 ## `inline-compose`: documents that write their own body
 
@@ -251,7 +451,12 @@ marked `[not evaluated in a dry run]`. The provider is chosen as a real run
 chooses it, so name one (`--claude`, `agent:`) for a clean report. Exit `2`
 for errors, `1` for warnings alone, and `0` for a clean or informational report.
 
-Each failed inclusion gets a row in the report. If a prompt includes the
+A missing required, non-`eager` property is reported as
+`output/required-property` at its `$schema` declaration: an error (exit `2`)
+when a `compose` run would refuse it, a warning (exit `1`) otherwise. A
+`set` in the document's `initialize` (without `loop:`) does not clear it.
+
+Each failed inclusion gets its own entry in the report. If a prompt includes the
 same child twice and that child has a missing inclusion, both occurrences
 appear.
 
@@ -260,3 +465,31 @@ property is absent, add it or supply a string with a caller setter such as
 `prompt='Review this draft.'`. If composition yields an empty inline prompt,
 write text in the value that supplied it. For an empty chained composition,
 add text to the Markdown body, `prologue:`, or `epilogue:`.
+
+
+## Document diagnostics
+
+A real run and a dry run show the same entry when they know the same document
+problem. For example, an unfinished expression is
+`■ Error: Malformed Expression (expression/malformed)` with its message
+(what is wrong and how to fix it; there is no separate `hint:` line) and its
+authored location. Where the message shows the authored lines of the
+problem, they follow the location, each line of the site flagged `▶`, with
+no line numbers. A setter or task input never borrows an excerpt from the
+document value it replaced. A warning can let a real run launch the provider
+while a dry run returns its warning status.
+
+A terminal report code describes the reported fact; a lifecycle handler reads
+the original typed failure. Continue to match the registered typed code:
+
+```yaml
+failure:
+  - when: "err.code == 'agent/missing'"
+    then:
+      - info: "Choose a model before retrying this task."
+```
+
+Document failures caught before cleanup are printed once before the
+`failure` and `finalize` output. Provider runtime failures and approval
+prompts retain their own output. Use `--dry-run --json` to read the report's
+codes and locations as data instead of parsing terminal text.

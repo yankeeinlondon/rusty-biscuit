@@ -114,7 +114,7 @@ fn pty_sequence_prompt_dedupes_and_launches_all_steps() {
         concat!(
             "---\n",
             "$schema:\n",
-            "  topic: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
             "sequence:\n",
             "  - alpha\n",
             "  - beta\n",
@@ -234,8 +234,8 @@ exit 0
         concat!(
             "---\n",
             "$schema:\n",
-            "  state: 'object(required)'\n",
-            "  topic: 'string(required)'\n",
+            "  state: 'object(required; eager)'\n",
+            "  topic: 'string(required; eager)'\n",
             "state: '{{ seq }}'\n",
             "sequence:\n",
             "  - alpha\n",
@@ -330,8 +330,8 @@ fn pty_sequence_status_report_honors_setter_supplied_required() {
         concat!(
             "---\n",
             "$schema:\n",
-            "  topic: 'string(required)'\n",
-            "  tier: 'string(required)'\n",
+            "  topic: 'string(required; eager)'\n",
+            "  tier: 'string(required; eager)'\n",
             "sequence:\n",
             "  - alpha\n",
             "  - beta\n",

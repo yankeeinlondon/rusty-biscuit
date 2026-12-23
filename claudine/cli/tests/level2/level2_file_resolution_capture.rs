@@ -184,7 +184,8 @@ fn wait_for_exit_marker(harness: &mut TmuxHarness, deadline: Duration) -> Captur
 /// Run `claudine compose --claude <router>` from the worktree root in a real
 /// pane and capture the result.
 fn run_in_pane(harness: &mut TmuxHarness, staged: &Staged) -> Capture {
-    let _ = harness.resize(120, 200);
+    // The ordered-candidate check reads whole absolute paths, including macOS temp paths.
+    let _ = harness.resize(200, 200);
 
     // This fixture runs under `FORCE_COLOR=1`, which an ambient `NO_COLOR` would
     // out-vote — see `common::clear_no_color`.
@@ -222,9 +223,11 @@ fn run_in_pane(harness: &mut TmuxHarness, staged: &Staged) -> Capture {
     capture
 }
 
-fn has_status_block(frame: &CapturedFrame) -> bool {
-    // The `Unresolvable file reference` headline is the resolution-failure block.
-    frame.plain.contains("Unresolvable file reference")
+fn reports_missing_sequence_target(frame: &CapturedFrame) -> bool {
+    frame.plain.lines().any(|line| {
+        // The title ends with the reference as written, then the code.
+        line.trim_start().starts_with("■ Error: Sequence Target Is Missing: ") && line.contains("(sequence/missing-file)")
+    })
 }
 
 /// The repository-scoped reference reaches the repository-root target and
@@ -242,7 +245,7 @@ fn level2_repository_scoped_reference_resolves_from_repository_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        !has_status_block(&capture.frame),
+        !reports_missing_sequence_target(&capture.frame),
         "the repository-scoped reference must resolve from the repository, not fail \
          resolution.\nplain:\n{}",
         capture.frame.plain
@@ -279,7 +282,7 @@ fn level2_explicit_reference_stays_source_relative_and_fails_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        has_status_block(&capture.frame),
+        reports_missing_sequence_target(&capture.frame),
         "an explicit `./` reference must fail when its source-relative candidate \
          is absent — it must NOT fall back to the repository root.\nplain:\n{}",
         capture.frame.plain
@@ -290,16 +293,20 @@ fn level2_explicit_reference_stays_source_relative_and_fails_in_tmux() {
     // back to the repository root. The attempted path re-enters `prompts/`,
     // doubling the segment (the authored `./` segment is preserved verbatim in
     // the rendered candidate, so accept either the normalized or literal form).
+    let tried: Vec<_> = capture.frame.plain.lines()
+        .filter_map(|line| line.trim_start().strip_prefix("┃ tried: ")).collect();
+    let [candidate] = tried.as_slice() else {
+        panic!("an explicit reference has exactly one candidate, got {tried:?}:\n{}", capture.frame.plain);
+    };
     assert!(
-        capture.frame.plain.contains("prompts/./prompts")
-            || capture.frame.plain.contains("prompts/prompts"),
+        candidate.contains("prompts/./prompts") || candidate.contains("prompts/prompts"),
         "the explicit reference must resolve against the doubled source-relative \
          path, not the repository-root twin.\nplain:\n{}",
         capture.frame.plain
     );
     assert!(
-        capture.frame.plain.contains("does not exist"),
-        "the failure must state the missing source-relative candidate.\nplain:\n{}",
+        capture.frame.plain.contains("no file exists there"),
+        "the failure must state that the source-relative candidate is absent.\nplain:\n{}",
         capture.frame.plain
     );
     assert!(
@@ -329,35 +336,19 @@ fn level2_implicit_no_match_lists_two_ordered_candidates_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        has_status_block(&capture.frame),
+        reports_missing_sequence_target(&capture.frame),
         "an implicit no-match must render the typed resolution block.\nplain:\n{}",
         capture.frame.plain
     );
 
     let plain = &capture.frame.plain;
-    assert!(
-        plain.contains("Tried:"),
-        "the report must enumerate the ordered candidate plan.\nplain:\n{plain}"
-    );
-
-    // Anchor the ordering check inside the "Tried:" list so the earlier
-    // reference/`does not exist` lines (which also name the bare path) cannot
-    // satisfy it. Within the list, the `prompts/`-nested source candidate must
-    // precede the bare repository candidate.
-    let tried = plain
-        .split("Tried:")
-        .nth(1)
-        .expect("the report must contain a Tried section");
-    let source_idx = tried
-        .find("prompts/missing/target.md")
-        .expect("the source candidate must be listed");
-    let repo_idx = tried
-        .rfind("missing/target.md")
-        .expect("the repository candidate must be listed");
-    assert!(
-        source_idx < repo_idx,
-        "candidates must be listed source-then-repository.\nplain:\n{plain}"
-    );
+    let tried: Vec<_> = plain.lines().filter_map(|line| line.trim_start().strip_prefix("┃ tried: ")).collect();
+    let [source, repository] = tried.as_slice() else {
+        panic!("expected exactly two attempted candidates, got {tried:?}:\n{plain}");
+    };
+    let root = repository.strip_suffix("/missing/target.md").expect("repository candidate");
+    assert_eq!(source.strip_suffix("/prompts/missing/target.md"), Some(root),
+        "candidates must be listed source-then-repository:\n{plain}");
 
     assert!(
         !staged.launch_count.exists(),
@@ -550,12 +541,11 @@ fn level2_proxy_keeps_caller_file_parameter_anchored_to_launch_directory_in_tmux
     let capture = run_surface_command(&mut harness, &staged, &launch_dir, &command);
 
     assert_eq!(capture.exit_code, 0, "plain:\n{}", capture.frame.plain);
-    let expected = biscuit_file::to_forward_slash_string(
-        &launch_spec.canonicalize().expect("canonical launch spec"),
-    );
     let prompt = fs::read_to_string(&staged.provider_log).unwrap_or_default();
+    // A bound file value is spelled from the repository root, so the decoy
+    // would read `spec.md`.
     assert!(
-        prompt.contains(&format!("TARGET SPEC={expected}")),
+        prompt.lines().any(|line| line.trim_end() == "TARGET SPEC=alpha/lib/spec.md"),
         "the proxy target must receive the launch-anchored value; prompt:\n{prompt}"
     );
     assert!(
@@ -596,10 +586,10 @@ fn level2_sequence_task_file_parameter_is_anchored_to_sequence_document_in_tmux(
     let actual = prompt
         .lines()
         .find_map(|line| line.strip_prefix("TASK SPEC="))
-        .map(PathBuf::from)
         .expect("provider prompt must contain the task spec path");
+    // The value is spelled from the repository root.
     assert_eq!(
-        actual.canonicalize().expect("canonical provider task spec"),
+        root.join(actual).canonicalize().expect("canonical provider task spec"),
         authored_spec
             .canonicalize()
             .expect("canonical sequence-authored spec"),

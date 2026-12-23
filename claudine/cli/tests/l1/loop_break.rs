@@ -29,10 +29,14 @@ impl Run {
     }
 }
 
+/// The user's rules for the tasks' commands, which `--yolo` does not approve.
+const SHELL_RULES: &str = "exact until [ -f second.done ]; do sleep 0.02; done\nexact exit 3\n";
+
 /// Run `claudine <command> --claude --yolo <entry>` with `files` written
 /// into the fixture.
 fn run(command: &str, files: &[(&str, &str)], entry: &str) -> Run {
     let fixture = CliProcessFixture::named("loop-break");
+    crate::common::write_shell_permissions(fixture.home(), SHELL_RULES);
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -192,7 +196,9 @@ fn a_break_with_no_enclosing_loop_is_a_typed_runtime_error() {
     assert_eq!(run.code(), Some(1), "stderr:\n{}", run.stderr);
     assert!(run.prompts.is_empty());
     let prose: String = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(prose.contains("lifecycle `break` at `start[0].break` fired outside any loop"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("(lifecycle/not-allowed)"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("`break` stops a `loop`, but this document is not running inside one"), "stderr:\n{}", run.stderr);
+    assert!(prose.contains("in `start[0].break` (start event)"), "stderr:\n{}", run.stderr);
 }
 
 /// A document's own loop is the nearest one: a `break` in a pass ends it, and
@@ -221,10 +227,10 @@ Iteration {{ n }}
     assert_eq!(run.broken_summaries(), ["ℹ loop broken: second (code 9)"]);
 }
 
-/// A break from `finalize`, or from the loop gate, never runs cleanup again
-/// and ends the loop before its condition.
+/// A break from `finalize` never runs cleanup again and ends the loop before
+/// its condition.
 #[test]
-fn breaks_from_finalize_and_the_gate_clean_up_exactly_once() {
+fn a_break_from_finalize_cleans_up_exactly_once() {
     let from_finalize = r#"kind: sequence
 loop:
   until: "false"
@@ -240,7 +246,11 @@ sequence:
     let run_finalize = run("sequence", &[("seq.yaml", from_finalize)], "seq.yaml");
     assert_eq!(run_finalize.code(), Some(0), "stderr:\n{}", run_finalize.stderr);
     assert_trace(&run_finalize, &["a 1", "finalize 1"]);
+}
 
+/// As a break from `finalize`, for one from the loop gate.
+#[test]
+fn a_break_from_the_gate_cleans_up_exactly_once() {
     let from_gate = r#"kind: sequence
 loop:
   until: "false"
@@ -398,6 +408,7 @@ sequence:
 #[test]
 fn ctrl_c_overrides_a_pending_break() {
     let fixture = CliProcessFixture::named("loop-break-interrupt");
+    crate::common::write_shell_permissions(fixture.home(), "exact until [ -f never.done ]; do sleep 0.05; done\n");
     let legs = [
         breaking_leg("first", 4, "            - name: mark\n              side_effect: { append_line: [first.done, x] }\n"),
         "        - name: waiter\n          shell: \"until [ -f never.done ]; do sleep 0.05; done\"\n".to_string(),

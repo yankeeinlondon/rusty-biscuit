@@ -229,8 +229,8 @@ fn hover_describes_the_definition_at_recursion_levels_one_two_and_three() {
 /// Acceptance 3 laziness, at the DMLS level: completion and hover at level
 /// `n` open only `item`, never `meta` or `tag`, which every item declares and
 /// an eager expansion of `item` would reach. Beyond the per-request constant
-/// (each request rebuilds the overlay's authoring state, which walks the
-/// authored mapping keys once), the completion walk opens `item` at least
+/// (a request after a change rebuilds the overlay's authoring state, which
+/// walks the authored mapping keys once), the completion walk opens `item` at least
 /// once and at most twice per reference on the cursor path: once to reach the
 /// item, once for the keys offered there. Hover grows by at most two lookups
 /// per level.
@@ -247,18 +247,29 @@ fn completion_and_hover_open_only_the_definitions_on_the_cursor_path() {
     let (document, _) = open_text(&mut fixture, &workspace, "tree.md", &markdown(&format!("{SCHEMA}{TREE}")));
     fixture.flush_server();
 
-    let record = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
+    let repeat = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
         dmls::work_counters::record_definition_lookups();
         request(fixture);
         let opened = dmls::work_counters::definition_lookups();
         assert!(opened.iter().all(|name| name == "item"), "only `item` is opened: {opened:?}");
         opened.len()
     };
+    let record = |fixture: &mut LspFixture<'_>, request: &mut dyn FnMut(&mut LspFixture<'_>)| {
+        // Retires the document's kept analysis, as an edit does, without
+        // the refresh that would rebuild it before the request.
+        fixture.notify("initialized", json!({}));
+        repeat(fixture, request)
+    };
     // A top-level key completion descends nothing: the per-request constant.
     let top_level = offset(&document.text, "tree:\n", 0, 0);
     let constant = record(&mut fixture, &mut |fixture| {
         assert!(!completion_at(fixture, &document, top_level).is_empty());
     });
+    assert!(constant > 0, "the rebuilt overlay opens `item`");
+    let repeated = repeat(&mut fixture, &mut |fixture| {
+        assert!(!completion_at(fixture, &document, top_level).is_empty());
+    });
+    assert_eq!(repeated, 0, "a reused overlay opens nothing");
 
     let mut previous_hover = None;
     for level in 0..=3 {
@@ -267,6 +278,10 @@ fn completion_and_hover_open_only_the_definitions_on_the_cursor_path() {
         let opened = record(&mut fixture, &mut |fixture| {
             assert_item_keys(&completion_at(fixture, &document, at), &format!("level {level}"));
         });
+        let repeated = repeat(&mut fixture, &mut |fixture| {
+            assert_item_keys(&completion_at(fixture, &document, at), &format!("level {level}"));
+        });
+        assert_eq!(repeated, opened - constant, "only the walk to the cursor repeats");
         let path = level + 1;
         assert!(
             (path..=2 * path).contains(&(opened - constant)),
@@ -461,7 +476,7 @@ fn a_deep_validation_failure_is_published_at_its_node() {
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["code"], json!("dm.schema.type_mismatch"), "{diagnostic:#?}");
+    assert_eq!(diagnostic["code"], json!("parameters/invalid-type"), "{diagnostic:#?}");
     let pointer = format!("/tree{}/value", "/children/0".repeat(depth));
     assert_eq!(diagnostic["data"]["instance_path"], json!(pointer), "{diagnostic:#?}");
     assert_eq!(diagnostic["range"], range_of(&document.text, "[1]", 0), "{diagnostic:#?}");
@@ -472,7 +487,7 @@ fn a_deep_validation_failure_is_published_at_its_node() {
 fn type_definition_errors(diagnostics: &[Value]) -> Vec<&Value> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"] == json!("dm.schema.invalid_type_definition"))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"))
         .collect()
 }
 
@@ -627,7 +642,7 @@ fn same_named_inline_trigger_definitions_keep_their_own_bodies() {
     let invalid = frontmatter.replace("    - right_value: 3\n", "    - right_value: \"x\"\n");
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "invalid.md", &markdown(&invalid));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["code"], json!("dm.schema.type_mismatch"), "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], json!("parameters/invalid-type"), "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["data"]["instance_path"], json!("/right/children/0/right_value"), "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"], range_of(&document.text, "\"x\"", 0), "{diagnostics:#?}");
 
@@ -759,19 +774,19 @@ fn a_failure_through_each_shared_use_is_published_at_its_value() {
         [
             (
                 json!("/first/size"),
-                json!("dm.schema.constraint"),
+                json!("parameters/invalid-value"),
                 json!("-1 is less than the minimum of 0"),
                 range_of(&document.text, "-1", 0),
             ),
             (
                 json!("/items/1/name"),
-                json!("dm.schema.type_mismatch"),
+                json!("parameters/invalid-type"),
                 json!("[1] is not of type \"string\""),
                 range_of(&document.text, "[1]", 0),
             ),
             (
                 json!("/second/size"),
-                json!("dm.schema.type_mismatch"),
+                json!("parameters/invalid-type"),
                 json!("[2] is not of type \"number\""),
                 range_of(&document.text, "[2]", 0),
             ),
@@ -882,7 +897,7 @@ fn editing_the_imported_shared_type_refreshes_every_use() {
     let mut paths: Vec<&str> = diagnostics
         .iter()
         .map(|diagnostic| {
-            assert_eq!(diagnostic["code"], json!("dm.schema.constraint"), "{diagnostic:#?}");
+            assert_eq!(diagnostic["code"], json!("parameters/invalid-value"), "{diagnostic:#?}");
             diagnostic["data"]["instance_path"].as_str().unwrap()
         })
         .collect();
@@ -980,7 +995,23 @@ fn without_workspace(value: &Value, workspace: &LspWorkspace) -> Value {
     let text = serde_json::to_string(value).unwrap();
     let uri = url::Url::from_directory_path(workspace.path()).unwrap().to_string();
     let path = serde_json::to_string(&workspace.path().display().to_string()).unwrap();
-    serde_json::from_str(&text.replace(&uri, "<workspace>/").replace(path.trim_matches('"'), "<workspace>")).unwrap()
+    let portable = serde_json::to_string(&biscuit_file::to_forward_slash_string(workspace.path())).unwrap();
+    let mut normalized: Value = serde_json::from_str(
+        &text.replace(&uri, "<workspace>/")
+            .replace(path.trim_matches('"'), "<workspace>")
+            .replace(portable.trim_matches('"'), "<workspace>"),
+    ).unwrap();
+    if let Some(diagnostics) = normalized.as_array_mut() {
+        for diagnostic in diagnostics {
+            for pointer in ["/data/user_event/at", "/data/user_event/cause/at"] {
+                if let Some(at) = diagnostic.pointer_mut(pointer) {
+                    assert!(at.is_string());
+                    *at = "<occurrence time>".into();
+                }
+            }
+        }
+    }
+    normalized
 }
 
 /// Completion, hover, and a located diagnostic through Claudine's `loop` and
@@ -1075,10 +1106,16 @@ fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
             .unwrap();
     let schema = &resolved.json_schema;
     assert_eq!(refs_below(&schema["properties"]["loop"]), ["#/$defs/loop"], "{schema:#}");
-    // `start` is a `stack`, whose item arms flatten `bundle`.
-    assert_eq!(refs_below(&schema["properties"]["start"]), ["#/$defs/stack"], "{schema:#}");
-    let stack = refs_below(&schema["$defs"]["stack"]);
-    assert!(stack.iter().any(|pointer| pointer == "#/$defs/bundle"), "{stack:?}");
+    // `start` is a `stack` root. Only the `then`/`else` `branch-stack` is on
+    // the recursive cycle, so the root is inlined: its dictionary arm
+    // references the stored `bundle` and its list arm the stored `item`.
+    let start = refs_below(&schema["properties"]["start"]);
+    assert!(!start.iter().any(|pointer| pointer == "#/$defs/stack"), "{start:?}");
+    for stored in ["#/$defs/bundle", "#/$defs/item"] {
+        assert!(start.iter().any(|pointer| pointer == stored), "{stored}: {start:?}");
+    }
+    let branch = refs_below(&schema["$defs"]["branch-stack"]);
+    assert!(branch.iter().any(|pointer| pointer == "#/$defs/bundle"), "{branch:?}");
 
     let mut fixture = session(&workspace);
     let incomplete = "loop:\n  max: 2\n  \nstart:\n  - info: starting\n    \nother: 1\n";
@@ -1094,6 +1131,55 @@ fn claudine_completion_opens_the_stored_loop_and_bundle_bodies() {
         let opened = dmls::work_counters::definition_lookups();
         assert!(labels(&items).contains(&key), "{case}: {items:?}");
         assert!(opened.iter().any(|name| name == definition), "{case} opens `{definition}`: {opened:?}");
+    }
+
+    fixture.shutdown();
+}
+
+/// A `then`/`else` body is a `branch-stack`, which admits no call string
+/// where a root `stack` does, but shares the root's `item` type: an empty
+/// branch item, root item, and `loop.gate` item complete the same verbs
+/// and bare verbs, and an entry inside a branch completes the bundle keys.
+#[test]
+fn lifecycle_call_form_branch_bodies_complete_like_stack_roots() {
+    let workspace = LspWorkspace::new();
+    install_claudine_lifecycle(&workspace);
+    let mut fixture = session(&workspace);
+    let incomplete = concat!(
+        "loop:\n",
+        "  max: 2\n",
+        "  gate:\n",
+        "    - \n",
+        "start:\n",
+        "  - \n",
+        "  - when: ready\n",
+        "    then:\n",
+        "      - \n",
+        "    else:\n",
+        "      - info: starting\n",
+        "        \n",
+        "other: 1\n",
+    );
+    let (document, _) =
+        open_text(&mut fixture, &workspace, "branches.md", &markdown(&format!("{LIFECYCLE_SCHEMA}{incomplete}")));
+    fixture.flush_server();
+    let sorted = |items: &[(String, u64, Option<String>)]| {
+        let mut labels: Vec<String> = labels(items).into_iter().map(str::to_string).collect();
+        labels.sort();
+        labels
+    };
+    let root = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "start:\n  - \n", 0, 11)));
+    for expected in ["stop", "break", "info", "when", "shell"] {
+        assert!(root.iter().any(|label| label == expected), "root item offers `{expected}`: {root:?}");
+    }
+    let gate = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "gate:\n    - \n", 0, 12)));
+    assert_eq!(gate, root, "a `loop.gate` item completes like a root item");
+    let branch = sorted(&completion_at(&mut fixture, &document, offset(&document.text, "then:\n      - \n", 0, 14)));
+    assert_eq!(branch, root, "a `then` item completes like a root item");
+
+    let entry = completion_at(&mut fixture, &document, offset(&document.text, "info: starting\n        ", 0, 23));
+    for key in ["warn", "no_error"] {
+        assert!(labels(&entry).contains(&key), "an `else` entry offers `{key}`: {entry:?}");
     }
 
     fixture.shutdown();
@@ -1191,7 +1277,7 @@ fn a_size_constraint_over_a_bounded_shared_type_publishes_one_diagnostic() {
                 )
             })
             .collect();
-        assert_eq!(published, [(json!("dm.schema.constraint"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
+        assert_eq!(published, [(json!("parameters/invalid-value"), json!("/settings"), true)], "{name}: {diagnostics:#?}");
     }
 
     fixture.shutdown();

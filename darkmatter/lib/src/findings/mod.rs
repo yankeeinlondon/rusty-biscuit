@@ -31,13 +31,13 @@ mod sink;
 mod trail;
 
 pub use crate::markdown::compose::expression::diagnostics::{
-    Diagnostic, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity,
+    Diagnostic, DiagnosticDisplay, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity,
 };
 pub use construct::{AuthoredConstruct, HostConstruct};
 pub use identity::{
     Cause, EnclosingSlot, FindingIdentity, FindingKey, Occurrence, SectionKey, Slot, number_occurrences, number_rendered,
 };
-pub use presentation::{FindingPresentation, ReferencePresentation, ReferenceReportVisibility};
+pub use presentation::{DiagnosticEntry, FindingPresentation, ReferencePresentation, ReferenceRecords, ReferenceReportVisibility};
 pub use report::{FindingCounts, FindingReport, HumanLayout, ReportEntry, launch_relative};
 pub(crate) use report::finding_details;
 pub use sink::{FindingId, FindingSink, Subject, SubjectId};
@@ -110,9 +110,25 @@ pub struct ExcludedBlock {
     pub authored_column: Option<usize>,
     /// The condition as written.
     pub condition: String,
+    /// The directive's authored line with its loaded file retained around
+    /// it, when the body's map proved [`Self::authored_column`]. Never
+    /// serialized.
+    #[serde(skip)]
+    pub excerpt: Option<DiagnosticExcerpt>,
 }
 
 impl EmptyBodyCause {
+    /// The `body/empty` user-event detail: the cause as a token and, for
+    /// excluded blocks, each block's line and condition.
+    pub fn event_detail(&self) -> serde_json::Value {
+        match self {
+            Self::AuthoredEmpty => serde_json::json!({"reason": "authored_empty"}),
+            Self::Whitespace => serde_json::json!({"reason": "whitespace"}),
+            Self::ExcludedBlocks { blocks } => serde_json::json!({"reason": "excluded_blocks", "blocks": blocks}),
+            Self::EmptyRendered => serde_json::json!({"reason": "empty_rendered"}),
+        }
+    }
+
     /// The cause of an empty `rendered` body composed from `authored`, or
     /// `None` when `rendered` has visible content.
     ///
@@ -145,6 +161,15 @@ impl EmptyBodyCause {
         } else {
             Self::EmptyRendered
         })
+    }
+
+    /// The authored line at [`Self::authored_position`], captured from the
+    /// text that proved it.
+    pub fn authored_excerpt(&self) -> Option<&DiagnosticExcerpt> {
+        let Self::ExcludedBlocks { blocks } = self else {
+            return None;
+        };
+        blocks.first().filter(|first| first.authored_column.is_some())?.excerpt.as_ref()
     }
 
     /// The first excluded block's file coordinates when they are proven.

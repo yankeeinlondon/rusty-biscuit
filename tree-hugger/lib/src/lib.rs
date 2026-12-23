@@ -25,7 +25,10 @@ pub use queries::{
 };
 
 pub use blast_radius::{
-    BlastCoverage, BlastEntry, BlastRadiusReport, BlastRadiusRequest, DependentSearch, SymbolBlast, blast_radius,
+    BlastCoverage, BlastEntry, BlastRadiusReport, BlastRadiusRequest, DependentSearch, FileBlast, NameMatch,
+    NextestPlacement, NextestTarget, RunnerPlacement, SymbolBlast, TestDependent, TestDiscoveryCoverage,
+    TestDiscoveryStatus, TestEvidenceStep, TestPlacement, TestSearchCoverage, TestSelection, UnplacedReason,
+    blast_radius,
 };
 pub use builtins::is_builtin;
 pub use dead_code::{find_dead_code_after, is_terminal_statement};

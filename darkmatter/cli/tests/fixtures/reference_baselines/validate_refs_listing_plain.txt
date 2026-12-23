@@ -3,15 +3,46 @@ exit: 1
 Broken references in root.md
 
 docs/root.md
-  file not found in hyperlink      `./gone.md`             root.md:3:1
-  hint: create gone.md, or correct the hyperlink reference
-  file not found in image          `./image.png`           root.md:7:1
-  hint: create image.png, or correct the image reference
-  unsupported scheme in hyperlink  `mailto:a@example.com`  root.md:8:1
+  ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
+  ┃
+  ┃ docs/root.md:3:1
+  ┃   # Root
+  ┃
+  ┃ ▶ [gone](./gone.md)
+  ┃   ^
+  ┃
+  ┃   ::file child.md
+
+  ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
+  ┃
+  ┃ docs/root.md:7:1
+  ┃   ::file child.md
+  ┃
+  ┃ ▶ ![image](./image.png)
+  ┃   ^
+  ┃   [mail](mailto:a@example.com)
+
+  ■ Info: Malformed URL for Link: mailto:a@example.com (link/malformed-url)
+  ┃ The hyperlink destination `mailto:a@example.com` uses a scheme that cannot be checked.
+  ┃
+  ┃ Use an `http` or `https` URL, or a local path, if the link should be checked.
+  ┃
+  ┃ docs/root.md:8:1
+  ┃   ![image](./image.png)
+  ┃ ▶ [mail](mailto:a@example.com)
+  ┃   ^
 
 docs/child.md (transcluded at root.md:5)
-  file not found in hyperlink  `./child-gone.md`  child.md:3:1
-  hint: create child-gone.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
+  ┃
+  ┃ docs/child.md:3:1
+  ┃   # Child
+  ┃
+  ┃ ▶ [gone](./child-gone.md)
+  ┃   ^
 
 All references
   in hyperlink  `./gone.md`             root.md:3:1

@@ -93,7 +93,10 @@ covered in the [editor-setup troubleshooting section](docs/editors/README.md#tro
   provider chain (substrate Markdown first, overlay providers appending) with a
   per-provider `catch_unwind` boundary and deterministic merge policies.
 - **Concurrency** (AD-3): one dispatch thread handles every message and owns
-  every index mutation. Startup work (the trigger registries, then the
+  every index mutation. A second thread reads messages ahead, so a burst of
+  edits publishes diagnostics once and a canceled request never starts (see
+  [LSP Architecture](../docs/lsp/architecture.md#reading-messages-ahead)).
+  Startup work (the trigger registries, then the
   workspace file list) runs on a background thread, and the index store's
   revalidation reads on a crossbeam worker pool; both report back to the
   dispatch thread.
@@ -121,8 +124,7 @@ the editor's `workspace/didChangeConfiguration` settings and reloadable without
 restart. Keys cover wiki behavior, baseline schema extensions, strict
 schema/style modes, strict function-call diagnostics (`[expressions]`), shell policy
 discovery, code-action categories, formatting, semantic tokens
-(`[semantic_tokens] enable`), diagnostics debounce, and workspace discovery
-(`[workspace]`). See [DMLS Configuration](../docs/lsp/configuration.md) for
+(`[semantic_tokens] enable`), and workspace discovery (`[workspace]`). See [DMLS Configuration](../docs/lsp/configuration.md) for
 every key and its default.
 
 ## Editor setup

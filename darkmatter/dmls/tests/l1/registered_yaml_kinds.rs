@@ -78,7 +78,7 @@ fn a_registered_kind_judges_the_document_and_a_competing_definition_refuses_it_u
 
 /// A registered `kind: team` definition whose `platform` object is used
 /// once and whose `contact` object is used twice.
-const TEAM_DEFINITION: &str = "\
+pub(crate) const TEAM_DEFINITION: &str = "\
 kind: yaml-schema
 types:
     platform:

@@ -24,6 +24,7 @@ fn dispatch_defer_aborts_not_implemented() {
         reason: Some("later".to_string()),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -68,6 +69,7 @@ fn dispatch_stop_falls_through() {
     let mut state = prompt_state(&fx.source_path);
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome_with(StackControl::Stop),
         1,
         active.iteration_mut(),
@@ -101,6 +103,7 @@ fn dispatch_error_aborts_without_changing_stop_semantics() {
     let mut state = prompt_state(&fx.source_path);
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome_with(StackControl::Error {
             reason: Some("durable findings remain".to_string()),
         }),
@@ -119,6 +122,11 @@ fn dispatch_error_aborts_without_changing_stop_semantics() {
     match action {
         TerminalControlAction::Abort(error) => {
             assert_eq!(error.to_string(), "durable findings remain");
+            let records = claudine::composition::report_diagnostics::failure_diagnostics(
+                error.as_ref(), &claudine::composition::report_diagnostics::ReportContext::default(),
+            );
+            assert_eq!(records.len(), 1);
+            assert!(records[0].event.occurrence().unwrap().evidence().notes.iter().any(|note| note == "lifecycle finalize failed"));
         }
         other => panic!("expected Error to abort, got {other:?}"),
     }
@@ -141,6 +149,7 @@ fn dispatch_no_control_falls_through() {
     let mut state = prompt_state(&fx.source_path);
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &LifecycleEventOutcome::default(),
         1,
         active.iteration_mut(),
@@ -167,13 +176,13 @@ fn dispatch_no_control_falls_through() {
 fn emit_blocked_finalize_pre_launch_runs_blocked_then_finalize_with_err() {
     let fx = fixture(serde_json::json!({
         "blocked": [
-            {"append_line": ["events.log", "{{ 'blocked-kind=' + err.kind }}"]},
-            {"append_line": ["events.log", "{{ 'blocked-variant=' + err.variant }}"]}
+            {"append_line": ["events.log", "{{ 'blocked-kind=' + err.type }}"]},
+            {"append_line": ["events.log", "{{ 'blocked-variant=' + err.code }}"]}
         ],
         "finalize": [
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.msg }}"]}]
+                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.action }}"]}]
             }
         ]
     }));
@@ -209,12 +218,12 @@ fn emit_blocked_finalize_pre_launch_runs_blocked_then_finalize_with_err() {
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
         vec![
-            "blocked-kind=LifecycleAction",
-            "blocked-variant=materialize",
-            "finalize-msg=boom",
+            "blocked-kind=lifecycle",
+            "blocked-variant=lifecycle/failed",
+            "finalize-msg=action_failed:materialize",
         ],
-        "blocked stack observes err.kind/err.variant; finalize `when: err` is \
-         truthy and observes err.msg"
+        "blocked stack observes err.type/err.code; finalize `when: err` is \
+         truthy and observes err.detail.reason and err.detail.action"
     );
 }
 
@@ -269,7 +278,7 @@ fn emit_blocked_finalize_post_launch_selects_failure() {
 #[test]
 fn emit_blocked_finalize_tolerates_null_frontmatter_materialized() {
     let fx = fixture(serde_json::json!({
-        "blocked": [{"append_line": ["events.log", "{{ 'blocked-kind=' + err.kind }}"]}],
+        "blocked": [{"append_line": ["events.log", "{{ 'blocked-kind=' + err.type }}"]}],
         "finalize": [{"append_line": ["events.log", "finalize-ran"]}]
     }));
     let emitter = RecordingEmitter::default();
@@ -305,7 +314,7 @@ fn emit_blocked_finalize_tolerates_null_frontmatter_materialized() {
     let lines = std::fs::read_to_string(&fx.log_path).unwrap();
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
-        vec!["blocked-kind=LifecycleAction", "finalize-ran"],
+        vec!["blocked-kind=lifecycle", "finalize-ran"],
         "the guard's blocked/finalize stacks fire and observe err even when the \
          materialized prompt's frontmatter is null"
     );
@@ -324,13 +333,13 @@ fn emit_failure_finalize_forces_failure_when_not_launched() {
     let fx = fixture(serde_json::json!({
         "failure": [
             {"stderr": "failed"},
-            {"append_line": ["events.log", "{{ 'failure-kind=' + err.kind }}"]},
-            {"append_line": ["events.log", "{{ 'failure-variant=' + err.variant }}"]}
+            {"append_line": ["events.log", "{{ 'failure-kind=' + err.type }}"]},
+            {"append_line": ["events.log", "{{ 'failure-variant=' + err.code }}"]}
         ],
         "finalize": [
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.msg }}"]}]
+                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.action }}"]}]
             }
         ]
     }));
@@ -376,12 +385,12 @@ fn emit_failure_finalize_forces_failure_when_not_launched() {
     assert_eq!(
         lines.lines().collect::<Vec<_>>(),
         vec![
-            "failure-kind=LifecycleAction",
-            "failure-variant=harness_launch",
-            "finalize-msg=boom",
+            "failure-kind=lifecycle",
+            "failure-variant=lifecycle/failed",
+            "finalize-msg=action_failed:harness_launch",
         ],
-        "failure stack observes err.kind/err.variant; finalize `when: err` is \
-         truthy and observes err.msg"
+        "failure stack observes err.type/err.code; finalize `when: err` is \
+         truthy and observes err.detail.reason and err.detail.action"
     );
 }
 

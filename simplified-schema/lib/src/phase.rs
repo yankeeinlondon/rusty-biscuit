@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 /// and [`make_passive`] together. A
 /// [`LayeredIdentity`](crate::validate::LayeredIdentity) folds it in;
 /// increment it with any change to what a projection produces.
-pub const PROJECTION_REVISION: u32 = 4;
+pub const PROJECTION_REVISION: u32 = 5;
 
 /// Runtime seam at which a resolved schema instance is validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +23,8 @@ pub enum SchemaPhase {
 /// presence rules.
 ///
 /// Only each object's `required` array changes. [`SchemaPhase::Launch`]
-/// lists a required property only when it is also `eager`;
+/// lists a required property only when it is also `eager` and not
+/// `generated`;
 /// [`SchemaPhase::Completion`] lists every required property, `generated`
 /// included, since every content-producing actor has run. Value fragments
 /// are lowered from the authored markers exactly as
@@ -51,6 +52,11 @@ pub fn lower(schema: &SchemaRoot, definitions: &DefinitionTable, phase: SchemaPh
 /// reaches the same keys: each projected body replaces its unprojected
 /// counterpart, and the definitions only a baseline or trigger layer reaches
 /// are kept under their merged keys.
+///
+/// `effective` may also be one layer's own resolved schema and
+/// `projected_document` that layer's projection: a host that projects every
+/// SimplifiedSchema layer (baseline, trigger, document) overlays each on its
+/// own schema and merges the projected layers as it merged the originals.
 pub fn merge_with_effective(
     effective: &Value,
     projected_document: Value,
@@ -116,14 +122,19 @@ pub fn merge_with_effective(
 }
 
 /// An effective schema (or one arm of it) as the lower layer of the phase
-/// merge. Its definitions are already at the merged root, so only its root
-/// shape is checked before the property merge.
+/// merge. Its definitions are already at the merged root.
+///
+/// Its root is not held to the simple-object contract a baseline is: the
+/// projection was lowered from the same declarations, so it carries every
+/// root keyword of its own (pattern keys, a schema-valued
+/// `additionalProperties`, closure) and the merge keeps the projection's.
 fn merge_layer(effective: &Value, projected: Value) -> Result<Value, SchemaError> {
-    let object = effective.as_object().ok_or_else(|| SchemaError::Baseline {
-        message: "the effective schema must be an object schema".into(),
-        source: None,
-    })?;
-    resolve::validate_simple_object_root(object)?;
+    if !effective.is_object() {
+        return Err(SchemaError::Baseline {
+            message: "the effective schema must be an object schema".into(),
+            source: None,
+        });
+    }
     resolve::merge_layer(effective, projected)
 }
 

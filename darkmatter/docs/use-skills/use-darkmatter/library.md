@@ -152,7 +152,7 @@ schema `file` values too.
 |---|---|
 | `--state JSON` / `--set JSON` | `with_external_state(v)` / `with_set_overrides(v)` |
 | `path=value` setters | `with_setters(SetterPlan)` (`compose::setters`) |
-| `--deny all`, `--deny CODE` | `with_blocking_policy(BlockingPolicy::default().deny_all())`, `.deny_code("dm.…")`, `.exempt_code(…)` |
+| `--deny all`, `--deny CODE` | `with_blocking_policy(BlockingPolicy::default().deny_all())`, `.deny_code("interpolate/undefined-untyped")`, `.exempt_code(…)` |
 | `--allow missing-transclusions` | `with_allow_missing_transclusions(true)` (and other `with_allow_*` methods) |
 | `--allow host=HOST` | `with_allowed_host("example.com")` or `with_remote_read_config(…)` |
 | `--cache-root DIR` | `with_cache_root(dir)` |
@@ -288,8 +288,23 @@ the located copy, whichever came first.
   reach), `not_checked_within(…, trail)` gives the record that
   occurrence's `trail`, so the occurrences stay apart in JSON output.
 - `findings::reference::check_document` turns a confirmed no-match of a
-  document-valued reference into `dm.reference.missing_document`, with the
+  document-valued reference into `sequence/missing-file`, with the
   resolved path, searched locations, and up to three suggestions.
+- To show one record on a terminal the way `md` does, render
+  `DiagnosticEntry::new(&diagnostic, Some(launch_dir))` (a
+  `TerminalRenderable`): a `■ Error (code)` header, then the message,
+  evidence, location, authored line, and hint beside a bar.
+  `report.render_human(..)` draws every finding under its subject heading.
+  A record that carries a classified occurrence is drawn from it instead, as
+  a `LogEntry` (see below): its message comes from the code's template, it
+  has no `hint:` row, and it shows source lines only where that template
+  places them. For a record without one, the authored line comes from
+  `Diagnostic::excerpt()`, display
+  data that is never serialized and is dropped when the record's location
+  changes (`set_location`); attach one with `with_excerpt` only from text
+  that proved the location. A host holding that source can fill missing
+  report excerpts with `FindingReport::filling_excerpts`, whose callback
+  returns a `DiagnosticExcerpt`; this does not change serialized data.
 - To diagnose an empty body, pass the authored body, rendered body, and
   its `ComposeReport` to `EmptyBodyCause::classify_composed`. The report
   proves whether false conditions account for the entire result. For a
@@ -298,7 +313,9 @@ the located copy, whichever came first.
 - Write messages to the four-part standard in
   `darkmatter/docs/errors/message-standard.md`: what failed (the author's
   construct), where (a proven position, else the file alone), why (only the
-  cause that applies), and how to fix it (the hint).
+  cause that applies), and how to fix it (the `hint` argument of
+  `Diagnostic::actionable`; a classified code's message template writes the
+  fix into its message instead).
 
 ## Evaluate one expression
 
@@ -337,3 +354,7 @@ background), `CodeBlock`, `TocTree`, `FileTree`, `DeltaReport`, and
 `CodeBlock::render_terminal_excerpt` takes source regions as
 `(first_line, text)` pairs in source order and renders them in one panel
 with source line numbers and gap markers.
+
+## Classifications, captured facts, and entry rendering
+
+::file ../../errors/user-events.md interpolate=false exclude="## Author and verify a template"

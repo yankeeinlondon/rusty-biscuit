@@ -139,7 +139,15 @@ fn an_empty_file_is_not_a_mapping_and_an_explicit_empty_mapping_takes_every_defa
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
     std::fs::write(&path, "").unwrap();
-    assert_located("empty file", load_claudine_config(Some(&path), None), "");
+    // An empty file has no text to point at: the problem names the file alone.
+    match load_claudine_config(Some(&path), None) {
+        Err(ClaudineError::ConfigInvalid { problems }) => {
+            let problem = problems.iter().find(|problem| problem.pointer.is_empty()).expect("a root problem");
+            assert_eq!(problem.file.as_deref(), Some(path.as_path()), "{problem:?}");
+            assert_eq!((problem.line, problem.column), (None, None), "{problem:?}");
+        }
+        other => panic!("empty file: expected ConfigInvalid, got {:?}", other.map(|_| ())),
+    }
     std::fs::write(&path, "{}\n").unwrap();
     let config = load_claudine_config(Some(&path), None).unwrap();
     let defaults = ClaudineConfig::default();

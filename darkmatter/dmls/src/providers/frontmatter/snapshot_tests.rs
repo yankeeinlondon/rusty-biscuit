@@ -123,6 +123,7 @@ fn answer(workspace: &Workspace, overlay: &DocumentOverlay, inputs: Inputs<'_>) 
     let text = inputs.text;
     let source_map = SourceMap::new(workspace.uri.clone(), inputs.revision, PositionEncoding::Utf16, Arc::from(text));
     let ctx = DocumentContext {
+            events: None,
         uri: &workspace.uri,
         path: &workspace.path,
         text,
@@ -339,6 +340,7 @@ fn item_hover(state: &OverlayState, workspace: &Workspace, inputs: Inputs<'_>) -
     let overlay = overlay(state, workspace, inputs);
     let source_map = SourceMap::new(workspace.uri.clone(), inputs.revision, PositionEncoding::Utf16, Arc::from(inputs.text));
     let ctx = DocumentContext {
+            events: None,
         uri: &workspace.uri,
         path: &workspace.path,
         text: inputs.text,

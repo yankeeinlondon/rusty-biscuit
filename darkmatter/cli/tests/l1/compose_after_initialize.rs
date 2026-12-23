@@ -17,7 +17,7 @@
 use crate::common::CliProcessFixture;
 
 /// What `initialize` does before the checks run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Mutation {
     /// `set: { target: ./new.md }`.
     Set,
@@ -127,7 +127,10 @@ fn assert_row(mutation: Mutation, construct: Construct, present: Present) {
     } else {
         assert_eq!(run.status, Some(1), "{label}: {}", run.stderr);
         assert!(run.stderr.contains(&format!("./{read}.md")), "{label}: refuses `{read}.md`: {}", run.stderr);
-        assert!(!run.stderr.contains(&format!("./{other}.md")), "{label}: never names `{other}.md`: {}", run.stderr);
+        // The excerpt's context lines show the frontmatter as written, which
+        // holds the other target; only the entry's own text is judged.
+        let entry: String = run.stderr.lines().filter(|line| !line.trim_start().starts_with("┃   ")).collect::<Vec<_>>().join("\n");
+        assert!(!entry.contains(&format!("./{other}.md")), "{label}: never names `{other}.md`: {}", run.stderr);
         assert!(run.stderr.contains("0 ok, 1 broken"), "{label}: counts the read target once: {}", run.stderr);
     }
 
@@ -158,17 +161,48 @@ const MUTATIONS: [Mutation; 6] = [
     Mutation::None,
 ];
 
+/// One test per `MUTATIONS` row and file state, so a construct's rows run in
+/// parallel. Each test is two compose runs (the default and the allowed
+/// report), each in its own fixture because `RewriteOwnFrontmatter`,
+/// `CreateFile`, and `AppendToFile` change the files they run against.
+macro_rules! mutation_rows {
+    ($construct:expr; $($old:ident, $new:ident: $mutation:expr,)*) => {
+        $(
+            #[test]
+            fn $old() {
+                assert_row($mutation, $construct, Present::Old);
+            }
+
+            #[test]
+            fn $new() {
+                assert_row($mutation, $construct, Present::New);
+            }
+        )*
+
+        pub(super) const ROWS: &[Mutation] = &[$($mutation),*];
+    };
+}
+
 macro_rules! constructs {
-    ($($name:ident: $construct:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            for mutation in MUTATIONS {
-                for present in [Present::Old, Present::New] {
-                    assert_row(mutation, $construct, present);
+    ($($name:ident: $construct:expr;)*) => {
+        $(
+            mod $name {
+                use super::*;
+
+                mutation_rows! {
+                    $construct;
+                    set_old_present, set_new_present: Mutation::Set,
+                    rewrite_own_frontmatter_old_present, rewrite_own_frontmatter_new_present: Mutation::RewriteOwnFrontmatter,
+                    create_file_old_present, create_file_new_present: Mutation::CreateFile,
+                    append_to_file_old_present, append_to_file_new_present: Mutation::AppendToFile,
+                    unrelated_old_present, unrelated_new_present: Mutation::Unrelated,
+                    none_old_present, none_new_present: Mutation::None,
                 }
             }
-        }
-    )*};
+        )*
+
+        const GENERATED: &[(&str, &[Mutation])] = &[$((stringify!($name), $name::ROWS)),*];
+    };
 }
 
 constructs! {
@@ -176,6 +210,15 @@ constructs! {
     a_code_directive_reads_the_post_initialize_target: Construct::Code;
     a_prologue_reads_the_post_initialize_target: Construct::Prologue;
     an_epilogue_reads_the_post_initialize_target: Construct::Epilogue;
+}
+
+/// A `MUTATIONS` row without a generated test would never run. Every row
+/// generates both file states, so the row list covers them.
+#[test]
+fn every_mutation_has_a_generated_test_for_every_construct() {
+    for (construct, rows) in GENERATED {
+        assert_eq!(*rows, MUTATIONS, "{construct}: add the row to `constructs!`");
+    }
 }
 
 /// R24-F4.3: an assignment that empties a section or turns a block's
@@ -213,7 +256,6 @@ fn an_assignment_that_removes_an_inclusion_removes_its_check() {
 /// the combined report a pending command's stop prints.
 #[test]
 fn an_assigned_section_is_cited_as_the_set_in_every_report() {
-    const SUPPLIER: &str = "(the value came from the `initialize` stack's `set` action)";
     for key in ["prologue", "epilogue"] {
         for (name, body) in [("report", "Visible.\n"), ("combined", "::shell echo hi\n")] {
             let fixture = CliProcessFixture::named(&format!("after-init-supplier-{name}-{key}"));
@@ -230,11 +272,13 @@ fn an_assigned_section_is_cited_as_the_set_in_every_report() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|row| row["code"] == "dm.reference.missing_transclusion")
+                .filter(|row| row["code"] == "transclude/missing-file")
                 .collect();
             let [row] = rows.as_slice() else { panic!("{key} {name}: {envelope}") };
-            assert!(row["message"].as_str().is_some_and(|message| message.contains(SUPPLIER)), "{key} {name}: {row}");
-            assert!(row["source"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
+            assert_eq!((&row["detail"]["supplier"], &row["detail"]["supplier_event"]), (&"lifecycle_set".into(), &"initialize".into()), "{key} {name}: {row}");
+            let message = row["message"].as_str().unwrap().replace('\\', "");
+            assert!(message.contains("The reference came from a `set` action in the `initialize` event, not from the document."), "{key} {name}: {row}");
+            assert!(row["location"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
         }
     }
 }

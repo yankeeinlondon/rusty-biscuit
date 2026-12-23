@@ -349,3 +349,27 @@ fn graph_json_validate_baseline() {
         1,
     );
 }
+
+/// `md graph --follow --validate` leaves inactive inclusion targets out of
+/// both the graph and the validation, follows the active child, and still
+/// reports a missing active sibling.
+#[test]
+fn graph_follow_validate_omits_guarded_inclusion_targets() {
+    let fixture = CliProcessFixture::named("graph_guarded_inclusion");
+    assert!(fixture.initialize_repository());
+    fixture.write_file("cwd/present.md", "# Present\n");
+    let input = fixture.write_file(
+        "cwd/root.md",
+        "---\nfocus: null\n---\n# Root\n\n::file ./gone-own.md when=\"false\"\n\n::block when=\"false\"\n::file ./gone-block.md\n::end-block\n\n::file \"{{focus}}\" when=\"file_exists(focus)\"\n\n::file ./present.md\n\n::file ./gone-active.md when=\"true\"\n",
+    );
+
+    let output = fixture.command().args(["graph", "--follow", "--validate", "--output", "json"]).arg(&input).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let graph: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let children: Vec<_> = graph["transclusions"].as_array().unwrap().iter().map(|edge| &edge["node"]["file"]).collect();
+    assert_eq!(children, ["present.md"], "{graph:#}");
+    let issues: Vec<_> = graph["validation"]["issues"].as_array().unwrap().iter().map(|issue| &issue["reference"]).collect();
+    assert_eq!(issues, ["./gone-active.md"], "{graph:#}");
+    assert!(!stdout.contains("gone-own") && !stdout.contains("gone-block"), "{stdout}");
+}

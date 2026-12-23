@@ -128,6 +128,16 @@ sniff-macos-coreaudio = { max-threads = 1 }
 # keeps each near its own time; the cheap inspections around them are not in
 # the group. The member list is the `repo-deps-fixture-compiles` override's.
 repo-deps-fixture-compiles = { max-threads = 4 }
+# Darkmatter's `base_schema_end_to_end` tests on native Windows. Their bodies
+# take 0.7 s or less, but on `build-win` each of their processes waits
+# 0.2-0.5 s (now and then 2 s) between its creation and its first line, and
+# Nextest's launches of them come out one after another. Twenty started
+# together therefore each counted the launches queued ahead of it: 5-8.5 s
+# in a package run, a test with an empty body included (2026-12-08). Three
+# at a time keeps each near its own launch (2.2 s at most in a package run)
+# and the module takes no longer. The group bounds the queue; what delays
+# the launch is not identified.
+darkmatter-windows-base-schema = { max-threads = 3 }
 
 [profile.default]
 # Direct local nextest invocations also leave capacity for other host work.
@@ -235,6 +245,11 @@ test-group = 'repo-deps-fixture-compiles'
 [[profile.default.overrides]]
 filter = 'test(/(^|::)level2_apple_terminal_/)'
 test-group = 'apple-terminal-l2'
+
+[[profile.default.overrides]]
+platform = { host = "cfg(windows)" }
+filter = 'binary_id(darkmatter::l1) & test(/^base_schema_end_to_end::/)'
+test-group = 'darkmatter-windows-base-schema'
 
 # The full list of live audio callers is kept in `.claude/skills/sniff/testing.md`.
 [[profile.default.overrides]]

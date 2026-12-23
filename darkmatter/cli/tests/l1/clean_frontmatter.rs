@@ -658,11 +658,10 @@ fn test_clean_unrepairable_stdin_exits_one_with_error_on_stderr() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty(), "no partial document on stdout");
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
     assert!(
-        String::from_utf8(output.stderr.clone())
-            .unwrap()
-            .contains("frontmatter parse failed"),
-        "the parse error is preserved"
+        stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")) && stderr.contains("while parsing a flow sequence"),
+        "the parse error is preserved as its entry: {stderr}"
     );
 }
 
@@ -780,13 +779,12 @@ fn test_indented_root_is_refused_by_hash_save_until_clean_save_dedents_it() {
         .assert()
         .failure();
     let stderr = String::from_utf8(refused.get_output().stderr.clone()).unwrap();
-    // The error block renders the reason's code span as styling, so the
+    // The error block renders the template's code span as styling, so the
     // backticks do not reach the terminal; wrapping moves the spaces.
     let squeeze = |text: &str| text.split_whitespace().collect::<String>().replace('`', "");
-    let reason = "frontmatter root mapping is indented by 4 spaces; text-preserving edits \
-                  require top-level keys at column 0 (run `md clean --save <file>` to fix)";
+    let remedy = "The frontmatter's top-level keys are indented by 4 spaces, so it could not be edited safely in place and nothing was written. Top-level keys must start at column 0: run `md clean --save` on the file to move them.";
     assert!(
-        squeeze(&common::unwrapped(&stderr)).contains(&squeeze(reason)),
+        squeeze(&common::unwrapped(&stderr)).contains(&squeeze(remedy)),
         "stderr names the indentation and the fix:\n{stderr}"
     );
     assert_eq!(fs::read(&path).unwrap(), indented.as_bytes(), "a refused save writes nothing");

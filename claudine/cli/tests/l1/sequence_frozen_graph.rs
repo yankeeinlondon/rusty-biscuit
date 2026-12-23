@@ -16,6 +16,8 @@ fn run_sequence(root: &str, files: &[(&str, &str)]) -> (String, String, i32) {
     // Rows run a templated `echo`, which Windows has no program for.
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
+    // `--yolo` requests the provider's bypass and approves no shell command.
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     for (name, contents) in files {
         let path = fixture.cwd().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -238,7 +240,7 @@ frozen_graph!(a_root_retry_that_changes_an_input_keeps_the_planned_template_stat
 /// `failure` prints the refusal, runs the `edit` actions, and then retries
 /// with the missing value.
 fn failed_admission_root(edit: &str) -> String {
-    format!("kind: sequence\nfailure:\n  - stdout: \"refused: {{{{ err.msg }}}}\"\n{edit}  - retry: {{ max_attempts: 1, with: {{ reviewer: ada }} }}\nsuccess: [{{ stdout: \"{{{{ seq.outputs }}}}\" }}]\nsequence:\n  - name: checked\n    $schema: {{ reviewer: string(required) }}\n    sequence: [{{ name: sign, shell: echo signed }}]\n  - {{ name: nested, sequence: child.yaml }}\n")
+    format!("kind: sequence\nfailure:\n  - stdout: \"refused: {{{{ err.message }}}}\"\n{edit}  - retry: {{ max_attempts: 1, with: {{ reviewer: ada }} }}\nsuccess: [{{ stdout: \"{{{{ seq.outputs }}}}\" }}]\nsequence:\n  - name: checked\n    $schema: {{ reviewer: string(required) }}\n    sequence: [{{ name: sign, shell: echo signed }}]\n  - {{ name: nested, sequence: child.yaml }}\n")
 }
 
 const ADMISSION_CHILD: &str = "kind: sequence\nsequence:\n  - { name: original, shell: echo child }\n";
@@ -250,10 +252,10 @@ fn a_retry_after_a_failed_inline_check_runs_the_frozen_graph() {
         ("root.yaml", &failed_admission_root("")), ("child.yaml", ADMISSION_CHILD),
     ]);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
-    let lines: Vec<&str> = stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 2, "one refusal, then the retried run's outputs: {stdout}");
-    assert!(lines[0].starts_with("refused:") && lines[0].contains("failed its `$schema` check at `reviewer`"), "{stdout}");
-    assert_eq!(lines[1], r#"[["signed"],["child"]]"#, "{stderr}");
+    let (refusal, outputs) = stdout.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(refusal.matches("refused:").count(), 1, "one refusal: {stdout}");
+    assert!(refusal.starts_with("refused:") && refusal.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
+    assert_eq!(outputs, r#"[["signed"],["child"]]"#, "{stderr}");
 }
 
 /// A failed admission is not an approval boundary: a command its `failure`
@@ -267,9 +269,8 @@ fn a_failed_inline_check_never_reopens_command_approval() {
     ]);
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(stdout.contains("refused:") && stdout.contains("failed its `$schema` check at `reviewer`"), "{stdout}");
-    assert!(flat.contains("shell command `echo forbidden`"), "{flat}");
-    assert!(flat.contains("introduced an unapproved command after sequence approval closed"), "{flat}");
+    assert!(stdout.contains("refused:") && stdout.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
+    assert!(flat.contains("The shell command `echo forbidden` first appeared after sequence approval closed"), "{flat}");
     assert!(!stdout.lines().any(|line| line.trim() == "forbidden"), "{stdout}");
 }
 
@@ -283,7 +284,7 @@ const TIGHTENED: &str = "reviewer: string(required)";
 /// then runs `rest` (the rest of its `sequence:` list).
 fn tightening_root(target: &str, indent: usize, rest: &str) -> String {
     format!(
-        "kind: sequence\ninitialized: false\nworked: false\nfailure:\n  - stdout: \"handled initialized={{{{ initialized }}}} worked={{{{ worked }}}}: {{{{ err.msg }}}}\"\nsuccess:\n  - stdout: \"done worked={{{{ worked }}}}\"\nsequence:\n  - name: tighten\n    side_effect: {{ append_line: [{target}, '{}{TIGHTENED}'] }}\n{rest}",
+        "kind: sequence\ninitialized: false\nworked: false\nfailure:\n  - stdout: \"handled initialized={{{{ initialized }}}} worked={{{{ worked }}}}: {{{{ err.message }}}}\"\nsuccess:\n  - stdout: \"done worked={{{{ worked }}}}\"\nsequence:\n  - name: tighten\n    side_effect: {{ append_line: [{target}, '{}{TIGHTENED}'] }}\n{rest}",
         " ".repeat(indent),
     )
 }
@@ -300,7 +301,7 @@ fn assert_refused_before_initialize(stdout: &str, stderr: &str, code: i32) {
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     assert!(!stdout.contains("INIT-RAN"), "{stdout}");
     assert!(stdout.contains("handled initialized=false worked=false"), "{stdout}\n{stderr}");
-    assert!(stdout.contains("failed its `$schema` check at `reviewer`"), "{stdout}");
+    assert!(stdout.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
 }
 
 #[test]
@@ -373,7 +374,8 @@ fn data_root_rejects_duplicate_keys_before_a_task_runs() {
     ]);
     assert_ne!(code, 0, "{stdout}");
     assert!(stdout.trim().is_empty(), "{stdout}");
-    assert!(stderr.contains("run.json") && stderr.contains("duplicate"), "{stderr}");
+    let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("run.json") && flat.contains("The key `sequence` appears twice"), "{stderr}");
 }
 
 #[test]
@@ -402,30 +404,78 @@ fn deferred_sequence_resolves_from_the_task_file_at_its_turn() {
             "  - name: call\n    task: ./nested/call.yaml\n",
         )),
         ("nested/call.yaml", "kind: task\nprompt: '{{ fm.target }}'\n"),
-        ("nested/child.yaml", "kind: sequence\nsequence:\n  - name: reached\n    shell: echo dynamic child\n"),
+        // A target found at its turn may run only commands the sequence
+        // approved before it started, so the reached child reports by a
+        // lifecycle action rather than a new shell command.
+        ("nested/child.yaml", "kind: sequence\nstart: [{stdout: 'dynamic child'}]\nsequence: []\n"),
     ]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("dynamic child"), "{stdout}");
 }
 
-#[test]
-fn a_deferred_target_cannot_run_an_unapproved_shell_or_initialize() {
+/// A target first met at its turn is a closed gate: its unapproved command is
+/// refused as `approval_closed` before its `initialize` or the command runs,
+/// and a provider bypass request neither reopens the gate nor marks the
+/// refusal.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_deferred_target_cannot_run_an_unapproved_shell_or_initialize(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
     let fixture = CliProcessFixture::named("sequence-deferred-shell-admission");
-    #[cfg(feature = "test-fixtures")]
-    fixture.install_echo();
+    fixture.install_argv_recorder("argv-recorder");
     fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "failure:\n",
+        "  - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} started={{ file_exists('child-started.log') }}\"]\n",
+        "  - append_line: [detail.json, \"{{ err.detail }}\"]\n",
         "sequence:\n",
         "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
         "  - name: call\n    prompt: '{{ fm.target }}'\n",
     )).unwrap();
     fs::write(fixture.cwd().join("child.yaml"), concat!(
         "initialize: [{append_line: [child-started.log, started]}]\n",
-        "sequence: [{name: command, shell: 'echo dynamic-only'}]\n",
+        "sequence: [{name: command, shell: 'argv-recorder dynamic-only'}]\n",
     )).unwrap();
-    let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("dynamic-only") && stderr.contains("approval"), "{stderr}");
+    let handled = fs::read_to_string(fixture.cwd().join("handled.txt"))
+        .unwrap_or_else(|_| panic!("the root `failure` handler ran: {stderr}"));
+    assert_eq!(handled.trim(), "shell/failed approval_closed started=false", "{stderr}");
+    let detail: serde_json::Value = serde_json::from_str(&fs::read_to_string(fixture.cwd().join("detail.json")).unwrap()).unwrap();
+    assert!(detail["reason"] == "approval_closed" && detail.get("provider_bypass_requested").is_none(), "{detail:#}");
     assert!(!fixture.cwd().join("child-started.log").exists());
+    assert!(!records.exists(), "the refused command never ran");
+}
+
+/// A nested task the graph knows before the run is audited with it, so its
+/// unapproved command refuses the whole sequence before the step ahead of it
+/// runs, with or without a provider bypass request.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_known_nested_unapproved_command_refuses_the_graph_before_any_step(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
+    let fixture = CliProcessFixture::named("sequence-known-nested-unapproved");
+    fixture.install_argv_recorder("argv-recorder");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: prior\n    side_effect: {append_line: [prior.log, ran]}\n",
+        "  - name: nested\n    sequence: ./child.yaml\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), "sequence: [{name: command, shell: 'argv-recorder nested'}]\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("`argv-recorder nested` needs approval"), "{stderr}");
+    assert!(!fixture.cwd().join("prior.log").exists(), "the prior step never ran");
+    assert!(!records.exists(), "the nested command never ran");
 }
 
 #[test]
@@ -442,7 +492,8 @@ fn a_deferred_sequence_checks_known_agents_before_its_initializer() {
     )).unwrap();
     fs::write(fixture.cwd().join("leaf.md"), "Prompt body.\n").unwrap();
     let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("leaf.md"));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("(agent/missing)") && stderr.contains("step 1 (`missing`) has no agent"), "{stderr}");
     assert!(!fixture.cwd().join("child-started.log").exists());
 }
 
@@ -450,7 +501,7 @@ fn a_deferred_sequence_checks_known_agents_before_its_initializer() {
 fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", concat!(
-            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "failure: [{stderr: \"{{ err.message }}\"}]\nsequence:\n",
             "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
             "  - name: call\n    sequence: '{{ fm.target }}'\n",
         )),
@@ -462,7 +513,7 @@ fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
 }
 
 #[rstest::rstest]
-#[case::missing("Prompt.\n", "didn't suggest any Agents")]
+#[case::missing("Prompt.\n", "has no agent")]
 #[case::invalid("---\nagent: unrecognized-provider\n---\nPrompt.\n", "unrecognized-provider")]
 fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: &str, #[case] reason: &str) {
     let fixture = CliProcessFixture::named("sequence-missing-descendant");
@@ -476,7 +527,7 @@ fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: 
     let output = fixture.command().args(["sequence", "--silent", "./run.yaml"]).assert().failure().get_output().clone();
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("descend") && stderr.contains("leaf.md") && stderr.contains(reason), "{stderr}");
+    assert!(stderr.contains("inside descend") && stderr.contains("task `missing`") && stderr.contains(reason), "{stderr}");
 }
 
 #[test]
@@ -529,15 +580,32 @@ fn a_runtime_file_value_keeps_its_writers_directory(#[case] route: &str) {
     assert_eq!(stdout.trim(), "task");
 }
 
+/// `child.yaml` authors the value its caller's fallback also offers, so it
+/// passes it on as live state: above its own nearer fallback in a leaf that
+/// leaves the key unset, and beneath a leaf's own authored value.
 #[test]
 fn an_authored_value_equal_to_a_fallback_remains_defined_on_the_next_call() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", "default-values: {topic: shared}\nsequence: [{name: child, sequence: ./child.yaml}]\n"),
-        ("child.yaml", "topic: shared\nsequence: [{name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("child.yaml", "topic: shared\ndefault-values: {topic: nearer}\nsequence: [{name: unset, sequence: ./unset.yaml}, {name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("unset.yaml", "start: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
         ("leaf.yaml", "topic: leaf\nstart: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout.trim(), "shared");
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["shared", "leaf"]);
+}
+
+/// The contrast: a value `child.yaml` only took from its caller's fallback
+/// stays a fallback, so the nearer declaration wins in the leaf.
+#[test]
+fn a_value_taken_from_a_fallback_yields_to_a_nearer_fallback_on_the_next_call() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", "default-values: {topic: shared}\nsequence: [{name: child, sequence: ./child.yaml}]\n"),
+        ("child.yaml", "default-values: {topic: nearer}\nsequence: [{name: unset, sequence: ./unset.yaml}]\n"),
+        ("unset.yaml", "start: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "nearer");
 }
 
 #[rstest::rstest]
@@ -557,7 +625,7 @@ fn a_coerced_fallback_stays_a_fallback_on_the_next_call(#[case] rank: &str) {
 fn deferred_sequence_detects_a_cycle_of_sequence_calls() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", concat!(
-            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "failure: [{stderr: \"{{ err.message }}\"}]\nsequence:\n",
             "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
             "  - name: call\n    sequence: '{{ fm.target }}'\n",
         )),
@@ -566,4 +634,51 @@ fn deferred_sequence_detects_a_cycle_of_sequence_calls() {
     assert_ne!(code, 0, "{stdout}");
     assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
     assert!(stdout.trim().is_empty(), "{stdout}");
+}
+
+/// A nested source generator the graph knows before the run is recorded as
+/// the key its runner looks up, so extra spacing in the authored command
+/// still finds the approval once the window has closed.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_known_nested_shell_source_runs_from_its_recorded_approval_despite_extra_spacing() {
+    let fixture = CliProcessFixture::named("sequence-nested-shell-source");
+    fixture.install_echo();
+    fixture.install_fake_provider("goose");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo alpha,beta\n");
+    fs::write(fixture.cwd().join("run.yaml"), "sequence: [{name: nested, sequence: ./child.md}]\n").unwrap();
+    fs::write(fixture.cwd().join("child.md"), "---\nsequence: \"$(echo   alpha,beta)\"\n---\nStep {{ seq.name }}.\n").unwrap();
+    let launches = fixture.cwd().join("launches.log");
+    let output = fixture.command().env("PROVIDER_MARKER", &launches)
+        .args(["sequence", "--goose", "--silent", "./run.yaml"]).output().unwrap();
+    assert!(output.status.success(), "{}", strip_ansi(&String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2, "one launch per generated step");
+}
+
+/// A source generator first met after the sequence started is refused against
+/// the recorded approvals before it runs, though a user rule would allow it
+/// in an open window, with or without a provider bypass request.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_late_shell_source_is_refused_before_it_runs_despite_a_matching_rule(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
+    let fixture = CliProcessFixture::named("sequence-late-shell-source");
+    fixture.install_argv_recorder("argv-recorder");
+    crate::common::write_shell_permissions(fixture.home(), "prefix argv-recorder\n");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: select\n    side_effect: {set: {target: './child.md'}}\n",
+        "  - name: call\n    sequence: '{{ fm.target }}'\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.md"), "---\nsequence: \"$(argv-recorder late)\"\n---\nStep.\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence", "--goose"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("`argv-recorder late` first appeared after sequence approval closed"), "{stderr}");
+    assert!(flat.contains("(shell/failed)"), "{stderr}");
+    assert!(!records.exists(), "the generator never ran");
 }

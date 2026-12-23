@@ -56,7 +56,7 @@ pub use discovery::{
 pub use discovery::{enumerate_root_files, scan, scan_with_embedded};
 pub use finding::InvalidTriggerFinding;
 pub use envelope::{
-    NAME_PATTERN, TriggerEnvelope, claims_trigger_envelope, is_valid_name, parse_trigger_envelope,
+    NAME_PATTERN, REGISTRATION_MODE_KEY, RegistrationMode, TriggerEnvelope, claims_trigger_envelope, is_valid_name, parse_trigger_envelope,
     parse_trigger_envelope_from_str, trigger_error_span,
 };
 pub use grammar::{

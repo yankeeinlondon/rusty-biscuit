@@ -94,7 +94,7 @@ provider-owned selector (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`,
 `HOME`, `USERPROFILE`, `HOMEDRIVE`, and `HOMEPATH` reach the child exactly as
 captured, so nested `git`/`gpg`/`gh` keep the user's identity. An `Unsupported`
 verdict or a build failure is a typed pre-spawn error
-(`provider.overlay_unsupported` / `provider.overlay_failed`); there is no
+(`agent/unsupported` / `agent/launch-failed`); there is no
 fallback launch. The CLI materializes the plan in
 `wrap/provider_overlay.rs` (links on Unix, recursive copies on native Windows,
 live state never mirrored) into a fresh per-launch root under
@@ -653,7 +653,7 @@ checks, and DMLS's `nested_span.rs` mirrors its path spelling.
   structured result of its own, so eligibility follows only the probe).
   Parallel group members enter `deny_terminal_in_this_thread()` in
   `sequence/task/group.rs`, so only GUI editors run there. Failures map to
-  `CompositionError::LifecycleEditFailed` (`composition.lifecycle_edit_failed`,
+  `CompositionError::LifecycleEditFailed` (`lifecycle/failed`,
   which needs a corpus entry in `cli/tests/l1/error_guards.rs`); a
   `side_effect:` task refuses `edit`. No Claudine timeout bounds a lifecycle
   stack, so only an interrupt or a sibling's failure cancels an open editor.
@@ -698,10 +698,10 @@ Claudine enforces this at two boundaries:
 
 - **In memory — `LayeredOverrides`** (`runtime_state.rs`). Runtime values stay
   raw and typed (`seq.outputs`, loop action results, lifecycle `set:`,
-  task `with`, group `variables`, the step overlay, and the per-document
-  `PrepareOptions::proxy_overlay`, an `AnchoredOverlay` that carries the
-  retained proxy overlay with any one-read `retry.with` overlay merged on
-  top). A loop iteration's
+  task `with`, group `variables`, the step overlay, a handoff's `with:`
+  inputs and inherited state (the `CallerInputLayers` from
+  `build_child_inputs`), and a one-read `retry.with`
+  (`PrepareOptions::retry_overlay`, a `RetryOverlay`)). A loop iteration's
   values are not an override: they are the host-declared `loop` global
   (`ComposeOptions::with_host_globals`). `LayeredOverrides::apply_to` is the only
   call to Darkmatter's `with_override_layers`, splitting keys into an authored
@@ -718,7 +718,7 @@ Claudine enforces this at two boundaries:
     a malformed one is rejected on its own line (`malformed_structure`);
     unparseable YAML and duplicate keys (owned keys included) fail
     as `CompositionError::InlineAgentFrontmatterRejected`
-    (`document.invalid_frontmatter`, line, `agent_edit`) and roll back.
+    (`output/invalid-value`, line, `agent_edit`) and roll back.
   - `encode_agent_values` replaces each agent-owned string leaf holding `{{`
     or `$(` (the N9 gate; keys never) with `encode_yaml_scalar`, located by
     `darkmatter::markdown::hash::locate_frontmatter_leaves`. Ownership compares
@@ -774,10 +774,11 @@ and primitive execution; `cli/src/commands/wrap/sequence/` owns orchestration.
   `FileReference::resolve_in_context`. A task chooses one executable, including
   inline or referenced `sequence:` containers.
 - `composition::document_class` classifies authored Markdown and data
-  before caller inputs. `sequence/caller_values.rs` folds caller
-  values, `with` and origin-preserving fallbacks for inline and
-  referenced calls. Both sides' schema isolation and the baseline
-  filter the implicit layers.
+  before caller inputs. Every inline and referenced call takes its
+  inputs from `child_inputs::build_child_inputs`
+  (`sequence/caller_values.rs::Sender` is the sequence scope's side):
+  setters, `with`, inherited state and origin-preserving fallbacks. Only
+  the sender's schemas and the baseline isolate a key.
 - `provider/default_model/` plans, reads and caches passive native config
   lookup through the invocation. It supplies model provenance to
   preflight and launch. Final overlay materialization controls Tier 6
@@ -886,7 +887,7 @@ arrives as a value).
   `composition_seams::no_new_optional_proxy_target_channel` holds that baseline
   at zero.
 - `handoff.rs` — the two-stage handoff. Lifecycle evaluation can build only an
-  `EvaluatedProxyRequest { target, overlay, provenance }`; a `ProxyHandoff`
+  `EvaluatedProxyRequest { target, inputs, provenance }`; a `ProxyHandoff`
   additionally requires the opaque `ResolvedProxyTarget` and a `HopApproval`, so
   the type system makes an unresolved or unvalidated handoff unconstructable.
 - `commit.rs` — `commit_proxy`, the single site that may change document
@@ -957,13 +958,13 @@ document resolves from the document's source context; a caller value (`--set`,
 `key=value`) carries a `CallerInputRecord` with the captured launch-area
 `FileResolutionContext`; every `with` carries the context of the file that
 wrote it. Task `with` becomes origin-anchored records in `task_run.rs`
-(`with_origin_path`). `proxy.with`/`retry.with` travel as
-`composition::AnchoredOverlay` (values plus per-key origin; the CLI anchors a
-committed handoff at `ProxyProvenance::source_path`, a retry at the document
-itself), and `PrepareOptions::compose_caller_records` folds its records below
-the caller's, skipping any key a higher override layer supplies. `prep.with`
-reaches the target as `SharedComposeArgs::set` with `set_origin` set to the
-calling document. Ordinary strings are never probed as files; a schema
+(`with_origin_path`). `proxy.with`/`prep.with` become records anchored at the
+calling file inside the `CallerInputLayers` `build_child_inputs` returns, and
+an inherited value keeps its supplier's context through `ValueSources`; a
+`prep` target receives them as `SharedComposeArgs::handed`. `retry.with`
+travels as a `RetryOverlay` anchored at the document itself, and
+`PrepareOptions::compose_caller_records` then supplies explicit records so its
+values keep that origin. Ordinary strings are never probed as files; a schema
 `[file, string]` union leaves the value raw. Overlay null-removal still
 applies to the authored layer because an override object cannot represent an
 absent key; a null carries no record.
@@ -1035,6 +1036,14 @@ process details remain in `harness_orch/{launch,attempt}.rs`; lifecycle event
 execution remains in `loop_control/lifecycle_events.rs`; and
 `drive_terminal_recovery` in `loop_control/control_dispatch.rs` remains the
 single terminal-tail executor for retry, resume, proxy, and finalize recovery.
+A retry or resume waits in `loop_control/recovery_wait.rs` after its
+eligibility checks and before any attempt state changes; a cancellation during
+that wait returns `TerminalRecovery::Cancelled`, and the caller runs
+`run_cancelled_recovery_cleanup` (the guard's `admit_recovery_cancellation`
+lets `cancelled` fire once after the terminal event) and exits 130. Tests
+replace the wait with `recovery_wait::test_waiter` (unit) or the
+`test-fixtures` seam `CLAUDINE_TEST_RECOVERY_WAITS` (spawned CLI); never sleep
+through a real delay.
 Attempt preparation exposes separate prompt-preparation,
 lifecycle-execution, and retry/proxy-control contracts so each transition can
 mutate only the state family it owns.
@@ -1073,6 +1082,17 @@ to any error path must satisfy, and the guards that check them (`just test`,
    Rename or removal: breaking — it silently kills author `when:` clauses.
    `code → disposition` stays 1:1; if two failures need different dispositions
    they are different codes.
+
+Document-command terminal reports use
+`composition::report_diagnostics::{failure_diagnostics, composition_warning_diagnostics}`
+and Darkmatter's `DiagnosticEntry`, separately from the typed identity the
+rules above preserve. Reuse that mapping for real and dry paths rather than
+building another message or renderer. The CLI's `emit_document_failure`
+keeps an already-emitted marker around the original error; early evaluation
+failures must still precede failure/finalize output. Retain the loaded source
+so a captured site can supply the excerpt a classified code's template
+places with `::code` (and an unclassified entry's one-line excerpt), and
+never reopen a file to render one.
 
 **Adding an exception.** Both allowlists (`cli/tests/l1/error_guards/*.toml`) key on
 an enclosing **symbol** and require a `tag` and a substantive `reason`.

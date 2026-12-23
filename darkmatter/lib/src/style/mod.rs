@@ -67,7 +67,7 @@ pub use color::{lower_to_css, lower_to_sgr, wrap_with_color, StyleColor};
 pub use error::StyleParseError;
 pub use layer::{
     PreparedStyle, StyleDiagnostic, StyleLayer, StyleOrigin, StylePreparationError,
-    StylePreparationPolicy, StyleProblem, StyleSetter, StyleSetterValue, StyleSourceKind,
+    StylePreparationPolicy, StyleProblem, StyleProblemKind, StyleSetter, StyleSetterValue, StyleSourceKind,
     UnknownStyleKeyPolicy, prepare_style_layers,
 };
 pub use presentation::{Presentation, PresentationDefaults};

@@ -130,7 +130,8 @@ pub fn validate_structure(content: &str) -> StructureValidation {
                         heading.title, heading.level, root_level
                     ),
                 )
-                .with_suggestion(format!("Change to {} or deeper", root_level)),
+                .with_suggestion(format!("Change to {} or deeper", root_level))
+                .with_levels(heading.level, root_level),
             );
         }
     }
@@ -146,7 +147,7 @@ pub fn validate_structure(content: &str) -> StructureValidation {
             String::new(),
             0,
             format!("Document has {} H1 headings (expected at most 1)", h1_count),
-        ));
+        ).with_count(h1_count));
     }
 
     // Check for skipped levels
@@ -172,7 +173,8 @@ pub fn validate_structure(content: &str) -> StructureValidation {
                     HeadingLevel::new(prev_level.as_u8() + 1)
                         .map(|l| l.to_string())
                         .unwrap_or_default()
-                )),
+                ))
+                .with_levels(heading.level, prev_level),
             );
         }
         prev_level = heading.level;

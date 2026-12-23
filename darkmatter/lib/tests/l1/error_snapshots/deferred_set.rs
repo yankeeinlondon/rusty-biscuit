@@ -8,7 +8,7 @@ use super::helpers::{assert_contains_all, render};
 fn invalid_assignment_shows_raw_and_reason() {
     let err = DeferredSetError::InvalidAssignment {
         raw: "\"not json\"".into(),
-        reason: "expected JSON5 object".into(),
+        reason: darkmatter::markdown::compose::transclusion::AssignmentProblem::NotAnObject,
         line: 8,
     };
     let out = render(&err);

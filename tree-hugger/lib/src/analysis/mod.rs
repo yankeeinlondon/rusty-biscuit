@@ -165,6 +165,12 @@ fn run_indexed(
     } else {
         Some(crate::change::facts::extract(tree_file)?)
     };
+    let input_reads = query.requires(Capability::InputReads).then(|| match tree_file.language {
+        ProgrammingLanguage::Rust => {
+            crate::package::references::rust::reads::extract(tree_file.root_node(), tree_file.source())
+        }
+        _ => Vec::new(),
+    });
     let facts = RecordFacts {
         flags: query.requires(Capability::Flags),
         metrics: query.requires(Capability::Metrics),
@@ -188,6 +194,7 @@ fn run_indexed(
         reference_coverage: Vec::new(),
         reexports,
         comparison,
+        input_reads,
         parsed_with_recovery: tree_file.root_node().has_error(),
     };
 

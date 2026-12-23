@@ -409,6 +409,16 @@ fn terminal_word_wrap_breaks_long_line() {
     assert_eq!(prose.render_optimistic(Some(10)), "one two\nthree\nfour five");
 }
 
+#[test]
+fn terminal_word_wrap_stops_at_the_right_margin() {
+    use crate::utils::layout::{Length, TargetValue};
+    use crate::utils::wrap_policy::WordWrap;
+    let prose = Prose::new("one two three four five")
+        .with_word_wrap(WordWrap::WrapProse(None, None))
+        .with_right_margin(TargetValue::universal(Length::ch(2)));
+    assert_eq!(prose.render_optimistic(Some(10)), "one two\nthree\nfour\nfive");
+}
+
 // ── Browser ──────────────────────────────────────────────────────────────
 
 #[test]

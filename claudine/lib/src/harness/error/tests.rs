@@ -20,6 +20,7 @@ mod source_chain_tests {
     #[test]
     fn shell_exec_failure_publishes_the_stage_that_failed() {
         let err = HarnessError::ShellCommandExecutionFailed {
+            command: "tool --flag".into(),
             detail: "boom".to_owned(),
             source: ShellExecCause::Spawn(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -43,6 +44,7 @@ mod source_chain_tests {
     #[test]
     fn a_wait_failure_is_distinguishable_from_a_spawn_failure() {
         let err = HarnessError::ShellCommandExecutionFailed {
+            command: "tool --flag".into(),
             detail: "boom".to_owned(),
             source: ShellExecCause::Wait(std::io::Error::other("wait")),
         };
@@ -59,6 +61,7 @@ mod source_chain_tests {
     #[test]
     fn a_path_lookup_failure_is_retained_rather_than_discarded() {
         let err = HarnessError::ShellCommandExecutionFailed {
+            command: "tool --flag".into(),
             detail: "executable 'nope' not found in PATH".to_owned(),
             source: ShellExecCause::Which(which::Error::CannotFindBinaryPath),
         };
@@ -125,6 +128,7 @@ mod source_chain_tests {
     #[test]
     fn adding_a_source_leaves_display_and_detail_unmoved() {
         let err = HarnessError::ShellCommandExecutionFailed {
+            command: "tool --flag".into(),
             detail: "failed to spawn 'ls': denied".to_owned(),
             source: ShellExecCause::Spawn(std::io::Error::other("denied")),
         };

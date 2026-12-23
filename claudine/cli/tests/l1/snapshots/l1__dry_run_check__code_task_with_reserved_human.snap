@@ -1,16 +1,23 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ✗ `with.seq.index` in review targets a reserved key; generated step fields
-    and `seq`, `group`, and `loop` are executor-owned, and the sequence
-    declarations `$state`, `template`, and `default-values` cannot be assigned
-    here
-      at seq.yaml:6:28
-      hint: Rename `with.seq.index`; that key is the executor's.
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ `with.seq.index` in the task `review` sets a reserved key. Generated step
+  ┃ fields and `seq`, `group`, and `loop` belong to the executor, and the
+  ┃ sequence declarations `$state`, `template`, and `default-values` cannot be
+  ┃ assigned there. Rename `with.seq.index`.
+  ┃
+  ┃ seq.yaml:6:28
+  ┃     - name: review
+  ┃       compose: ./ask.md
+  ┃ ▶     with: { agent: claude, 'seq.index': parsing }
+  ┃                              ^
+
   ℹ not checked: provider, inputs (the task could not be read)
 
 Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.

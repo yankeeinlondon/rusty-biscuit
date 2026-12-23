@@ -365,6 +365,7 @@ sequence:
 #[test]
 fn sequence_prompt_task_runs_the_motivating_workflow_and_launches_no_provider() {
     let run = EditRun::new("edit-sequence-prompt-task", "code").writing("spec bytes");
+    crate::common::write_shell_permissions(run.fixture.home(), "exact echo after > trace.txt\n");
     run.write_doc("draft.md", MOTIVATING);
     let document = run.write_doc(
         "ship.yaml",
@@ -438,6 +439,7 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
     let ordered = "if exist start.md if not exist finalize.md echo ordered> trace.txt";
     #[cfg(not(windows))]
     let ordered = "test -f start.md && test ! -f finalize.md && echo ordered > trace.txt";
+    crate::common::write_shell_permissions(run.fixture.home(), &format!("exact {ordered}\n"));
     let document = run.write_doc(
         "ship.yaml",
         &format!(
@@ -459,6 +461,8 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
 #[test]
 fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating() {
     let run = EditRun::new("edit-side-effect", "code");
+    // Approves the later task, so the refusal is the side effect's.
+    crate::common::write_shell_permissions(run.fixture.home(), "exact echo after > trace.txt\n");
     let document = run.write_doc(
         "ship.yaml",
         "kind: sequence\nsequence:\n  - name: draft\n    side_effect:\n      edit: notes.md\n  - name: after\n    \
@@ -469,7 +473,7 @@ fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating()
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("`edit` opens an editor and is not a task side effect"),
+        stderr(&output).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("is `edit`, which opens an editor and cannot run as a task"),
         "{}",
         stderr(&output)
     );
@@ -501,17 +505,25 @@ fn parallel_edit_group(run: &EditRun) -> PathBuf {
     )
 }
 
+/// Approves the children of [`parallel_edit_group`].
+const PARALLEL_CHILD_RULES: &str = "exact echo one > one-ran.txt\nexact echo two > two-ran.txt\n";
+
 #[test]
 fn a_parallel_member_refuses_a_terminal_editor_before_creating_anything() {
     let run = EditRun::new("edit-parallel-terminal", "vim");
+    // Approves the children, so the refusal is the terminal editor's.
+    crate::common::write_shell_permissions(run.fixture.home(), PARALLEL_CHILD_RULES);
     let document = parallel_edit_group(&run);
 
     let output = run.sequence(&document);
 
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(text.contains("`start[0].edit` could not edit the file"), "{text}");
-    assert!(text.contains("a parallel group member has no interactive terminal"), "{text}");
+    assert!(text.contains("Lifecycle Action Failed: start[0].edit (lifecycle/failed)"), "{text}");
+    // The message wraps at a column that depends on the length of the temp
+    // path before this phrase, so compare with the border and whitespace removed.
+    let unwrapped: String = text.chars().filter(|c| *c != '┃' && !c.is_whitespace()).collect();
+    assert!(unwrapped.contains("aparallelgroupmemberhasnointeractiveterminal"), "{text}");
     assert!(run.launches().is_empty(), "{text}");
     for leg in ["one", "two"] {
         assert!(!run.cwd().join(leg).exists(), "{leg}: nothing was created: {text}");
@@ -522,6 +534,7 @@ fn a_parallel_member_refuses_a_terminal_editor_before_creating_anything() {
 #[test]
 fn a_parallel_member_runs_a_gui_editor() {
     let run = EditRun::new("edit-parallel-gui", "code");
+    crate::common::write_shell_permissions(run.fixture.home(), PARALLEL_CHILD_RULES);
     let document = parallel_edit_group(&run);
 
     let output = run.sequence(&document);
@@ -838,13 +851,14 @@ fn a_failing_sibling_cancels_a_held_editor_in_a_fail_fast_group() {
         "---\ninitialize:\n  - edit:\n      file: held.md\n      no_error: true\n  - info: \"event:after-edit\"\n\
          cancelled: []\nfinalize:\n  - info: \"event:review-finalize\"\n---\nreview\n",
     );
+    let boom = format!("n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3", ready.display());
+    crate::common::write_shell_permissions(run.fixture.home(), &format!("exact {boom}\n"));
     let document = run.write_doc(
         "ship.yaml",
         &format!(
             "kind: sequence\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks:\n        \
              - name: review\n          prompt: review.md\n        \
-             - name: boom\n          shell: \"n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3\"\n",
-            ready.display()
+             - name: boom\n          shell: \"{boom}\"\n"
         ),
     );
 
@@ -873,7 +887,7 @@ fn an_edit_refuses_a_configured_editor_that_cannot_wait() {
 
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(text.contains("cannot wait for the file to close"), "{text}");
+    assert!(text.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("does not wait for the file to close"), "{text}");
     assert!(run.launches().is_empty(), "{text}");
     assert!(!run.cwd().join("a.md").exists(), "{text}");
 }
@@ -898,7 +912,7 @@ fn wrapper_edit_refuses_a_configured_editor_that_cannot_wait() {
     let captured = session.expect(expectrl::Eof).expect("claudine exits");
     let transcript = strip_ansi(&String::from_utf8_lossy(&[captured.before(), captured.as_bytes()].concat()));
 
-    assert!(transcript.contains("configured editor cannot wait"), "{transcript}");
+    assert!(transcript.contains("(system/program/launch-failed)") && transcript.contains("which returns before the file is closed"), "{transcript}");
 
     assert!(run.launches().is_empty(), "the editor never ran: {transcript}");
     assert_eq!(run.provider_launches(), 0, "the provider never ran: {transcript}");

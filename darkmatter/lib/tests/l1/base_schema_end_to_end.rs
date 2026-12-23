@@ -380,19 +380,19 @@ fn schema_document_transcludes_same_file_as_library_source() {
         .canonicalize()
         .expect("schema docs path must exist");
     let schema_path = manifest_dir!()
-        .join("../schemas/partials/fm.yaml")
+        .join("../registration/partials/fm.yaml")
         .canonicalize()
         .expect("schema YAML path must exist");
     let doc = std::fs::read_to_string(&doc_path).expect("schema docs must be readable");
 
     assert!(
-        doc.contains("::code ../../schemas/partials/fm.yaml"),
-        "schema docs must transclude the catalog's `fm` partial"
+        doc.contains("::code ../../registration/partials/fm.yaml"),
+        "schema docs must transclude the `fm` partial"
     );
     let transclusion_path = doc_path
         .parent()
         .expect("schema docs must have a parent")
-        .join("../../schemas/partials/fm.yaml")
+        .join("../../registration/partials/fm.yaml")
         .canonicalize()
         .expect("transclusion target must exist");
     assert_eq!(transclusion_path, schema_path);
@@ -407,31 +407,34 @@ fn schema_document_transcludes_same_file_as_library_source() {
         include_str!("../../../../content-policy/schemas/content-policy.yaml"),
         content_policy::EDITOR_SCHEMA
     );
-    // The baseline is the catalog's `fm` declaration, resolved from the
-    // catalog's directory as the catalog declares it.
-    let catalog_path = biscuit_file::canonicalize_simplified(&manifest_dir!().join("../schemas/darkmatter.yaml"))
-        .expect("catalog path");
-    let catalog_dir = catalog_path.parent().expect("the catalog has a parent");
+    // The baseline is the `fm` namespace, resolved from its file's directory.
+    let namespace_path = biscuit_file::canonicalize_simplified(&manifest_dir!().join("../registration/fm.yaml"))
+        .expect("namespace path");
+    let namespace_dir = namespace_path.parent().expect("the namespace has a parent");
     // One capture for both readers: each runs repository discovery over the
     // whole checkout.
-    let catalog_context = crate::request_support::context_at(catalog_dir);
+    let context = crate::request_support::context_at(namespace_dir);
     let declaration: YamlValue = serde_yaml_ng::from_str("fm: fm@./partials/fm.yaml").expect("declaration");
-    let from_disk = resolve_yaml_schema(&declaration, catalog_dir, &catalog_context)
+    let from_disk = resolve_yaml_schema(&declaration, namespace_dir, &context)
         .expect("the authored baseline resolves from disk");
     assert!(from_disk.imports.contains(&policy_path), "{:?}", from_disk.imports);
-    // The disk catalog's baseline stores the same shared types the embedded
+    // The disk namespace's baseline stores the same shared types the embedded
     // one does; their identities name different sources, so compare the
     // lowered schemas.
-    let catalog = darkmatter::markdown::schemas::catalog::GlobalCatalog::from_file(
-        &catalog_path,
-        darkmatter::markdown::schemas::catalog::DARKMATTER_GLOBALS,
-        &catalog_context,
+    let text = std::fs::read_to_string(&namespace_path).expect("the namespace is readable");
+    let from_disk = simplified_schema::resolve::prepare_namespace_document(
+        &text,
+        &namespace_path,
+        &context,
+        darkmatter::markdown::schemas::shipped_sources(),
     )
-    .expect("the authored catalog loads from disk");
-    let (from_disk, definitions) = catalog.baseline().expect("the catalog declares `fm`");
+    .expect("the authored namespace resolves from disk")
+    .expect("it claims `kind: namespace-schema`");
+    let definitions = &from_disk.resolved.definitions;
     assert!(!definitions.is_empty(), "the disk baseline stores its shared types");
     assert_eq!(
-        simplified_schema::to_json_schema_with_definitions(&from_disk, &definitions).expect("lowers"),
+        simplified_schema::to_json_schema_with_definitions(&simplified_schema::SchemaRoot::Single(from_disk.shape), definitions)
+            .expect("lowers"),
         darkmatter_base_json_schema()
     );
 }

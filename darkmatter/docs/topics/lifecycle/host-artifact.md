@@ -12,7 +12,7 @@ through the same library walk the host's runtime uses.
 
 With Claudine's artifact in place, the editor shows exactly what a Claudine
 launch reports for this document (with `[expressions] strict = true` the
-second call is a `dm.expression.uncertain_call` warning, and the first is
+second call is a `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` warning, and the first is
 silent):
 
 ```yaml
@@ -75,7 +75,7 @@ not supported in host registrations.
 The loader holds the artifact to the rules [below](#reading-it), and two
 more: the artifact's recorded host must equal the manifest's `host`, and a
 stale, missing, or refused artifact refuses the **whole** registration with a
-`dm.host.registration` warning (no partial lifecycle, globals, or triggers
+`integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning (no partial lifecycle, globals, or triggers
 are used). See
 [How a registration loads](../host-registration.md#how-a-registration-loads).
 
@@ -124,7 +124,7 @@ before `errors`) is refused; the host regenerates and republishes it.
 An `errors` entry looks like this:
 
 ```json
-{ "code": "composition.unknown_current_member", "detail": ["path"] }
+{ "code": "expression/unknown", "detail": ["path"] }
 ```
 
 An availability is `"available"`, `"execution-dependent"`, or
@@ -214,9 +214,8 @@ Registration adds one rule on top of the reader: every root the artifact
 binds must be declared. That covers each event's declaration `root` and
 every `host_globals` name, whatever `global_catalog` says. A root is
 declared when it is one of Darkmatter's own globals (`err`, `timing`) or a
-namespace one of the bundle's `namespace-schema` files declares. Anything
-else, such as a typo, refuses the registration with a `dm.host.registration`
-warning located at that string in the artifact:
+namespace one of the bundle's `namespace-schema` files declares. An undeclared root refuses the registration. The diagnostic points at the
+root string in the artifact:
 
 ```json
 { "availability": "available", "description": "Observed durations.", "root": "typo_root" }
@@ -233,56 +232,59 @@ Claudine's generator does this.
 
 ## Error codes in a handler
 
-A `failure` (or other error-handling) stack usually matches the error by its
-code and then reads that code's detail. DMLS checks both against the codes
-the stack knows. Every host, the `md` host included, knows Darkmatter's
-shared list codes (`dm.list.requirement`, `dm.list.state`, … with their
-typed detail), because composing a list can fail under any host. When the
-host's artifact publishes `errors`, those codes are known too, inside the
-stacks of every document the host's triggers match (a published code with
-the same name as a list code replaces it):
+A handler can select a classification and read that code's typed detail.
+DMLS checks guards against the selected host's code inventory. The built-in
+`md` and Claudine surfaces are closed, so an unknown, retired, or
+out-of-surface code produces an `expression/unknown` warning on the string.
+A registered external host can publish its additional codes in `errors`.
+When an external host supplies no inventory, DMLS keeps an open fallback
+for codes that may belong to that host.
 
-```yaml
-failure:
-  - when: "err.code == 'composition.unknown_current_member'"
-    then:
-      - append_line: [events.log, "{{ err.detail.path }}"]
-```
-
-- **Codes.** Inside a string compared with `err.code` (`==` or `!=`, on
-  either side), completion offers the known codes; a list code's item shows
-  its detail fields and their types. Under a host that publishes codes, a
-  compared string that is none of them is a
-  `dm.expression.unknown_error_code` warning on the string's text, with the
-  nearest code when one is close (`'composition.unknown_current_membr'`
-  suggests `composition.unknown_current_member`). Under `md`, or a host
-  that publishes no codes, a host's own codes are unknown to the editor, so
-  only a string in the reserved `dm.list` category is checked:
-  `'dm.list.requirment'` warns (suggesting `dm.list.requirement`), while
-  `'my.custom.code'` does not.
+Inside a string compared with `err.code` or `err.cause.code` using `==`
+or `!=`, on either side, completion offers the active codes. The same holds
+for every member that lists its values, such as `err.severity`, `err.type`, or
+a guarded `err.detail.reason`: its values complete, and any other string is an
+`expression/unknown` warning. The selected
+classification also determines which detail fields complete within the
+guarded branch.
 
   ```yaml
   failed:                      # the md host
-    - when: "err.code == 'dm.list.state'"
+    - when: "err.code == 'list/invalid-type'"
       then:
-        - info: "row {{ err.detail.row }}"     # completed: number
-        - info: "{{ err.detail.limit }}"       # warning: not declared by dm.list.state
+        - info: "row {{ err.detail.row }}"     # completed: number(integer) | null
+        - info: "{{ err.detail.roww }}"        # warning: undeclared detail field
   ```
 
 - **Detail.** Where a comparison `err.code == '<code>'` proves the code,
-  `err.detail.` completes the fields that code declares (`err.detail.path`
-  here), and a field it does not declare is a
-  `dm.expression.undeclared_member` warning on the field name
-  (`err.detail.pathh`), since it reads `null`. A comparison proves its code
+  `err.detail.` completes the fields that code declares (`err.detail.name` for `expression/unknown`), and a field it does not declare is an
+  `expression/unknown` warning on the field name, such as `err.detail.namme`. A comparison proves its code
   for the conjuncts after it in a `&&` chain, a ternary's `then` branch, and
   a stack item's `then:` body (or the actions beside a dictionary's `when`),
   at any depth; never for `else:`, and `!=` and `||` prove nothing.
 - **Where it applies.** Every expression in the stack is read the same way:
   a `when` guard, and a `{{ … }}` span in any action operand, whether the
   action is in a `then:` body or not. A span such as
-  `say: "{{ err.code == 'cap.plan_limit' ? err.detail.reset_at : '' }}"`
-  gets the code check on `'cap.plan_limit'` and the detail check on
-  `reset_at`.
+  `say: "{{ err.type == 'agent' && err.subtype == 'plan-capped' ? err.detail.reset_at : '' }}"`
+  gives Claudine's editor integration the narrow agent family and completes
+  its optional `reset_at` field. Use `err.retry_at` to read the computed retry
+  bound. A sequence or group written inside a Claudine document has handlers
+  of its own, and they get the same completion, hover, and checks:
+
+  ```yaml
+  sequence:
+    - name: checks
+      group:
+        tasks:
+          - name: test
+            shell: just test
+        failure:                                  # the group's own handler
+          - when: "err.code == 'shell/failed'"
+            warn: "exit {{ err.detail.exit_code }}"   # checked like a root handler
+  ```
+
+  A property of your own that happens to be named `failure`, such as one under
+  `with:`, is not a handler.
 - **The cause.** `err.cause` is the next registered diagnostic below the
   selected one, taken from the same catalog, so its code is a registered
   code too. `err.cause.code` comparisons are completed and checked like
@@ -292,32 +294,56 @@ failure:
 
   ```yaml
   failure:
-    - when: "err.cause.code == 'composition.unknown_current_member'"
+    - when: "err.cause.code == 'expression/unknown'"
       then:
-        - say: "{{ err.cause.detail.path }}"   # completed and checked
+        - say: "{{ err.cause.detail.name }}"   # completed and checked
         - say: "{{ err.detail.anything }}"     # not narrowed: open object
   ```
 
+- **Nested fields.** For Darkmatter and Claudine's built-in classifications,
+  completion and validation follow the selected template into objects and
+  list elements. For example, under a `lifecycle/not-allowed/resume` code
+  guard, type `err.detail.changed[0].` to see `property`, `before`, and
+  `after`. Hover shows the member's type and whether it can read as `null`.
+  A partial classification guard offers fields shared by every reachable
+  template. The shared fields, such as `err.location.line` and
+  `err.cause.related[0].note`, are available without a classification guard.
+  A cause contains one event level.
+- **External hosts.** A host other than `md` and Claudine publishes the names
+  of its detail fields without types. Those names complete, and hover says the
+  type is unknown, so a call that reads one is never reported.
+- **A canceled group leg.** Claudine's `composition.cancelled` holds the
+  failure that began the cancellation in `err.detail.cause`. That value is an
+  error of its own, so a guard on its code types its detail:
+
+  ```yaml
+  cancelled:
+    - when: "err.code == 'composition.cancelled' && err.detail.cause.code == 'shell/failed'"
+      then:
+        - warn: "{{ err.detail.group }} stopped: exit {{ err.detail.cause.detail.exit_code }}"
+  ```
+
+- **The run agrees.** A call the editor reports as an error in a handler is
+  refused before the document's first action, because both read the same types.
 - **Spelling.** A member is identified by what it selects, as the
   evaluator reads it, so a literal bracket key and a parenthesized base
   count as the dotted name: `err['code'] == '…'` and `(err).code == '…'`
-  are code comparisons, and `err.detail['pathh']` is checked like
-  `err.detail.pathh`, with the warning on the quoted key. A bracket key is
+  are code comparisons, and `err.detail['namme']` is checked like
+  `err.detail.namme`, with the warning on the quoted key. A bracket key is
   one field even when it contains a dot (`err.detail['a.b']` reads the
   field `a.b`), and a computed key (`err.detail[name]`) is not checked.
   This differs from `current`, where only the dotted path reads a live
   member, because `err` is an ordinary object value, not a key listing.
 - **Elsewhere.** Without such a guard, `err.detail` (and `err.cause.detail`)
   stays the open object Darkmatter's `err` type declares: any field is
-  accepted and never flagged. Completion offers every field a list code
-  declares (`err.detail.row`, `err.detail.source`, …), since any stack may
-  handle a list error.
+  accepted and never flagged. Guard on a code to get its detail completions and validation. Shared
+  record fields such as `err.location.file` are available without a guard.
 
 ## What the editor does without a usable artifact
 
 A registration whose artifact is unusable is refused as a whole, so DMLS
 analyzes the documents its triggers would have matched as `md` documents and
-reports the registration's `dm.host.registration` warning. It never claims a
+reports the registration's `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning. It never claims a
 narrowing it cannot prove: a host-only event is plain frontmatter and is
 checked unguarded, and a verb `md` ignores contributes no guarded surface.
 
@@ -328,8 +354,9 @@ checked unguarded, and a verb `md` ignores contributes no guarded surface.
   before anything runs, so its values are checked as plain frontmatter, and
   the rest of the document's lifecycle is not narrowed either, because the
   host's parser refuses the whole document.
-- Hover inside a `then:`/`else:` body shows the declared type, not the
-  guarded one; only call diagnostics are narrowed.
+- Hover, completion, and call checking share the guard's proved detail
+  shape inside `then:`. The same positive proof does not apply to the
+  `else:` branch. Error and cause guards apply to their own subject.
 
 ## See Also
 

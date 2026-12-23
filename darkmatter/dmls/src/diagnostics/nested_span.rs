@@ -212,7 +212,7 @@ fn push_first(ctx: &DocumentContext, lints: Vec<ProjectedNestedSpan>, out: &mut 
         };
         serde_json::to_value(payload).ok()
     });
-    out.push(Diagnostic {
+    let found = Diagnostic {
         range,
         severity: Some(DiagnosticSeverity::ERROR),
         code: Some(NumberOrString::String(code::EXPRESSION_NESTED_SPAN_IN_LITERAL.to_string())),
@@ -223,7 +223,10 @@ fn push_first(ctx: &DocumentContext, lints: Vec<ProjectedNestedSpan>, out: &mut 
         ),
         data,
         ..Default::default()
-    });
+    };
+    out.push(super::document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
+        "reason": "nested_span_in_literal", "expression": lint.nested,
+    })));
 }
 
 #[cfg(test)]

@@ -3,6 +3,17 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ⚠ key `promt` is not a declared field, so it is kept as data
-      at doc.md:6:1
-      hint: did you mean `prompt`?
+  ■ Warning: Unknown Parameter: /promt (parameters/unknown)
+  ┃ `/promt` is not a declared key, so its value is kept as plain data. If you meant a declared key, rename it.
+  ┃
+  ┃ Did you mean:
+  ┃
+  ┃ - `prompt`
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:6:1
+  ┃     "<string>": unknown
+  ┃     $advise-unknown-keys: [prompt]
+  ┃ ▶ promt: x
+  ┃   ---

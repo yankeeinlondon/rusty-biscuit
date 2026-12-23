@@ -19,29 +19,29 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use darkmatter::markdown::compose::expression::CallerFileOrigins;
+use darkmatter::markdown::compose::FileValueBindings;
 use serde_json::{Map, Value};
 
 use super::super::error::{CompositionError, DroppedOptional};
 use super::super::prepare::PrepareOptions;
+use super::super::schema::SchemaUse;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
-/// Carry a sequence document's data defaults into a lifecycle handoff.
-/// The caller and the target can both isolate a property from inheritance.
-pub fn handoff_data_defaults(
+/// A root sequence document as the sender of the handoff its own lifecycle
+/// makes: `values` is the state its events read, with the files bound to it,
+/// and `received` the layers the command handed it.
+pub fn root_call_sender(
     source: &ResolvedCompositionSource,
-    target: &ResolvedCompositionSource,
+    values: &darkmatter::markdown::compose::SharedFrontmatter,
+    received: &CallerInputLayers,
     resolution: &biscuit_file::FileResolutionContext,
-) -> darkmatter::markdown::compose::CallerInputRecords {
-    let isolated = super::caller_values::isolated_keys(&source.resolved_path, Some(target), resolution);
-    let origin = resolution.for_source(&source.resolved_path);
-    let mut defaults = super::caller_values::defaults_at(source.markdown.frontmatter().as_map().get("default-values"), &origin);
-    defaults.retain(|key, _| !isolated.contains(key));
-    defaults.extend(super::caller_values::defaults_at(
-        target.markdown.frontmatter().as_map().get("default-values"),
-        &resolution.for_source(&target.resolved_path),
-    ));
-    defaults
+) -> crate::composition::CallSender {
+    let context = resolution.for_source(&source.resolved_path);
+    let isolation = super::source::caller_isolated_keys(&source.resolved_path, &context);
+    let authored: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
+        .map(|(key, value)| (key.clone(), value.clone())).collect();
+    super::caller_values::Sender { isolation: &isolation, context: &context, received: Some(received), authored: Some(&authored) }
+        .call_sender(values)
 }
 
 /// The whole sequence document that declared a plan's step list.
@@ -87,38 +87,37 @@ pub struct SequenceDocumentPreparation {
     pub input_layers: CallerInputLayers,
     /// The snapshot the values' `ctx.*` reads resolved against.
     pub compose_context: darkmatter::markdown::compose::ComposeContext,
-    /// The caller file values the schema projected into [`Self::values`],
-    /// with each caller's spelling.
-    pub caller_file_origins: CallerFileOrigins,
+    /// The files bound to [`Self::values`].
+    pub file_values: FileValueBindings,
 }
 
 /// The values an owner's `template:` reads, with the caller file values its
 /// preparation projected into them.
 ///
-/// A file a caller supplied for a `file(…)` property is already the caller's
-/// file here (an absolute path); the origins keep how the caller wrote it and
-/// where, so a template's failed read of it names the caller's reference, as
-/// the owner's own composition would.
+/// A file a caller supplied for a `file(…)` property shows its spelling here;
+/// its binding keeps the file it selected, how the caller wrote it, and where,
+/// so a template reads that file and a failed read names the caller's
+/// reference, as the owner's own composition would.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OwnerValues {
     /// The owner's prepared values, or its authored values under the
     /// caller's setters.
     pub values: Map<String, Value>,
-    /// The caller file values among them; empty for authored values.
-    pub caller_file_origins: CallerFileOrigins,
+    /// The files bound to them; empty for authored values.
+    pub file_values: FileValueBindings,
 }
 
 impl OwnerValues {
     /// Values no preparation made: none of them is a projected caller file.
     #[must_use]
     pub fn authored(values: Map<String, Value>) -> Self {
-        Self { values, caller_file_origins: CallerFileOrigins::default() }
+        Self { values, file_values: FileValueBindings::default() }
     }
 }
 
 impl From<SequenceDocumentPreparation> for OwnerValues {
     fn from(prepared: SequenceDocumentPreparation) -> Self {
-        Self { values: prepared.values, caller_file_origins: prepared.caller_file_origins }
+        Self { values: prepared.values, file_values: prepared.file_values }
     }
 }
 
@@ -131,12 +130,14 @@ impl super::expr::DocumentFrontmatter for OwnerValues {
         self.values.clone()
     }
 
-    fn caller_file_origins(&self) -> Option<&CallerFileOrigins> {
-        Some(&self.caller_file_origins)
+    fn file_values(&self) -> Option<&FileValueBindings> {
+        Some(&self.file_values)
     }
 }
 
-/// Prepare the values of the sequence document `source` under `options`.
+/// Prepare the values of the sequence document `source` under `options`, as
+/// a container ([`SchemaUse::Container`]): the values it reads to build and
+/// feed its children, every `required` one due now.
 ///
 /// This is the canonical preparation of `mode` narrowed to the document's
 /// frontmatter, in its composition view: the body is never read, no shell
@@ -159,12 +160,38 @@ pub fn prepare_sequence_document_values(
     options: PrepareOptions,
     mode: CompositionMode,
 ) -> Result<SequenceDocumentPreparation, CompositionError> {
+    prepare_values(source, options, mode, SchemaUse::Container)
+}
+
+/// [`prepare_sequence_document_values`] for a document read as the agent
+/// prompt it sends in `mode` ([`SchemaUse::Prompt`]): judged by the prompt
+/// launch verdict, so only a `required; eager` property is missing now and a
+/// required-but-not-eager one is left for the completion verdict. A dry run
+/// inspects a prompt's inputs this way, without its body.
+///
+/// ## Errors
+///
+/// As [`prepare_sequence_document_values`].
+pub fn prepare_prompt_values_with_schema(
+    source: &ResolvedCompositionSource,
+    options: PrepareOptions,
+    mode: CompositionMode,
+) -> Result<SequenceDocumentPreparation, CompositionError> {
+    prepare_values(source, options, mode, SchemaUse::Prompt)
+}
+
+fn prepare_values(
+    source: &ResolvedCompositionSource,
+    options: PrepareOptions,
+    mode: CompositionMode,
+    schema_use: SchemaUse,
+) -> Result<SequenceDocumentPreparation, CompositionError> {
     let view = super::super::resolve::composition_view(source);
     let deferred = options.defer_schema_verdict;
     let prepared = if deferred {
-        super::super::prepare::prepare_values_on(&view, options, mode)?
+        super::super::prepare::prepare_values_on(&view, options, mode, schema_use)?
     } else {
-        super::super::schema::prepare_values_with_schema(&view, options, mode)?
+        super::super::schema::prepare_values_with_schema(&view, options, mode, schema_use)?
     };
     let values = match prepared.effective_frontmatter {
         Value::Object(values) => values
@@ -181,7 +208,7 @@ pub fn prepare_sequence_document_values(
         dropped_optionals: prepared.dropped_optionals,
         input_layers: prepared.input_layers,
         compose_context: prepared.compose_context,
-        caller_file_origins: prepared.caller_file_origins,
+        file_values: prepared.file_values,
     })
 }
 
@@ -214,11 +241,10 @@ pub(crate) fn owner_values<'s>(
     if options.compose_context.is_some() && super::formal::template_reads_values(keys) {
         return prepared_owner_values(options, referenced, source).map(Option::unwrap_or_default);
     }
-    let mut values = authored.clone();
-    if let Some(Value::Object(setters)) = options.caller_layers.and_then(|layers| layers.set_overrides.as_ref()) {
-        values.extend(setters.iter().map(|(key, value)| (key.clone(), value.clone())));
-    }
-    Ok(OwnerValues::authored(values))
+    Ok(OwnerValues::authored(match options.caller_layers {
+        Some(layers) => layers.folded_values(Some(authored)),
+        None => authored.clone(),
+    }))
 }
 
 /// An owner's prepared values ([`prepare_sequence_document_values`], verdict
@@ -262,6 +288,7 @@ pub(crate) fn owner_resolution(
         Ok(context) => Ok(context.file_resolution_context().clone()),
         Err(InvocationContextError::ResolutionContext(error)) => Err(CompositionError::ResolutionContext(error)),
         Err(InvocationContextError::SourceWithoutParent(path)) => Err(CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder),
             format!("referenced sequence document '{}' has no parent directory", path.display()),
             crate::composition::SequenceSite::file(&path),
         )),

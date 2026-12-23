@@ -192,10 +192,10 @@ impl ProviderPolicyBackend for GeminiPolicyBackend {
         let mut layers = Vec::new();
         for source in sources {
             let path = source.path.as_ref().ok_or_else(|| {
-                ClaudineError::PolicySourceDiscovery(format!(
+                ClaudineError::PolicySourceDiscovery(crate::error::Refusal::of(crate::error::Check::PolicySourceWithoutPath).name(&source.id).provider(crate::provider::Provider::Gemini).text(format!(
                     "Gemini source `{}` is missing a path",
                     source.id
-                ))
+                )))
             })?;
             let content = fs::read_to_string(path).await?;
             let data = if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
@@ -581,7 +581,7 @@ impl ProviderPolicyBackend for GeminiPolicyBackend {
                 other => {
                     return Err(ClaudineError::PolicyUnsupportedMutation {
                         provider: Provider::Gemini,
-                        op: format!("{other:?}"),
+                        op: format!("{other:?}"), kind: crate::error::UnsupportedPolicyChange::Operation,
                     });
                 }
             }
@@ -745,35 +745,27 @@ fn choose_targets(
         PolicyChangeTarget::UserConfig => Ok((
             "gemini-user-settings".to_owned(),
             user_settings.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Gemini user settings path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("user_settings").provider(crate::provider::Provider::Gemini).text("Gemini user settings path is unavailable".to_owned(),))
             })?,
             "gemini-user-policy".to_owned(),
             user_policy.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Gemini user policy path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("user_policy").provider(crate::provider::Provider::Gemini).text("Gemini user policy path is unavailable".to_owned(),))
             })?,
         )),
         PolicyChangeTarget::RepoConfig => Ok((
             "gemini-repo-settings".to_owned(),
             repo_settings.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Gemini repo settings path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("repository_settings").provider(crate::provider::Provider::Gemini).text("Gemini repo settings path is unavailable".to_owned(),))
             })?,
             "gemini-repo-policy".to_owned(),
             repo_policy.ok_or_else(|| {
-                ClaudineError::PolicyAmbiguousContext(
-                    "Gemini repo policy path is unavailable".to_owned(),
-                )
+                ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyPathUnavailable).value("repository_policy").provider(crate::provider::Provider::Gemini).text("Gemini repo policy path is unavailable".to_owned(),))
             })?,
         )),
         PolicyChangeTarget::LocalOverride => Err(ClaudineError::PolicyUnsupportedMutation {
             provider: Provider::Gemini,
             op: "LocalOverride target is not supported by Gemini (no local override concept)"
-                .to_owned(),
+                .to_owned(), kind: crate::error::UnsupportedPolicyChange::LocalOverrideTarget,
         }),
         PolicyChangeTarget::Auto => {
             let has_repo = current.sources.iter().any(|source| {
@@ -796,15 +788,11 @@ fn choose_targets(
             Ok((
                 "gemini-user-settings".to_owned(),
                 user_settings.or(repo_settings).ok_or_else(|| {
-                    ClaudineError::PolicyAmbiguousContext(
-                        "Could not determine Gemini settings target".to_owned(),
-                    )
+                    ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyTargetUndetermined).value("settings").provider(crate::provider::Provider::Gemini).text("Could not determine Gemini settings target".to_owned(),))
                 })?,
                 "gemini-user-policy".to_owned(),
                 user_policy.or(repo_policy).ok_or_else(|| {
-                    ClaudineError::PolicyAmbiguousContext(
-                        "Could not determine Gemini policy target".to_owned(),
-                    )
+                    ClaudineError::PolicyAmbiguousContext(crate::error::Refusal::of(crate::error::Check::PolicyTargetUndetermined).value("policy").provider(crate::provider::Provider::Gemini).text("Could not determine Gemini policy target".to_owned(),))
                 })?,
             ))
         }

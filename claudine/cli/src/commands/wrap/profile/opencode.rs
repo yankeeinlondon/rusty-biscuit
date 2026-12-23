@@ -4,6 +4,7 @@ use color_eyre::eyre::{Result, bail};
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
 
 pub(crate) struct OpencodeWrapper;
@@ -156,12 +157,34 @@ impl WrapperProfile for OpencodeWrapper {
         ])
     }
 
+    /// MCP, append instructions, and the permission and write overlays are
+    /// folded into `OPENCODE_CONFIG_CONTENT`, which reaches the resumed launch
+    /// through the child environment. `run --session` has no option that
+    /// replaces the system prompt (OpenCode 2.3.2 `run --help`; selecting a
+    /// custom agent replaces one prompt layer and changes the agent), so a
+    /// replacement prompt refuses the resume.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--format", Replay::AfterTail),
+            ResumeOption::switch("--print-logs", Replay::AfterTail),
+            ResumeOption::value("--log-level", Replay::AfterTail),
+            ResumeOption::value("--system", Replay::Unsupported("system_prompt")),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
+    }
+
     // Kept as an override (ratified 2026-07-04): these flags bundle the
-    // stderr log-promotion contract (--print-logs --log-level INFO) with
+    // stderr log-promotion contract (--print-logs --log-level info) with
     // the stream selector — behavior, not catalog data.
     fn apply_structured_stream(&self, args: &mut Vec<String>) {
         // OpenCode uses --format json (cataloged) plus --print-logs and
-        // --log-level INFO for reliable structured streaming. INFO provides
+        // --log-level info for reliable structured streaming. The value is
+        // lowercase because OpenCode 2.x rejects `INFO`. Info provides
         // enough signal (sessions, LLM calls, step loops, HTTP responses)
         // for the stderr bridge to detect progress during NDJSON silence
         // windows, while the aggressive `service=bus` filter in the bridge
@@ -170,7 +193,7 @@ impl WrapperProfile for OpencodeWrapper {
         args.push("json".to_string());
         args.push("--print-logs".to_string());
         args.push("--log-level".to_string());
-        args.push("INFO".to_string());
+        args.push("info".to_string());
     }
 }
 

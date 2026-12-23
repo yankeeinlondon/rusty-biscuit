@@ -123,7 +123,7 @@ Structural and type errors short-circuit the parse via `StyleParseError`:
 The schema is a sparse tree of `Option` fields keyed by component. All buckets are `Option` so a sparse user input (e.g. only `page.margin-left`) does not materialize default values across the tree.
 
 Two definitions describe the same surface: the embedded schema
-[`schemas/partials/style.yaml`](../../schemas/partials/style.yaml), which
+[`registration/partials/style.yaml`](darkmatter/registration/partials/style.yaml), which
 decides which keys a document, `--style` file, or setter may hold (and drives
 completion and DMLS), and the runtime descriptor plus the typed structs below,
 which decide what renders. A test
@@ -381,7 +381,7 @@ The rules each step applies:
 - **Nulls.** In a file or setter layer `null` is absence, never a reset.
 - **Admission.** The document's effective schema (selected once from the
   original frontmatter) decides which keys a layer may hold; a key it does not
-  admit is a warning in the document or a file and `dm.schema.unknown_key` for
+  admit is a warning in the document or a file and `parameters/unknown` for
   a setter. An undeclared member of a compound value's object form
   (`table.border.glow`) is an unknown key in the same way. Admitted keys the
   renderer does not know (a custom schema field, `style.markdown`) go to
@@ -1046,7 +1046,7 @@ style:
 
 ### `style.page.code.theme`
 
-Overrides the page-level default code-block theme. The string value parses via `ThemePair::try_from`, using the same accepted names as `style.page.theme`, in any case; `md list-themes` lists them. An unknown theme name fails while the style is prepared (`StyleParseError::InvalidValue`, reported as `dm.style.invalid_value` by `md`), before anything is applied.
+Overrides the page-level default code-block theme. The string value parses via `ThemePair::try_from`, using the same accepted names as `style.page.theme`, in any case; `md list-themes` lists them. An unknown theme name fails while the style is prepared (`StyleParseError::InvalidValue`, reported as `style/invalid-value` by `md`), before anything is applied.
 
 A command-line setter (`style.page.code.theme=NAME`) or `--style` file wins over the document's value, like any later style layer.
 

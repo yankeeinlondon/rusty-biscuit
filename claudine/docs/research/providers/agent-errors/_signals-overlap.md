@@ -2,8 +2,8 @@
 
 This note records the deliberate coordination between the `agent-errors`
 (rendering/summary vocabulary) and `signals` (wire-level detection) research
-topics, per spec `2026-07-11-provider-errors-as-data` D9. It is the
-`agent-errors` counterpart to `signals/_overlap-exclusions.yaml`.
+topics. The [signal exclusions](claudine/docs/research/providers/signals/_overlap-exclusions.yaml)
+record which overlaps are allowed when the signal fixtures are replayed.
 
 ## The boundary
 

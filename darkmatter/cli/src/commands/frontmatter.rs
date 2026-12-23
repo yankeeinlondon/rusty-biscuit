@@ -189,7 +189,7 @@ fn set_schema_key(mut md: Markdown, path: &PropertyPath, parsed: &SetterValue) -
         SetterValue::Text { raw } if path.segments().len() == 1 => Value::String(raw.clone()),
         other => other.bind(None),
     };
-    set_at(md.frontmatter_mut().as_map_mut(), path, value.clone())?;
+    set_at(md.frontmatter_mut().as_map_mut(), path, value.clone()).map_err(|error| path_edit_failure(error, &md))?;
     let schema = &md.frontmatter().as_map()["$schema"];
     let checked = match schema {
         Value::String(reference) => classify_schema_reference(reference).map(drop),
@@ -224,7 +224,7 @@ fn set_checked(
 ) -> Result<(Markdown, Value)> {
     let guess = parsed.bind(None);
     let mut overlay = md.clone();
-    set_at(overlay.frontmatter_mut().as_map_mut(), path, guess.clone())?;
+    set_at(overlay.frontmatter_mut().as_map_mut(), path, guess.clone()).map_err(|error| path_edit_failure(error, &overlay))?;
 
     let schemas = edit_schemas(&md, opened, run, request)?;
     let effective_for = |document: &Markdown| schemas.effective_for(document).map_err(|error| schema_failure(document, error));
@@ -240,12 +240,12 @@ fn set_checked(
         (overlay, overlay_schema)
     } else {
         let mut edited = md.clone();
-        set_at(edited.frontmatter_mut().as_map_mut(), path, value.clone())?;
+        set_at(edited.frontmatter_mut().as_map_mut(), path, value.clone()).map_err(|error| path_edit_failure(error, &edited))?;
         let after = effective_for(&edited)?;
         (edited, after)
     };
     if let Some(judged) = after.as_ref().and_then(|schema| value_as_judged(schema, &edited, path)).filter(|judged| *judged != value) {
-        set_at(edited.frontmatter_mut().as_map_mut(), path, judged.clone())?;
+        set_at(edited.frontmatter_mut().as_map_mut(), path, judged.clone()).map_err(|error| path_edit_failure(error, &edited))?;
         after = effective_for(&edited)?;
         value = judged;
     }
@@ -258,15 +258,31 @@ fn set_checked(
     if problems.is_empty() {
         return Ok((edited, value));
     }
-    Err(MarkdownError::SchemaValidationFailed {
+    let summary = format!("`{}` was not set", path.as_written());
+    let error: Report = MarkdownError::SchemaValidationFailed {
         path: document_label(&md),
         problems,
-        summary: format!("`{}` was not set", path.as_written()),
+        summary,
         description: description_of(&md),
         source: None,
         expression_origins: Default::default(),
     }
-    .into())
+    .into();
+    // The records name no property for a value that is not in the file yet;
+    // `edit_path` says which edit was refused, and the template words it.
+    let records = crate::output::report::failure_diagnostics(&error)
+        .into_iter()
+        .map(|mut record| {
+            if let Some(occurrence) = record.event.occurrence()
+                && darkmatter::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "edit_path")
+            {
+                let fields = serde_json::Map::from_iter([("edit_path".to_string(), Value::from(path.as_written()))]);
+                record.event = occurrence.with_detail_fields(fields).into();
+            }
+            record
+        })
+        .collect();
+    Err(crate::output::report::ClassifiedFailure::about_document(crate::output::report::ClassifiedFailure::report(error, records)))
 }
 
 /// The value at `path` in the copy of `document` that `schema` judges.
@@ -293,7 +309,8 @@ fn edit_schemas(
     if run.is_data() {
         run.add_diagnostics(schemas.discovery_findings().iter().map(finding_diagnostic));
     } else {
-        emit_warnings(schemas.discovery_findings(), &crate::output::stderr_terminal());
+        let plain = run.output().target == biscuit_terminal::output::OutputTarget::Plain;
+        emit_warnings(schemas.discovery_findings(), Some(request.launch_dir()), plain);
     }
     Ok(schemas)
 }
@@ -414,6 +431,27 @@ pub fn run_rm(input: &PathBuf, props: &[String], output: OutputTarget, cli: &Cli
     run.finish(result)
 }
 
+fn frontmatter_argument_failure(error: Report, document: &std::path::Path, detail: Value) -> Report {
+    use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
+    let mut record = Diagnostic::projected("dm.compose.failure", Severity::Error, error.to_string(), None);
+    record.source = Some(DiagnosticSource { file: Some(document.to_path_buf()), line: None, column: None, section: None, inserted: false });
+    darkmatter::user_events::document::attach_with_origin(&mut record, "command/invalid-value", detail, true,
+        Some(darkmatter::user_events::EventOrigin::Caller));
+    crate::output::report::ClassifiedFailure::about_document(crate::output::report::ClassifiedFailure::located(error, vec![record]))
+}
+
+fn path_edit_failure(error: simplified_schema::PathEditError, document: &Markdown) -> Report {
+    use simplified_schema::PathEditError;
+    let detail = match &error {
+        PathEditError::ParentNotContainer { path, found } => serde_json::json!({"reason":"parent_not_container","property":path,"actual_type":found.to_string()}),
+        PathEditError::IndexOutOfRange { path, len } => serde_json::json!({"reason":"index_out_of_range","property":path,"count":len}),
+        PathEditError::NumberUnderMissingParent { path } => serde_json::json!({"reason":"number_under_missing_parent","property":path}),
+        PathEditError::Missing { path } => serde_json::json!({"reason":"path_missing","property":path}),
+        PathEditError::RemovalConflict { first, second } => serde_json::json!({"reason":"removal_conflict","properties":[first,second]}),
+    };
+    frontmatter_argument_failure(error.into(), &document_label(document), detail)
+}
+
 fn rm_value(
     input: &PathBuf,
     props: &[String],
@@ -432,7 +470,7 @@ fn rm_value(
         .collect();
     if !not_found.is_empty() {
         let missing = not_found.join(", ");
-        return Err(eyre!(
+        return Err(frontmatter_argument_failure(eyre!(
             "Property {} not found in frontmatter",
             if not_found.len() == 1 {
                 format!("\"{}\"", missing)
@@ -446,10 +484,10 @@ fn rm_value(
                         .join(", ")
                 )
             }
-        ));
+        ), &resolved, serde_json::json!({"reason":"properties_not_found","properties":not_found})));
     }
 
-    let plan = RemovalPlan::new(md.frontmatter().as_map(), paths)?;
+    let plan = RemovalPlan::new(md.frontmatter().as_map(), paths).map_err(|error| path_edit_failure(error, &md))?;
     plan.apply(md.frontmatter_mut().as_map_mut());
     let edits: Vec<PathEdit<'_>> = plan.targets().map(PathEdit::Remove).collect();
     let text = edited_document_text_with_indentation(&md, &edits, || destination_indentation(&resolved))
@@ -590,14 +628,21 @@ fn edit_in_place(path: &std::path::Path) -> Result<()> {
     darkmatter::editor::launch_editor_on_path(path)?;
 
     if !path.exists() {
-        return Err(eyre!("File was deleted during editing: {}", path.display()));
+        return Err(darkmatter::editor::EditorError::Missing { path: path.to_path_buf() }.into());
     }
 
     let content = std::fs::read_to_string(path)
         .wrap_err_with(|| format!("Failed to read file after editing: {}", path.display()))?;
 
     if content.trim().is_empty() {
-        return Err(eyre!("File is empty after editing: {}", path.display()));
+        use darkmatter::findings::{Diagnostic, Severity};
+        let error = eyre!("File is empty after editing: {}", path.display());
+        let mut record = Diagnostic::projected("dm.compose.failure", Severity::Error, error.to_string(), None)
+            .with_source(darkmatter::findings::DiagnosticSource::file_only(Some(path.to_path_buf())));
+        // The template names the file from the record's location.
+        darkmatter::user_events::document::attach_with_origin(&mut record, "output/empty",
+            serde_json::json!({"reason":"edited_file_empty"}), true, Some(darkmatter::user_events::EventOrigin::Caller));
+        return Err(crate::output::report::ClassifiedFailure::located(error, vec![record]));
     }
     Ok(())
 }
@@ -621,6 +666,23 @@ mod tests {
         assert_eq!(format_raw(&serde_json::json!("a")), "a");
         assert_eq!(format_raw(&serde_json::json!(["a", 1])), "a\n1");
         assert_eq!(format_raw(&serde_json::json!({ "k": "v" })), "k: v");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_edited_sends_typed_facts() {
+        use simplified_schema::PathEditError;
+        let document = Markdown::from("---\ntitle: T\n---\n");
+        for error in [
+            PathEditError::IndexOutOfRange { path: "items.3".into(), len: 2 },
+            PathEditError::Missing { path: "a.b".into() },
+            PathEditError::RemovalConflict { first: "a".into(), second: "a.b".into() },
+        ] {
+            let report = path_edit_failure(error, &document);
+            let records = crate::output::report::failure_diagnostics(&report);
+            let occurrence = records[0].event.occurrence().expect("a classified refusal");
+            darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.frontmatter_arguments", occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        }
     }
 
     #[test]

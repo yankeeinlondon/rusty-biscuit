@@ -49,7 +49,7 @@ fn callable_holder() -> String {
 #[track_caller]
 fn converted_property(error: &SchemaError) -> &str {
     match error {
-        SchemaError::Convert { property, message } => {
+        SchemaError::Convert { property, message, .. } => {
             assert!(message.contains("function"), "{message}");
             property
         }

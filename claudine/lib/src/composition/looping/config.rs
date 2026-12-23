@@ -14,7 +14,7 @@ use darkmatter::markdown::compose::expression::{
 use serde_json::Value;
 
 use super::super::authored_order::AuthoredOrder;
-use super::super::error::{CompositionError, LoopExpressionCause};
+use super::super::error::{CompositionError, Fault, LoopExpressionCause, LoopRule, RemovedSpelling};
 use super::super::lifecycle::actions::LifecycleNode;
 use crate::invocation_context::DocumentEnvironment;
 use super::super::json_util::json_type_name;
@@ -188,10 +188,14 @@ pub fn resolve_templated_loop_max<L: EvaluationLookup>(
         return Ok(());
     };
     let property = location.key("max");
-    let invalid = |message: String| CompositionError::LoopInvalid {
-        source_path: location.source_path.clone(),
-        property: property.clone(),
-        message: format!("`{property}` template `{template}` {message}"),
+    let invalid = |rule: LoopRule, value: Option<String>, message: String| {
+        let fault = Fault::of(rule).expression(template.clone());
+        CompositionError::LoopInvalid {
+            source_path: location.source_path.clone(),
+            property: property.clone(),
+            message: format!("`{property}` template `{template}` {message}"),
+            fault: match value { Some(value) => fault.value(value), None => fault },
+        }
     };
     let resolved = render_cap_template(&template, lookup).map_err(|source| {
         CompositionError::LoopMaxTemplateInvalid {
@@ -204,27 +208,29 @@ pub fn resolve_templated_loop_max<L: EvaluationLookup>(
     let cap = match &resolved {
         Value::Null => {
             return Err(invalid(
+                LoopRule::MaxResolvedNull,
+                None,
                 "resolved to null; define the value it reads or pass it as a setter".to_string(),
             ));
         }
         Value::Number(number) => number.as_u64(),
         Value::String(text) if text.trim().is_empty() => {
-            return Err(invalid("resolved to an empty value".to_string()));
+            return Err(invalid(LoopRule::MaxResolvedEmpty, None, "resolved to an empty value".to_string()));
         }
         Value::String(text) => text.trim().parse::<u64>().ok(),
         _ => None,
     };
     let Some(cap) = cap else {
-        return Err(invalid(format!(
+        return Err(invalid(LoopRule::MaxResolvedInvalid, Some(compact(&resolved)), format!(
             "resolved to {}; expected a positive integer",
             compact(&resolved)
         )));
     };
     if cap == 0 {
-        return Err(invalid("resolved to 0; the cap must be greater than zero".to_string()));
+        return Err(invalid(LoopRule::MaxZero, None, "resolved to 0; the cap must be greater than zero".to_string()));
     }
     let cap = usize::try_from(cap)
-        .map_err(|_| invalid(format!("resolved to {cap}, too large for this platform")))?;
+        .map_err(|_| invalid(LoopRule::MaxTooLarge, Some(cap.to_string()), format!("resolved to {cap}, too large for this platform")))?;
     config.max_iterations = Some(cap);
     Ok(())
 }
@@ -269,6 +275,7 @@ fn loop_object<'a>(
             location.property,
             json_type_name(value)
         ),
+        fault: Fault::of(LoopRule::Type).actual_type(json_type_name(value)),
     })
 }
 
@@ -277,6 +284,7 @@ fn locate(issue: LoopIssue, location: &LoopLocation) -> CompositionError {
         source_path: location.source_path.clone(),
         property: issue.property,
         message: issue.message,
+        fault: issue.fault,
     }
 }
 
@@ -303,6 +311,7 @@ fn parse_loop_controls(
                     location.key("action"),
                     location.key("actions")
                 ),
+                fault: Fault::of(LoopRule::ActionAliases),
             });
         }
         (Some(value), None) => parse_actions(&location.key("action"), value),
@@ -353,6 +362,7 @@ fn check_loop_keys(
             path: location.key("fail_fast"),
             removed: "fail_fast".to_string(),
             replacement: FAIL_FAST_REPLACEMENT.to_string(),
+            spelling: Box::new(RemovedSpelling::LoopFailFast),
             site: None,
         });
     }
@@ -361,17 +371,21 @@ fn check_loop_keys(
 
 fn parse_on_rate_limit(value: &Value, location: &LoopLocation) -> Result<OnRateLimit, CompositionError> {
     let property = location.key("on_rate_limit");
-    let message = match value {
+    let (message, fault) = match value {
         Value::String(raw) => match OnRateLimit::parse(raw) {
             Ok(policy) => return Ok(policy),
-            Err(why) => format!("`{property}` {why}"),
+            Err(why) => (format!("`{property}` {why}"), Fault::of(LoopRule::RateLimitValue).value(raw.clone())),
         },
-        other => format!("`{property}` must be a string, got {}", json_type_name(other)),
+        other => (
+            format!("`{property}` must be a string, got {}", json_type_name(other)),
+            Fault::of(LoopRule::RateLimitType).actual_type(json_type_name(other)),
+        ),
     };
     Err(CompositionError::LoopInvalid {
         source_path: location.source_path.clone(),
         property,
         message,
+        fault,
     })
 }
 
@@ -478,7 +492,8 @@ fn reject_unknown_loop_keys(
 ) -> Result<(), CompositionError> {
     for key in loop_map.keys() {
         if !ITERATION_CONTROL_KEYS.contains(&key.as_str()) && !is_lifecycle_concern_key(key) {
-            let suggestion_hint = suggest_loop_key(key, owner)
+            let suggestion = suggest_loop_key(key, owner);
+            let suggestion_hint = suggestion.as_ref()
                 .map(|suggestion| format!(" (did you mean `{suggestion}`?)"))
                 .unwrap_or_default();
             let valid: Vec<&str> = accepted_control_keys(owner).collect();
@@ -490,6 +505,7 @@ fn reject_unknown_loop_keys(
                      or lifecycle verbs",
                     valid.join(", ")
                 ),
+                fault: Fault::of(LoopRule::UnknownKey).subject(key.clone()).suggestion(suggestion).allowed(valid.iter().copied()),
                 property,
             });
         }
@@ -528,6 +544,7 @@ fn parse_condition(
         (Some(_), Some(_)) => Err(CompositionError::LoopInvalid {
             source_path: location.source_path.clone(),
             message: format!("`{while_key}` and `{until_key}` are mutually exclusive; keep one"),
+            fault: Fault::of(LoopRule::ConditionConflict),
             property: location.property.clone(),
         }),
         (Some(value), None) => parse_condition_expression(&while_key, value)
@@ -542,6 +559,7 @@ fn parse_condition(
                 "`{}` must define either `while` or `until`",
                 location.property
             ),
+            fault: Fault::of(LoopRule::ConditionMissing),
             property: location.property.clone(),
         }),
     }

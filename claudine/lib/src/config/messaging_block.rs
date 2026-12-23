@@ -137,14 +137,12 @@ impl ClaudineMessengerConfig {
     pub(crate) fn validate_selection(&self) -> Result<()> {
         if let Some(active) = &self.active_config {
             if active.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(
-                    "messenger.active_config cannot be blank".to_string(),
-                ));
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerActiveBlank).text("messenger.active_config cannot be blank".to_string(),)));
             }
             if !self.configurations.contains_key(active) {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerActiveUnknown).name(active).text(format!(
                     "messenger.active_config '{active}' not found in messenger.configurations"
-                )));
+                ))));
             }
         }
         Ok(())
@@ -177,17 +175,17 @@ fn validate_provider_config(config: &MessengerProviderConfig, name: &str) -> Res
                 .is_none_or(|s| s.is_empty())
                 && webhook_url_env.trim().is_empty()
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookEnvBlank).name(name).text(format!(
                     "messenger configuration '{name}': webhook_url_env cannot be blank when webhook_url is not set"
-                )));
+                ))));
             }
             if let Some(url) = webhook_url
                 && !url.trim().is_empty()
                 && !crate::messaging::validate_discord_webhook_url(url)
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookInvalid).name(name).value("discord").text(format!(
                     "messenger configuration '{name}': webhook_url is not a valid Discord webhook URL"
-                )));
+                ))));
             }
         }
         MessengerProviderConfig::SlackWebhook {
@@ -200,17 +198,17 @@ fn validate_provider_config(config: &MessengerProviderConfig, name: &str) -> Res
                 .is_none_or(|s| s.is_empty())
                 && webhook_url_env.trim().is_empty()
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookEnvBlank).name(name).text(format!(
                     "messenger configuration '{name}': webhook_url_env cannot be blank when webhook_url is not set"
-                )));
+                ))));
             }
             if let Some(url) = webhook_url
                 && !url.trim().is_empty()
                 && !crate::messaging::validate_slack_webhook_url(url)
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookInvalid).name(name).value("slack").text(format!(
                     "messenger configuration '{name}': webhook_url is not a valid Slack webhook URL"
-                )));
+                ))));
             }
         }
     }

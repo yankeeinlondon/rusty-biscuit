@@ -162,8 +162,14 @@ pub struct FmEntry {
 /// A positioned YAML parse failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YamlParseError {
-    /// Human-readable message from the parser.
+    /// The YAML parser's own words when [`rule`](Self::rule) is `None`,
+    /// otherwise this crate's wording of the limit or alias the text broke.
     pub message: String,
+    /// The limit or alias rule the text broke, as a token; `None` when the
+    /// parser reported a syntax error in its own words.
+    pub rule: Option<&'static str>,
+    /// The alias a `circular_alias` or `undefined_alias` names.
+    pub alias: Option<String>,
     /// Document-relative byte span of the failure (zero-width at the reported
     /// position; falls back to the opening delimiter when the parser has none).
     pub span: SourceSpan,
@@ -783,29 +789,22 @@ fn shift(span: YamlSpan, base: usize) -> SourceSpan {
 
 /// Maps a loader error onto a document-relative diagnostic.
 fn load_error_to_diagnostic(error: &LoadError, base: usize, block_span: &SourceSpan) -> YamlParseError {
-    let (offset, message) = match error {
-        LoadError::Parse { pos, message, .. } => (Some(pos.byte_offset), message.clone()),
-        LoadError::NestingDepthLimitExceeded { pos, .. } => {
-            (Some(pos.byte_offset), "nesting depth limit exceeded".to_string())
-        }
-        LoadError::AnchorCountLimitExceeded { pos, .. } => {
-            (Some(pos.byte_offset), "anchor count limit exceeded".to_string())
-        }
-        LoadError::AliasExpansionLimitExceeded { pos, .. } => {
-            (Some(pos.byte_offset), "alias expansion limit exceeded".to_string())
-        }
+    let limit = |offset: usize, rule: &'static str, message: &str| (Some(offset), message.to_string(), Some(rule), None);
+    let (offset, message, rule, alias) = match error {
+        LoadError::Parse { pos, message, .. } => (Some(pos.byte_offset), message.clone(), None, None),
+        LoadError::NestingDepthLimitExceeded { pos, .. } => limit(pos.byte_offset, "nesting_depth", "nesting depth limit exceeded"),
+        LoadError::AnchorCountLimitExceeded { pos, .. } => limit(pos.byte_offset, "anchor_count", "anchor count limit exceeded"),
+        LoadError::AliasExpansionLimitExceeded { pos, .. } => limit(pos.byte_offset, "alias_expansion", "alias expansion limit exceeded"),
         LoadError::CircularAlias { pos, name } => {
-            (Some(pos.byte_offset), format!("circular alias `{name}`"))
+            (Some(pos.byte_offset), format!("circular alias `{name}`"), Some("circular_alias"), Some(name.clone()))
         }
         LoadError::UndefinedAlias { pos, name } => {
-            (Some(pos.byte_offset), format!("undefined alias `{name}`"))
+            (Some(pos.byte_offset), format!("undefined alias `{name}`"), Some("undefined_alias"), Some(name.clone()))
         }
-        LoadError::UnresolvedScalar { pos, .. } => {
-            (Some(pos.byte_offset), "scalar does not match any type".to_string())
-        }
-        LoadError::UnexpectedEndOfStream => (None, "unexpected end of frontmatter".to_string()),
+        LoadError::UnresolvedScalar { pos, .. } => limit(pos.byte_offset, "unresolved_scalar", "scalar does not match any type"),
+        LoadError::UnexpectedEndOfStream => (None, "unexpected end of frontmatter".to_string(), Some("unexpected_end"), None),
         // `LoadError` is `#[non_exhaustive]`; any future variant ranges the block.
-        _ => (None, "invalid frontmatter YAML".to_string()),
+        _ => (None, "invalid frontmatter YAML".to_string(), Some("unreadable"), None),
     };
     let span = match offset {
         Some(offset) => {
@@ -814,7 +813,7 @@ fn load_error_to_diagnostic(error: &LoadError, base: usize, block_span: &SourceS
         }
         None => block_span.start..block_span.start,
     };
-    YamlParseError { message, span }
+    YamlParseError { message, rule, alias, span }
 }
 
 /// RFC 6901 escapes a pointer segment (`~` → `~0`, `/` → `~1`).
@@ -1228,4 +1227,15 @@ mod tests {
         // `title` starts at byte 4 in the document, not byte 0 of the YAML.
         assert_eq!(title.key_span.as_ref().unwrap().start, 4);
     }
+
+    /// Only the YAML parser's syntax error is a quotation; a refusal this
+    /// crate words is a rule token.
+    #[test]
+    fn a_loader_refusal_is_a_rule_and_a_syntax_error_is_the_parsers_words() {
+        let ended = load_error_to_diagnostic(&LoadError::UnexpectedEndOfStream, 4, &(0..12));
+        assert_eq!((ended.rule, ended.alias.as_deref(), ended.span.clone()), (Some("unexpected_end"), None, 0..0), "{ended:?}");
+        let syntax = FrontmatterAst::parse("---\nname: [\n---\nbody\n").expect("frontmatter").error.expect("a syntax error");
+        assert_eq!((syntax.rule, syntax.alias), (None, None), "{}", syntax.message);
+    }
+
 }

@@ -21,7 +21,7 @@ use darkmatter::markdown::lists::reference::{matching_paren, split_operator_args
 use serde_json::Value;
 use simplified_schema::expression::scan::scan_plain;
 
-use super::super::error::{CompositionError, SequenceSite};
+use super::super::error::{CompositionError, SequenceSite, SourceSyntaxProblem};
 use super::super::json_util::json_type_name;
 use super::super::types::{LoopLocation, LoopOwner};
 
@@ -125,6 +125,7 @@ fn classify_string_source(raw: &str) -> Result<SequenceSourceSpec, CompositionEr
     // expression, and decoded it would be data choosing the run's steps.
     if crate::composition::closure::opens_stored_token(trimmed) {
         return Err(CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SourceLiteralToken),
             "`sequence` holds a stored literal token (`{{!data:…}}`), which is data; \
              author the list, file reference, expression, or shell expansion directly",
             SequenceSite::unlocated(),
@@ -146,6 +147,7 @@ fn classify_string_source(raw: &str) -> Result<SequenceSourceSpec, CompositionEr
         && suffix.starts_with("::")
     {
         return Err(CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SourceShellSuffix).expression(trimmed).value(suffix),
             format!(
                 "`sequence` shell source `{trimmed}` takes no suffix: `{suffix}` applies to a \
                  frontmatter value, and a sequence source must produce a list"
@@ -195,7 +197,7 @@ fn parse_reference(input: &str) -> Result<SequenceReference, CompositionError> {
             if offset.is_empty() {
                 return Err(CompositionError::SequenceSourceSyntax {
                     authored: input.to_string(),
-                    problem: "`->` must be followed by a dot-notation offset path".to_string(),
+                    problem: SourceSyntaxProblem::OffsetWithoutPath,
                     site: Box::new(SequenceSite::unlocated()),
                 });
             }
@@ -207,7 +209,7 @@ fn parse_reference(input: &str) -> Result<SequenceReference, CompositionError> {
     if reference.is_empty() {
         return Err(CompositionError::SequenceSourceSyntax {
             authored: input.to_string(),
-            problem: "missing the file reference before the suffix".to_string(),
+            problem: SourceSyntaxProblem::MissingReference,
             site: Box::new(SequenceSite::unlocated()),
         });
     }
@@ -225,7 +227,7 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
 
     let open = tail.find('(').ok_or_else(|| CompositionError::SequenceSourceSyntax {
         authored: full.to_string(),
-        problem: "an operator must be written `name(args)`".to_string(),
+        problem: SourceSyntaxProblem::OperatorForm,
         site: Box::new(SequenceSite::unlocated()),
     })?;
     let verb = tail[..open].trim().to_string();
@@ -233,7 +235,7 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
     let close = matching_paren(tail, open).ok_or_else(|| {
         CompositionError::SequenceSourceSyntax {
             authored: full.to_string(),
-            problem: format!("operator `{verb}` is missing its closing `)`"),
+            problem: SourceSyntaxProblem::UnclosedOperator { operator: verb.clone() },
             site: Box::new(SequenceSite::unlocated()),
         }
     })?;
@@ -241,9 +243,9 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
     let trailing = tail[close + 1..].trim();
     if !trailing.is_empty() {
         let problem = if trailing.starts_with("::") {
-            "only one operator is allowed per reference".to_string()
+            SourceSyntaxProblem::ExtraOperator
         } else {
-            format!("unexpected trailing text after the operator: `{trailing}`")
+            SourceSyntaxProblem::TrailingText { text: trailing.to_string() }
         };
         return Err(CompositionError::SequenceSourceSyntax {
             authored: full.to_string(),
@@ -342,6 +344,7 @@ fn validate_task_grammar_at(
         return Err(CompositionError::RemovedGrammar {
             source_path: origin.to_path_buf(), path: (*key).into(), removed: (*key).into(),
             replacement: "container events belong on an inline `sequence:` list or inside a `group:` object; put referenced sequence events in its target document".into(),
+            spelling: Box::new(crate::composition::error::RemovedSpelling::ReferencedContainerEvent),
             site: None,
         });
     }
@@ -366,6 +369,7 @@ fn validate_task_grammar_at(
                     group: group.get("name").and_then(Value::as_str).unwrap_or("<inline>").to_string(),
                     origin: origin.to_path_buf(),
                     problem: format!("task {} must be an object, got {}", index + 1, json_type_name(leg)),
+                    fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupLegType).item(index + 1).actual_type(json_type_name(leg)),
                     site: Box::new(SequenceSite::at(origin, &format!("{group_property}.tasks[{index}]"))),
                 });
             };
@@ -385,6 +389,7 @@ fn validate_task_grammar_at(
                 let spec = classify_source(value).map_err(|error| error.locate_sequence(origin, &sequence_property, None))?;
                 if matches!(spec, SequenceSourceSpec::Shell(_)) {
                     return Err(CompositionError::sequence_invalid(
+                        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedSourceCommand),
                         "task `sequence` must be a list or resolve to a file reference",
                         SequenceSite::at(origin, &sequence_property),
                     ));
@@ -392,6 +397,7 @@ fn validate_task_grammar_at(
             }
             other => {
                 return Err(CompositionError::sequence_invalid(
+                    crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedSourceType).actual_type(json_type_name(other)),
                     format!("task `sequence` must be a list or file reference, got {}", json_type_name(other)),
                     SequenceSite::at(origin, &sequence_property),
                 ));
@@ -420,19 +426,22 @@ pub(crate) fn child_property(parent: &str, child: &str) -> String {
 fn task_when(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     let Some(value) = map.get("when") else { return Ok(()) };
     let property = child_property(property, "when");
-    let invalid = |message: String, source| CompositionError::TaskWhenInvalid {
-        source_path: origin.to_path_buf(), property: property.clone(), message, source,
+    let invalid = |message: String, actual_type, source| CompositionError::TaskWhenInvalid {
+        source_path: origin.to_path_buf(), property: property.clone(), message, actual_type, source,
     };
     match value {
         Value::String(text) if text.trim().is_empty() => {
-            return Err(invalid("`when` must not be an empty expression; remove the key to run the task unconditionally".into(), None));
+            return Err(invalid("`when` must not be an empty expression; remove the key to run the task unconditionally".into(), None, None));
         }
         Value::String(text) => {
             darkmatter::markdown::compose::expression::parse(text).map_err(|source| {
-                invalid(format!("`when` is not a valid expression: {source}"), Some(source))
+                invalid(format!("`when` is not a valid expression: {source}"), None, Some(source))
             })?;
         }
-        other => return Err(invalid(format!("`when` must be an expression string, got {}", json_type_name(other)), None)),
+        other => {
+            let actual = json_type_name(other);
+            return Err(invalid(format!("`when` must be an expression string, got {actual}"), Some(actual), None));
+        }
     }
     Ok(())
 }
@@ -473,7 +482,8 @@ fn task_options(map: &serde_json::Map<String, Value>, origin: &std::path::Path, 
                 option: key.clone(),
                 executable,
                 inline,
-                hint: option_hint(map, executable, key).into(),
+                hint: option_hint(map, executable, key).1.into(),
+                fault: crate::composition::error::Fault::of(option_hint(map, executable, key).0),
                 site: Box::new(SequenceSite::at(origin, &child_property(property, key))),
             });
         }
@@ -482,24 +492,25 @@ fn task_options(map: &serde_json::Map<String, Value>, origin: &std::path::Path, 
 }
 
 /// Where a refused option belongs, for the task that wrote it.
-fn option_hint(map: &serde_json::Map<String, Value>, executable: Option<super::model::ExecutableField>, key: &str) -> &'static str {
+fn option_hint(
+    map: &serde_json::Map<String, Value>, executable: Option<super::model::ExecutableField>, key: &str,
+) -> (crate::composition::error::SequenceRule, &'static str) {
     use super::model::ExecutableField as F;
+    use crate::composition::error::SequenceRule as R;
     match (key, executable) {
-        ("loop", Some(F::Group)) if map.get("group").is_some_and(Value::is_object) => {
-            "a group's loop goes on its group object, beside `tasks:` (`group: { loop: …, tasks: […] }`)"
-        }
-        ("loop", Some(F::Group)) => "this task references a group; put `loop:` in that group file's object, beside its `tasks:`",
-        ("loop", Some(F::Sequence)) => "this task references a sequence document; put `loop:` at that document's root, beside its `sequence:`",
-        ("loop", Some(F::Compose | F::InlineCompose | F::Prompt)) => {
-            "a prompt task repeats through its document's own frontmatter `loop:`; or wrap the task in an inline `sequence:` and put `loop:` beside that"
-        }
-        ("loop", Some(F::Task)) => "this task references a task file; wrap it in an inline `sequence:` and put `loop:` beside that",
-        ("loop", Some(_)) => "shell and side-effect tasks repeat only inside a looping container; wrap the task in an inline `sequence:` and put `loop:` beside that",
-        ("loop", None) => "a step that runs the document body has no loop of its own; put `loop:` at the sequence document's root, or on an inline `sequence:` or a `group:` object",
-        ("when", None) => "`when` guards a task and goes beside its executable; a step that runs the document body takes no guard",
-        (_, None) => "a step that runs the document body takes no task options; give it an executable, or move the value into the document",
-        (_, Some(F::Task)) => "a `task:` reference takes only `name` and `when`; write the other options inside the referenced task file",
-        (_, Some(_)) => "this executable does not read it; move it to a task whose executable does",
+        ("loop", Some(F::Group)) if map.get("group").is_some_and(Value::is_object) => (R::LoopOnInlineGroup,
+            "a group's loop goes on its group object, beside `tasks:` (`group: { loop: …, tasks: […] }`)"),
+        ("loop", Some(F::Group)) => (R::LoopOnGroupReference, "this task references a group; put `loop:` in that group file's object, beside its `tasks:`"),
+        ("loop", Some(F::Sequence)) => (R::LoopOnSequenceReference, "this task references a sequence document; put `loop:` at that document's root, beside its `sequence:`"),
+        ("loop", Some(F::Compose | F::InlineCompose | F::Prompt)) => (R::LoopOnPrompt,
+            "a prompt task repeats through its document's own frontmatter `loop:`; or wrap the task in an inline `sequence:` and put `loop:` beside that"),
+        ("loop", Some(F::Task)) => (R::LoopOnTaskReference, "this task references a task file; wrap it in an inline `sequence:` and put `loop:` beside that"),
+        ("loop", Some(_)) => (R::LoopOnLeafTask, "shell and side-effect tasks repeat only inside a looping container; wrap the task in an inline `sequence:` and put `loop:` beside that"),
+        ("loop", None) => (R::LoopOnBodyStep, "a step that runs the document body has no loop of its own; put `loop:` at the sequence document's root, or on an inline `sequence:` or a `group:` object"),
+        ("when", None) => (R::WhenOnBodyStep, "`when` guards a task and goes beside its executable; a step that runs the document body takes no guard"),
+        (_, None) => (R::OptionOnBodyStep, "a step that runs the document body takes no task options; give it an executable, or move the value into the document"),
+        (_, Some(F::Task)) => (R::OptionOnTaskReference, "a `task:` reference takes only `name` and `when`; write the other options inside the referenced task file"),
+        (_, Some(_)) => (R::OptionNotRead, "this executable does not read it; move it to a task whose executable does"),
     }
 }
 
@@ -524,16 +535,17 @@ fn task_with(map: &serde_json::Map<String, Value>, origin: &std::path::Path, pro
     Ok(())
 }
 
-/// Check the authored `default-values:` mapping for reserved
-/// sequence key (a generated step field, `seq`/`group`/`loop`, or a sequence
+/// Check an authored `default-values:` declaration, of a sequence, a task,
+/// or a prompt document: absent, or a mapping naming no reserved sequence
+/// key (a generated step field, `seq`/`group`/`loop`, or a sequence
 /// declaration, through a dotted or indexed path too). A null entry inside
-/// the mapping supplies no fallback for that key.
+/// the mapping supplies no fallback for that key; a whole `null` is refused.
 ///
 /// ## Errors
 ///
 /// [`CompositionError::SequenceDefaultValuesInvalid`] at the option, or at
 /// the reserved key inside it.
-fn validate_default_values(value: Option<&Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+pub(crate) fn validate_default_values(value: Option<&Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     match value {
         None => Ok(()),
         Some(Value::Object(values)) => match values.keys().find(|key| reserved_value_key(key)) {
@@ -704,8 +716,10 @@ fn validate_container_events(
             root.insert((*key).into(), value.clone());
             if let Err(mut error) = super::super::lifecycle::parse_lifecycle_config(&Value::Object(root), origin) {
                 // The event parser reads a synthetic top-level stack.
-                if let CompositionError::LifecycleStackInvalidShape { property: node, .. } = &mut error {
-                    *node = child_property(property, node);
+                match &mut error {
+                    CompositionError::LifecycleStackInvalidShape { property: node, .. } => *node = child_property(property, node),
+                    CompositionError::LifecycleCall(failure) => failure.property = child_property(property, &failure.property),
+                    _ => {}
                 }
                 return Err(error);
             }

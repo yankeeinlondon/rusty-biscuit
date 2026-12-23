@@ -1,12 +1,14 @@
 ---
 blast_radius:
-  - darkmatter/features/2026-04-08-shell-expansion-in-fm/spec.md
-  - darkmatter/features/2026-04-08-shell-expansion-in-fm/tech-design.md
+  - darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion/assignment.rs
+  - darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion/tests/execution_tests.rs
   - darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion.rs
   - darkmatter/lib/src/markdown/compose/shell_expansion/types.rs
-  - darkmatter/lib/src/markdown/compose/types.rs
-  - darkmatter/lib/src/markdown/compose/mod.rs
-  - darkmatter/cli/src/commands.rs
+  - darkmatter/lib/src/markdown/compose/context/options.rs
+  - darkmatter/lib/src/markdown/compose/context/report.rs
+  - darkmatter/lib/src/markdown/compose/pipeline/operations.rs
+  - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+  - darkmatter/cli/src/commands/compose.rs
 ---
 
 # Frontmatter Shell Expansion
@@ -318,10 +320,12 @@ The compose report tracks frontmatter shell expansion separately from body shell
 
 This document may need review when any of these files change:
 
-- `darkmatter/features/2026-04-08-shell-expansion-in-fm/spec.md`
-- `darkmatter/features/2026-04-08-shell-expansion-in-fm/tech-design.md`
+- `darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion/assignment.rs`
+- `darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion/tests/execution_tests.rs`
 - `darkmatter/lib/src/markdown/compose/frontmatter_shell_expansion.rs`
 - `darkmatter/lib/src/markdown/compose/shell_expansion/types.rs`
-- `darkmatter/lib/src/markdown/compose/types.rs`
-- `darkmatter/lib/src/markdown/compose/mod.rs`
-- `darkmatter/cli/src/commands.rs`
+- `darkmatter/lib/src/markdown/compose/context/options.rs`
+- `darkmatter/lib/src/markdown/compose/context/report.rs`
+- `darkmatter/lib/src/markdown/compose/pipeline/operations.rs`
+- `darkmatter/lib/src/markdown/compose/pipeline/mod.rs`
+- `darkmatter/cli/src/commands/compose.rs`

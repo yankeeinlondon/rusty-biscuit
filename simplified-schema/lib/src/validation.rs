@@ -99,6 +99,55 @@ pub struct ValidationProblem {
     /// [`message`](Self::message), so a surface may render it as its own
     /// line.
     pub hint: Option<String>,
+    /// Byte length of the validator's own words at the start of
+    /// [`message`](Self::message), set once a host has appended who supplied
+    /// the value ([`Self::attribute`]). `None` while the whole message is the
+    /// validator's.
+    pub validator_words_end: Option<usize>,
+    /// Who supplied the value, when a host attributed the problem with
+    /// [`Self::attribute_to`]. The typed form of the clause that call
+    /// appended to [`message`](Self::message).
+    pub supplier: Option<Box<ProblemSupplier>>,
+}
+
+/// Who supplied the value a problem is about, as the host that composed the
+/// value states it. The host owns the vocabulary of
+/// [`operation`](Self::operation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProblemSupplier {
+    /// The host's token for the supplying operation, such as `setter`.
+    pub operation: &'static str,
+    /// The action whose input supplied the value.
+    pub action: Option<String>,
+    /// The key of that input.
+    pub key: Option<String>,
+    /// The event whose handlers set the value.
+    pub event: Option<String>,
+    /// The `key=value` setter as written.
+    pub setter_argument: Option<String>,
+}
+
+impl ValidationProblem {
+    /// Appends a host's `clause` naming who supplied the value to
+    /// [`message`](Self::message), keeping the validator's own words
+    /// recoverable through [`Self::validator_words`].
+    pub fn attribute(&mut self, clause: &str) {
+        self.validator_words_end.get_or_insert(self.message.len());
+        self.message.push_str(clause);
+    }
+
+    /// [`Self::attribute`], keeping `supplier` as the typed form of
+    /// `clause` for a consumer that words the attribution itself.
+    pub fn attribute_to(&mut self, clause: &str, supplier: ProblemSupplier) {
+        self.attribute(clause);
+        self.supplier = Some(Box::new(supplier));
+    }
+
+    /// [`message`](Self::message) without anything a host appended to it.
+    #[must_use]
+    pub fn validator_words(&self) -> &str {
+        self.validator_words_end.and_then(|end| self.message.get(..end)).unwrap_or(&self.message)
+    }
 }
 
 /// Structured evidence for validation constraints whose keyword alone
@@ -111,7 +160,8 @@ pub enum ValidationEvidence {
     MinimumNumber(Value),
     /// The string does not match this pattern.
     Pattern(String),
-    /// The declared field a near-miss advisory suggests for the authored key.
+    /// The declared field a near-miss advisory, or an unknown key's
+    /// one-key "did you mean" hint, suggests for the authored key.
     NearMissKey {
         /// The exact property named by the advice, before rendering the hint.
         candidate: String,
@@ -123,8 +173,110 @@ pub enum ValidationEvidence {
     UnionTypeMismatch,
     /// Every type-compatible union arm fails solely because this key is absent.
     UnionMissingRequired(String),
+    /// The value is `null` where the declared type admits none.
+    NullValue,
     /// Default preparation stopped before it could produce effective values.
     DefaultPreparationFailed,
+    /// A SimplifiedSchema keyword refused the value, for this reason.
+    Keyword(KeywordFault),
+    /// A namespace file's category rule refused it
+    /// ([`crate::SchemaError::NamespaceCategory`]), with both of its sites:
+    /// the problem is placed in the validated document, at the entry or
+    /// annotation itself or, for an annotation another file wrote, at the
+    /// document's `categories:` list.
+    NamespaceCategory(Box<crate::NamespaceCategoryError>),
+}
+
+/// Why one of this crate's own JSON Schema keywords refused a value. The
+/// problem's `message` is the native sentence for the same refusal; a host
+/// words the fault itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeywordFault {
+    /// A `number(integer)` whose magnitude is 2^64 or more.
+    IntegerMagnitude,
+    /// A URL whose scheme is not one of `allowed` (lowercase).
+    UrlScheme {
+        #[allow(missing_docs)]
+        allowed: Vec<String>,
+    },
+    /// A filename outside every `match(...)` group of its union arm; each
+    /// entry of `groups` is one group's patterns.
+    MatchArm {
+        #[allow(missing_docs)]
+        groups: Vec<Vec<String>>,
+    },
+    /// A `datetime` value, or with `time_only` a `time` value, that is not
+    /// ISO 8601.
+    IsoFormat {
+        #[allow(missing_docs)]
+        time_only: bool,
+    },
+    /// A `type-definition` or `schema` value that is not the declaration
+    /// its options require.
+    Declaration(DeclarationFault),
+    /// An error record its `contract` refuses. A report lists the record's
+    /// own problems instead, so this reaches a host only when more records
+    /// failed at once than a report keeps apart.
+    ErrorRecord {
+        #[allow(missing_docs)]
+        contract: crate::RecordContract,
+    },
+}
+
+/// Why a value is not the declaration a `type-definition` or `schema`
+/// format requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeclarationFault {
+    /// The SimplifiedSchema grammar refused the declaration.
+    Grammar(Box<crate::GrammarFault>),
+    /// The declaration was refused before the grammar judged it (it is not
+    /// YAML data, or the refusal is not a grammar verdict).
+    Unparsed,
+    /// `forms(...)` admits only `expected`; `found` is the alternative that
+    /// uses an admitted form without denoting non-empty strings.
+    Form {
+        #[allow(missing_docs)]
+        subject: DeclarationSubject,
+        #[allow(missing_docs)]
+        expected: Vec<&'static str>,
+        #[allow(missing_docs)]
+        found: Option<String>,
+    },
+    /// `declared-required`: the declaration is optional or admits null.
+    NotRequired {
+        #[allow(missing_docs)]
+        subject: DeclarationSubject,
+    },
+    /// `container`: `found` denotes no array, tuple, object, or dictionary.
+    NotContainer {
+        #[allow(missing_docs)]
+        subject: DeclarationSubject,
+        #[allow(missing_docs)]
+        found: String,
+    },
+    /// `schema(mapping)` was given `carrier` (`list`, `reference`, `null`,
+    /// `boolean`, or `number`) instead of a mapping.
+    NotMapping {
+        #[allow(missing_docs)]
+        carrier: &'static str,
+    },
+    /// `property(name, ...)`: the schema declares no property `name`.
+    MissingProperty {
+        #[allow(missing_docs)]
+        name: String,
+        /// The root-union arm that lacks it.
+        arm: Option<usize>,
+    },
+}
+
+/// The declaration a [`DeclarationFault`] judged: the value itself, or the
+/// property `property(name, ...)` selected, in root-union arm `arm`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeclarationSubject {
+    #[allow(missing_docs)]
+    pub property: Option<String>,
+    #[allow(missing_docs)]
+    pub arm: Option<usize>,
 }
 
 /// A scalar rule that rejected one alternative of a failed `anyOf`.

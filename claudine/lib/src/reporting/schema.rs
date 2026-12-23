@@ -336,14 +336,14 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
 
 fn validate_identifier(ident: &str, kind: &str) -> Result<()> {
     if ident.is_empty() {
-        return Err(crate::error::ClaudineError::ConfigValidation(format!(
+        return Err(crate::error::ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SqlIdentifierEmpty).name(kind).text(format!(
             "SQL {kind} identifier must not be empty"
-        )));
+        ))));
     }
     if !ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(crate::error::ClaudineError::ConfigValidation(format!(
+        return Err(crate::error::ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SqlIdentifierInvalid).name(kind).value(ident).text(format!(
             "SQL {kind} identifier `{ident}` contains invalid characters (only [a-zA-Z0-9_] allowed)"
-        )));
+        ))));
     }
     Ok(())
 }

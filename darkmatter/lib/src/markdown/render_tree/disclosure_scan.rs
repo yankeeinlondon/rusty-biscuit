@@ -14,6 +14,7 @@
 //! opener that never closes.
 
 use crate::markdown::MarkdownError;
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
 use crate::markdown::compose::parse_utils::{find_code_regions, is_in_code_region};
 use crate::markdown::render_tree::disclosure_style::disclosure_style_token_spans;
 use crate::markdown::span::SourceSpan;
@@ -158,6 +159,7 @@ pub(crate) fn scan_disclosures_with_code_regions(
                 let Some(frame) = stack.pop() else {
                     return Err(MarkdownError::MalformedDisclosure {
                         reason: "`::end-disclosure` without a matching `::disclosure`".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::Unopened).found("::end-disclosure"),
                         range: trimmed_start..trimmed_end,
                     });
                 };
@@ -171,6 +173,7 @@ pub(crate) fn scan_disclosures_with_code_regions(
     if let Some(frame) = stack.last() {
         return Err(MarkdownError::MalformedDisclosure {
             reason: "disclosure block is missing `::end-disclosure`".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::Unclosed).found("::disclosure").expected("::end-disclosure"),
             range: frame.opener_span.clone(),
         });
     }

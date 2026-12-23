@@ -171,7 +171,8 @@ fn state_contents(staged: &Staged) -> String {
 /// mixed-form stack parses, the gate evaluates, event-time interpolation
 /// resolves (`{{ fm.phase }}`/`{{ fm.title }}`), the positional side-effect
 /// writes the interpolated frontmatter to `state.md`, and the key/value shell
-/// action runs (`--yolo` auto-approves it at pre-flight).
+/// action runs (an exact rule saved in the fixture home approves it at
+/// pre-flight).
 #[test]
 #[serial(level2_lifecycle)]
 fn level2_action_forms_mixed_success_stack_writes_frontmatter() {
@@ -196,9 +197,10 @@ finalize:
 Body
 "#;
     let staged = stage(doc);
-    // `--yolo` auto-approves the lifecycle `shell` action during pre-flight; the
-    // non-interactive pane has no TTY to prompt on.
-    let pane = run_compose_in_tmux(&staged, "finalize", "--yolo");
+    // The pane is a TTY, so an unapproved lifecycle `shell` action would sit
+    // on a prompt; the fixture home is `HOME` and pre-approves it.
+    common::write_shell_permissions(staged.workspace.path(), "exact echo shell-ran >> events.log\n");
+    let pane = run_compose_in_tmux(&staged, "finalize", "");
 
     let lines = event_lines(&staged);
     let lifecycle: Vec<&String> = lines.iter().filter(|l| *l != "provider-ran").collect();

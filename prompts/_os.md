@@ -1,40 +1,69 @@
 ---
-# The OS most unlike this host, when a build host for it is declared
-# (`BUILD_WIN`/`BUILD_LINUX`); `ctx.os` alone cannot tell WSL from Linux
-cross-os-target: |-
-    {{
-        env.WSL_DISTRO_NAME
-            ? (env.BUILD_WIN ? 'windows' : null)
-            : ctx.os == 'Windows'
-                ? (env.BUILD_LINUX ? 'linux' : null)
-                : (ctx.os == 'Linux' || ctx.os == 'macOS') && env.BUILD_WIN
-                    ? 'windows'
-                    : null
-    }}
 # Where a cross-OS failure is recorded: the including prompt's spec, else its
 # review, else its plan
 os-failing-file: "{{ spec || review || plan || null }}"
+# A plan is checked on the other OSes once, in its final phase. The including
+# prompt passes `phase` and `total-phases` down; a prompt without phases sets
+# neither, so both stay false and the check is decided per task.
+os-earlier-phase: "{{ phase && total-phases && phase < total-phases ? true : false }}"
+os-final-phase: "{{ phase && total-phases && total-phases > 1 && phase >= total-phases ? true : false }}"
 ---
 # OS Testing
 
-All functionality must work across Windows, macOS, Linux, and WSL2/Ubuntu. Keep this in mind while implementing, but be aware that the CI/CD pipeline WILL test cross-OS functionality, so it is NOT a strict requirement that you do so as part of your work. Your current host runs **{{ ctx.os }}**, so do most of your testing here. Where your work carries OS-level risk (for example, a lot of work around file paths, or an OS-specific crate), use the 'os' agent skill to learn about OS variance before you change that code.
+All functionality must work across Windows, macOS, Linux, and WSL2/Ubuntu. Your current host runs **{{ ctx.os }}**: get your tests passing here first, and test no other OS until they do. Then decide whether the work needs a cross-OS check, using the criteria below and not your impression of the risk.
 
-::block when="cross-os-target"
+::block when="os-earlier-phase"
+## Does Phase {{ phase }} of {{ total-phases }} Need a Cross-OS Check?
+
+The other OSes are tested once for the whole plan, by its final phase, on the tree every phase has finished changing. This phase needs its own check only when **either** of these is true:
+
+- it adds or changes OS-specific code (`#[cfg(...)]`, an OS-specific crate)
+- it changes path handling, file-system access, or process spawning
+
+Later phases build on that code, so a design that is wrong on another OS must be found before they do. Use the 'os' agent skill to learn about OS variance before you change code of either kind.
+
+Say in your report which of these applied. When neither does, stay on **{{ ctx.os }}** and say that the check was left to the final phase.
+::end-block
+::block when="!os-earlier-phase"
+## Does This Work Need a Cross-OS Check?
+
+It does when **any** of these is true:
+
+- it changes path handling, file-system access, process spawning, or terminal output
+- it changes text that tests compare and that can contain a path or a line ending: diagnostics, reports, snapshots, golden files
+- it adds or changes OS-specific code (`#[cfg(...)]`, an OS-specific crate)
+- its blast radius (the packages you changed and the packages that depend on them) is more than three packages
+
+Use the 'os' agent skill to learn about OS variance before you change code of the first three kinds.
+
+::block when="os-final-phase"
+This is the plan's final phase, and earlier phases left their cross-OS check to it. Apply these criteria to everything the plan changed in **all** of its phases, and where the check below says "every package you changed", read it as every package any phase of the plan changed.
+
+::end-block
+Say in your report which of these applied. When none does, stay on **{{ ctx.os }}**: the CI/CD pipeline tests the other OSes later.
+::end-block
+
+::block when="env.BUILD_LINUX || env.BUILD_WIN || env.BUILD_WSL || env.BUILD_MACOS"
 ## Cross-OS Check
 
-If (and only if) the work you've done has notable cross-OS risks, run a cross-OS test at the end of your implementation cycle to make sure you haven't accidentally broken anything on another OS:
+When the work needs a cross-OS check, run it once everything passes on **{{ ctx.os }}**:
 
-- test **{{ cross-os-target }}** by running `just cross-check <package> --os {{ cross-os-target }}` for each package you touched directly
+- test every OS listed under "Local OS Testing Rigs" other than the one this host runs
+- test every package you changed at the package level, even where you narrowed it on this host, and every dependent package that bracket 3 of "Test Scope" ran
+- run the OSes **concurrently**: start one process per OS, each running `just cross-check <package> --os <os>` for the packages in turn. `--os all` runs the OSes one after another, so do not use it here. Each rig is a separate machine, so the runs do not compete
+- every run goes to completion (`just cross-check` already passes `--no-fail-fast`); keep each OS's list of failing tests
 
-If you hit any failing tests (regardless of whether you believe they came from your changes) you need to attempt to fix them on **{{ cross-os-target }}**. Make at most three attempts. If **{{ cross-os-target }}** is still failing after the third attempt:
+Fix from those lists, whether or not you believe a failure came from your changes. A failure seen on every OS is one fix. Rerun an OS in full only when its list is worked through. Make at most three rounds of fixes per OS. If an OS is still failing after the third:
 
 ::block when="os-failing-file"
-- set the `os-failing` frontmatter property of {{ os-failing-file }} to `{{ cross-os-target }}`
+- set the `os-failing` frontmatter property of {{ os-failing-file }} to that OS, and name every test still failing there in your report
 ::end-block
 ::block when="!os-failing-file"
-- there is no spec, review, or plan for this task, so report that **{{ cross-os-target }}** is failing in your final summary
+- there is no spec, review, or plan for this task, so report that OS, and every test still failing there, in your final summary
 ::end-block
-- you may NOT finish this phase of the work with any failing tests on **{{ ctx.os }}**, but it is OK to continue to the next phase while **{{ cross-os-target }}** is still failing after your third fix attempt. Sometimes a bug can only be fixed properly by running directly on the failing OS; this will be flagged later in the process so that it gets done (this is not your concern directly)
+- you may NOT finish this phase of the work with any failing tests on **{{ ctx.os }}**, but it is OK to continue to the next phase while another OS is still failing after your third round. Sometimes a bug can only be fixed properly by running directly on the failing OS; this will be flagged later in the process so that it gets done (this is not your concern directly)
+
+Report each OS by what ran there: the tests run, failed, and slow. Never write that an OS passed when only selected tests ran on it; say which tests ran.
 ::end-block
 
 ## Local OS Testing Rigs

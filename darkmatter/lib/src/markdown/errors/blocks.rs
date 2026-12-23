@@ -32,11 +32,12 @@ use crate::markdown::types::{AuthoredSpan, SourceRef};
 /// gives its leaf failures, which their blocks show as their hint.
 pub(crate) const FILE_LOAD_REMEDY: &str = "confirm the path exists and your process has permission to read it";
 pub(crate) const URL_FETCH_REMEDY: &str = "verify the URL is reachable and that any required auth headers are set";
+pub(crate) const LIFECYCLE_CALL_REMEDY: &str =
+    "write the action as one call of its lifecycle verb, with the arguments that verb takes";
 pub(crate) const FENCE_MISMATCH_REMEDY: &str = "use exactly three dashes (`---`) for Markdown frontmatter fences";
 pub(crate) const FRONTMATTER_PARSE_REMEDY: &str = "check the YAML between the leading `---` markers for syntax errors";
 pub(crate) const FRONTMATTER_MERGE_REMEDY: &str = "review the frontmatter merge strategy for conflicting keys";
-pub(crate) const FRONTMATTER_TEXT_EDIT_REMEDY: &str =
-    "edit the frontmatter text by hand; the reason names the edit that could not be placed safely";
+pub(crate) const FRONTMATTER_TEXT_EDIT_REMEDY: &str = "edit the frontmatter text by hand";
 pub(crate) const THEME_LOAD_REMEDY: &str = "use `md --list-themes` to see available theme names";
 pub(crate) const AST_PARSE_REMEDY: &str = "the document is not well-formed GFM markdown — check the reported location";
 pub(crate) const INVALID_LINE_RANGE_REMEDY: &str = "line ranges are 1-based and must satisfy `start <= end` within the file";
@@ -279,6 +280,13 @@ pub(crate) fn serialization_block(source: &serde_json::Error) -> StatusBlock {
 pub(crate) fn transform_block(message: &str) -> StatusBlock {
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new("MarkdownError", "transform failed"))
+        .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
+}
+
+/// Build the block for [`MarkdownError::LifecycleCall`](crate::markdown::MarkdownError::LifecycleCall).
+pub(crate) fn lifecycle_call_block(message: &str) -> StatusBlock {
+    StatusBlock::new(StatusState::Error)
+        .error_header(ErrorHeader::new("MarkdownError", "lifecycle call refused"))
         .body(Prose::new(message.to_string()).with_line_breaks(LineBreaks::Hard))
 }
 
@@ -536,7 +544,7 @@ fn push_on_disk_locus(
         SourceRef::Supplied { supplier } => {
             body.push(Prose::new(format!(
                 "The value came from {}, not from the document.",
-                Prose::escape_text_outside_code_spans(supplier)
+                Prose::escape_text_outside_code_spans(&supplier.noun)
             )));
         }
         SourceRef::Effective { .. } => {}
@@ -922,6 +930,7 @@ mod tests {
         let untyped = ExpressionError::Other {
             function: "frontmatter".to_string(),
             message: "remote read denied for host 'blocked.example'".to_string(),
+            fault: None,
         };
         assert_eq!(denied.to_string(), untyped.to_string());
         let source = effective_source("doc");
@@ -1009,7 +1018,7 @@ mod tests {
             None,
             "> invalid",
             &SourceRef::OnDiskSpan { context, span },
-            &ExpressionError::Parse("Expected expression".to_string()),
+            &ExpressionError::Parse("Expected expression".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1053,7 +1062,7 @@ mod tests {
             Some("note"),
             "min(1)",
             &SourceRef::OnDiskSpan { context, span },
-            &ExpressionError::Parse("arity".to_string()),
+            &ExpressionError::Parse("arity".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1070,7 +1079,7 @@ mod tests {
             None,
             "> invalid",
             &SourceRef::Effective { rendered: "> invalid".to_string(), origin_key: None },
-            &ExpressionError::Parse("Expected expression".to_string()),
+            &ExpressionError::Parse("Expected expression".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1391,6 +1400,8 @@ mod tests {
 
     fn problem_with_description(description: Option<&str>) -> ValidationProblem {
         ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/title".to_string(),
             message: "expected string".to_string(),

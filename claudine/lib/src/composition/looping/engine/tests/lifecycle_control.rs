@@ -12,6 +12,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct SignalRecorder {
     signals: Mutex<Vec<LifecycleSignal>>,
+    records: Mutex<Vec<String>>,
 }
 
 impl SignalRecorder {
@@ -24,10 +25,11 @@ impl LifecycleEmitter for SignalRecorder {
     fn emit_stderr(
         &self,
         signal: LifecycleSignal,
-        _text: &str,
+        text: &str,
         _term: &biscuit_terminal::terminal::Terminal,
     ) {
         self.signals.lock().unwrap().push(signal);
+        self.records.lock().unwrap().push(text.into());
     }
     fn emit_message(
         &self,
@@ -127,6 +129,7 @@ fn run_loop_lifecycle_with_engine_path(
         initial_frontmatter.clone(),
         &initial_frontmatter,
         None,
+        None,
         LoopExecutionOptions::default(),
         lifecycle,
         &lifecycle_ctx,
@@ -214,7 +217,7 @@ fn loop_initialize_error_routes_to_failure_and_finalize() {
 
     assert_eq!(*invocations.borrow(), 0, "no iteration runs after an init error");
     assert_eq!(result.iteration_count, 0);
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleInitializeFailed { reason, .. }) => {
             assert!(
                 reason.contains("preflight refused"),
@@ -426,8 +429,8 @@ fn loop_gate_explicit_error_fails_and_exits_without_mutation() {
         &invocations,
     );
 
-    match &result.error {
-        Some(CompositionError::LifecycleLoopGateFailed { reason, .. }) => {
+    match result.error.as_ref().map(CompositionError::presented) {
+        Some(CompositionError::LifecycleLoopGateFailed { reason: Some(reason), .. }) => {
             assert!(
                 reason.contains("gate rejected final state"),
                 "the authored reason must survive: {reason}"
@@ -528,7 +531,7 @@ fn loop_gate_evaluation_error_fails_before_condition_and_mutation() {
         &invocations,
     );
 
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleEvaluationError { event, .. }) => {
             assert_eq!(event, "loop", "the failure names the loop gate event");
         }
@@ -578,7 +581,7 @@ fn loop_initialize_error_with_failure_raise_surfaces_failure_evaluation_error() 
     );
 
     assert_eq!(*invocations.borrow(), 0, "no iteration runs after init error");
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleEvaluationError { event, .. }) => {
             assert_eq!(
                 event, "failure",
@@ -646,6 +649,7 @@ fn run_loop_lifecycle_emitting_terminal(
         initial_frontmatter.clone(),
         &initial_frontmatter,
         None,
+        None,
         LoopExecutionOptions::default(),
         lifecycle,
         &lifecycle_ctx,
@@ -686,7 +690,7 @@ fn run_loop_lifecycle_emitting_terminal(
 /// terminal-phase raise (Decision #3): it must fire `finalize` exactly once
 /// carrying the loop error as the `err` global, so a `finalize` stack can
 /// react. Proven by a `finalize` stack whose `append_line` is gated on
-/// `err.variant` — the line only lands if `err` reached `finalize`.
+/// `err.code` — the line only lands if `err` reached `finalize`.
 #[test]
 fn loop_gate_evaluation_error_fires_finalize_with_err() {
     let dir = TempDir::new().unwrap();
@@ -712,7 +716,7 @@ fn loop_gate_evaluation_error_fires_finalize_with_err() {
             { "stderr": "done" },
             {
                 "when": "err",
-                "then": [{"append_line": ["err.log", "{{ err.variant + '|' + err.msg }}"]}]
+                "then": [{"append_line": ["err.log", "{{ err.code + '|' + err.message }}"]}]
             },
         ],
     }));
@@ -728,7 +732,7 @@ fn loop_gate_evaluation_error_fires_finalize_with_err() {
         &invocations,
     );
 
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleEvaluationError { event, .. }) => {
             assert_eq!(event, "loop", "the surfaced error names the loop gate");
         }
@@ -747,7 +751,7 @@ fn loop_gate_evaluation_error_fires_finalize_with_err() {
     );
     assert!(
         contents.contains('|'),
-        "finalize received both err.variant and err.msg: {contents:?}"
+        "finalize received both err.code and err.message: {contents:?}"
     );
 }
 
@@ -788,7 +792,7 @@ fn loop_gate_evaluation_error_with_finalize_raise_surfaces_finalize() {
         &invocations,
     );
 
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleEvaluationError { event, .. }) => {
             assert_eq!(
                 event, "finalize",
@@ -839,7 +843,7 @@ fn loop_initialize_error_with_failure_and_finalize_raise_surfaces_finalize() {
         &invocations,
     );
 
-    match &result.error {
+    match result.error.as_ref().map(CompositionError::presented) {
         Some(CompositionError::LifecycleEvaluationError { event, .. }) => {
             assert_eq!(
                 event, "finalize",
@@ -872,6 +876,9 @@ impl LifecycleEmitter for CancelInitializeRecorder {
     }
     fn emit_warn(&self, text: &str, _: &biscuit_terminal::terminal::Terminal) {
         self.warnings.lock().unwrap().push(text.into());
+    }
+    fn emit_user_event(&self, _: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, _: &biscuit_terminal::terminal::Terminal) {
+        self.warnings.lock().unwrap().push(occurrence.finished().message().to_string());
     }
     fn emit_message(&self, _: &str, _: &Path, _: Option<&Path>, _: &crate::messaging::RuntimeMessagingSettings) {}
     fn emit_speech(&self, _: &str, _: biscuit_speaks::TtsConfig) {}
@@ -962,4 +969,23 @@ fn cancelled_loop_executor_error_stops_with_the_interrupt_status() {
     assert_eq!(result.final_exit_code, 130);
     assert_eq!(result.final_frontmatter["counter"], json!(0));
     assert!(result.error.is_none());
+}
+
+/// F2/L1: the loop API returns the same captured action failure its handler reads.
+#[test]
+fn loop_initialize_failure_reuses_the_event_seen_by_finalize() {
+    let config = counter_loop(3);
+    let lifecycle = lifecycle_from(json!({
+        "initialize": [{"error":"preflight refused"}],
+        "failure": {"stderr":"fail"},
+        "finalize": {"stderr":"{{ err.at }}|{{ err.code }}"},
+    }));
+    let emitter = SignalRecorder::default();
+    let invocations = RefCell::new(0);
+    let result = run_loop_lifecycle(Path::new("loop.md"), &config, object(json!({"counter":0})), &lifecycle, &emitter, &invocations);
+    assert_eq!(*invocations.borrow(), 0);
+    let error = result.error.as_ref().unwrap();
+    let value = serde_json::to_value(error.user_event_occurrence().unwrap().finished()).unwrap();
+    let expected = format!("{}|{}", value["at"].as_str().unwrap(), value["code"].as_str().unwrap());
+    assert_eq!(emitter.records.lock().unwrap().last().unwrap(), &expected);
 }

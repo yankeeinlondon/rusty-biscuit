@@ -231,16 +231,16 @@ sides, without rendering one:
 - **In the list file**, root keys complete from the built-in definition,
   and each structural problem (an unknown root key, a bad row or `name`, a
   reserved key, a malformed `template`, `$state`, or `$schema`) is an error
-  under the `dm.list.*` code a `load_data` call would fail with, at the
-  token it is about. Nothing a declaration names is read and no template
+  with its active classification, such as `list/invalid-type`, ranged on the
+  token or mapping at fault. The occurrence is available as `data.user_event`. Nothing a declaration names is read and no template
   runs; see
   [Checking a list without rendering it](./list-documents.md#checking-a-list-without-rendering-it).
 - **In a document that reads it**, an uncontracted
   `load_data('./roster.yaml')` is typed from the list's declaration, so a
   callback over the rows completes the template keys and generated fields;
   see [Typing a list read in the editor](./loading-data.md#typing-a-list-read-in-the-editor).
-- **In a lifecycle handler**, `err.code == '…'` completes the `dm.list.*`
-  codes and `err.detail.` that code's fields; see
+- **In a lifecycle handler**, `err.code == '…'` completes the selected host's active codes, including list classifications.
+  `err.detail.` completes the matching detail fields; see
   [Error codes in a handler](./lifecycle/host-artifact.md#error-codes-in-a-handler).
 
 ## Learn more

@@ -4,6 +4,7 @@
 //! for detecting code regions that should be skipped during scanning.
 
 use super::body_origin::DataRanges;
+use super::directive_failure::{DirectiveFailure, DirectiveRule};
 use std::borrow::Cow;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -61,9 +62,19 @@ pub(crate) struct CursorError {
     pub line: usize,
     pub column: usize,
     pub message: String,
+    pub failure: DirectiveFailure,
 }
 
 impl CursorError {
+    /// The same error for a read of the directive's target: a line that ends
+    /// where the target belongs is missing its target, not an option value.
+    pub fn for_target(mut self) -> Self {
+        if self.failure.rule == DirectiveRule::MissingValue {
+            self.failure = DirectiveFailure::of(DirectiveRule::MissingTarget);
+        }
+        self
+    }
+
     /// Converts this error into a [`TransclusionError`](crate::markdown::compose::transclusion::TransclusionError).
     pub fn into_transclusion_error(
         self,
@@ -73,6 +84,7 @@ impl CursorError {
             ctx: Box::new(ctx),
             line: self.line,
             message: self.message,
+            failure: self.failure,
             caret_col: Some(self.column),
             authored: None,
         }
@@ -136,6 +148,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}'", literal),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(literal),
             })
         }
     }
@@ -150,11 +163,13 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}', found '{}'", expected, ch),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(expected).found(ch),
             }),
             None => Err(CursorError {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}' at end of directive", expected),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(expected),
             }),
         }
     }
@@ -197,6 +212,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "nested dotted keys are not supported in v1".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::Unsupported).found("."),
             });
         }
 
@@ -210,6 +226,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "Unexpected end of directive".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected("option name"),
             });
         };
 
@@ -218,6 +235,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected identifier, found '{}'", ch),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected("option name").found(ch),
             });
         }
 
@@ -239,14 +257,57 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "Expected value, found end of directive".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::MissingValue),
             });
         };
 
         match ch {
             '\'' | '"' => self.read_quoted_value(line),
+            '{' if self.input[self.pos..].starts_with("{{") => self.read_bare_value(line),
             '{' | '[' => self.read_balanced_value(ch, line),
-            _ => self.read_bare_value(),
+            _ => self.read_bare_value(line),
         }
+    }
+
+    /// Reads an unquoted value as one token: text and balanced `{{ … }}`
+    /// segments (which may contain spaces) up to whitespace outside a segment
+    /// or end of input.
+    ///
+    /// `{{ dir }}/notes.md` and `./x-{{ load_data('a b.json').path }}.md` are
+    /// therefore each one path template, never an interpolation split at its
+    /// first space.
+    ///
+    /// ## Errors
+    ///
+    /// An unterminated `{{` that leads the value is an error, as it always
+    /// was. Later in the value it is plain text to the next whitespace, as a
+    /// bare value always read it.
+    fn read_bare_value(&mut self, line: usize) -> Result<String, CursorError> {
+        let mut out = String::new();
+        while let Some(ch) = self.current() {
+            if ch.is_whitespace() {
+                break;
+            }
+            if self.input[self.pos..].starts_with("{{") {
+                let start = self.pos;
+                match self.read_balanced_value('{', line) {
+                    Ok(segment) => {
+                        out.push_str(&segment);
+                        continue;
+                    }
+                    Err(error) if out.is_empty() => return Err(error),
+                    Err(_) => self.pos = start,
+                }
+                while let Some(ch) = self.current().filter(|ch| !ch.is_whitespace()) {
+                    out.push(ch);
+                    self.advance();
+                }
+                break;
+            }
+            out.push(ch);
+            self.advance();
+        }
+        Ok(out)
     }
 
     fn read_quoted_value(&mut self, line: usize) -> Result<String, CursorError> {
@@ -276,6 +337,7 @@ impl<'a> Cursor<'a> {
                     line,
                     column: self.current_column(),
                     message: "Expected quote".to_string(),
+                    failure: DirectiveFailure::of(DirectiveRule::Expected).expected("quote"),
                 });
             }
         };
@@ -291,6 +353,7 @@ impl<'a> Cursor<'a> {
                         line,
                         column: self.current_column(),
                         message: "Unterminated quoted value".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("closing quote"),
                     });
                 }
                 Some(ch) if ch == quote => {
@@ -315,6 +378,7 @@ impl<'a> Cursor<'a> {
                             line,
                             column: self.current_column(),
                             message: "Unterminated escape sequence".to_string(),
+                            failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("escaped character"),
                         });
                     };
                     let decoded = match escaped {
@@ -376,20 +440,10 @@ impl<'a> Cursor<'a> {
             line,
             column: self.current_column(),
             message: "Unterminated JSON option value".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("closing bracket"),
         })
     }
 
-    fn read_bare_value(&mut self) -> Result<String, CursorError> {
-        let mut out = String::new();
-        while let Some(ch) = self.current() {
-            if ch.is_whitespace() {
-                break;
-            }
-            out.push(ch);
-            self.advance();
-        }
-        Ok(out)
-    }
 }
 
 /// Returns true if `ch` can start an identifier.
@@ -707,6 +761,62 @@ mod tests {
             let mapped = Cursor::new(input).read_quoted_value_mapped(1).unwrap();
             assert_eq!(mapped.decoded, plain, "for {input:?}");
         }
+    }
+
+    #[test]
+    fn interpolation_led_value_keeps_its_suffix() {
+        for (input, value, rest) in [
+            ("{{ dir }}/notes.md when=\"dir\"", "{{ dir }}/notes.md", " when=\"dir\""),
+            ("{{ a }}{{ b }}.md", "{{ a }}{{ b }}.md", ""),
+            ("{{ dir }}/{{ name }}.md tail", "{{ dir }}/{{ name }}.md", " tail"),
+            ("{{ load_data('x.json').path }}/n.md", "{{ load_data('x.json').path }}/n.md", ""),
+            ("{{ dir }} next", "{{ dir }}", " next"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+    }
+
+    #[test]
+    fn bare_value_runs_through_mid_token_interpolations() {
+        for (input, value, rest) in [
+            ("./x-{{ load_data('missing.json').path }}.md when=\"false\"", "./x-{{ load_data('missing.json').path }}.md", " when=\"false\""),
+            ("./{{ dir }}/{{ name }}.md tail", "./{{ dir }}/{{ name }}.md", " tail"),
+            ("a{{ b }}c{{ d }}e{{ f }} g", "a{{ b }}c{{ d }}e{{ f }}", " g"),
+            ("./x-{{ '}} ' }}.md next", "./x-{{ '}} ' }}.md", " next"),
+            ("plain/path.md next", "plain/path.md", " next"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+    }
+
+    /// An unterminated `{{` after the first character is plain text to the
+    /// next whitespace, as a bare value always read it; leading the value it
+    /// stays an error.
+    #[test]
+    fn bare_value_reads_an_unterminated_mid_token_brace_as_text() {
+        for (input, value, rest) in [
+            ("./x-{{ open next", "./x-{{", " open next"),
+            ("./x-{{open", "./x-{{open", ""),
+            ("{{ a }}b{{ c d", "{{ a }}b{{", " c d"),
+        ] {
+            let mut cursor = Cursor::new(input);
+            assert_eq!(cursor.read_value(1).unwrap(), value, "for {input:?}");
+            assert_eq!(&input[cursor.pos()..], rest, "for {input:?}");
+        }
+        assert!(Cursor::new("{{ open").read_value(1).is_err());
+    }
+
+    #[test]
+    fn single_brace_json_value_stops_at_its_closer() {
+        let input = r#"{"a": {"b": 1}} next"#;
+        let mut cursor = Cursor::new(input);
+        assert_eq!(cursor.read_value(1).unwrap(), r#"{"a": {"b": 1}}"#);
+        assert_eq!(&input[cursor.pos()..], " next");
+        assert!(Cursor::new("{{ open").read_value(1).is_err());
     }
 
     #[test]

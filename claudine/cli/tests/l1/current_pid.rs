@@ -508,7 +508,7 @@ mod shell_approval_boundary {
     fn existing_refusal(subcommand: &str) -> &'static str {
         match subcommand {
             "sequence" => "references `current`",
-            _ => "late-binding reference `current` is not available in shell commands",
+            _ => "is not available in the `claudine.approval.lifecycle-shell` scope (`claudine.preflight-unavailable`)",
         }
     }
 
@@ -530,6 +530,7 @@ mod shell_approval_boundary {
         let squeezed: String = refused.stderr.replace(['┃', '│'], " ").split_whitespace().collect();
         let expected: String = existing_refusal(subcommand).split_whitespace().collect();
         assert!(squeezed.contains(&expected), "{}", refused.stderr);
+        assert!(subcommand == "sequence" || refused.stderr.contains("(expression/not-allowed)"), "{}", refused.stderr);
         assert!(commands(&fixture).is_empty(), "nothing may run: {}", refused.stderr);
         assert_eq!(launches(&fixture), 0, "{}", refused.stderr);
         let saved = saved_rules(&fixture);
@@ -601,8 +602,8 @@ mod shell_approval_boundary {
         prompt_success_event: "compose", prompt_event("success");
     }
 
-    /// `--yolo` approves without asking, but a PID read is refused before
-    /// approval is consulted, on both routes.
+    /// A PID read is refused before approval is consulted, on both routes,
+    /// whether or not the provider bypass is requested.
     #[test]
     fn yolo_does_not_admit_a_pid_read() {
         for (subcommand, doc) in [("sequence", first_task("current.agent_pid")), ("compose", prompt_event("start")("current.claudine_pid"))] {
@@ -627,6 +628,7 @@ mod shell_approval_boundary {
             let expected: String = existing_refusal(subcommand).split_whitespace().collect();
             assert_ne!(output.status.code(), Some(0), "{subcommand}: {stderr}");
             assert!(squeezed.contains(&expected), "{subcommand}: {stderr}");
+            assert!(subcommand == "sequence" || stderr.contains("(expression/not-allowed)"), "{subcommand}: {stderr}");
             assert!(commands(&fixture).is_empty(), "{subcommand}: {stderr}");
             assert_eq!(launches(&fixture), 0, "{subcommand}: {stderr}");
         }
@@ -731,7 +733,7 @@ Say hello.\n"
         let run = run(&fixture, "compose", &doc, "ok", &[]);
         assert_ne!(run.code, Some(0), "{}", run.stderr);
         assert!(
-            run.stderr.contains("incompatible lifecycle call") && run.stderr.contains("is null"),
+            run.stderr.contains("(expression/arguments/invalid-type)") && run.stderr.contains("■ Error:") && run.stderr.contains("is null"),
             "{read}: {}",
             run.stderr
         );
@@ -820,7 +822,7 @@ initialize:\n  - append_line: [events.log, {}]\n\
 start:\n  - append_line: [events.log, {}]\n\
 blocked:\n  - append_line: [events.log, {}]\n\
 success:\n  - append_line: [events.log, {}]\n\
-failure:\n  - append_line: [events.log, {}]\n  - append_line: [events.log, \"failure-err {{{{ err.msg }}}}\"]\n\
+failure:\n  - append_line: [events.log, {}]\n  - append_line: [failure-error.log, \"{{{{ err.code }}}} {{{{ err.detail.action_failure }}}} {{{{ err.detail.os_error }}}}\"]\n\
 finalize:\n  - append_line: [events.log, {}]\n\
 ---\n\
 Say hello.\n",
@@ -833,17 +835,12 @@ Say hello.\n",
         )
     }
 
-    /// The `failure-err` line: the error `failure` received, if it ran.
     fn failure_error(fixture: &CliProcessFixture) -> String {
-        events(fixture)
-            .into_iter()
-            .find_map(|line| line.strip_prefix("failure-err").map(|rest| rest.trim().to_string()))
-            .unwrap_or_default()
+        fs::read_to_string(fixture.cwd().join("failure-error.log")).unwrap_or_default()
     }
 
-    /// Every event read but the `failure-err` line.
     fn reads_only(fixture: &CliProcessFixture) -> Vec<String> {
-        events(fixture).into_iter().filter(|line| !line.starts_with("failure-err")).collect()
+        events(fixture)
     }
 
     #[test]
@@ -912,7 +909,7 @@ Say hello.\n",
             "{}",
             run.stderr
         );
-        assert!(failure_error(&fixture).contains("injected spawn failure"), "{:?}", events(&fixture));
+        assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected spawn failure"), "{:?}", failure_error(&fixture));
         assert_no_partial_capture(&run);
     }
 
@@ -964,7 +961,7 @@ Say hello.\n",
             "{}",
             run.stderr
         );
-        assert!(failure_error(&fixture).contains("injected post-spawn setup failure"), "{:?}", events(&fixture));
+        assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected post-spawn setup failure"), "{:?}", events(&fixture));
     }
 
     /// Kimi's wire (JSON-RPC) launch: a stub that records its own ID, reads
@@ -1145,7 +1142,7 @@ Say hello.\n",
                 "{}",
                 run.stderr
             );
-            assert!(failure_error(&fixture).contains("injected spawn failure"), "{:?}", events(&fixture));
+            assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected spawn failure"), "{:?}", events(&fixture));
             assert_no_partial_capture(&run);
         }
     }
@@ -1431,6 +1428,8 @@ mod sequence_values {
                 fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
             )
             .expect("the recorder fixture binary is built with `test-fixtures`");
+            // Only the fixed command: the pid-reading one must stay refused.
+            common::write_shell_permissions(fixture.home(), "exact argv-recorder ran\n");
             fixture
         }
 

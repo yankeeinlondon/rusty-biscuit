@@ -58,10 +58,10 @@ pub(crate) fn property_diagnostics(
                 }
             }
             Some(PropertyOutcome::Missing(error)) => {
-                out.push(failure_diagnostic(error, range, DiagnosticSeverity::WARNING, Some(EVALUATION_FAILURE)));
+                out.push(failure_diagnostic(ctx, error, range, DiagnosticSeverity::WARNING, Some(EVALUATION_FAILURE)));
             }
             Some(PropertyOutcome::Failed(error)) => {
-                let found = failure_diagnostic(error, range, DiagnosticSeverity::ERROR, None);
+                let found = failure_diagnostic(ctx, error, range, DiagnosticSeverity::ERROR, None);
                 let duplicate = out.iter().any(|known| {
                     known.code == found.code && known.range.start >= range.start && known.range.end <= range.end
                 });
@@ -88,15 +88,18 @@ fn verdict_diagnostics(
         let mut found = diagnostic(range, severity, source::SCHEMA, code_value, super::frontmatter::problem_message(problem));
         let mut related = schema_origin_related(ctx, bundle, problem).unwrap_or_default();
         let mut data = schema_problem_data(problem);
-        if let Some(location) = location {
-            if let Some(information) = data_related(ctx, view, problem, &location) {
+        if let Some(location) = &location {
+            if let Some(information) = data_related(ctx, view, problem, location) {
                 related.push(information);
             }
-            data["data_location"] = serde_json::to_value(&location).unwrap_or_default();
+            data["data_location"] = serde_json::to_value(location).unwrap_or_default();
         }
         found.related_information = (!related.is_empty()).then_some(related);
         found.data = Some(data);
-        out.push(found);
+        out.push(super::document_events::project(ctx, found, |finding| {
+            finding.data_location = location;
+            darkmatter::user_events::document_schema::validation_problem(finding, problem, true);
+        }));
     }
 }
 
@@ -158,9 +161,10 @@ fn char_position_offset(text: &str, line: usize, column: usize) -> Option<usize>
     Some(start + within)
 }
 
-/// The diagnostic of an evaluation failure, with composition's record
-/// (code, message, data location, file-reference details) as its `data`.
+/// An observed failure retains composition's typed occurrence and compatibility
+/// evidence, with the editor's severity and authored position.
 fn failure_diagnostic(
+    ctx: &DocumentContext,
     error: &darkmatter::markdown::compose::expression::ExpressionError,
     range: Range,
     severity: DiagnosticSeverity,
@@ -169,15 +173,17 @@ fn failure_diagnostic(
     let record = error_diagnostics(error).into_iter().next();
     let code_value = code_override.map(str::to_string).or_else(|| record.as_ref().map(|record| record.code.clone()));
     let message = record.as_ref().map_or_else(|| error.to_string(), |record| record.message.clone());
-    let data = record.and_then(|record| {
-        let mut value = serde_json::to_value(&record).ok()?;
+    let data = record.as_ref().and_then(|record| {
+        // Editor evidence keeps its native shape; the public event has one slot below.
+        let mut compatibility = record.clone();
+        compatibility.event = Default::default();
+        let mut value = serde_json::to_value(&compatibility).ok()?;
         if let Some(object) = value.as_object_mut() {
-            object.remove("source");
-            object.remove("span");
+            for field in ["source", "span", "code", "severity"] { object.remove(field); }
         }
         Some(value)
     });
-    Diagnostic {
+    let diagnostic = Diagnostic {
         range,
         severity: Some(severity),
         code: code_value.map(NumberOrString::String),
@@ -185,7 +191,25 @@ fn failure_diagnostic(
         message,
         data,
         ..Default::default()
-    }
+    };
+    super::document_events::project(ctx, diagnostic, |finding| {
+        if let Some(record) = &record {
+            finding.data_location = record.data_location.clone();
+            finding.reference_details = record.reference_details.clone();
+            finding.grants_needed = record.grants_needed.clone();
+        }
+        if let Some(occurrence) = record.as_ref().and_then(|record| record.event.occurrence()) {
+            let severity = match finding.severity {
+                darkmatter::findings::Severity::Error => darkmatter::user_events::EventSeverity::Error,
+                darkmatter::findings::Severity::Warning => darkmatter::user_events::EventSeverity::Warn,
+                darkmatter::findings::Severity::Info => darkmatter::user_events::EventSeverity::Info,
+            };
+            finding.event = occurrence.with_severity(severity).into();
+            darkmatter::user_events::document::refresh(finding);
+        } else {
+            darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, error, true);
+        }
+    })
 }
 
 /// A sequence finding shares its payload between the authored source and
@@ -219,6 +243,18 @@ pub(crate) fn sequence_diagnostic(
                 message: if referral { "source of the finding".into() } else { "referenced here".into() },
             }]);
         }
+    }
+    if let Some(occurrence) = finding.event.occurrence() {
+        let occurrence = if finding.reference.is_none() {
+            let key = serde_json::to_string(&(&finding.code, &finding.primary.path, &finding.primary.span, &finding.detail))
+                .expect("typed sequence identity serializes");
+            match ctx.overlay {
+                Some(overlay) => overlay.analysis.user_event(key, || occurrence.clone()),
+                None => occurrence.with_app(darkmatter::user_events::EventApp::Dmls),
+            }
+        } else { occurrence.with_app(darkmatter::user_events::EventApp::Dmls) };
+        row.data.as_mut()?.as_object_mut()?.insert("user_event".into(),
+            serde_json::to_value(occurrence.finished().as_ref()).expect("typed sequence event serializes"));
     }
     Some(row)
 }

@@ -224,26 +224,6 @@ fn model_source_does_not_read_the_configured_default_when_an_env_var_decides() {
 }
 
 #[test]
-fn model_source_location_strings_name_the_deciding_source() {
-    assert_eq!(
-        ModelSource::CliSwitch(String::new()).location_string(),
-        "the --model CLI switch"
-    );
-    assert_eq!(
-        ModelSource::ProviderEnv {
-            var: "OPENCODE_MODEL",
-            model: String::new()
-        }
-        .location_string(),
-        "the OPENCODE_MODEL environment variable"
-    );
-    assert_eq!(
-        ModelSource::ConfigDefault(configured("x")).location_string(),
-        "the config file /cfg/opencode.jsonc"
-    );
-}
-
-#[test]
 fn no_model_error_names_the_catalog_env_vars_and_the_cli_switch() {
     let message = no_model_error(Provider::OpenCode).to_string();
     assert!(message.contains("No model specified!"));

@@ -10,7 +10,6 @@ use super::shared_frontmatter::SharedFrontmatter;
 use crate::markdown::compose::context::catalog::CONTEXT_VARIABLE_DESCRIPTORS;
 use crate::markdown::frontmatter::MergeStrategy;
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// Which side of a [`deep_merge`] supplies the value when both sides hold a
 /// non-object value for the same key.
@@ -55,6 +54,17 @@ pub(crate) fn deep_merge(base: &Value, overlay: &Value, winner: ConflictWinner) 
             }
         }
     }
+}
+
+/// `child`'s frontmatter over the state its caller hands it: the merge
+/// composition applies to inherited frontmatter, for a reader that needs the
+/// merged values without composing.
+///
+/// `child` wins every conflict and fixes key order at every depth; a mapping
+/// takes only its missing or `null` leaves from `inherited`, and a `null` in
+/// `child` yields.
+pub fn inherit_beneath(child: &Value, inherited: &Value) -> Value {
+    deep_merge(child, inherited, ConflictWinner::Base)
 }
 
 /// Deeply merges two JSON values, treating null in the overlay as a literal value.
@@ -182,7 +192,6 @@ pub struct EffectiveState {
 
     /// Alternate values used only when a side-effect-free variable/member/index
     /// path is rendered into Markdown body text.
-    presentation_values: HashMap<String, Value>,
 
     /// The lazy `current` root and its per-expression memo.
     current: super::CurrentScope,
@@ -227,7 +236,6 @@ impl EffectiveState {
             context,
             ctx_diagnostics: Vec::new(),
             name_coercion_keys: Vec::new(),
-            presentation_values: HashMap::new(),
             current: super::CurrentScope::default(),
         }
     }
@@ -388,10 +396,6 @@ impl EffectiveState {
     /// Returns the merged document data, `ctx` materialized.
     pub fn data(&self) -> &SharedFrontmatter {
         &self.data
-    }
-
-    pub(crate) fn presentation_values(&self) -> &HashMap<String, Value> {
-        &self.presentation_values
     }
 
     /// Returns the runtime context.
@@ -640,7 +644,6 @@ pub struct EffectiveStateBuilder {
     context: Option<ComposeContext>,
     allow_ctx_override: bool,
     name_coercion_keys: Vec<String>,
-    presentation_values: HashMap<String, Value>,
     current: super::CurrentAuthority,
 }
 
@@ -655,7 +658,6 @@ impl EffectiveStateBuilder {
             context: None,
             allow_ctx_override: false,
             name_coercion_keys: Vec::new(),
-            presentation_values: HashMap::new(),
             current: super::CurrentAuthority::default(),
         }
     }
@@ -722,13 +724,6 @@ impl EffectiveStateBuilder {
     #[must_use]
     pub fn with_name_coercion_keys(mut self, keys: Vec<String>) -> Self {
         self.name_coercion_keys = keys;
-        self
-    }
-
-    /// Sets alternate values used only for side-effect-free body path presentation.
-    #[must_use]
-    pub(crate) fn with_presentation_values(mut self, values: HashMap<String, Value>) -> Self {
-        self.presentation_values = values;
         self
     }
 
@@ -821,7 +816,6 @@ impl EffectiveStateBuilder {
             context,
             ctx_diagnostics,
             name_coercion_keys: self.name_coercion_keys,
-            presentation_values: self.presentation_values,
             current: super::CurrentScope::new(self.current),
             document_ctx,
         })
@@ -1473,6 +1467,23 @@ mod tests {
         let overlay_wins = deep_merge(&base, &overlay, ConflictWinner::Overlay);
         assert_eq!(overlay_wins["z"], json!(9));
         assert_eq!(overlay_wins["nested"]["b"], json!("over-b"));
+    }
+
+    /// The exported reader's contract, as a host that folds a child's values
+    /// without composing relies on it.
+    #[test]
+    fn inherit_beneath_keeps_the_child_and_fills_only_its_gaps() {
+        let child = json!({"own": "child", "unset": null, "list": [1], "nested": {"kept": "child", "gap": null}});
+        let inherited = json!({"own": "parent", "unset": "parent", "list": [2, 3], "nested": {"kept": "parent", "gap": "parent", "extra": 1}, "only": true});
+
+        let merged = inherit_beneath(&child, &inherited);
+
+        assert_eq!(merged, json!({
+            "own": "child", "unset": "parent", "list": [1],
+            "nested": {"kept": "child", "gap": "parent", "extra": 1}, "only": true,
+        }));
+        assert_eq!(object_keys(&merged), ["own", "unset", "list", "nested", "only"]);
+        assert_eq!(object_keys(&merged["nested"]), ["kept", "gap", "extra"]);
     }
 
     /// The precedence parameter replaced swapping the arguments; values must be

@@ -23,7 +23,7 @@ use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of}
 use crate::common::{LspFixture, LspWorkspace};
 use crate::union_item_editor::{open_text, position};
 
-const UNKNOWN: &str = "dm.expression.unknown_current_member";
+const UNKNOWN: &str = "expression/unknown";
 const INCOMPATIBLE: &str = "dm.expression.incompatible_call";
 
 /// The `{READ}` placeholder each site template is instantiated with.
@@ -38,7 +38,7 @@ struct Session<'w> {
 impl<'w> Session<'w> {
     fn start(workspace: &'w LspWorkspace) -> Self {
         let fixture = Fixture::new(workspace.path());
-        let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+        let mut lsp = LspFixture::start_unpresented(workspace, fixture.snapshot());
         lsp.initialize(initialize_params(&fixture.repo()));
         Self { fixture, lsp }
     }
@@ -67,7 +67,7 @@ impl<'w> Session<'w> {
 fn ranges(diagnostics: &[Value], code: &str) -> Vec<(Value, Value)> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str() == Some(code))
+        .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
         .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
         .collect()
 }
@@ -89,14 +89,14 @@ const VARIANTS: [(&str, Option<&str>); 6] = [
     ("current.ctx.cwd", Some("ctx")),
 ];
 
-/// Checks every [`VARIANTS`] read and the `keys(...)` argument control in
-/// `template` under Claudine's registration, returning each failure.
-fn check_site(site: &str, template: &str) -> Vec<String> {
+/// Checks the selected reads under Claudine's registration, optionally including
+/// the `keys(...)` argument control.
+fn check_site(site: &str, template: &str, variants: &[(&str, Option<&str>)], check_call: bool) -> Vec<String> {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
     let mut failures = Vec::new();
     let extension = if template.starts_with("kind: sequence\n") { "yaml" } else { "md" };
-    for (index, (read, expected)) in VARIANTS.iter().enumerate() {
+    for (index, (read, expected)) in variants.iter().enumerate() {
         let text = template.replace(READ, read);
         let diagnostics = session.diagnostics(&format!("{site}-{index}.{extension}"), &text, true);
         let found = ranges(&diagnostics, UNKNOWN);
@@ -105,11 +105,13 @@ fn check_site(site: &str, template: &str) -> Vec<String> {
             failures.push(format!("{site} `{read}`: expected {wanted:?}, found {diagnostics:#?}"));
         }
     }
-    let call = "keys(current.claudine_pid)";
-    let text = template.replace(READ, call);
-    let diagnostics = session.diagnostics(&format!("{site}-keys.{extension}"), &text, true);
-    if ranges(&diagnostics, INCOMPATIBLE).is_empty() || !ranges(&diagnostics, UNKNOWN).is_empty() {
-        failures.push(format!("{site} `{call}`: one argument error, no member error: {diagnostics:#?}"));
+    if check_call {
+        let call = "keys(current.claudine_pid)";
+        let text = template.replace(READ, call);
+        let diagnostics = session.diagnostics(&format!("{site}-keys.{extension}"), &text, true);
+        if ranges(&diagnostics, INCOMPATIBLE).is_empty() || !ranges(&diagnostics, UNKNOWN).is_empty() {
+            failures.push(format!("{site} `{call}`: one argument error, no member error: {diagnostics:#?}"));
+        }
     }
     session.lsp.shutdown();
     failures
@@ -119,7 +121,7 @@ macro_rules! sites {
     ($($name:ident => $template:expr;)+) => {$(
         #[test]
         fn $name() {
-            let failures = check_site(stringify!($name), $template);
+            let failures = check_site(stringify!($name), $template, &VARIANTS, true);
             assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
     )+};
@@ -139,8 +141,6 @@ sites! {
     loop_predicate => "---\nagent: claude\nloop:\n  until: \"{READ}\"\n---\n\nBody\n";
     // R3-F2.6
     filter_callback => "---\nagent: claude\n$schema:\n  team: '{ name: string(required) }[](required)'\n---\n\n::filter team \"p => p.name == {READ}\"\n{{ p.name }}\n::end-filter\n";
-    // R3-F2.7
-    sequence_task_guard => "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"{READ}\"\n";
 }
 
 /// The reads that are valid whatever the catalog: bare `current`, a built-in
@@ -196,4 +196,20 @@ fn a_host_without_the_extension_leaves_the_pid_unknown() {
         [member_range(&text, "current.claudine_pid", "claudine_pid")],
         "{diagnostics:#?}"
     );
+}
+
+fn check_sequence_task_guard(variants: &[(&str, Option<&str>)], check_call: bool) {
+    assert!(variants.len() <= 3, "partition additional reads into another case before growing this group");
+    let failures = check_site("sequence_task_guard", "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\n    when: \"{READ}\"\n", variants, check_call);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn sequence_task_guard_known() {
+    check_sequence_task_guard(&VARIANTS[..3], true);
+}
+
+#[test]
+fn sequence_task_guard_unknown() {
+    check_sequence_task_guard(&VARIANTS[3..], false);
 }

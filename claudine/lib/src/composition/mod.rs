@@ -13,8 +13,10 @@
 
 use std::path::Path;
 
+pub mod admission;
 pub mod agent_message;
 pub use darkmatter::lifecycle::authored_order;
+pub mod child_inputs;
 pub mod closure;
 pub mod completion;
 pub mod coordinator;
@@ -42,6 +44,7 @@ pub mod preflight;
 mod prepare;
 pub mod provider_tail;
 pub mod registration;
+pub mod report_diagnostics;
 pub mod ownership;
 pub(crate) mod passive_scope;
 pub mod source_open_log;
@@ -61,10 +64,11 @@ pub use ownership::{
 pub use provider_tail::{ProviderTail, ProviderTailNotices, SwitchAssignment};
 
 pub use document_class::{DocumentClass, classify_document};
+pub use child_inputs::{CallInputs, CallSender, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
 pub use agent_message::{agent_message_prose, agent_state_breakdown, invalid_agent_message};
 pub use authored_order::AuthoredOrder;
 pub use closure::{
-    AgentFrontmatterRejection, BodyRejection, CLOSURE_OWNED_PROPERTIES, EncodeError, InlineArtifact,
+    AgentFrontmatterFault, AgentFrontmatterRejection, BodyRejection, CLOSURE_OWNED_PROPERTIES, EncodeError, InlineArtifact,
     InlineReconciliation,
     reconcile_inline_artifact, reconcile_inline_artifact_with_evidence, restore_inline_baseline,
 };
@@ -74,16 +78,18 @@ pub use completion::{
 };
 pub use coordinator::{
     ActionLocation, ActiveDocumentState, AttemptOutcome, CommandOutputPolicy, ControlBudget,
-    ControlBudgetKind, DocumentIteration, DocumentOverlay, DocumentTransition,
+    ControlBudgetKind, DocumentIteration, DocumentTransition,
     EvaluatedProxyRequest, HopApproval, HopRejection, InvocationInputs, InvocationInputsDraft,
     LaunchDiscovery, LedgerMut, PreparedDocument, ProviderAttempt, ProxyCommitError, ProxyHandoff,
-    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityKey, SharedRunLedger,
-    SurfacedHandoff, TransitionAbort, TransitionRecord, commit_proxy,
+    ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityChange,
+    SessionCompatibilityKey, SessionCompatibilityProperty, SharedRunLedger, SurfacedHandoff,
+    TransitionAbort, TransitionRecord, commit_proxy,
 };
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
 pub(crate) use error::unknown_current_member_in;
 pub use error::{
-    ActionExprError, CompositionError, DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
+    ActionExprError, CompositionError, Fault, FaultFacts, LoopActionRule, LoopRule, ProxyBootstrapStage, RemovedRule, RemovedSpelling, Rule, SequenceRule, ShapeFault, ShapeRule,
+    DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
     DroppedOptionalStage, FileReferenceContext, InlinePromptInput, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,
@@ -116,7 +122,7 @@ pub use lifecycle_actions::{
 pub use lifecycle_context::{LifecycleErrorInfo, LifecycleErrorInfoExt, LifecycleTiming};
 pub use lifecycle_control::{
     ControlDispatch, MAX_PROXY_HOPS, compute_backoff_delay, control_budget_for, decide_control,
-    parse_delay, proxy_handoff_allowed, proxy_path_identity, resolve_proxy_target,
+    proxy_handoff_allowed, proxy_path_identity, resolve_call_target, resolve_proxy_target,
 };
 pub use lifecycle_executor::{
     DocumentShellRunner, LifecycleEventOutcome, LifecycleExprError, ShellRunError, ShellRunner,
@@ -135,7 +141,7 @@ pub use looping::{
 };
 pub use mismatch::{capture_frontmatter_yaml, is_inline_sequence_mismatch};
 pub use preflight::{
-    PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
+    PerSourcePolicy, PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
     resolve_shell_approvals,
 };
 pub use prepare::{
@@ -157,14 +163,14 @@ pub use resolve::{
     with_prompt_magic_roots, without_formal_sequence_keys,
 };
 pub use runtime_state::{
-    LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
-    layered_set_overrides, runtime_set_supplier, task_with_supplier, trim_transport_newline,
+    IsolatedMutations, LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
+    layered_set_overrides, runtime_set_supplier, setter_supplier, task_with_supplier, trim_transport_newline,
 };
 pub use schema::{
     InteractiveSchemaOptions, TriggerFindings, TriggerWarning, authored_launch_controls, authored_launch_hint_refusal,
     authored_schema_parameters, PreValidatedSchema, PropertyState, PropertyStatus,
     SchemaStatusReport, build_schema_status_report, build_schema_status_report_for_mode,
-    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, launch_phase_for_mode,
+    description_suffix, drop_invalid_optionals, escape_schema_prose, is_launch_control, launch_control_refusal, SchemaUse,
     pre_validate_layered_for_mode, pre_validate_schema, pre_validate_schema_for_mode,
     prepare_direct_with_schema, prepare_direct_with_schema_selecting,
     prepare_direct_with_schema_and_prompt, prepare_inline_with_schema,
@@ -187,7 +193,7 @@ pub use sequence::preflight::{
     FailedOwner, InputOwner, InputOwnerRole, InputPrompt, OwnerFailure, PendingReference, SequenceInputInventory,
     reject_non_sequence_kind, resolve_task_late_values, sequence_deferred_roots, validate_lifecycle_literals,
     providers::collect_written_keys,
-    CheckFailure, CheckedTask, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree,
+    CheckFailure, CheckedCompletion, CheckedTask, CompletionCheck, LAUNCH_TIME_SEQ_MEMBERS, LoadedDocument, RootList, RouteReach, SequenceCheck, SequenceCheckRequest, SiteFrame, TaskSite, check_sequence_tree, initialize_route,
 };
 pub use sequence::task::{
     DEFAULT_COMMAND_TIMEOUT, PromptRunOutcome, PromptTaskRequest, PromptTaskRunner, RunawayTrip,
@@ -201,7 +207,7 @@ pub use sequence::{
     build_step_overlay, resolve_sequence_plan, resolve_sequence_plan_with,
 };
 pub use types::{
-    AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan,
+    AgentHint, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan, InheritedInputs, RetryOverlay,
     CompositionExecutionRequest, CompositionMode, EffectiveSelectionHints, InlineClosurePlan, LaunchLog,
     InstalledProviderSnapshot, LaunchSchema, LoopAction, LoopCondition, LoopConfig, LoopLocation,
     LoopOwner, ModelHint, ModelInput,

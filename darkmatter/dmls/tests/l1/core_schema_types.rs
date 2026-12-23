@@ -370,7 +370,7 @@ fn option_and_null_default_errors_are_ranged_on_the_offending_token() {
         let diagnostics = fixture.wait_for_diagnostics(&buffer.uri);
         assert_eq!(diagnostics.len(), 1, "{definition}: {diagnostics:?}");
         let diagnostic = &diagnostics[0];
-        assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"), "{definition}");
+        assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"), "{definition}");
         assert!(diagnostic["message"].as_str().unwrap().contains(message), "{definition}: {diagnostic}");
         // Offsets are found in the line after `a: `, never in `types:`.
         let line_start = buffer.start_of("  a: ", 0);
@@ -463,7 +463,7 @@ fn an_options_conflict_relates_the_definition_and_the_use_site() {
     let diagnostics = fixture.wait_for_diagnostics(&buffer.uri);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     let diagnostic = &diagnostics[0];
-    assert_eq!(diagnostic["code"], json!("dm.schema.invalid_type_definition"));
+    assert!(crate::common::matches_event_code(diagnostic, "dm.schema.invalid_type_definition"));
     assert!(
         diagnostic["message"].as_str().unwrap().contains("contradictory `alphanumeric` options"),
         "{diagnostic}"
@@ -535,7 +535,7 @@ fn native_null_declarations_validate_without_false_diagnostics() {
     );
     let diagnostics = fixture.wait_for_diagnostics(&invalid.uri);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0]["code"], json!("dm.schema.type_mismatch"));
+    assert_eq!(diagnostics[0]["code"], json!("parameters/invalid-type"));
     assert_eq!(diagnostics[0]["range"], invalid.range_of("3", 0));
     fixture.shutdown();
 }
@@ -552,7 +552,7 @@ fn an_unsaved_document_schema_judges_the_buffer() {
     let buffer = Buffer::open(&fixture, &workspace, "page.md", saved, text);
     let diagnostics = fixture.wait_for_diagnostics(&buffer.uri);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0]["code"], json!("dm.schema.type_mismatch"));
+    assert_eq!(diagnostics[0]["code"], json!("parameters/invalid-type"));
     assert_eq!(diagnostics[0]["range"], buffer.range_of("many", 0));
 
     let path = workspace.path().join("page.md");
@@ -595,12 +595,12 @@ fn a_shell_action_is_diagnosed_under_initialize_and_accepted_under_start() {
         if let Some(key) = unknown {
             // A key no arm of the item union declares is reported at the key.
             assert_eq!(diagnostics.len(), 1, "{body}{diagnostics:?}");
-            assert_eq!(diagnostics[0]["code"], json!("dm.schema.unknown_key"), "{body}");
+            assert_eq!(diagnostics[0]["code"], json!("parameters/unknown"), "{body}");
             let start = buffer.start_of(key, 0);
             assert_eq!(diagnostics[0]["range"], range(&buffer.text, start, start + key.len()), "{body}");
         } else if let Some(item) = offending {
             assert_eq!(diagnostics.len(), 1, "{body}{diagnostics:?}");
-            assert_eq!(diagnostics[0]["code"], json!("dm.schema.constraint"), "{body}");
+            assert_eq!(diagnostics[0]["code"], json!("parameters/invalid-value"), "{body}");
             let start = buffer.after("  - ", 0);
             let end = buffer.start_of(item, 0) + item.len();
             assert_eq!(diagnostics[0]["range"], range(&buffer.text, start, end), "{body}");

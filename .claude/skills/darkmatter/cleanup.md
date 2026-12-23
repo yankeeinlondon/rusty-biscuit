@@ -30,7 +30,7 @@ The user-facing record is the area's `docs/` tree.
   a definition an image also uses, and a title holding `{{ … }}` stay as
   authored. A legacy title with no supported key (`"Run x=1 first"`) becomes
   `{ title: "…" }` so its text is not lost. The same module's `scan` is what
-  the `dm.link.*` warnings read, so the two agree on what is a link title.
+  the `link/deprecated` or `link/malformed` warnings read, so the two agree on what is a link title.
 - String wrappers: `cleanup_content` (defaults) and
   `cleanup_content_with(&MarkdownRuleOverrides)` (overrides at CLI level),
   plus `Markdown::cleanup`/`cleanup_with`. They return the input on refusal.

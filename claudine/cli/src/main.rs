@@ -361,28 +361,48 @@ fn run_audio_worker_if_requested() -> Result<Option<i32>> {
     Ok(runtime.block_on(biscuit_speaks::run_if_worker()))
 }
 
-/// Try to render `report` as a darkmatter `BlockError` via the cause-chain
-/// walker. Falls back to the CLI's generic `log::error` formatting
-/// (preserving the styled `Error:` label) when no cause in the chain
-/// implements `BlockError`.
+/// Deliver the selected classified failure, preserving early-report suppression.
+/// An error without a typed projector is an internal diagnostic defect.
 fn render_top_level_error(report: &Report) {
     #[cfg(feature = "test-fixtures")]
     write_diagnostic_snapshot_for_tests(report);
 
-    // A lifecycle evaluation error already rendered its styled block to stderr
-    // at its catch point (Decision #2), before any catch events fired. Suppress
-    // the duplicate styled block here while still exiting non-zero.
-    if output::error_walker::evaluation_error_already_emitted(report) {
+    // A lifecycle evaluation error already rendered to stderr at its catch
+    // point (Decision #2), before any catch events fired, and a document
+    // command reported its document failure where it returned. Suppress the
+    // duplicate here while still exiting non-zero.
+    if output::error_walker::evaluation_error_already_emitted(report)
+        || output::error_walker::document_diagnostic_emitted(report)
+    {
         return;
     }
-    let term = log::terminal();
+    let term = log::stderr_terminal();
+    if output::error_walker::find_check_failed(report.as_ref()).is_none()
+        && let Some(event) = output::error_walker::selected_occurrence(report.as_ref())
+    {
+        output::error_walker::emit_user_event(&event, &term);
+        return;
+    }
     if let Some(rendered) = output::error_walker::try_render_block_report(report, &term) {
         log::message("");
         log::message(&rendered);
         log::message("");
         return;
     }
-    log::error(&report.to_string());
+    // No producer classified this failure, so the classified entry can name
+    // only the check that noticed. The error's own account follows as an
+    // ordinary entry: it is not a fact, and nothing else says what went wrong.
+    // Built twice: a clone would share the occurrence attached below.
+    let unclassified = || darkmatter::findings::Diagnostic::projected("internal.bug", darkmatter::findings::Severity::Error,
+        report.to_string(), None);
+    let native = unclassified();
+    let mut record = unclassified();
+    darkmatter::user_events::document::attach(&mut record, "internal/bug",
+        serde_json::json!({"invariant":"unclassified_error", "operation":"command"}), true);
+    if let Some(occurrence) = record.event.occurrence() {
+        record.event = claudine::diagnostics::user_events::attributed(occurrence).into();
+    }
+    output::error_walker::emit_document_entries(&[record, native]);
 }
 
 /// Test seam, compiled only with the `test-fixtures` feature (never into a
@@ -590,6 +610,13 @@ async fn dispatch(
         return commands::doctor::run(args);
     }
 
+    // Also ahead of them: the report reads only the checkout, Git, and the
+    // Tree Hugger cache, so a configuration problem must not stop it and
+    // setup must not precede it.
+    if let Some(Commands::BlastRadius(args)) = &cli.command {
+        return commands::blast_radius::run(args);
+    }
+
     // Darkmatter's configuration is read once, before any hook, agent,
     // provider, or composition is dispatched; one that does not load stops
     // the run. Completion stays passive and reads none.
@@ -710,14 +737,19 @@ async fn dispatch(
         | Commands::Kilo(_)
         | Commands::Pi(_)
         | Commands::Antigravity(_) => unreachable!("wrapper commands are handled before this match"),
+        // A document command reports its document failure as log entries
+        // where it returns; the outer renderer keeps every other failure.
         Commands::Compose(args) => {
-            return commands::compose::run_compose(args, cli.verbose, startup_timings);
+            return commands::compose::run_compose(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::InlineCompose(args) => {
-            return commands::compose::run_inline_compose(args, cli.verbose, startup_timings);
+            return commands::compose::run_inline_compose(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::Sequence(args) => {
-            return commands::sequence::run_sequence(args, cli.verbose, startup_timings);
+            return commands::sequence::run_sequence(args, cli.verbose, startup_timings)
+                .map_err(output::error_walker::emit_document_failure);
         }
         Commands::Steer(args) => return Ok(commands::steer::run(args).await),
         Commands::Dashboard(args) => commands::dashboard::run(args).await,
@@ -725,6 +757,7 @@ async fn dispatch(
         Commands::Errors(args) => commands::errors::run(args),
         Commands::Registrations(_) => unreachable!("`registrations` is handled before configuration loads"),
         Commands::Doctor(_) => unreachable!("`doctor` is handled before configuration loads"),
+        Commands::BlastRadius(_) => unreachable!("`blast-radius` is handled before configuration loads"),
     };
     result.map(|()| 0)
 }
@@ -843,7 +876,7 @@ mod composition_help {
     #[test]
     fn every_visible_option_is_described_and_skipped_fields_are_absent() {
         const SKIPPED: [&str; 4] =
-            ["set_records", "caller_arguments", "provider_tail", "provider_tail_notices"];
+            ["handed", "caller_arguments", "provider_tail", "provider_tail_notices"];
         for command in COMPOSITION_SUBCOMMANDS {
             let child = composition_help_command(command, true);
             for arg in child.get_arguments().filter(|arg| !arg.is_hide_set()) {

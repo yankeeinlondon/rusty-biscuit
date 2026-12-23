@@ -63,7 +63,7 @@ Detail behind the "Remote and cache safety" section of [SKILL.md](SKILL.md).
   `no-store` response; keep it that way.
 - Transport-cache I/O failures (write or purge) are non-fatal. They flow
   through `RemoteFetchStats::cache_warnings` into `ComposeReport.warnings`
-  (stage `remote_cache`, code `dm.remote_cache.io_failure`); never swallow
+  (stage `remote_cache`, code `system/file/not-readable`, `system/file/not-writable`); never swallow
   them with `let _ =`.
 - Remote manifests persist `redacted_url` (`redact_url`: no userinfo or
   fragment, query shown as `?<redacted>`), never the raw URL; the entry key

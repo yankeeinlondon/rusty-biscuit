@@ -7,6 +7,7 @@ use sniff::remote::{
 use super::escape::{collapse_and_escape, markdown_destination};
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext};
 use crate::markdown::compose::expression::{ExpressionError, ProviderFailureKind};
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 pub(super) const BINDINGS: &[FunctionBinding] = &[
     FunctionBinding::context("pr", &[], pr_fn).slot(SlotClass::Rejected),
@@ -21,7 +22,7 @@ fn pr_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Result<Value, Exp
                 &id,
                 context.remote_policy(),
             )
-            .map_err(|error| other("pr", error.to_string()))?;
+            .map_err(|error| other("pr", error.to_string(), query_fault(&error)))?;
             super::provider::run("pr", async move { client.get_pull_request(&query_id).await })?
         } else {
             let resolved = super::provider::resolve(context, None, "pr")?;
@@ -106,7 +107,7 @@ fn parse_query(
     let mut object = object.clone();
     let remote = super::provider::authored_remote("pr_list", object.remove("remote"))?;
     let authored: AuthoredPullRequestQuery = serde_json::from_value(Value::Object(object))
-        .map_err(|error| other("pr_list", format!("invalid query: {error}")))?;
+        .map_err(|error| other("pr_list", format!("invalid query: {error}"), query_fault(&error)))?;
     let descending = super::provider::authored_direction(
         "pr_list",
         authored.direction.as_deref(),
@@ -135,7 +136,7 @@ fn parse_query(
     };
     query
         .validate_canonical()
-        .map_err(|error| other("pr_list", error.to_string()))?;
+        .map_err(|error| other("pr_list", error.to_string(), query_fault(&error)))?;
     Ok((remote, query))
 }
 
@@ -163,17 +164,21 @@ fn positive_identifier(function: &str, value: Option<&Value>) -> Result<String, 
         _ => None,
     }
     .filter(|id| !id.is_empty() && id != "0")
-    .ok_or_else(|| other(function, "identifier must be a positive integer or canonical URL"))?;
+    .ok_or_else(|| other(function, "identifier must be a positive integer or canonical URL", FunctionFault::new(FunctionRule::InvalidIdentifier).with("identifier_form", "canonical_url")))?;
     if id.chars().all(|character| character.is_ascii_digit())
         || id.starts_with("http://")
         || id.starts_with("https://")
     {
         Ok(id)
     } else {
-        Err(other(function, "identifier must be a positive integer or canonical URL"))
+        Err(other(function, "identifier must be a positive integer or canonical URL", FunctionFault::new(FunctionRule::InvalidIdentifier).with("identifier_form", "canonical_url")))
     }
 }
-fn other(function: &str, message: impl Into<String>) -> ExpressionError { ExpressionError::Other { function: function.to_string(), message: message.into() } }
+/// A refused provider query, with the provider client's own words quoted.
+fn query_fault(error: &impl std::fmt::Display) -> FunctionFault {
+    FunctionFault::new(FunctionRule::InvalidQuery).with("provider_error", error.to_string())
+}
+fn other(function: &str, message: impl Into<String>, fault: FunctionFault) -> ExpressionError { ExpressionError::failed(function, message, fault) }
 
 /// A genuine provider 404: the addressed item does not exist. Classified
 /// distinctly from a transport failure so the surface rule can treat a

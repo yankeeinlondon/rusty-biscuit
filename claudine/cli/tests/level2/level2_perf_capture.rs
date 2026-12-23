@@ -14,8 +14,8 @@
 //! - the measured `agent execution` leaf
 //! - the yellow `▌ ` block-quote frame — Presentation
 //!
-//! The fixture contains a measurable `::shell sleep 0.3` directive (`--yolo`
-//! auto-approves it). Host load can make another leaf hotter; deterministic L1
+//! The fixture contains a measurable `::shell sleep 0.3` directive (an exact
+//! rule saved in the fixture home approves it). Host load can make another leaf hotter; deterministic L1
 //! fixtures verify which leaf wins, while these captures verify its styling.
 //!
 //! Stream separation (the `--perf` report is stderr-only, stdout stays clean) is
@@ -61,11 +61,11 @@ struct PerfCapture {
     _workspace: TestWorkspace,
 }
 
-/// Stage a workspace and run `claudine compose --goose --perf --yolo doc.md`
-/// inside `harness`, returning the captured pane frame.
+/// Stage a workspace and run `claudine compose --goose --perf doc.md` inside
+/// `harness`, returning the captured pane frame.
 ///
-/// `--goose` launches the stub on `PATH`, which exits 0 at once; `--yolo`
-/// auto-approves the `::shell` directive so the compose pass executes it and
+/// `--goose` launches the stub on `PATH`, which exits 0 at once; the saved
+/// rule approves the `::shell` directive so the compose pass executes it and
 /// the perf tree carries a measured shell-expansion leaf. (`--dry-run` runs
 /// nothing and prints no perf tree.)
 fn run_perf_compose<H: TerminalHarness>(harness: &mut H) -> PerfCapture {
@@ -76,6 +76,7 @@ fn run_perf_compose<H: TerminalHarness>(harness: &mut H) -> PerfCapture {
     let claudine_dir = workspace.path().join(".claudine");
     fs::create_dir_all(&claudine_dir).unwrap();
     fs::write(claudine_dir.join("config.yaml"), "{}").unwrap();
+    common::write_shell_permissions(workspace.path(), "exact sleep 0.3\n");
 
     write_executable(&bin_dir.join("goose"), "#!/bin/sh\nexit 0\n");
 
@@ -98,7 +99,7 @@ fn run_perf_compose<H: TerminalHarness>(harness: &mut H) -> PerfCapture {
     // Clear shared-pane history as well as its viewport so a complete report
     // capture cannot include an earlier command's durations or HOT marker.
     let script = format!(
-        "printf '\\033[3J\\033[2J\\033[H'; {} compose --goose --perf --yolo {} \
+        "printf '\\033[3J\\033[2J\\033[H'; {} compose --goose --perf {} \
          && printf '\\n{marker}:ok\\n' || printf '\\n{marker}:failed\\n'",
         common::sh_quote(&claudine),
         common::sh_quote(&doc.to_string_lossy()),

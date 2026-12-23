@@ -20,11 +20,33 @@ One kind of expression waits: one that reads a file and comes after a `::shell` 
 ### Nullable directive targets
 
 A whole-value `{{ ... }}` target on `::file`, `::code`, or `::url` has special
-absence semantics. If it evaluates to `null` or the empty string, Darkmatter
-skips that directive and records a compose warning instead of turning the
-value into an authored empty target. Literal missing targets, `::file ""`, and
-mixed targets such as `::file "{{dir}}/log.md"` keep their ordinary syntax and
-path behavior.
+absence semantics, with or without quotes around it: `::file "{{log}}"` and
+`::file {{log}}` behave the same. If it evaluates to `null` or the empty
+string, Darkmatter skips that directive and records a `transclude/missing`
+warning at the target instead of turning the value into an authored empty
+target. Literal missing targets, `::file ""`, and mixed targets such as
+`::file "{{dir}}/log.md"` keep their ordinary syntax and path behavior. An
+unquoted target runs to the next space outside any `{{ ... }}`, wherever the
+expression sits, so `::file {{dir}}/log.md` and `::file ./notes/{{dir}}.md`
+are mixed targets too, and the rendered value stays one path. A quoted mixed
+target's value stays one path as well, even when it holds the quote the
+target is written in (`::file './notes/{{name}}.md'` with
+`name: authors' notes`). An unmatched
+`{{` that does not start the target is ordinary text.
+
+Any other value becomes exactly one target. A path with spaces, quotes, or a
+line break stays one path, and text in it that looks like an option or a
+directive is part of the path:
+
+```md
+---
+log: notes/build log.md
+---
+::file {{log}} when="file_exists('notes')"
+```
+
+includes `notes/build log.md` when the condition holds, and its `when=` is
+the one written on the line.
 
 Page blocks run before body interpolation, so the recommended optional-file
 form removes the directive before its target is evaluated and suppresses the
@@ -155,7 +177,7 @@ whether anything **declares** the name:
 | declared by the effective schema (the document's `$schema`, the configured baseline, or a matched trigger) | silent; a `required` property left unset already failed schema validation |
 | a reserved namespace (`fm`, `ctx`, `env`, `current`, `local`) | silent |
 | bound by an enclosing `::map` or `::filter` scope, even to `null` | silent |
-| none of the above, including a runtime-context name such as `branch` | advisory `dm.expression.undeclared_property`, once per name per source document |
+| none of the above, including a runtime-context name such as `branch` | advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`, once per name per source document |
 
 ```text
 `colour` at docs/page.md:5 is an undeclared document property (unknown type;
@@ -165,7 +187,7 @@ whether anything **declares** the name:
 The advisory is decided by the name's root: `{{ user.name }}` is reported when
 nothing declares `user`. A misspelled member of a declared, typed root
 (`{{ user.nmae }}` when `user` is `{ name: string }`) is a separate advisory,
-`dm.expression.undeclared_member`, which follows the same absence rules (see
+`interpolate/undefined-untyped` or `condition/undefined-untyped`, which follows the same absence rules (see
 [Misspelled members](../topics/darkmatter-expressions.md#misspelled-members)). It is suppressed where the author has handled the
 absence:
 
@@ -241,7 +263,7 @@ result (see [Whole Values Keep Their Type](./fm-interpolation.md#whole-values-ke
 and [schema validation](./schema-validation.md) judges that result against
 the property's declared type, converting it where it can (`"1000"` against
 `number` becomes `1000`). A result that does not fit fails composition with
-the usual `dm.schema.*` code, placed at the expression rather than at the
+a parameter classification such as `parameters/invalid-type`, placed at the expression rather than at the
 key. When the value came straight from a `load_data` call, the failure also
 points into the data file:
 

@@ -121,7 +121,7 @@ fn compose_applies_the_control_trigger() {
 #[test]
 fn compose_warns_about_an_invalid_trigger_field_by_location_and_composes_without_it() {
     for (edit, fragments) in [
-        (CONTROL.replace("  - group:\n      - mode: string(required)\n      - level: number(required)\n", "  - group: null\n"), &["match[1].group", "null"][..]),
+        (CONTROL.replace("  - group:\n      - mode: string(required)\n      - level: number(required)\n", "  - group: null\n"), &["match[1].group"][..]),
         (CONTROL.replace("  - group:\n", "  - any:\n"), &["match[1].any", "renamed", "group:"]),
         (CONTROL.replace("kind: schema-trigger\n", "kind: trigger-schema\n"), &["trigger-schema", "renamed", "schema-trigger"]),
     ] {
@@ -131,7 +131,7 @@ fn compose_warns_about_an_invalid_trigger_field_by_location_and_composes_without
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("Composed body"), "the document composes");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("ignoring invalid schema trigger"), "{stderr}");
+        assert!(stderr.contains("■ Warning:") && stderr.contains("(schema/malformed)"), "{stderr}");
         // The warning wraps at the terminal width, and a long temp path (as
         // on Windows) can split a fragment across rows; match the rows joined,
         // without the styling that starts each row.

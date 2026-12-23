@@ -13,6 +13,9 @@ pub(in crate::composition) fn schema_error_to_composition_error(
         (!name.starts_with('<')).then(|| name.to_string())
     }
 
+    let diagnostics = schema_error.and_then(|error| {
+        darkmatter::markdown::compose::report_diagnostics::schema_error_diagnostics(error, source_path)
+    }).unwrap_or_default();
     match schema_error {
         Some(SchemaError::Grammar {
             property,
@@ -20,12 +23,14 @@ pub(in crate::composition) fn schema_error_to_composition_error(
             span,
             ..
         }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: real_property(property),
             message: message.clone(),
             span: Some(span.clone()),
         },
-        Some(SchemaError::Convert { property, message }) => CompositionError::SchemaParse {
+        Some(SchemaError::Convert { property, message, .. }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: real_property(property),
             message: message.clone(),
@@ -45,12 +50,14 @@ pub(in crate::composition) fn schema_error_to_composition_error(
             }
         }
         Some(SchemaError::FrontmatterShape { message }) => CompositionError::SchemaParse {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: None,
             message: message.clone(),
             span: None,
         },
         _ => CompositionError::SchemaLoad {
+            diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             message: fallback_message,
         },
@@ -166,12 +173,14 @@ pub(super) fn translate_schema_failure(
         &options.trigger_findings(),
         slot_session.as_ref(),
     )?;
-    let phase = mode.is_inline().then_some(SchemaPhase::Launch);
+    let schema_use = mode.schema_use();
+    let phase = schema_use.phase();
     let mut categorized = categorize_problems(&problems, effective.as_ref(), phase);
-    if !mode.is_inline() {
-        // Direct compose fills a required property its own expression left
-        // `null` at launch, through interactive collection; see
-        // `promote_null_required_to_missing`.
+    if schema_use == SchemaUse::Container {
+        // A container fills a required property its own expression left
+        // `null` before it runs, through interactive collection; see
+        // `promote_null_required_to_missing`. A prompt's compose-time verdict
+        // already treats the document's own `null` as a placeholder.
         promote_null_required_to_missing(&mut categorized, effective.as_ref(), None);
     }
 
@@ -274,9 +283,9 @@ pub(super) fn refusal_beside_optionals(
         slot_session.as_ref(),
     )
     .ok()?;
-    let phase = mode.is_inline().then_some(SchemaPhase::Launch);
-    let mut categorized = categorize_problems(problems, effective.as_ref(), phase);
-    if !mode.is_inline() {
+    let schema_use = mode.schema_use();
+    let mut categorized = categorize_problems(problems, effective.as_ref(), schema_use.phase());
+    if schema_use == SchemaUse::Container {
         promote_null_required_to_missing(&mut categorized, effective.as_ref(), None);
     }
     if categorized.invalid_required.is_empty() {
@@ -419,14 +428,56 @@ pub(super) fn build_missing_properties_error(
     }
 }
 
-/// Why a property was dropped: the validator message, led by the problem's
-/// instance path when the problem lies inside the value
-/// (`/content_policy/1: …`), since the drop itself names only the property.
+/// Why a property was dropped, in the validator's own words.
 pub(super) fn drop_reason(problem: &ValidationProblem) -> String {
-    if problem.instance_path.segments().len() > 1 {
-        format!("{}: {}", problem.path, problem.message)
-    } else {
-        problem.message.clone()
+    problem.validator_words().to_string()
+}
+
+/// Where the problem lies inside the dropped value, since the drop itself
+/// names only the property: the refused member (`/content_policy/1`), or the
+/// key a key problem names. A key problem's own path is the object that owns
+/// the key, so its key is appended (`/settings/keeep`).
+pub(super) fn drop_pointer(problem: &ValidationProblem) -> Option<String> {
+    let names_key = problem.property.is_some() || problem.offending_property.is_some();
+    (names_key || problem.instance_path.segments().len() > 1)
+        .then(|| darkmatter::user_events::document_schema::property_pointer(problem))
+}
+
+/// The SimplifiedSchema keyword whose refusal dropped a property.
+pub(super) fn drop_keyword(problem: &ValidationProblem) -> Option<Box<simplified_schema::KeywordFault>> {
+    match &problem.evidence {
+        Some(simplified_schema::ValidationEvidence::Keyword(fault)) => Some(Box::new(fault.clone())),
+        _ => None,
+    }
+}
+
+/// The record of dropping top-level `property` because `problem` refused its
+/// value. Every drop is built here, so each keeps the validator's typed
+/// operands for the member that failed beside the property the run discarded.
+pub(super) fn dropped_optional(
+    property: String,
+    source: DroppedOptionalSource,
+    stage: DroppedOptionalStage,
+    problem: &ValidationProblem,
+) -> DroppedOptional {
+    use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+    DroppedOptional {
+        property,
+        source,
+        stage,
+        reason: drop_reason(problem),
+        pointer: drop_pointer(problem),
+        offending_properties: problem.offending_properties.clone(),
+        suggestion: match &problem.evidence {
+            Some(ValidationEvidence::NearMissKey { candidate }) => Some(candidate.clone()),
+            _ => None,
+        },
+        // An unknown key's hint is the validator's own advice sentence; only
+        // a removed key's is the schema author's text.
+        replacement: (problem.code == ValidationProblemCode::RemovedKey).then(|| problem.hint.clone()).flatten(),
+        code: problem.code,
+        keyword: drop_keyword(problem),
+        file_reference: problem.file_reference.clone(),
     }
 }
 
@@ -461,12 +512,7 @@ pub(super) fn source_with_dropped_optionals(
                 message = %problem.message,
                 "dropping optional schema property with invalid value",
             );
-            drops.push(DroppedOptional {
-                property: name,
-                source: DroppedOptionalSource::Frontmatter,
-                stage: DroppedOptionalStage::Composition,
-                reason: drop_reason(problem),
-            });
+            drops.push(dropped_optional(name, DroppedOptionalSource::Frontmatter, DroppedOptionalStage::Composition, problem));
         }
     }
     (clone, drops)
@@ -500,12 +546,7 @@ pub(super) fn options_with_dropped_optionals(
                 message = %problem.message,
                 "dropping optional schema override with invalid value",
             );
-            drops.push(DroppedOptional {
-                property: name,
-                source: DroppedOptionalSource::Override,
-                stage: DroppedOptionalStage::Composition,
-                reason: drop_reason(problem),
-            });
+            drops.push(dropped_optional(name, DroppedOptionalSource::Override, DroppedOptionalStage::Composition, problem));
         }
     }
     (options, drops)

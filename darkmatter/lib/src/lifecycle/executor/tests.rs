@@ -97,6 +97,9 @@ struct FakeHost {
     interrupted: bool,
     /// The registry's catalog extends `current`.
     extends_current: bool,
+    /// `prep` runs and records its target; otherwise it is unavailable.
+    runs_prep: bool,
+    prepped: RefCell<Vec<String>>,
 }
 
 impl LifecycleHost for FakeHost {
@@ -149,8 +152,12 @@ impl LifecycleHost for FakeHost {
     fn record_break(&self, _: Option<String>, _: u8) {
         unreachable!("the fake host is never in a loop");
     }
-    fn prep(&self, _: &PrepRequest<'_>) -> Result<(), PrepError> {
-        Err(PrepError::Unavailable)
+    fn prep(&self, request: &PrepRequest<'_>) -> Result<(), PrepError> {
+        if !self.runs_prep {
+            return Err(PrepError::Unavailable);
+        }
+        self.prepped.borrow_mut().push(request.target.to_string());
+        Ok(())
     }
     fn shell_exclusions(
         &self,
@@ -1572,3 +1579,52 @@ fn an_event_reads_current_extension_members_through_its_registry_catalog() {
     assert!(error.msg.contains("is not a member of the reserved `current` root"), "{}", error.msg);
     assert!(fixture.effects.lines().is_empty());
 }
+
+#[test]
+fn a_nonzero_shell_exit_retains_one_classified_occurrence() {
+    struct ExitShell;
+    impl ShellRunner for ExitShell {
+        fn run(&self, command: &str) -> Result<i32, ShellRunError> { assert_eq!(command, "tool --check"); Ok(7) }
+        fn run_structured(&self, _: &FilledChain) -> Result<i32, ShellRunError> { panic!("the command is resolved bytes") }
+    }
+    let fixture = Fixture::new();
+    let fm = SharedFrontmatter::default();
+    let config = parse(json!({"success": [{"shell": "tool --check"}, {"info": "never reached"}]}));
+    let inputs = StackInputs { shell_runner: &ExitShell, ..fixture.inputs(LifecycleSignal::Success, &fm) };
+    let outcome = StackExecutor::with_services(inputs, &fixture.effects, &NoCodes).execute_event(&config);
+    assert!(outcome.evaluation_error.is_none());
+    assert!(fixture.effects.lines().is_empty(), "the failed command stops the stack");
+    let failure = outcome.action_error.unwrap();
+    let event = failure.user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "shell/failed");
+    assert_eq!(event.facts().detail()["command"], "tool --check");
+    assert_eq!(event.facts().detail()["exit_code"], 7);
+    assert_eq!(event.facts().location.as_ref().unwrap().file, "doc.md");
+    let records = crate::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics(&failure);
+    assert!(std::sync::Arc::ptr_eq(&event, &records[0].user_event().unwrap()));
+    assert_eq!(records[0].code, "dm.lifecycle.failure");
+}
+
+#[test]
+fn a_prep_request_debug_names_overlay_properties_but_never_a_value() {
+    const SECRET: &str = "sk-live-51H8xQ2zZzZzZ";
+    let overlay: IndexMap<String, Value> = IndexMap::from_iter([("api_token".to_string(), json!(SECRET))]);
+    let frontmatter = SharedFrontmatter::from(serde_json::Map::from_iter([("held_token".to_string(), json!(SECRET))]));
+    let files = biscuit_file::FileResolutionContext::new(std::env::temp_dir());
+    let request = PrepRequest {
+        target: "./target.md",
+        target_file: None,
+        overlay: &overlay,
+        overlay_files: &Default::default(),
+        frontmatter: &frontmatter,
+        caller: Path::new("/work/caller.md"),
+        file_resolution_context: &files,
+        property: "start[0].prep",
+    };
+    let rendered = format!("{request:?}");
+    assert!(!rendered.contains(SECRET), "{rendered}");
+    assert!(rendered.contains("api_token") && rendered.contains("./target.md"), "{rendered}");
+}
+
+mod call_form;
+mod file_values;

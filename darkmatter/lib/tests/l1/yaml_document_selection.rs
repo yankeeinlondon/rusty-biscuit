@@ -50,8 +50,8 @@ fn a_claimed_kind_wins_and_its_root_schema_is_an_ordinary_property() {
 fn the_global_catalog_is_validated_as_a_schema_document_not_against_its_globals() {
     let fixture = Fixture::new();
     let schemas = DarkmatterSchemas::new(fixture.context(&fixture.package().join("x.yaml"), &[]));
-    let catalog = include_str!("../../../schemas/darkmatter.yaml");
-    let validation = validated(schemas.validate_yaml_document(catalog, std::path::Path::new("darkmatter/schemas/darkmatter.yaml")));
+    let catalog = include_str!("../fixtures/aggregate_catalog.yaml");
+    let validation = validated(schemas.validate_yaml_document(catalog, std::path::Path::new("darkmatter/registration/aggregate-catalog.yaml")));
     assert_eq!(validation.route, Route::Kind("schema".into()));
     assert_eq!(validation.definition, "built-in simplified-schema/schemas/schema.yaml");
 }

@@ -1,0 +1,14 @@
+Broken references in doc.md
+
+doc.md
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+  ┃ correct the reference.
+  ┃
+  ┃ doc.md:6:1
+  ┃   Summarize the notes below.
+  ┃
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
+
+Checked 1 reference across 1 document: 0 ok, 1 broken

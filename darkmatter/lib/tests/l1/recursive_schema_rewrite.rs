@@ -102,7 +102,9 @@ fn composition_rewrites_an_eager_file_seven_levels_into_a_recursive_type() {
         .unwrap_or_else(|error| panic!("{error}"));
 
     let tree = composed.frontmatter().as_map().get("tree").cloned().expect("tree survives composition");
-    assert_eq!(deep_doc(&tree), &json!(RESOLVED));
+    // The launch has no checkout, so the selected file shows its absolute path.
+    let selected = biscuit_file::faithful_path_text(&root.join("sub").join("b.md")).expect("faithful text");
+    assert_eq!(deep_doc(&tree), &json!(selected));
     assert_eq!(tree["label"], json!("x"), "only the eager field changes");
 }
 

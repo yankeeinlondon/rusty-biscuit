@@ -533,6 +533,7 @@ impl Markdown {
             return Err(malformed(
                 &options.property,
                 "detailed stored hash carries a flat value",
+                super::stored::StoredHashFault::of(super::stored::StoredHashRule::ShapeMismatch),
             ));
         };
 

@@ -104,7 +104,7 @@ macro_rules! matrix {
 }
 
 /// The replacement a removed `loop.fail_fast` names.
-const FAIL_FAST_REPLACEMENT: &str = "a failed iteration is an unhandled failure unless a `failure` event handles it";
+const FAIL_FAST_REPLACEMENT: &str = "a pass that fails ends the loop unless a `failure` event handles it";
 
 /// The control fixture's loop block, for cells that replace all of it.
 const LOOP_BLOCK: &str = "loop:\n  until: \"n >= 3\"\n  action: \"increment(n)\"\n  max: 4\n";
@@ -121,7 +121,7 @@ matrix! {
     loop_unknown_key_is_rejected: edit("  max: 4\n", "  max: 4\n  colour: red\n") => Expect::Rejects;
 
     until_empty_is_rejected: edit("until: \"n >= 3\"", "until: \"\"") => Expect::Rejects;
-    until_misspelled_is_rejected: edit("until:", "untill:") => Expect::RejectsWith("unknown `loop.untill` key (did you mean `until`?)");
+    until_misspelled_is_rejected: edit("until:", "untill:") => Expect::RejectsWith("`untill` is not a key a `loop` takes. Did you mean `until`?");
     until_list_is_rejected: edit("until: \"n >= 3\"", "until: [\"n >= 3\"]") => Expect::Rejects;
     until_map_is_rejected: edit("until: \"n >= 3\"", "until: {n: 3}") => Expect::Rejects;
     until_duplicate_key_is_rejected: edit("  max: 4\n", "  max: 4\n  until: \"n >= 2\"\n") => Expect::Rejects;
@@ -154,37 +154,37 @@ matrix! {
     gate_mixed_with_loose_verbs_is_rejected: edit("  max: 4\n", "  max: 4\n  gate: []\n  stderr: hi\n") => Expect::Rejects;
     loop_when_is_rejected: edit("  max: 4\n", "  max: 4\n  when: \"n > 0\"\n") => Expect::Rejects;
 
-    loop_null_is_rejected: edit(LOOP_BLOCK, "loop: null\n") => Expect::RejectsWith("`loop` must be an object");
-    loop_empty_map_is_rejected: edit(LOOP_BLOCK, "loop: {}\n") => Expect::RejectsWith("`loop` must define either `while` or `until`");
-    condition_absent_is_rejected: edit("  until: \"n >= 3\"\n", "") => Expect::RejectsWith("`loop` must define either `while` or `until`");
-    until_null_is_rejected: edit("until: \"n >= 3\"", "until: null") => Expect::RejectsWith("`loop.until` must be a string, got null");
-    while_null_is_rejected: edit("until: \"n >= 3\"", "while: null") => Expect::RejectsWith("`loop.while` must be a string, got null");
-    max_null_is_rejected: edit("max: 4", "max: null") => Expect::RejectsWith("`loop.max` must be a positive integer, got null");
-    action_null_is_rejected: edit("action: \"increment(n)\"", "action: null") => Expect::RejectsWith("`loop.action` must be a string");
-    actions_null_is_rejected: edit("action: \"increment(n)\"", "actions: null") => Expect::RejectsWith("`loop.actions` must be a string");
-    both_conditions_are_rejected: edit("  max: 4\n", "  max: 4\n  while: \"n < 3\"\n") => Expect::RejectsWith("`loop.while` and `loop.until` are mutually exclusive");
-    both_action_aliases_are_rejected: edit("  max: 4\n", "  max: 4\n  actions: \"increment(n)\"\n") => Expect::RejectsWith("`loop.action` and `loop.actions` are aliases");
-    action_empty_string_is_rejected: edit("action: \"increment(n)\"", "action: \"\"") => Expect::RejectsWith("use `[]` for no action");
+    loop_null_is_rejected: edit(LOOP_BLOCK, "loop: null\n") => Expect::RejectsWith("`loop` takes a mapping of loop settings, and a null is written");
+    loop_empty_map_is_rejected: edit(LOOP_BLOCK, "loop: {}\n") => Expect::RejectsWith("This `loop` has no condition");
+    condition_absent_is_rejected: edit("  until: \"n >= 3\"\n", "") => Expect::RejectsWith("This `loop` has no condition");
+    until_null_is_rejected: edit("until: \"n >= 3\"", "until: null") => Expect::RejectsWith("A loop condition is an expression written as a string, and a null is written");
+    while_null_is_rejected: edit("until: \"n >= 3\"", "while: null") => Expect::RejectsWith("A loop condition is an expression written as a string, and a null is written");
+    max_null_is_rejected: edit("max: 4", "max: null") => Expect::RejectsWith("a whole number of at least 1, and a null is written");
+    action_null_is_rejected: edit("action: \"increment(n)\"", "action: null") => Expect::RejectsWith("The loop actions take one action or a list of actions, and a null is written");
+    actions_null_is_rejected: edit("action: \"increment(n)\"", "actions: null") => Expect::RejectsWith("The loop actions take one action or a list of actions, and a null is written");
+    both_conditions_are_rejected: edit("  max: 4\n", "  max: 4\n  while: \"n < 3\"\n") => Expect::RejectsWith("This `loop` has both `while` and `until`");
+    both_action_aliases_are_rejected: edit("  max: 4\n", "  max: 4\n  actions: \"increment(n)\"\n") => Expect::RejectsWith("This `loop` has both `action` and `actions`");
+    action_empty_string_is_rejected: edit("action: \"increment(n)\"", "action: \"\"") => Expect::RejectsWith("use `[]` for no actions");
 
     fail_fast_true_is_removed: edit("  max: 4\n", "  max: 4\n  fail_fast: true\n") => Expect::RejectsWith(FAIL_FAST_REPLACEMENT);
     fail_fast_false_is_removed: edit("  max: 4\n", "  max: 4\n  fail_fast: false\n") => Expect::RejectsWith(FAIL_FAST_REPLACEMENT);
     fail_fast_null_is_removed: edit("  max: 4\n", "  max: 4\n  fail_fast: null\n") => Expect::RejectsWith(FAIL_FAST_REPLACEMENT);
 
-    on_rate_limit_null_is_rejected: edit("  max: 4\n", "  max: 4\n  on_rate_limit: null\n") => Expect::RejectsWith("`loop.on_rate_limit` must be a string, got null");
+    on_rate_limit_null_is_rejected: edit("  max: 4\n", "  max: 4\n  on_rate_limit: null\n") => Expect::RejectsWith("`on_rate_limit` names a policy as text, and a null is written");
 
     max_template_resolves_once: edit("  max: 4\n", "  max: \"{{ cap }}\"\ncap: 4\n") => Expect::Completes(3);
     max_template_follows_a_caller_setter:
         edit("  action: \"increment(n)\"\n  max: 4\n", "  max: \"{{ cap }}\"\ncap: 4\n"),
         Invocation { setters: &["cap=2"], ..Invocation::default() }
         => Expect::Exhausts(2);
-    max_template_unresolved_is_rejected: edit("max: 4", "max: \"{{ cap }}\"") => Expect::RejectsWith("`loop.max` template `{{ cap }}` resolved to null");
-    max_template_zero_is_rejected: edit("  max: 4\n", "  max: \"{{ cap }}\"\ncap: 0\n") => Expect::RejectsWith("resolved to 0");
-    max_template_fraction_is_rejected: edit("  max: 4\n", "  max: \"{{ cap }}\"\ncap: 1.5\n") => Expect::RejectsWith("resolved to 1.5; expected a positive integer");
+    max_template_unresolved_is_rejected: edit("max: 4", "max: \"{{ cap }}\"") => Expect::RejectsWith("The `max` template `{{ cap }}` evaluated to nothing");
+    max_template_zero_is_rejected: edit("  max: 4\n", "  max: \"{{ cap }}\"\ncap: 0\n") => Expect::RejectsWith("`max` evaluated to 0");
+    max_template_fraction_is_rejected: edit("  max: 4\n", "  max: \"{{ cap }}\"\ncap: 1.5\n") => Expect::RejectsWith("evaluated to `1.5`, and a cap is a whole number of at least 1");
 
     max_env_unparsable_is_rejected:
         CONTROL,
         Invocation { env: &[("CLAUDINE_MAX_ITERATIONS", "ten")], ..Invocation::default() }
-        => Expect::RejectsWith("invalid `CLAUDINE_MAX_ITERATIONS` value `ten`");
+        => Expect::RejectsWith("`CLAUDINE_MAX_ITERATIONS` is set to `ten`, which is not a whole number");
     // The flag outranks the variable, so a mistyped variable it overrides is
     // never read.
     max_env_unparsable_is_unread_under_the_flag:
@@ -194,5 +194,5 @@ matrix! {
     max_env_zero_is_rejected:
         CONTROL,
         Invocation { env: &[("CLAUDINE_MAX_ITERATIONS", "0")], ..Invocation::default() }
-        => Expect::RejectsWith("the cap must be greater than zero");
+        => Expect::RejectsWith("`CLAUDINE_MAX_ITERATIONS` is set to `0`, which is zero; it must be a positive integer");
 }

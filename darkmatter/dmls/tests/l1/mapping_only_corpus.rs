@@ -1,5 +1,6 @@
 //! Level-1 regression guard: frontmatter diagnostics on mapping-only documents
-//! stay byte-identical across the sequence-descent change to the entry arena.
+//! retain their legacy fields across the sequence-descent change to the entry arena.
+//! Classified event payloads are covered by the user-event and response-contract suites.
 //!
 //! The corpus is every `prompts/` document whose frontmatter holds no YAML
 //! sequence at commit `3df43cc67`, frozen under
@@ -12,6 +13,8 @@
 //! A deliberate diagnostic change on these documents must re-bless the baseline
 //! with `DMLS_BLESS_MAPPING_CORPUS=1` and record why in the fix's verification
 //! record; the bless run still fails so it can never pass silently.
+//! This baseline observes provider checker identities before the LSP publisher's
+//! active classification projection; its historical code spellings stay intact.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +70,7 @@ fn diagnostics_json(path: &Path, config: &DmlsConfig, contexts: &RepositoryConte
     let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
     let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
     let ctx = DocumentContext {
+            events: None,
         uri: &uri,
         path,
         text: &text,
@@ -97,7 +101,13 @@ fn normalize_paths(value: &mut Value, manifest: &Path) {
             }
         }
         Value::Array(items) => items.iter_mut().for_each(|item| normalize_paths(item, manifest)),
-        Value::Object(map) => map.values_mut().for_each(|item| normalize_paths(item, manifest)),
+        Value::Object(map) => {
+            if let Some(data) = map.get_mut("data").and_then(Value::as_object_mut) {
+                data.remove("user_event");
+                if data.is_empty() { map.remove("data"); }
+            }
+            map.values_mut().for_each(|item| normalize_paths(item, manifest));
+        }
         _ => {}
     }
 }

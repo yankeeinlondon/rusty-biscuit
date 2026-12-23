@@ -130,7 +130,7 @@ impl TaskDiagnostic {
         }
     }
 
-    /// The normalized, unshortened message, as `err.msg` reads it.
+    /// The normalized, unshortened message, as `err.message` reads it.
     pub fn message(&self) -> &str {
         &self.info.msg
     }
@@ -193,6 +193,11 @@ pub struct PromptTaskRequest {
     pub sequence_caller_inputs: Option<darkmatter::markdown::compose::CallerInputRecords>,
     /// Default data for this call, below defined and document-authored values.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state, merged beneath the document's own
+    /// frontmatter.
+    pub inherited: Option<crate::composition::InheritedInputs>,
+    /// The tier of each key of [`Self::set_overrides`].
+    pub value_tiers: std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     /// The shell approvals for this occurrence's resolved graph.
     pub approved_shell_commands: Option<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
     /// Established lexical group variables; absent outside groups.
@@ -203,6 +208,9 @@ pub struct PromptTaskRequest {
     pub document_epoch: std::sync::Arc<std::sync::Mutex<Option<crate::invocation_context::DocumentEpoch>>>,
     /// Fresh per-execution snapshot filled before task setup.
     pub document_shell_values: darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues,
+    /// The `shell` call bytes the graph audit resolved for this occurrence,
+    /// as `(bytes, property)`; `None` before approval.
+    pub shell_call_stamps: Option<Vec<(String, String)>>,
     /// Static position and late roots retained from graph discovery.
     pub deferred_shell_roots: darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots,
     /// The canonical document path resolved at preflight.
@@ -290,6 +298,11 @@ pub struct PromptRunOutcome {
     /// `initialize` skipped, or a `break` ended it before it launched. A
     /// withheld success appends nothing to `seq.outputs`.
     pub withheld: bool,
+    /// The classified occurrence that decided an unsuccessful,
+    /// non-interrupted exit, after the document's own recovery and any
+    /// handoff. Empty for a success, a cancellation, or a plain exit whose
+    /// only verdict is the generic `agent/exited`.
+    pub failed_exit_cause: darkmatter::user_events::catalog::EventAttachment,
 }
 
 /// Composes and launches a `prompt:` task's document.
@@ -308,7 +321,7 @@ pub trait PromptTaskRunner: Sync {
         if graph.shell_commands.is_empty() && graph.template_candidates.is_empty() && graph.prompt_documents.is_empty() {
             Ok(())
         } else {
-            Err(CompositionError::sequence_invalid("deferred target requires command or document approval", task.error_site()))
+            Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeferredTargetUnapproved), "deferred target requires command or document approval", task.error_site()))
         }
     }
 
@@ -394,6 +407,7 @@ impl PromptTaskRunner for UnavailablePromptRunner {
             task: request.reference.clone(),
             construct: "a `prompt:` task".to_string(),
             detail: "this caller executes no prompt documents".to_string(),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NoPromptRunner),
             site: Box::new(crate::composition::SequenceSite::file(&request.path)),
         })
     }
@@ -615,6 +629,7 @@ impl TaskExecution<'_> {
                     return Err(CompositionError::SequenceReferenceInvalid {
                         context: target.field.key().into(), path: self.task.origin_path.clone(),
                         problem: "a task target expression must produce a file reference string".into(),
+                        fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetNotString).actual_type(crate::composition::json_util::json_type_name(&value)),
                         site: Box::new(self.task.error_site()),
                     });
                 }
@@ -699,7 +714,7 @@ impl TaskExecution<'_> {
             && matches!(sequence.plan.source, super::model::SequenceSource::Inline)
         {
             sequence.own_isolation = super::caller_values::inline_isolation(inline_schema.as_ref());
-            sequence.isolated_call_keys = task.caller_isolation.union(&sequence.own_isolation).cloned().collect();
+            sequence.isolated_call_keys = task.caller_isolation.as_ref().clone();
             sequence.inline_schema = inline_schema;
         }
         self.graph.settle_task_shell_modes(&mut task);
@@ -928,19 +943,30 @@ impl TaskExecution<'_> {
                 let mut request = prompt_request.expect("prompt requests pass the step barrier").clone();
                 let deferred = self.graph.prompt_references.iter().find(|reference| reference.path == request.path && reference.position == self.task.position)
                     .map(|reference| reference.deferred_with.as_slice()).unwrap_or_default();
+                let mut with_files = darkmatter::markdown::compose::FileValueBindings::default();
                 for (key, value) in &self.task.with {
                     if !deferred.contains(key) {
-                        match self.resolve_with_entry(key, value) {
-                            Ok(value) => { request.with.insert(key.clone(), value); }
+                        match self.resolve_with_entry_tracked(key, value) {
+                            Ok(value) => {
+                                let (value, bound) = value.into_parts();
+                                with_files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
+                                request.with.insert(key.clone(), value);
+                            }
                             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                         }
                     }
                 }
-                match self.call_layers(&request.with, &self.task.isolated_call_keys) {
+                // A value the request already held from preflight keeps
+                // whatever it was bound to there; only a value resolved now
+                // carries a fresh binding.
+                with_files.retain(|path, _| matches!(path.first(), Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) if request.with.contains_key(key)));
+                match self.call_layers_bound(&request.with, &with_files, &self.task.isolated_call_keys) {
                     Ok(layers) => {
                         request.set_overrides = self.with_lexical_binding(layers.layered_overrides());
                         request.sequence_caller_inputs = Some(layers.caller_input_records);
                         request.data_defaults = layers.data_defaults;
+                        request.inherited = layers.inherited;
+                        request.value_tiers = layers.value_tiers;
                     }
                     Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                 }
@@ -1021,19 +1047,28 @@ impl TaskExecution<'_> {
     }
 
     fn prompt_request(&self, path: &std::path::Path, reference: &str) -> Result<PromptTaskRequest, CompositionError> {
-        self.prompt_request_with(path, reference, self.evaluate_with()?)
+        let (with, files) = self.evaluate_with_tracked()?;
+        let layers = self.call_layers_bound(&with, &files, &self.task.isolated_call_keys)?;
+        Ok(self.prompt_request_from(path, reference, with, layers))
     }
 
-    fn prompt_request_with(&self, path: &std::path::Path, reference: &str, with: Map<String, Value>) -> Result<PromptTaskRequest, CompositionError> {
-        let layers = self.call_layers(&with, &self.task.isolated_call_keys)?;
-        Ok(PromptTaskRequest {
+    /// The request that composes `path` under `layers`, already built for
+    /// this call; `with` is only recorded on the request.
+    fn prompt_request_from(
+        &self, path: &std::path::Path, reference: &str, with: Map<String, Value>,
+        layers: crate::composition::CallerInputLayers,
+    ) -> PromptTaskRequest {
+        PromptTaskRequest {
             body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
             data_defaults: layers.data_defaults.clone(),
+            inherited: layers.inherited.clone(),
+            value_tiers: layers.value_tiers.clone(),
             approved_shell_commands: self.graph.approved_shell_commands(),
             lifecycle_group: self.stack.group.cloned(),
             prepared_context: Default::default(),
             document_epoch: Default::default(),
             document_shell_values: Default::default(),
+            shell_call_stamps: self.graph.call_stamps_for(path, self.task.position, &with),
             deferred_shell_roots: self.graph.prompt_references.iter()
                 .find(|candidate| candidate.path == path && candidate.position == self.task.position)
                 .map(|candidate| candidate.deferred_shell_roots())
@@ -1058,7 +1093,7 @@ impl TaskExecution<'_> {
             loop_values: self.stack.loop_values.cloned(),
             task_identity: self.task.identity.clone(),
             task_name: self.task.name.clone().unwrap_or_else(|| self.task.label.clone()),
-        })
+        }
     }
 
     fn run_prompt_request(&self, request: &PromptTaskRequest) -> PrimaryOutcome {
@@ -1077,6 +1112,7 @@ impl TaskExecution<'_> {
                     task: self.label(),
                     path: request.path.clone(),
                     code: run.exit_code,
+                    cause: run.failed_exit_cause.clone(),
                     site: Box::new(self.task.error_site()),
                 },
             )),
@@ -1138,7 +1174,7 @@ impl TaskExecution<'_> {
                         origin: darkmatter::markdown::compose::ShellCommandOrigin::Frontmatter { key: site.property.clone(), line: None },
                     };
                     return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &CompositionError::SequenceShellResolution {
-                        command: site.authored.clone(), task: self.label(), message: error.to_string(),
+                        command: site.authored.clone(), task: self.label(), approval_closed: false, message: error.to_string(),
                         source: Some(Box::new(MarkdownError::ShellExpansion(Box::new(error)))),
                         site: Box::new(self.task.error_site()),
                     }));
@@ -1147,7 +1183,7 @@ impl TaskExecution<'_> {
                     return PrimaryOutcome::failed(TaskDiagnostic::from_composition(
                         TaskStage::Primary,
                         &CompositionError::SequenceShellResolution {
-                            command: command.clone(), task: self.label(), message: error.to_string(), source: None,
+                            command: command.clone(), task: self.label(), approval_closed: false, message: error.to_string(), source: None,
                             site: Box::new(self.task.error_site()),
                         },
                     ));
@@ -1276,7 +1312,8 @@ impl TaskExecution<'_> {
                 TaskStage::Primary,
                 &CompositionError::SequenceTaskInvalidSideEffect {
                     task: self.label(),
-                    problem: describe_action(&parsed),
+                    problem: describe_action(&parsed).1,
+                    fault: describe_action(&parsed).0,
                     site: Box::new(self.task.error_site()),
                 },
             ));
@@ -1441,7 +1478,7 @@ impl TaskExecution<'_> {
         );
         let session = EvaluationSession::associate(view, self.state, globals)
             .expect("the task scope's view and its runtime entries agree")
-            .with_resolution_context(resolution);
+            .with_resolution_context(resolution.with_file_values(self.state.data().bindings()));
         super::preflight::resolve_task_late_values(self.task, &LookupEvaluator::new(&session))
     }
 
@@ -1519,7 +1556,7 @@ impl TaskExecution<'_> {
                 return Err(CompositionError::SequenceShellResolution {
                     command: expr.to_string(),
                     task: self.label(),
-                    message: format!(
+                    approval_closed: false, message: format!(
                         "this `{}` command was not approved at sequence preflight",
                         stage.key()
                     ),
@@ -1538,8 +1575,12 @@ impl TaskExecution<'_> {
     /// Whole-value typing survives: `topic: "{{ seq.index }}"` binds the
     /// number, not its rendering. Evaluation is atomic: the first failing
     /// entry fails the task, so no partial mapping reaches its document.
-    fn evaluate_with(&self) -> Result<Map<String, Value>, CompositionError> {
+    ///
+    /// Returns the values and the files they copied whole, keyed from the
+    /// `with:` root.
+    fn evaluate_with_tracked(&self) -> Result<(Map<String, Value>, darkmatter::markdown::compose::FileValueBindings), CompositionError> {
         let mut evaluated = Map::new();
+        let mut files = darkmatter::markdown::compose::FileValueBindings::default();
         for (key, value) in &self.task.with {
             if super::grammar::reserved_value_key(key) {
                 return Err(CompositionError::SequenceTaskWithReserved {
@@ -1548,15 +1589,17 @@ impl TaskExecution<'_> {
                     site: Box::new(self.task.error_site()),
                 });
             }
-            evaluated.insert(key.clone(), self.resolve_with_entry(key, value)?);
+            let (value, bound) = self.resolve_with_entry_tracked(key, value)?.into_parts();
+            files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
+            evaluated.insert(key.clone(), value);
         }
-        Ok(evaluated)
+        Ok((evaluated, files))
     }
 
     /// Resolve one `with` entry, failing as the `with` family does: located at
     /// the task's `with.<key>` in the file that authored it.
-    fn resolve_with_entry(&self, key: &str, value: &Value) -> Result<Value, CompositionError> {
-        self.resolve_value(value, &format!("with.{key}")).map_err(|error| match error {
+    fn resolve_with_entry_tracked(&self, key: &str, value: &Value) -> Result<darkmatter::markdown::compose::EvaluatedValue, CompositionError> {
+        self.resolve_value_tracked(value, &format!("with.{key}")).map_err(|error| match error {
             CompositionError::SequenceTaskValueResolution { message, cause, .. } => {
                 CompositionError::LifecycleWithEvaluationFailed {
                     source_path: self.task.diagnostic.source_path.clone(),
@@ -1574,47 +1617,78 @@ impl TaskExecution<'_> {
         })
     }
 
-    fn call_layers(
-        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+    /// The layers this task's call hands its target: `with`, whose values
+    /// copied the files `with_files` (keyed from its root) whole, over the
+    /// scope's state and runtime writes.
+    fn call_layers_bound(
+        &self, with: &Map<String, Value>, with_files: &darkmatter::markdown::compose::FileValueBindings,
+        isolated: &std::collections::BTreeSet<String>,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
         let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
-        self.call_layers_with_writes(with, isolated, &writes, &sources)
+        let files = self.runtime.map(|runtime| runtime.mutation_files()).unwrap_or_default();
+        self.call_layers_with_writes(with, with_files, isolated, &writes, &sources, &files)
     }
 
+    /// The layers this task's call hands its target: `with` (whose values
+    /// copied the files `with_files`, keyed from its root) over the scope's
+    /// state and its `writes`.
     fn call_layers_with_writes(
-        &self, with: &Map<String, Value>, isolated: &std::collections::BTreeSet<String>,
+        &self, with: &Map<String, Value>, with_files: &darkmatter::markdown::compose::FileValueBindings,
+        isolated: &std::collections::BTreeSet<String>,
         writes: &darkmatter::markdown::FrontmatterMap,
         sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        write_files: &darkmatter::markdown::compose::FileValueBindings,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
+        self.with_scope_sender(isolated, writes, sources, write_files, |sender, snapshot, origin| {
+            sender.call(snapshot, with, with_files, &self.task.data_defaults, origin)
+        })
+    }
+
+    /// The scope this task runs in as the sender of the `proxy` and `prep`
+    /// calls its declaring document's lifecycle makes on the task's behalf
+    /// (a group's events and gate): the state and inputs a call this task
+    /// makes sends from.
+    fn scope_sender(&self) -> Result<crate::composition::CallSender, CompositionError> {
+        let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
+        let files = self.runtime.map(|runtime| runtime.mutation_files()).unwrap_or_default();
+        self.with_scope_sender(&self.task.caller_isolation, &writes, &sources, &files, |sender, snapshot, _| {
+            crate::composition::CallSender::new(snapshot.clone(), sender.invocation())
+        })
+    }
+
+    /// Hand `finish` the scope this task runs in as a sender, its snapshot
+    /// with the scope's `writes`, and the task's authoring context.
+    fn with_scope_sender<R>(
+        &self, isolated: &std::collections::BTreeSet<String>,
+        writes: &darkmatter::markdown::FrontmatterMap,
+        sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        write_files: &darkmatter::markdown::compose::FileValueBindings,
+        finish: impl FnOnce(&super::caller_values::Sender<'_>, &crate::composition::DocumentInputSnapshot, &biscuit_file::FileResolutionContext) -> R,
+    ) -> Result<R, CompositionError> {
         let origin = self.authoring_context(&self.task.origin_path)?;
         let fallback = crate::composition::CallerInputLayers::from_caller_overrides(
             self.user_setters.cloned(), origin.as_ref().clone(),
         );
         let recorded = self.owning_inputs.or(self.task.caller_layers.as_ref()).or(self.graph.caller_layers());
-        let mut parent = recorded.unwrap_or(&fallback).clone();
-        let mut defined = self.task.caller_defined.clone();
+        let received = recorded.unwrap_or(&fallback);
         let mut state = self.state.data().clone();
         if recorded.is_none() && let Some(Value::Object(setters)) = self.user_setters {
             state.extend(setters.clone());
         }
+        let isolation = std::sync::Arc::new(isolated.clone());
+        let sender_context = origin.for_source(&self.task.caller_owner);
+        let sender = super::caller_values::Sender {
+            isolation: &isolation, context: &sender_context, received: Some(received), authored: self.task.sender_authored.as_deref(),
+        };
+        let mut snapshot = sender.bound_snapshot(&state);
+        // A write the scope made while it ran is its live state from then on,
+        // resolved from the document that wrote it, with the files it copied.
         for (key, value) in writes {
-            if key == "model" && parent.caller_input_records.get(key).is_some_and(|model| model.is_explicit()) {
-                continue;
-            }
-            parent.caller_input_records.remove(key);
-            parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
-            if let Some(path) = sources.get(key) {
-                parent.caller_input_records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(
-                    value.clone(), origin.for_source(path),
-                ));
-            }
+            let written_in = sources.get(key).map_or_else(|| sender_context.clone(), |path| origin.for_source(path));
+            let bound = write_files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            snapshot = snapshot.with_bound_runtime_write(key, value.clone(), bound, crate::composition::runtime_set_supplier(), written_in);
         }
-        defined.extend(writes.keys().cloned());
-        state.extend(writes.iter().map(|(key, value)| (key.clone(), value.clone())));
-        Ok(super::caller_values::called_layers(
-            state.iter(), with, isolated, &origin, &origin.for_source(&self.task.caller_owner), Some(&parent), self.task.data_defaults.clone(), &defined,
-            state.get("default-values"),
-        ))
+        Ok(finish(&sender, &snapshot, &origin))
     }
 
     fn with_lexical_binding(&self, layers: LayeredOverrides) -> LayeredOverrides {
@@ -1632,13 +1706,22 @@ impl TaskExecution<'_> {
             other => other.to_string(),
         };
         parse_timeout(&rendered, &self.task.origin_path).map_err(|source| {
-            CompositionError::SequenceTaskTimeoutInvalid {
+            let error = CompositionError::SequenceTaskTimeoutInvalid {
                 context: Box::new(super::super::error::TaskTimeoutContext {
                     task: self.label(),
                     raw: rendered,
                 }),
                 source,
                 site: Box::new(self.task.error_site()),
+            };
+            // Only a value the file wrote as it was refused has a site there.
+            if resolved != *raw {
+                return error;
+            }
+            let (file, property) = self.task.field_location("timeout");
+            match self.graph.captured_text(&file) {
+                Some(text) => error.locate_task_timeout(text, &property),
+                None => error,
             }
         })
     }
@@ -1654,8 +1737,14 @@ impl TaskExecution<'_> {
     /// File references read from the stack's authoring document: the task's
     /// file for its own values, the group's file for its `variables`.
     fn resolve_value(&self, value: &Value, field: &str) -> Result<Value, CompositionError> {
+        self.resolve_value_tracked(value, field).map(darkmatter::markdown::compose::EvaluatedValue::into_value)
+    }
+
+    /// [`Self::resolve_value`], keeping the files a whole-value span copies
+    /// (`spec: "{{ spec }}"`) at their position in the result.
+    fn resolve_value_tracked(&self, value: &Value, field: &str) -> Result<darkmatter::markdown::compose::EvaluatedValue, CompositionError> {
         if !contains_interpolation(value) {
-            return Ok(value.clone());
+            return Ok(darkmatter::markdown::compose::EvaluatedValue::plain(value.clone()));
         }
         let resolution = super::super::document_expression_resolution_context(
             self.stack.source_path,
@@ -1675,10 +1764,10 @@ impl TaskExecution<'_> {
             self.stack.loop_values,
         );
         SubtreeCompose::new(value, self.state)
-            .with_resolution_context(resolution)
+            .with_resolution_context(resolution.with_file_values(self.state.data().bindings()))
             .with_globals(globals)
             .with_binding_view(view)
-            .compose()
+            .compose_tracked()
             .map_err(|error: MarkdownError| CompositionError::SequenceTaskValueResolution {
                 task: self.label(),
                 field: field.to_string(),
@@ -1766,7 +1855,7 @@ impl TaskExecution<'_> {
         match invocation.derive_source(document) {
             Ok(source) => Ok(std::borrow::Cow::Owned(source.file_resolution_context().clone())),
             Err(InvocationContextError::ResolutionContext(error)) => Err(CompositionError::ResolutionContext(error)),
-            Err(error @ InvocationContextError::SourceWithoutParent(_)) => Err(CompositionError::sequence_invalid(error.to_string(), self.task.error_site())),
+            Err(error @ InvocationContextError::SourceWithoutParent(_)) => Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder), error.to_string(), self.task.error_site())),
         }
     }
 
@@ -1925,26 +2014,30 @@ fn is_side_effect_action(action: &LifecycleAction) -> bool {
 }
 
 /// Name a non-side-effect action for the rejection message.
-fn describe_action(action: &LifecycleAction) -> String {
+/// Which kind of action a `side_effect:` task was given in place of a side
+/// effect, with its verb, and the native wording of the same.
+fn describe_action(action: &LifecycleAction) -> (crate::composition::error::Fault<crate::composition::error::SequenceRule>, String) {
+    use crate::composition::error::{Fault, SequenceRule as R};
+    let kind = |rule: R, verb: &str| Fault::of(rule).subject(verb);
     match &action.kind {
         LifecycleActionKind::LifecycleControl(control) => {
-            format!("`{}` is a flow-control action", control.verb())
+            (kind(R::SideEffectControl, control.verb()), format!("`{}` is a flow-control action", control.verb()))
         }
         LifecycleActionKind::Communication(comm) => {
-            format!("`{}` is a communication action", comm.channel.verb())
+            (kind(R::SideEffectCommunication, comm.channel.verb()), format!("`{}` is a communication action", comm.channel.verb()))
         }
         LifecycleActionKind::Shell(_) => {
-            "`shell` is a shell action; use a `shell:` task instead".to_string()
+            (kind(R::SideEffectShell, "shell"), "`shell` is a shell action; use a `shell:` task instead".to_string())
         }
         LifecycleActionKind::ExpressionFunction(func) => {
-            format!("`{}` is a read-only expression function", func.function)
+            (kind(R::SideEffectFunction, &func.function), format!("`{}` is a read-only expression function", func.function))
         }
-        LifecycleActionKind::SideEffect(effect) => format!("`{}` is a side effect", effect.verb),
-        LifecycleActionKind::RuntimeSet(_) => "`set` is a side effect".to_string(),
-        LifecycleActionKind::Edit(_) => "`edit` opens an editor and is not a task side effect".to_string(),
+        LifecycleActionKind::SideEffect(effect) => (kind(R::SideEffectOther, &effect.verb), format!("`{}` is a side effect", effect.verb)),
+        LifecycleActionKind::RuntimeSet(_) => (kind(R::SideEffectOther, "set"), "`set` is a side effect".to_string()),
+        LifecycleActionKind::Edit(_) => (kind(R::SideEffectEdit, "edit"), "`edit` opens an editor and is not a task side effect".to_string()),
         // Claudine's parse profile rejects unknown verbs, so it never
         // produces an ignored action.
-        LifecycleActionKind::Ignored(ignored) => format!("`{}` is not a lifecycle verb", ignored.verb),
+        LifecycleActionKind::Ignored(ignored) => (kind(R::SideEffectOther, &ignored.verb), format!("`{}` is not a lifecycle verb", ignored.verb)),
     }
 }
 

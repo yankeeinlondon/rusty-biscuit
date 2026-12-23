@@ -1,0 +1,21 @@
+kind: schema-trigger
+name: blast-radius
+description: Types a document's `blast-radius` list beneath whatever host the document belongs to
+# Additive: a match adds this type and never selects the Claudine host, so a
+# skill keeps the `md` host and another host's document keeps its owner.
+registration-mode: additive
+# A non-null value of any type activates the layer, so a wrong-typed value is
+# reported by the schema; `null` alone reads as absent, as for every trigger.
+match:
+    - blast-radius: unknown(required)
+    - none:
+          - blast-radius: null(required)
+types:
+    symbol: >-
+        string(no-coerce; suggest({{ try(get_public_symbols(), []) }}))
+        -> a symbol or path this document describes: a repository path or glob (`darkmatter/lib/src/blast_radius/**`),
+        a declaration in one file (`darkmatter/lib/src/user_events/record.rs#UserEvent`), or a declaration name
+        resolved in the document's own package, else its package area (`UserEvent`, or a qualified suffix such as
+        `record::UserEvent` where the short name is ambiguous)
+$schema:
+    blast-radius: symbol[](isolated) -> the code this document describes; `claudine blast-radius` flags the document for review when one of these changes

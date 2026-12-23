@@ -79,6 +79,11 @@ matching keys from `--set` wherever either is written (`--set` is accepted
 once per command). For `sequence`, reserved per-step overlay keys still win
 over both `--set` and shorthand setters.
 
+Use a JSON5 object with `--set`, such as `--set '{count: 3}'`. Both execution
+and dry runs report malformed text as `command/malformed` and a non-object
+value such as `--set '[]'` as `command/invalid-type`. A positional setter
+without a key, such as `=value`, reports `command/invalid-value`.
+
 ### Provider Argument Forwarding
 
 Any CLI switch Claudine does not own is forwarded to the underlying agent,
@@ -166,25 +171,34 @@ starts. The words after it never move up to fill the gap, so
 `--codex -c phase=2 x=y` fails the same way:
 
 ```text
-Error: provider argument `-c` takes a value for Codex (at its `exec` command), but none was
-forwarded with it: the `phase` setter after it is a parameter the document declares, so it
-stays Claudine's and is never the switch's value.
-Give `-c` a separate provider value, or put intentional provider arguments after `--`.
+■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃ The forwarded argument `-c`, supplied on the command line before `--`, does
+┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass
+┃ the provider arguments after `--` to forward them as written.
+┃
+┃ The `phase` setter written after the switch is a parameter the document
+┃ declares, so it stays Claudine's and is never the switch's value. Give the
+┃ switch a separate provider value.
+┃
+┃ The switch belongs to the provider's `exec` command.
 ```
 
 The message names the switch, the parameter, and the provider, but never the
 setter's value. Every refusal of this kind, at the first launch or at a later
 `retry`, `proxy`, or `resume` launch, has the code
-`composition.provider_tail_mismatch`, with `err.detail.provider`,
-`err.detail.switch`, and `err.detail.reason` (`missing_value`,
-`extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
-as an error row under the task, because the real run stops there before any
+`agent/unsupported`, with `err.detail.reason` set to
+`provider_tail_mismatch`, `err.detail.provider`, `err.detail.option` (the
+switch), `err.detail.argument` (the switch and value as written, with secrets
+masked), and `err.detail.failure` (`missing_value`, `extra_value`,
+`too_few_values`, or `attached_only`). `--dry-run` reports it
+as an error entry under the task, because the real run stops there before any
 agent starts:
 
 ```sh
 # agent: [claude, codex] -- codex reads x=y as -c's value, claude does not
 claudine compose plan.md -c x=y --dry-run
-#   ✗ provider argument `-c` takes no further value for Claude …   (exit 2)
+#   ■ Error: Agent Does Not Support This Request (agent/unsupported)   (exit 2)
+#   ┃ The forwarded argument `-c x=y` … does not fit claude: the switch takes no value …
 ``` When the `$schema` is written as an expression, its parameter
 names are not known before it runs, so a `key=value` a switch could take is
 an error asking you to put the provider value after `--` or pass the setter
@@ -247,8 +261,10 @@ and a lifecycle `resume`.
 
 A resume launches the provider's resume entrypoint instead of the original
 argv. Claudine appends the tail right after that entrypoint, then re-adds
-only its own transport flags (such as Codex's `--json` or OpenCode's
-`--format json`):
+the launch settings it injected that the provider's session does not keep
+on its own (the permission mode, write grants, model, and transport flags
+such as Codex's `--json`; see
+[What a resumed session keeps](#what-a-resumed-session-keeps)):
 
 ```text
 first attempt:  codex exec --add-dir a --add-dir a --json …
@@ -409,14 +425,20 @@ Steps:
    `compose`; an eager-only property remains optional, while a
    required-but-not-eager property may stay absent (the agent supplies it, the
    completion verdict enforces it) and renders as *deferred* in the launch
-   report. A present value is always type-checked against its declared type,
-   and a value that resolves to `null` is present: with
+   report. A present value is always type-checked against its declared type.
+   A `null` the document itself writes for a required-but-not-eager property
+   is a placeholder for the agent and is deferred like an absent value: with
    `foo: string(required)` and `foo: "{{ spec ? spec : null }}"`, a run
-   without `spec` is refused before the agent starts, because `null` is not
-   a string. Only the spot that still
+   without `spec` starts, and the completion verdict refuses it if `foo` is
+   still `null`. A `null` a caller supplies (`foo=null`) is a value and fails
+   the `string` type before the agent starts. Only the spot that still
    holds `{{ … }}` or `$( … )` text waits for composition, so in
    `counts: [three, "{{ fm.x }}"]` against `number[]` the launch fails at
-   `/counts/0` while the template's own element is judged once rendered. The intrinsic `prompt`
+   `/counts/0` while the template's own element is judged once rendered.
+   Before `start`, a deferred property the agent may leave unset is a
+   warning unless the authored `prompt` names it; an inline launch never
+   refuses over one (see
+   [Inline prompts: naming the property](#inline-prompts-naming-the-property)). The intrinsic `prompt`
    verdict comes **after** this step, so a `--set`, positional `prompt=…`, or
    interactively collected eager `prompt` satisfies the gate and becomes the
    delivered prompt without being written to the file.
@@ -429,7 +451,9 @@ Steps:
    shipped default migrates to the current text; a customized file is kept and
    may use `{document_path}`). A customization that still says not to edit the
    source produces a warning naming the file and migration, but the run
-   continues and Claudine never overwrites it. The guardrails name the three closure-owned
+   continues and Claudine never overwrites it. The warning is the event
+   `config/invalid-value` with `detail.reason: retired_guardrails` and
+   `detail.consequence: preserved`, located at the guardrails file. The guardrails name the three closure-owned
    properties (`prompt`, `hash`, `last_updated`), the direct write-and-re-read
    duty, the schema type duty, the plain-scalar rule (a `#` in a value the
    agent writes is kept as text, so a comment needs a quoted value or its own
@@ -477,10 +501,10 @@ Steps:
      they started, and the agent can close the form or quote the whole value.
      The whole frontmatter is then parsed again. A duplicate key, bad nesting,
      a missing closing `---`, or anything else outside that repair fails with
-     `CompositionError::InlineAgentFrontmatterRejected` (code
-     `document.invalid_frontmatter`), which names the line and says whether the
-     agent wrote it. Nothing is written, and the rollback below restores the
-     baseline.
+     `output/invalid-value`. A failure handler can read `err.location.file`
+     and any proven `err.location.line`. When the comparison proves that the
+     agent wrote the line, `err.detail.agent_edit` is `true`. The rollback below
+     restores the baseline.
    - The three closure-owned nodes (`prompt`, `hash`, `last_updated`) are
      restored textually from the pre-run snapshot with Darkmatter's
      `restore_properties_text`. One warning is printed per property the agent
@@ -543,7 +567,7 @@ itself, stamps the result with the closure's hash options, and throws the
 result away. Nothing is written.
 
 When the rehearsal fails, the run is refused with
-`CompositionError::InlineBaselineUnstampable` (code `composition.failed`),
+`CompositionError::InlineBaselineUnstampable` (code the typed cause classification),
 rendered under the header *inline baseline not editable* with the document's
 path and Darkmatter's reason. The refusal comes before composition, so:
 
@@ -638,7 +662,7 @@ uncatchable process kill cannot promise rollback and is the documented limit.
 Restoration is silent when it works; the run never claims it put the document
 back. When it fails, the initiating diagnostic still decides the terminal signal,
 the `err.*`, and the exit code, and a typed
-`CompositionError::InlineRollbackFailed` (code `io.write_failed`) renders beside
+`CompositionError::InlineRollbackFailed` (code `system/file/not-writable`) renders beside
 it naming the path and the I/O detail.
 
 Body-change evidence is operation-level for the same reason. Once an attempt
@@ -655,8 +679,11 @@ in the producing slice: caller inputs, `initialize`, `start`, the provider, and
 the inline closure have all had their opportunity.
 
 ```
-initialize → launch validation → start → provider → inline closure → verdict → success | failure → finalize
+initialize → launch validation → admission check → start → provider → inline closure → verdict → success | failure → finalize
 ```
+
+The admission check is described in
+[Checking a deferred property before launch](#checking-a-deferred-property-before-launch).
 
 | Check | `inline-compose` | `compose` |
 |---|---|---|
@@ -674,17 +701,26 @@ initialize → launch validation → start → provider → inline closure → v
   are still never written to the source. An owned property the file does not
   carry is *not* an absence: a caller-supplied `prompt` that was deliberately
   never persisted still satisfies completion.
-- `compose` performs no source read or write at completion. The only way a
-  `compose` run reaches an unsatisfied requirement is a producing lifecycle
-  effect that invalidated a value, since launch collection guarantees the
-  property was satisfied when the provider started.
+- `compose` performs no source read or write at completion, so the agent's
+  edit to the file on disk does not count until a later read (a `retry`,
+  `resume`, or the next run). Launch collects only `required; eager`
+  properties, so a `compose` run reaches an unsatisfied requirement when a
+  deferred property was never supplied, or when a lifecycle effect removed
+  or replaced a valid value.
 - Problems render through the same `SchemaStatusReport` the launch report uses,
   in schema declaration order, so both ends of a run look alike. A property that
   is present and valid prints as satisfied, so the author sees the whole schema
   and not only the failures.
-- A failed verdict carries `composition.body_unchanged` (with
-  `err.detail.reason` = `empty` / `unchanged`) or `composition.completion_schema`
-  (with `err.detail.properties[]` carrying `property`, `message`, and `kind`),
+- A failed verdict carries `output/empty` (`err.detail.reason` is
+  `body_empty`), `output/unchanged` (`body_unchanged`), or
+  `output/invalid-value` (`completion_schema`, with `err.detail.problems[]`
+  carrying each problem's `property`, its `kind` of `missing` or `invalid`,
+  and a `reason` token such as `missing_required`; there is no per-problem
+  message, because the code's template writes the sentence. A key the schema
+  does not declare, or has removed, is its own problem whose `property` is
+  the key's dotted path (`settings.keeep`), with `suggestions` naming the
+  declared key it most likely meant or `replacement` quoting the schema's
+  `removed(…)` text),
   fires `failure` **before** `success` can run, and enters ordinary recovery:
   `retry`, `resume`, and `proxy` recover it exactly as they recover a provider
   failure. The process exits non-zero only when none of them does.
@@ -695,6 +731,190 @@ initialize → launch validation → start → provider → inline closure → v
 - A schema is validated **per composition**: once per sequence step and once per
   loop iteration. A document that needs a property to accumulate across steps
   must not declare it `required`.
+
+#### When a required property is due
+
+A property declared `required` must be present and valid when the
+completion verdict runs. Only a property declared `required; eager` must
+also be present at launch, where Claudine collects it from the caller or
+refuses with `parameters/missing` (see
+[Required vs Optional](#required-vs-optional)). Everything else that runs
+before the verdict can supply a required, non-eager property:
+
+```mermaid
+flowchart LR
+    Init["initialize<br/>and stabilized reread"] --> Launch["launch validation<br/>(eager inputs collected)"]
+    Launch --> Compose["compose the prompt"]
+    Compose --> Admit["admission check"]
+    Admit -->|certainly missing| Blocked["blocked → finalize"]
+    Admit --> Start["start"]
+    Start --> Agent["agent runs"]
+    Agent -->|compose| Verdict["completion verdict"]
+    Agent -->|inline-compose| Closure["inline closure<br/>(agent's edits merged)"]
+    Closure --> Verdict
+    Verdict -->|pass| Success["success"]
+    Verdict -->|"fail: output/invalid-value"| Failure["failure"]
+```
+
+| Writer | Counts for the verdict |
+|---|---|
+| A caller's `key=value`, `--set`, a sequence task's `with:`, a `proxy` or `retry` overlay | yes |
+| A `set` in `start`, or a frontmatter action in `start` that writes this document (`set_frontmatter`, `delete_frontmatter`, …) | yes |
+| The document's own file, as the stabilized reread finds it after `initialize` (for example, an `initialize` `set_frontmatter` on the document) | yes |
+| A `set` in the `initialize` of a document with no `loop:` | no: its writes end with the event |
+| The agent's edit to the document's frontmatter | `inline-compose` only; under `compose` it is read by a later attempt or run |
+| A write in `success` or `finalize` | no: it runs after the verdict |
+| A write in `blocked` | no: a blocked attempt does not continue |
+
+The prompt is composed **before** `start` runs, so a value that `start`
+sets is not there yet when the body reads it. Give the body a fallback:
+
+```markdown
+---
+$schema:
+  revision: string(required)
+start:
+  - set: { revision: ready }
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+The agent receives `Revision: (pending)`, and the verdict sees
+`revision: ready` and passes. When the prompt needs the real value, declare
+the property `required; eager` so the caller supplies it before launch.
+
+A document can also leave a **launch placeholder**: a whole-value
+`{{ … }}` it writes for a required, non-eager property may render `null`,
+and launch then treats the property as not yet supplied rather than as a
+wrong type:
+
+```yaml
+$schema:
+  owner: string(required)
+owner: "{{ spec ? frontmatter(spec, 'owner') : null }}"
+```
+
+Without `spec`, the run starts and something before the verdict must set
+`owner`. A `null` a caller supplies (`owner=null`) is still a value and
+fails the `string` type at launch. A value with text around its template
+(`"{{ ctx.repo_root }}/notes.md"`) or a whole-value `$( … )` always renders
+to something, so it counts as present at launch and is judged by its type.
+
+The placeholder belongs to whoever supplied the winning value. In a
+sequence, a task's document inherits the sequence's values beneath its own:
+
+| The task's document writes | The sequence holds | At launch |
+|---|---|---|
+| `owner: "{{ null }}"` (or any expression rendering `null`) | `owner: parent` | the document's expression wins: a placeholder |
+| `owner: null` | `owner: parent` | the sequence's `parent` is used |
+| `owner: null` | `owner: null` | the sequence's `null`: fails the `string` type |
+
+A task's `with: {owner: null}` and a `key=value` setter are the caller's
+values too, and fail the type the same way.
+
+#### Checking a deferred property before launch
+
+Before `start`, each attempt runs an **admission check**: it reads the
+stabilized values, the launch schema, and the document's lifecycle, and
+asks whether each required, non-eager property can still be valid at the
+verdict. It runs no action, expression, or command to find out. A `retry`,
+a `resume`, and an adopted `proxy` target each run it again with their own
+values, and a `prep` target runs its own.
+
+| What the check finds | `compose` | `inline-compose` |
+|---|---|---|
+| A supplied value, or a writer on every path before the verdict | runs | runs |
+| The property may be missing or invalid: a write behind a `when:`, a write to a target only known at run time, a value a later action may delete or replace | warning, then runs | warning, then runs |
+| The property is certainly missing and nothing before the verdict can supply it | refused before `start` | warning, then runs |
+
+Both the warning and the refusal are
+`■ … Required Prompt Property (output/required-property)`, shown at the
+line that declares the property, with that line marked: the key under
+`$schema` (in a root union, the key in the alternative the document can still
+match), or, for a property a referenced schema file declares, the `$schema`
+line or list entry that names the file. A sequence's refusal before its first
+task points at the declaration in the prompt it names. A run is never
+refused when it could leave before its verdict (`skip`, `proxy`, `break`,
+`error`, `retry`, `resume`, or `defer` in `start`) or when its `failure` or
+`finalize` holds a `retry`, `resume`, or `proxy` it still has budget for,
+since that recovery could supply the value. A value that is certainly
+*invalid* is a warning, never a refusal.
+
+A refused attempt launches nothing and `start` does not run. The refusal
+fires the document's `blocked` event, then `finalize`, with:
+
+| Field | Value |
+|---|---|
+| `err.code` | `output/required-property` |
+| `err.detail.property` | the top-level property, as declared |
+| `err.detail.problem` | `missing` or `invalid` |
+| `err.detail.certainty` | `certain` or `possible` |
+
+```yaml
+---
+$schema:
+  revision: string(required)
+blocked:
+  - when: "err.code == 'output/required-property'"
+    then:
+      - warn: "Pass {{ err.detail.property }}=<value>, or set it in start."
+---
+Review revision {{ revision || '(pending)' }}.
+```
+
+`claudine compose review.md` prints the refusal, runs this `blocked`, and
+exits without launching the provider; `claudine compose review.md
+revision=r42` runs. `blocked` cannot `retry` or `proxy` (see
+[`blocked` cannot recover](flow-control/lifecycle.md#blocked-cannot-recover)).
+A `prep` target that is refused runs its own `blocked`, and the caller's
+`failure` sees the failed `prep` with the same `err.code`. In a sequence, a
+target that an entry event calls and that is certain to be refused stops the
+run before its first task instead (see
+[Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)).
+
+#### Handling a failed completion
+
+A run the admission check let through can still fail its verdict. That
+failure fires `failure` with `output/invalid-value` (`err.detail.problems[]`,
+described above), where a recovery can repair the value and run again:
+
+```yaml
+---
+$schema:
+  revision: string(required)
+failure:
+  - when: "err.code == 'output/invalid-value'"
+    then:
+      - set_frontmatter: ["./doc.md", "revision", "fixed"]
+      - retry: 1
+---
+Revision: {{ revision || '(pending)' }}
+```
+
+Because this `failure` can still `retry`, the first attempt only warns,
+launches with `Revision: (pending)`, and fails its verdict. The retry
+rereads `doc.md`, composes `Revision: fixed`, and passes. See
+[What survives a retry or resume](flow-control/flow-control-reference.md#what-survives-a-retry-or-resume).
+
+#### Inline prompts: naming the property
+
+An `inline-compose` agent can write the document's frontmatter itself, so
+inline launch never refuses over a deferred property. It warns about one
+that may be missing or invalid unless the authored `prompt` names it as a
+whole token. Tokens are split on every character other than a letter,
+digit, `_`, or `-`, and compared case-sensitively, so `release-id` and
+`provide` do not name `id`:
+
+```yaml
+$schema:
+  summary: string(required)
+  score: number(required)
+prompt: "Review the page and set `summary` in its frontmatter."
+```
+
+This warns about `score` only. The mention is a hint about what the agent
+was asked to do: the verdict still requires both values. Only the
+document's own `prompt` counts; a caller's `prompt=` replacement does not.
 
 ### `hash` property (auto-stamped)
 
@@ -802,7 +1022,7 @@ never reach this write.
 - **`hash`** — auto-stamped Darkmatter `Simple` content hash on each successful write (see [`hash` property (auto-stamped)](#hash-property-auto-stamped))
 - **`agent`** — optional provider hint (see Provider Selection)
 - **`policy`** — content freshness policy (**planned**; not read today)
-- **`blast_radius`** — list of source files that trigger re-generation when changed (**planned**; not read today)
+- **`blast_radius`** — list of source files that trigger re-generation when changed (**planned**; not read today). This is not the `blast-radius` list, which `claudine blast-radius` reads today to flag a document when the code it names changes; see [Blast Radius](./blast-radius.md#naming-code-in-a-document)
 
 ### Inline-Compose / Sequence Mismatch
 
@@ -839,14 +1059,14 @@ file is never mutated. Malformed frontmatter retains its existing
 `FrontmatterParse` diagnostic, which takes precedence because no reliable
 frontmatter keys are available to inspect.
 
-The diagnostic identifies the resolved document (OSC8-linked when supported),
-names both `prompt` and `sequence`, points to `claudine sequence`, and notes the
-upcoming `sections` feature. Like every frontmatter-rooted composition error, it
-appends a focused, syntax-highlighted excerpt of the frontmatter, here around
-the `prompt` and `sequence` keys (see
-[Frontmatter YAML blocks in errors](#frontmatter-yaml-blocks-in-errors)).
-When stderr is not a TTY the excerpt is withheld to avoid exposing frontmatter,
-and there is no flag to reveal it.
+The diagnostic is `command/invalid-value` with `err.detail.reason` set to
+`inline_compose_sequence`, so a `failure` handler can match it with
+`when: "err.detail.reason == 'inline_compose_sequence'"`. Its message names the
+command, the authored `sequence` key that makes the document an inline
+sequence, and the remedy, `claudine sequence`; it identifies the resolved
+document (OSC8-linked when supported). It uses the shared document entry and
+shows an authored source line only when its location is proved; see
+[Document diagnostics](#document-diagnostics-and-source-excerpts).
 
 ### Where a sequence's rows come from
 
@@ -918,116 +1138,71 @@ handles leg failures and does not relax interpolation validation. The enforcemen
 [Frontmatter Interpolation](../../../darkmatter/docs/inline/fm-interpolation.md)
 and [Frontmatter Shell Expansion](../../../darkmatter/docs/inline/fm-shell-expansion.md).
 
-## Frontmatter YAML blocks in errors
+## Document diagnostics and source excerpts
 
-A composition error rooted in a prompt file's YAML frontmatter appends a
-**focused excerpt** of that frontmatter: only the lines the error involves,
-each with 3 lines of context above and below, plus the header lines that
-enclose it (a `$schema:` parent, or the `- …` line that opens a union arm).
-The selected lines share one YAML panel. Its gutter shows the original source
-numbers and uses a `⋮` row for each gap. The involved lines are highlighted.
-
-For example, `claudine compose prompts/clarify.md spec=fix` fails on the
-caller input `/spec`. `spec` is not a frontmatter key; it is declared in the
-first `$schema` union arm, so the excerpt focuses that declaration:
+`compose`, `inline-compose`, and `sequence` show document failures and
+warnings as entries on stderr. The same finding uses the same entry in a
+real run and a dry run, while the dry run keeps its document or task headings,
+grouped `not checked` lines, and summary. For example, an unclosed expression
+in a prompt produces:
 
 ```text
- 2 │ description: |-
- 3 │     Runs an interactive session to clarify the passed in spec or design file.
- 4 │ $schema:
- 5 │     - spec: file(required; match(**/*spec*.md); eager) -> pass in a …   ← highlighted
- 6 │       doc: file
- 7 │     - design: file(required; match(**/*design*.md)) -> pass in a …
- 8 │       doc: file
+■ Error: Malformed Expression (expression/malformed)
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
+┃
+┃ The expression ends early, where the parser expected expression. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing one.
+┃
+┃ doc.md:3
 ```
 
-What each error focuses on:
+An entry shows its recorded severity, title, and code, then the message its
+code's template writes: what happened, the remedy, and any text quoted from
+outside, such as the parser's words above. There is no separate `hint:`
+line. Evidence and the location follow. Where the template places an excerpt
+of the authored site, the entry shows those lines under the location, each
+line of the site flagged with `▶` and with no line numbers; see
+[Excerpts an event message places](darkmatter/docs/errors/README.md#excerpts-an-event-message-places).
+The lines come from source already retained by the run; rendering
+never reopens the file. A lifecycle handler's `err.message` and the JSON
+record hold the message without those lines. Paths and source text are literal text, and a proven
+location is linked when stderr supports hyperlinks. Colors and width follow
+stderr; a pipe, `--plain`, or `NO_COLOR` uses the same layout without styling.
 
-| Error | Focus |
-|---|---|
-| Lifecycle guards, `proxy.with`/`set` shape errors, `InvalidFileReference`, the prompt/agent/model/interactive/hash type errors, `SchemaLoad` | the named property path (authored lifecycle paths such as `initialize[0].then[1].set` resolve; a sequence task's `tasks[0].…` path matches its unique authored suffix) |
-| `SchemaValidation`, `MissingProperties`, `UnresolvedFileReference`, `UnsupportedInteractiveSchema` | every named property, both where the frontmatter sets it and where `$schema` declares it: under an inline `$schema` mapping, or in **every** arm of a `$schema` union |
-| `SchemaParse` | the offending `$schema.<property>` line (a grammar span advances into a multi-line value), else the `$schema:` line |
-| `FrontmatterParse` | the line the YAML parser reported; for a near-miss `----` fence, the fence line |
-| Inline-compose / sequence mismatch | the `prompt` and `sequence` keys |
-| Whole-value interpolation failure | its receiving key |
-| `ShellExpansionFailed` | the frontmatter key a `$(…)` came from; a body or shell-block command gets no excerpt |
+A caller's setter, a task's `with:`, an inserted construct, or a position known
+only in transformed text gets no excerpt of the document line it replaced.
+An unavailable source line does not hide the location. These entries replace
+the wider frontmatter appendix on document-command failures; legacy library
+`BlockError` rendering remains available to callers.
 
-**Nothing locatable, no excerpt.** When nothing the error names can be found in
-the frontmatter (a missing `prompt`, an `agent` that came from the command line,
-a body-rooted compose failure, a YAML error with no location), the excerpt is
-omitted. The diagnostic text already names the path, and a whole-block dump
-adds noise. The whole block renders only when the focused regions already
-cover every line between its delimiters. A block that uses YAML anchors,
-aliases, or merge keys (`&`, `*`, `<<`) is never sliced, because a partial
-slice can hide what an alias expands to: it is shown whole when the regions
-cover it, and omitted otherwise.
+The report code is separate from the typed failure a lifecycle handler
+receives. For example, a wrapped expression failure can show
+`expression/malformed` while `err.code` keeps its existing Claudine
+code. Match the typed code in `when:`, never the terminal message. See
+[Error architecture](error-architecture.md#findings-one-record-for-a-report)
+for the mapping and an example selector.
 
-```mermaid
-flowchart TD
-    E[frontmatter-rooted error] --> F{focus: property, schema property, or line}
-    F -->|none for this error| X[no excerpt]
-    F --> L{located in the frontmatter?}
-    L -->|no| X
-    L -->|yes| W[±3 lines + enclosing headers, merged into regions]
-    W --> U{anchors / aliases and regions miss a line?}
-    U -->|yes| X
-    U -->|no| R[one YAML panel with a ⋮ row for each gap]
-    R --> T{stderr is a TTY?}
-    T -->|no| H[withheld]
-    T -->|yes| A[appended after the diagnostic]
-```
-
-The excerpt is **TTY-gated**: it is rendered only when stderr is a TTY, and
-withheld in piped / `NO_COLOR` / CI output so frontmatter is never exposed into
-logs — unless `FORCE_COLOR=1` overrides the gate. At `ColorDepth::None`,
-`report_block_error` strips escapes for every variant, and `CodeBlock` draws
-one plain fence containing the selected lines and gap markers. Capture happens at the render boundary —
-after all control-flow handling — so the wrapper never interferes with
-upstream decisions; the CLI error walker (`output::error_walker`) renders the
-deepest typed diagnostic and appends the excerpt after it
-(`excerpt.render_appendix`).
-
-**Mechanism.** `composition::FrontmatterExcerpt` (module `frontmatter_excerpt`)
-resolves the error's property paths to source lines, and `biscuit-terminal`'s
-`SourceContext::focused_line_regions` selects the windows and enclosing headers
-(the width is the constant `EXCERPT_CONTEXT_LINES`, with no configuration
-surface). Darkmatter's `CodeBlock::render_terminal_excerpt` renders the
-selected regions together.
-`CompositionError::enrich_frontmatter(source, stderr_is_tty)` wraps a
-frontmatter-rooted error in the transparent
-`CompositionError::WithFrontmatter { inner, excerpt }` variant at the render
-boundary, so upstream variant matching is unaffected, and leaves the error
-unwrapped when nothing is locatable.
+Usage errors, application configuration failures, provider runtime failures,
+provider model requirements, interactive-session restrictions, approval
+prompts, progress, and lifecycle-authored messages keep their own output. A provider failure that names a prompt is still a provider failure.
 
 ## Prepare-time warnings
 
 Unknown expression functions and unknown `ctx.*` references detected during
-prepare emit non-fatal did-you-mean warnings to stderr, suppressed by `--silent`.
-String literals and code fences do not trigger the `ctx.*` diagnostic because it
-is parsed from the interpolation AST, not a raw text scan.
+prepare emit non-fatal did-you-mean warning entries to stderr, suppressed by
+`--silent`. String literals and code fences do not trigger the `ctx.*`
+diagnostic because it is parsed from the interpolation AST, not a raw text
+scan.
 
 A failure the document tolerates, such as a missing `::file` target under
-`ignore_invalid: true`, is a warning from `compose` and `inline-compose` that
-says where the failure is and how to fix it:
+`ignore_invalid: true`, is a warning entry that retains the reference,
+resolution evidence, and remedy. The real run can continue and launch the
+provider; a dry run retains its warning verdict and starts nothing.
 
-```text
-warning: [transclusion] file not found in `::file`
-::file ./clip.md
-resolved to clip.md
-at doc.md:6:1
-hint: create clip.md, or correct the `::file` reference
-failure: no-match
-```
-
-`--dry-run` reports the same finding for `compose`, `inline-compose`, and
-`sequence`.
-
-A schema trigger skipped as invalid is reported the same way: one
-`warning: [schema_validation] ignoring invalid schema trigger <path>: <reason>`
-row per trigger, once per invocation even though loops, retries, and repeated
-schema checks discover it again, and also suppressed by `--silent`. See
-[When a trigger is invalid](schemas.md#when-a-trigger-is-invalid).
+A schema trigger skipped as invalid is one the typed cause classification
+warning entry per trigger, once per invocation even though loops, retries,
+and repeated schema checks discover it again. It is also suppressed by
+`--silent`. See [When a trigger is invalid](schemas.md#when-a-trigger-is-invalid).
 
 ## Provider Selection
 
@@ -1058,23 +1233,50 @@ With an `agent` list, Claudine chooses the first installed provider. Claudine fo
 
 ### Model Resolution
 
-Claudine checks these tiers for the selected provider, in order.
+Claudine checks these tiers for the selected provider, in order. Tiers 1, 4,
+and 5 read the document's `model` value, which is decided by the same
+[precedence as every other property](flow-control/flow-control-reference.md#precedence);
+the environment tiers sit between them.
 
 | Tier | Inputs |
 | --- | --- |
-| 1 | Explicit caller model. `with.model` takes precedence over `model=…` and a Markdown `--model`. A CLI model keeps Tier 1 in every call it reaches, including called sequences, and outranks a runtime `set: {model: …}`. |
+| 1 | An explicit model for this document. First the invocation's model: `model=…`, `--set '{"model": …}'`, or `--model` on `compose`, `inline-compose`, or a Markdown sequence. It applies to every document the run reaches, including called sequences and `prep` and `proxy` targets, and outranks a `with.model`, including `with: {model: null}`. Then, with no invocation model, the immediate call's `with.model`, for that one target. |
 | 2 | The selected provider's declared model environment variables, in [catalog order](./provider-metadata.md#what-we-capture). |
 | 3 | The generic `MODEL` environment variable. |
-| 4 | Effective authored or runtime `model`. Live caller state takes precedence over a child document's authored model. |
-| 5 | `default-values.model`, including `--model` on data sequences, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
+| 4 | The document's effective `model`: its own authored value or a runtime `set` it made, else the model it inherits from its caller's live state. A child's own `model` beats an inherited one, and a `with.model` forwarded from an earlier hop arrives here as an inherited value. |
+| 5 | Fallbacks: `default-values.model` (including `--model` on data sequences), nearest declaration first, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
 | 6 | The provider's [configured default model](./default-models.md), read passively. |
 
 For example, with `CLAUDE_MODEL=sonnet`, `claudine sequence jobs.yaml
 --model opus` supplies a Tier 5 fallback, so Claude uses `sonnet`.
-`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude
-uses `opus` unless the task sets its own `with.model`. A
-`with: {model: null}` clears the pinned model for that call and lets
-resolution start at the environment tiers.
+`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude uses
+`opus` for every task, including one whose `with:` names or clears a model.
+Without an invocation model, a task's `with.model` is Tier 1 for that task,
+and `with: {model: null}` clears the document's model, its own and the
+inherited one, so resolution continues at the environment tiers.
+
+An empty `model` (`''`, `[]`, or a list holding only empty strings) is a
+value like any other: written in the document, it replaces the inherited
+model at Tier 4 but names no model, so resolution continues with the later
+tiers. The caller's model is never used in its place; only `model: null` or
+no `model` at all lets the inherited one through.
+
+```yaml
+# seq.yaml: model: big            # task.md: model: ''
+# the task launches with no `--model big`; MODEL, the provider's
+# configured default, or no model at all decides
+```
+
+An invocation model used to yield to a task's `with.model`; it no longer
+does. To give individual tasks different models, leave the model off the
+command line, or use a data sequence's `--model` fallback, and set the model
+on the owning document or in the task's `with:`.
+
+A target reached by `proxy` or `prep` inherits its caller's `model` when it
+leaves its own unset, independently of `agent`. A failover target that
+authors a different `agent` should author its own `model` too, or the
+caller passes `with: {model: null}`; see
+[Lifecycle — Recover from a usage cap](flow-control/lifecycle.md#recover-from-a-usage-cap-by-switching-providers).
 
 `ctx.model` holds the resolved name, or `default` when no source
 supplies one. Dry runs show the tier and source, including each task's
@@ -1102,23 +1304,27 @@ in `~/.config/opencode/opencode.jsonc`. A malformed candidate produces
 `config.provider_default_unreadable` once per source while lookup continues.
 When the lookup and the other sources yield no model, including a native
 option such as `-- --model=opencode/model`, the run reports
-`composition.model_required`.
+`agent/missing`.
 
-Its block (`OpenCode needs a model`) keeps those methods and, when the
-document's `agent` chose the provider, names that key at its line and
-column; its last line is the fix the dry run's row gives too:
+The entry lists ways to supply a model. If the prompt selected the
+provider with `agent`, its authored location identifies that key:
 
 ```text
-⤫ CompositionError: OpenCode needs a model
-┃ …
-┃ provider: from `agent` at plan.md:2:1
+■ Error: Model Selection Is Missing (agent/missing)
+┃ OpenCode needs a model in a non-interactive run, and none was given. Pass
+┃ `-m <model>`, add `model:` to the prompt's frontmatter, or configure a
+┃ default model in the provider's own settings.
 ┃
-┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
-┃ frontmatter
+┃ These environment variables can also name the model:
+┃
+┃ - `OPENCODE_MODEL`
+┃
+┃ plan.md:2:1: provider: from `agent`
 ```
 
-The refusal's code is `composition.model_required`, with the provider's
-display name in `err.detail.provider`. A sequence task that meets it fails
+The refusal's code is `agent/missing`, with `err.detail.reason` set to
+`model_required`, the provider's display name in `err.detail.provider`, and
+the variables that can name a model in `err.detail.env_vars`. A sequence task that meets it fails
 with the same code, so a `failure` handler can react to it; see
 [Sequences — a task that cannot launch](flow-control/sequences.md#a-task-that-cannot-launch).
 
@@ -1130,7 +1336,7 @@ provider and model flags supply `fm.agent` and `fm.model` as caller
 values. A Markdown sequence uses the same rule. A data sequence puts
 the flags in its root `default-values`. Combining a selection flag
 and a setter for the same key (including a null setter) reports
-`usage.invalid_argument` and exits 2.
+`command/invalid-value` and exits 2.
 
 ### Provider auto-approval with `yolo`
 
@@ -1148,12 +1354,53 @@ For Codex this disables approvals and sandboxing, allowing Git to write a
 linked worktree's metadata outside the workspace. Other providers use their
 native YOLO mode, subject to their supported session modes.
 
-`--yolo` (or `CLAUDINE_YOLO=true`) takes precedence; `yolo: false`, `null`,
-or an absent property does not enable bypass. Other types are rejected.
+`--yolo` (or `CLAUDINE_YOLO=true`) takes precedence: it requests the bypass
+for every launch of the invocation, even from a document that authors
+`yolo: false`. Without it, the document's effective `yolo` decides; `false`,
+`null`, or an unset value does not enable bypass. Other types are rejected.
 The active document's setting is re-read for retry, resume, and proxy launches.
 
-This property controls the provider session. Claudine's own shell preflight
-still requires approval or an explicit `--yolo` / `CLAUDINE_YOLO=true`.
+**YOLO never approves a shell command.** It controls the provider session
+only. Claudine's own shell commands (`::shell`, `$( … )`, lifecycle `shell`
+and shell-valued `set`) still need approval by your rules, a saved choice, or
+a prompt on a terminal, with or without YOLO. See
+[YOLO and unattended runs](pre-flight-checks.md#yolo-and-unattended-runs).
+
+**`yolo` passes down.** Like any other property, a called document inherits
+its caller's `yolo` (a sequence task, a `proxy` or `prep` target, and a
+`::file` transclusion), unless it authors its own. From highest to lowest:
+
+1. `--yolo` or `CLAUDINE_YOLO=true`, for the whole invocation
+2. the call's `with: { yolo: … }`
+3. the called document's own authored `yolo`
+4. the caller's `yolo` at the point of the call
+
+To keep one called document supervised under a `yolo: true` caller, have it
+author `yolo: false`, or turn it off at the call:
+
+```yaml
+# pipeline.yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A child that authors `yolo: true` keeps it under a `yolo: false` caller. A
+child's `yolo: null` takes the caller's value, while `with: { yolo: null }`
+clears it, leaving only a `default-values` entry or schema default to fill
+it. A document whose value should go no further declares
+`yolo: boolean(isolated)` in its own `$schema`; the documents it calls then
+inherit nothing (see
+[Isolation is the sender's decision](flow-control/flow-control-reference.md#isolation-is-the-senders-decision)).
+A transcluded `::file` child launches nothing, so for it the inherited value
+is only something its body can read.
 
 ### The `--interactive` and `--no-interactive` Flags
 
@@ -1181,36 +1428,39 @@ same refusal as an error:
 
 | Code | When | Example |
 | --- | --- | --- |
-| `composition.inline_interactive_unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
-| `composition.interactive_timeout_conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
+| `agent/unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
+| `session/conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
 
-The message names where the interactive mode came from (`from frontmatter`
-for the document, a setter, or `with:`; `from --interactive` for the flag),
-and `detail.source` carries the same word. The refusal's block also says who
-supplied each setting it names: the document's key at its line and column,
-the caller (the flag, an `interactive=` setter, a timeout's environment
-variable), the sequence that runs the task (its `with:`), a lifecycle `set`
-earlier in the run, or the `proxy` or `retry` action whose `with:` reached
-the document. Its last line is the one fix the
-dry run's row gives too:
+`err.detail.interactive_source` says where the interactive mode came from
+(`frontmatter` for the document, a setter, or `with:`; `interactive_flag` for
+`--interactive`), and the remedy the message gives follows it. The refusal's
+block also says who supplied each setting it names: the document's key at its
+line and column, the caller (the flag, an `interactive=` setter, a timeout's
+environment variable), the sequence that runs the task (its `with:`), a
+lifecycle `set` earlier in the run, or the `proxy` or `retry` action whose
+`with:` reached the document. A handler reads the same suppliers from
+`err.detail.interactive_origin` and, for `session/conflict`,
+`err.detail.timeout_origin` (each a `file`, `key`, `line`, and `column`, or a
+`supplier`). A dry
+run shows the same setting origins and remedy:
 
 ```text
-⤫ CompositionError: interactive session given a timeout
+■ Error: Conflicting Session Settings (session/conflict)
+┃ `--timeout` cannot apply to an interactive session, which never ends on a
+┃ timer.
 ┃
-┃ interactive mode (from frontmatter) cannot be used with --timeout
+┃ Drop the timeout, or run it non-interactively (`--no-interactive`, or
+┃ `interactive: false`).
 ┃
-┃ interactive: from `interactive` at plan.md:3:1
-┃ timeout: from `timeout` at plan.md:4:1
-┃
-┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
-┃ `interactive: false`)
+┃ plan.md:3:1: interactive: from `interactive`
+┃ plan.md:4:1: timeout: from `timeout`
 ```
 
 A sequence's `failure` handler tells the two refusals apart by code:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.interactive_timeout_conflict'"
+  - when: "err.code == 'session/conflict'"
     then:
       - say: "the review step cannot run interactively with a timeout"
 ```
@@ -1246,7 +1496,7 @@ or a sequence task's `with.prompt`. The report labels excluded block lines
 relative to the inline prompt. For `compose`, edit the Markdown body.
 When both `prompt:` and `sequence:` have non-null values, the document runs
 with `claudine sequence`. An inline-compose dry run reports this as
-`composition.inline_sequence_mismatch` and points to `sequence:`.
+`command/invalid-value` and points to `sequence:`.
 
 The report keeps a row for each failed inclusion. For example, two
 `::file ./child.md` directives produce two rows for a missing reference in
@@ -1255,12 +1505,14 @@ identifies the parent inclusion when the source is known.
 
 ### What it does not do
 
-A dry run is passive. Even with `--yolo` it:
+A dry run is passive. Whatever the YOLO setting, it:
 
 - runs no command: `$( … )` values, `::shell` lines and blocks, and sequence
   `shell:` and `side_effect:` tasks are skipped, and no approval is asked for;
 - fires no lifecycle event, follows no `proxy`, and runs no `prep` target or
-  loop pass; a file the document's own `initialize` creates
+  loop pass (a sequence check still reads a literal `prep` or `proxy` target
+  of an entry event to judge its required properties, see
+  [Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)); a file the document's own `initialize` creates
   (`ensure_file: [gen/notes.md, "…"]`, a `{{ … }}` target resolved from
   the document's values) and that does not exist yet, or whose contents
   it changes (an append or a frontmatter rewrite), is read as known only
@@ -1309,7 +1561,7 @@ stored in no cache; under `network: deny` it is the same refusal a real run
 reports; under `network: ask` no request is sent and the read is a
 not-checked row ("needs network approval"), since a dry run asks nothing.
 Each file and URL is read once per dry run, however many of its checks
-(inputs, inclusions, preview) and tasks read it, so every row judges the
+(inputs, inclusions, preview) and tasks read it, so every finding judges the
 same bytes: a prompt, an included file, a `$schema` file, and a referenced
 sequence file are each opened once; see [`claudine sequence` → Dry run](../cli/sequence.md#dry-run).
 
@@ -1344,10 +1596,10 @@ refused at its field (see
 Every other setting Claudine reads from the prepared document is judged the
 same way, by the schema check the run makes before it starts the provider:
 `mode: true`, or `choice: true` with `mode: "{{ choice }}"`, is
-`composition.schema_validation` at `mode`, as are `exit_expressions: 5`, a
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` at `mode`, as are `exit_expressions: 5`, a
 `description` list, and a lifecycle action's argument of the wrong type
 (`length: [true]`); an `exit_expressions` rule the runaway guards cannot use
-is `config.invalid` (see
+is `config/invalid-value` (see
 [Timeouts → Configuration surface](timeouts.md#configuration-surface)).
 A failed prompt preview still reports launch settings the early schema can
 judge. For example, `mode: true` beside a body containing `{{ 3 / 0 }}` produces
@@ -1365,16 +1617,31 @@ and its finding lists each source it read, in order:
 
 ```text
 release.md
-  ✗ no provider for this document; a non-interactive run fails here
-      1. --provider flag   not given
-      2. release.md agent  not set
-      hint: add `agent: <provider>` to release.md, or run with `--provider
-            <provider>`
+  ■ Error: Agent Selection Is Missing (agent/missing)
+  ┃ Nothing selects a provider here.
+  ┃
+  ┃ Add `agent: <provider>` to `release.md`, or run with `--provider
+  ┃ <provider>`.
+  ┃
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - release.md agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
 ```
+
+A handler or a script reading `--json` gets the same list as
+`detail.consulted`: one `{source, state, value}` entry per place, where
+`state` is `not_given`, `not_set`, `chosen`, `at_launch`, or `unusable`.
 
 The chosen provider is also what the document composes with, as in a
 real run: `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name it,
-and `env.YOLO` is `--yolo` or the document's `yolo:`. A Goose document
+and `env.YOLO` is the bypass the launch would request: `true` under
+`--yolo` or `CLAUDINE_YOLO=true`, else the document's effective `yolo`,
+including a value it inherits or receives through `with:`. The dry run reads
+that value from frontmatter alone, running nothing; when it cannot be read
+before launch and the invocation did not request the bypass, what reads
+`env.YOLO` is `not checked`. A Goose document
 whose body sits under `::block when="env.AGENT == 'goose'"` is previewed;
 under `ctx.agent == 'claude'` it is an empty prompt in both runs. When no
 provider is chosen before launch (the picker asks), what reads them is
@@ -1384,8 +1651,8 @@ Before it composes, a real run walks the document to approve its
 commands, and the dry run makes the same walk. That walk refuses a
 command or inclusion whose shape depends on a value it cannot evaluate as
 composition will, whatever the value is: here `topic` holds a shell
-probe, so `::file ./{{ topic }}.md` is an error row (`dm.shell.failure`,
-"dynamic command shape") in the dry run and stops the real run with exit
+probe, so `::file ./{{ topic }}.md` is an error entry (`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`,
+titled "Shell Command Shape Is Not Known Before the Run") in the dry run and stops the real run with exit
 `1`. A literal `topic`, or one supplied with `--set`, is not refused.
 
 ```markdown
@@ -1405,6 +1672,59 @@ For example, if a prologue contains only an interpolation that yields nothing,
 add an unconditional line to the body or write text in the prologue.
 In inline composition, write prompt text in the value that supplied the
 prompt, such as `prompt: "Review this draft."`.
+
+A required, non-eager property is not a missing input. The dry run runs the
+same [admission check](#checking-a-deferred-property-before-launch) a real
+run makes before `start`, from the document's values and lifecycle, and
+reports each finding as one `output/required-property` row at the
+property's declaration in `$schema` (in a root union, the alternative the
+document can still match). For a property declared in a referenced schema
+file, the row points at the document's `$schema` line, or at the list entry
+that names the file, and names the file's declaration as a related location:
+
+| Finding | Severity | Exit |
+|---|---|---|
+| A `compose` prompt, run directly or as a sequence task or body step, whose property is certainly missing, so a real run refuses it | error | `2` |
+| Any other finding, including every `inline-compose` finding | warning | `1` |
+| A property the run writes before this prompt (an earlier task, an enclosing container's event, or the document's own `initialize` rewriting its file) | ``ℹ not checked: completion of `…` `` | unchanged |
+
+```text
+prompt.md
+  ■ Error: Required Prompt Property (output/required-property)
+  ┃ The required property `revision` is missing at completion. Supply it at
+  ┃ launch, set it in a lifecycle action that runs before completion, or mark
+  ┃ it eager so the caller is asked for it.
+  ┃
+  ┃ prompt.md:4:5
+  ┃   agent: goose
+  ┃   $schema:
+  ┃ ▶     revision: string(required)
+  ┃       ^
+  ┃   ---
+```
+
+A writer the dry run can see settles the property: the same `prompt.md` with
+`start: [{ set: { revision: ready } }]`, or run with `revision=ready`, checks
+clean. A `set` in the `initialize` of a document with no `loop:` does not
+supply the property (its writes end with the event), so the dry run grades
+it as the real run's refusal. What `initialize` writes to the file on disk,
+or assigns in a looping document, is known only at launch, so that property
+is reported as not checked instead of graded.
+
+The dry run fires no `initialize`, while the real check runs after it. A
+document whose `initialize` always `skip`s or `proxy`s never reaches that
+check, so it gets no row; one whose `initialize` does so only under a
+`when:` the dry run cannot decide gets a warning instead of an error:
+
+```yaml
+---
+$schema:
+  revision: string(required)
+initialize:
+  - skip        # the real run ends here: no admission check, no launch
+---
+Review revision {{ revision }}.
+```
 
 On a terminal, a choice a real run would ask for (no provider, several
 listed providers installed, a missing input it can prompt for) is a warning;
@@ -1430,15 +1750,15 @@ each kind of task.
 
 ### Output and exit status
 
-- **stderr**: the report, one block per document or task, ending with a
+- **stderr**: the report, with finding entries grouped by document or task, ending with a
   summary such as `Dry run found 1 error and 0 warnings; 1 check not run.
   Previewed 1 of 1 task.`
 - **stdout**: each composed preview, the prompt the provider would receive.
 - `--json` (only with `--dry-run`) prints one JSON report (`file`,
   `outcome`, `diagnostics`, `summary`) on stdout instead, and nothing on
-  stderr. Each diagnostic carries its `code`, `severity`, `message`, and
-  `source` location, so a script can tell findings apart without reading
-  message text.
+  stderr. Classified diagnostics carry `code`, `severity`, and `message`. `location`
+  includes any proven authored position. Scripts can select findings by
+  `code` and read their typed `detail`.
 - The exit status is `2` for errors, `1` for warnings alone, and `0` for a clean or informational report. Each failure appears in the report as a finding.
 - A refused command line, such as `--json` without `--dry-run`, also exits
   `2`, with its usage message on stderr and no report or JSON.
@@ -1472,8 +1792,8 @@ A template schema (one whose `{{ … }}` slots read files or URLs) resolves
 through the same schema-slot session the document was composed with, so the
 verdict judges the snapshot composition already approved: a read the
 captured `permissions` (or the network permission) allow resolves without
-asking, one they do not is `dm.schema.slot_approval_required`, and a URL
-read under `network: deny` is `dm.schema.slot_network_denied`, exactly as
+asking, one they do not is `schema/not-approved/non-interactive`, and a URL
+read under `network: deny` is `schema/not-approved/rejected`, exactly as
 `md compose` decides it.
 
 ```yaml
@@ -1512,8 +1832,8 @@ The rules:
   type and cleanup rules apply instead. This can weaken Claudine's type; the
   lifecycle parser still enforces what can run.
 - **Selection adds no required inputs.** The trigger payloads declare nothing
-  required. `compose` keeps its unphased verdict and `inline-compose` keeps
-  `SchemaPhase::Launch`, exactly as described below.
+  required. Both `compose` and `inline-compose` keep `SchemaPhase::Launch`,
+  exactly as described below.
 - **Two decisions still read only the authored `$schema`:** which argument
   tokens are setters ([type-aware ownership](argv-normalization.md#type-aware-ownership)),
   and which caller values are eager files to complete before `initialize`
@@ -1542,8 +1862,8 @@ The rules:
   contributes nothing to the effective schema; the valid triggers still
   apply. Claudine records it before the authored `$schema` resolves, so every
   preliminary check and the launch carry it, and prints one
-  `warning: [schema_validation] ignoring invalid schema trigger …` row per
-  trigger per invocation, before an unrelated error if the launch then fails.
+  the typed cause classification warning entry per trigger per invocation,
+  before an unrelated error if the launch then fails.
   It is never a composition error. A `$schema` naming a trigger file still
   fails (see
   [When a trigger is invalid](schemas.md#when-a-trigger-is-invalid)).
@@ -1576,7 +1896,14 @@ authored it**.
 | a prompt task's `with:` | the sequence document that wrote the task (one a root `sequence:` names included), or the `kind: task`/`kind: group` file that wrote it |
 | a `proxy.with:` or `prep.with:` | the document whose lifecycle holds the directive, not the target |
 | a `retry.with:` | the retried document itself |
+| a value inherited from a caller | the file that supplied it, through any number of calls; a runtime `set` value resolves beside the document that wrote it |
+| a row written in a list file or selected with `-> items` | that file, for explicit `./` and `../` paths |
 | the document's own frontmatter | the document |
+
+Where a document and its caller both contribute leaves to one mapping, each
+leaf resolves from its own supplier: a caller in `router/` passing
+`inputs.spec: ./spec.md` and a child in `tasks/` authoring
+`inputs.notes: ./notes.md` read `router/spec.md` and `tasks/notes.md`.
 
 Opening a repository through a symbolic link preserves that rule. If
 `workspace/root.yaml` calls `tasks/review.yaml`, `with: {notes: ./notes.md}`
@@ -1612,19 +1939,114 @@ references remain remote identities and are never sent through a local
 candidate plan or filesystem probe. Recursive lazy references have no single
 unprobed identity and fail with guidance to declare `file(eager)`.
 
-The raw caller value remains unchanged for identity and fresh preparation. The
-materialized semantic value is the native absolute path or typed remote
-identity consumed by frontmatter expressions, path functions, validation, and
-lifecycle state. Markdown body interpolation uses a separate portable
-presentation value, so Windows can render `/` separators without changing the
-native identity. Absent and explicit-null properties, ordinary strings, and
-document-owned file references are not caller-materialized.
+The raw caller value remains unchanged for fresh preparation. Absent and
+explicit-null properties, ordinary strings, and values a `[file, string]`
+union leaves ambiguous are not materialized.
+
+#### Spelling and identity
+
+A materialized local file has two faces:
+
+- its **spelling**, the text the document reads: the Git-style path from the
+  root of the launch checkout, with `/` separators. A caller in
+  `/work/repo/sub` who passes `spec=mod.md` reads `spec` as `sub/mod.md`;
+- its **identity**, the absolute path that was selected plus the context that
+  selected it. File operations use the identity, so moving the text into
+  another document cannot make it name another file.
+
+| Where the value is used | What it uses |
+|---|---|
+| Body prose, effective frontmatter, lifecycle messages, comparisons, string functions, shell placeholders | The spelling |
+| File operands of `absolute()`, `relative()`, `file_exists()`, `frontmatter()`, `load_data()`, `link()`, and `code_link()`; lifecycle file actions; `proxy` and `prep` targets; `::file {{ spec }}` and `::code {{ spec }}` | The identity, with the checks a file selected at that site gets |
+| A direct copy: a nested member or list item, a lifecycle `set`, a whole-value `with:` expression such as `spec: "{{ spec }}"` | Both: the copy keeps the identity |
+| Text a string operation builds, such as `dirname(spec) + '/plan.md'` | Neither: it is new text, found by ordinary lookup from the file that wrote it |
+
+Caller values, document values and defaults, and `with:` values that select
+the same file show the same spelling. Because the spelling comes from the
+launch checkout, the one that also supplies `ctx.repo_root` and the Git file
+lists, a document can ask whether its input has uncommitted changes:
+
+```yaml
+$schema:
+    spec: file(required;eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"
+```
+
+A linked worktree uses its own root. A file outside the launch checkout, in
+a nested or separate checkout, or in a run with no checkout is spelled as an
+absolute path. A caller's lazy value binds to its first planned candidate
+without checking that it exists, while a document's own lazy value, such as
+`out: ./out/new.md`, keeps the text it was written with and is found when
+something uses it. [File References](biscuit-file/docs/topics/file-references.md)
+describes how the file is selected, and Darkmatter's
+[Schema Validation](darkmatter/docs/inline/schema-validation.md) gives the
+complete spelling rules.
+
+A shell placeholder receives the spelling. A command that may run below the
+launch root, or anywhere else, should pass the identity instead:
+
+```yaml
+start:
+    - shell: 'wc -l -- "{{ absolute(spec) }}"'
+```
+
+Pre-flight approves the same arguments the command runs with, so a command
+approved by its exact text needs approving again when its rendered arguments
+change. To build the path of a sibling file, start from the identity too:
+`ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"`.
+A lifecycle action that stores the file in another document's frontmatter
+writes a reference that selects the same file from there (`sub/mod.md`,
+`&/sub/mod.md`, or an absolute path), and fails before writing, with
+`system/file/unrepresentable-reference`, when no such reference exists; see
+Darkmatter's [lifecycle error handling](darkmatter/docs/topics/lifecycle/error-handling.md).
+
+#### A receiving document with a same-named neighbor
+
+The identity is what lets a document use a file it was handed even when a
+file of the same name sits beside it. Run from `/work/repo`, where both
+`sub/mod.md` and `docs/sub/mod.md` exist:
+
+```bash
+claudine compose docs/receiver.md spec=sub/mod.md
+```
+
+```markdown
+---
+$schema:
+    spec: file(required;eager)
+success:
+    - proxy: ./child.md
+---
+Review {{ spec }} at {{ absolute(spec) }}.
+
+::file {{ spec }}
+```
+
+| In `docs/receiver.md` | Addresses |
+|---|---|
+| `{{ spec }}` | the text `sub/mod.md` |
+| `{{ absolute(spec) }}` | `/work/repo/sub/mod.md` |
+| `::file {{ spec }}` | `/work/repo/sub/mod.md` |
+| `spec` as `docs/child.md` inherits it through the `proxy` | `/work/repo/sub/mod.md`, still shown as `sub/mod.md` |
+| a plain string `'sub/mod.md'` written in the document | `docs/sub/mod.md`, by ordinary lookup from `docs/` |
+
+#### Children, retries, and loops
 
 Proxy, retry, resume, inline-compose, and sequence/task entry preserve the same
 raw value and per-property origin, for caller and `with` records alike. Fresh reads rematerialize them against the
-new active schema; a reused loop plan keeps its installed semantic identity.
+new active schema; a reused loop plan keeps its installed binding, and a
+retry or resume keeps the binding while it is live.
 Neither route recaptures process CWD, and a proxy target cannot re-anchor a
 caller-owned value merely because it declares a different file mode.
+
+A property a child inherits carries its identity. An explicit input (`with:`)
+replaces it, along with its own origin, and outranks the child's own default
+for the property under the usual
+[precedence](flow-control/flow-control-reference.md#precedence); a default
+the child does use resolves from the child. Writing the same text as a plain
+string, such as `set: {spec: "sub/mod.md"}`, clears the identity: the value
+is found again by ordinary lookup from the document that wrote it. An
+`isolated` property stays with the sender unless it is supplied explicitly.
 
 ## Lifecycle Integration
 
@@ -1648,7 +2070,7 @@ Each lifecycle property interpolates **when its event fires**, not during the in
 
 ### Loop vs lifecycle interpolation
 
-Claudine renders `{{ … }}` templates on two frontmatter surfaces: **loop action values** (`set`/`append`/`prepend`/`merge`, via `looping::actions::render_action_value`) and **lifecycle event text** (via the Darkmatter DM2 substrate `SubtreeCompose`). The loop/capability API keeps the positional spelling `set(key, value)`; Claudine lifecycle YAML uses only `set: {property: value}`. Both consume the *same* Darkmatter expression core — `parse` / `evaluate` / `ExpressionFinder` / `scalar_string` over an `EvaluationLookup` — so the loop renderer is **not** a second expression engine; it is a loop-specific value renderer sharing that core. A [shared conformance matrix](../../lib/src/composition/interpolation_conformance.rs) pins the overlap: literal/mixed strings, whole-value typed expansion, arrays/objects, the `fm` namespace, functions, string-literal escaping, and malformed-expression fail-closed behavior all resolve **identically** from the same input and state.
+Claudine renders `{{ … }}` templates on two frontmatter surfaces: **loop action values** (`set`/`append`/`prepend`/`merge`, via `looping::actions::render_action_value`) and **lifecycle event text** (via the Darkmatter DM2 substrate `SubtreeCompose`). The loop action grammar keeps its own `set(prop, value)` operation; a Claudine lifecycle event writes `set: {property: value}` or the call `set('property', value)`, whose arguments are expressions evaluated by the same core, never rendered as templates. Both consume the *same* Darkmatter expression core — `parse` / `evaluate` / `ExpressionFinder` / `scalar_string` over an `EvaluationLookup` — so the loop renderer is **not** a second expression engine; it is a loop-specific value renderer sharing that core. A [shared conformance matrix](../../lib/src/composition/interpolation_conformance.rs) pins the overlap: literal/mixed strings, whole-value typed expansion, arrays/objects, the `fm` namespace, functions, string-literal escaping, and malformed-expression fail-closed behavior all resolve **identically** from the same input and state.
 
 Two differences remain between the renderers:
 
@@ -1692,13 +2114,14 @@ A setter (`count=abc`), a sequence task's `with:`, a `proxy.with:` or
 `retry.with:`, or a lifecycle `set` replaces the value the document writes. A failure about that
 value names who supplied it, never the line it replaced: a dry-run row gives
 the file alone (or the task's `with:` value where it is written), and the
-live error block shows no excerpt of the document's line.
+live entry shows no excerpt of the document's line.
 
 ```text
 $ claudine compose review.md count=abc --dry-run --json
-"code": "dm.schema.type_mismatch",
-"message": "\"abc\" is not of type \"number\" (the value came from the command-line setter `count=abc`)",
-"source": { "file": "/work/review.md", "line": null, "column": null, "inserted": false }
+"code": "parameters/invalid-type",
+"origin": "caller",
+"location": { "file": "/work/review.md" },
+"detail": { "reason": "type_mismatch", "via": "setter", "property": "/count" }
 ```
 
 The supplier is the one that won the key: after
@@ -1716,20 +2139,109 @@ For each property declared in `$schema`, claudine routes the validation outcome 
 | Outcome                | Required                                                            | Optional                                                                                |
 | ---------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Present and valid      | continue                                                            | continue                                                                                |
-| Present as `null`      | takes the default if one is declared; otherwise judged by its type, so `string(required)` is a hard `SchemaValidation` abort and a null-admitting type is valid | takes the default if one is declared; otherwise treated as absent (valid) |
-| Missing                | prompt in Interactive Mode when allowed; otherwise `MissingProperties` | continue                                                                                |
+| Present as `null`      | takes the default if one is declared; a `null` the document writes for a non-eager property is deferred at launch like a missing one; otherwise judged by its type, so `string(required)` is a hard `SchemaValidation` abort and a null-admitting type is valid | takes the default if one is declared; otherwise treated as absent (valid) |
+| Missing                | for a `required; eager` property, prompt in Interactive Mode when allowed, otherwise `MissingProperties`; a non-eager one is deferred to completion ([when it is due](#when-a-required-property-is-due)) | continue                                                                                |
 | Present but invalid    | hard `SchemaValidation` abort (no prompt, no recovery)              | the value is dropped from the prompt context with a warning, and composition retries once |
 
 The drop-and-retry for invalid optionals is automatic, and each drop prints a
-warning naming the value and why it failed:
+warning entry naming the value and why it failed:
 
 ```text
-warning: dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
+■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+┃ the rule.
+┃
+┃ The validator reported: `"missing" is not one of "a"`
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ opt.md:2:8
+┃ ▶ topic: missing
+┃          ^
 ```
+
+The entry's code is the one the schema problem has (here
+`parameters/invalid-value`, because `missing` is not a member of the enum).
+When the value has an authored location, as here, the entry shows that
+location and the line as written.
 
 When a setter or a task's `with:` supplied the invalid value, only that value
 is reported (`from override`), without a document line; the value the document
 writes for the same property is not blamed.
+
+#### When one member of an optional object fails
+
+Claudine drops whole top-level properties, never a part of one. When the
+problem is a key *inside* an optional object, the warning names that key and
+says which property was discarded with it. Here `settings` declares one key,
+`keep`, and the document misspells it:
+
+```yaml
+---
+$schema:
+  settings:
+    $constraints: {closed: true}
+    keep: string
+settings:
+  keeep: x
+---
+```
+
+```text
+■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown)
+┃ `/settings/keeep` is not a key the schema declares inside `settings`.
+┃ Remove it, or rename it to a key the schema declares.
+┃
+┃ Did you mean:
+┃
+┃ - `keep`
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on
+┃ without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:6:1
+┃       $constraints: {closed: true}
+┃       keep: string
+┃ ▶ settings:
+┃   ^
+┃ ▶   keeep: x
+┃   ---
+```
+
+The location is the discarded property, and every line it spans is marked: a
+real run and a dry run show the same lines. A value a caller supplied
+(`--set`, a task's `with:`) is not written in the document, so its warning
+names the file alone. So does a value dropped after an `initialize` handler
+ran, because the handler may have rewritten the file since it was read.
+
+The record keeps the two apart, so a script reading `--dry-run --json` can
+tell what to fix from what the run lost:
+
+| Field | Meaning | Here |
+| --- | --- | --- |
+| `detail.property` | the top-level property the run discarded | `settings` |
+| `detail.pointer` | the JSON Pointer of the member that failed, when the problem lies inside the value | `/settings/keeep` |
+| `detail.offending_properties` | every key the schema does not declare, for `parameters/unknown` | `["keeep"]` |
+| `detail.suggestions` | the declared key the author most likely meant | `["keep"]` |
+| `detail.replacement` | the schema author's `removed(…)` text, for `parameters/removed` | |
+
+The same holds for the other problems a member can have. A key the schema
+declares as `legacy: "removed(use keep instead)"` is a `parameters/removed`
+warning at `/settings/legacy` that quotes `use keep instead`; a required key
+the object lacks is `parameters/missing` at that key's pointer
+(`/settings/keep`); a member that is not a usable file reference is
+`parameters/malformed-path`, `parameters/missing-file`, or
+`system/file/not-readable` at the member (`/settings/source`). For a wrong
+type or a broken rule, the message names the property and adds "The refused
+part of the value is at `/config/size`."
 
 It applies only to an optional, non-eager property of the authored `$schema`;
 an invalid Claudine control fails the launch instead. It also depends on the
@@ -1742,9 +2254,9 @@ route that composes the document:
 | a sequence `prompt:` task's document, and a body step of a nested or referenced sequence | refused: the task fails before it launches |
 
 A `--dry-run` grades the value the way its route does: a value the run would
-drop is a `composition.optional_dropped` warning row with the same message
+drop is a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` warning entry with the same message
 (exit 1 when no error is present). A value the run would refuse appears as
-the schema's error row.
+the schema's error entry.
 
 An invalid **required** value stops the run before anything is dropped, so
 its error lists that value alone. A dry run shows the same error and, beside
@@ -1762,8 +2274,39 @@ $schema:
 ```
 
 ```text
-⚠ dropped optional schema property `topic` (from frontmatter, at composition): "missing" is not one of "a"
-✗ "many" is not of type "number"
+doc.md
+  ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+  ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+  ┃ the rule.
+  ┃
+  ┃ The validator reported: `"missing" is not one of "a"`
+  ┃
+  ┃ The run discarded this optional value and goes on without it.
+  ┃
+  ┃ It was discarded while the document was composed.
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:2:8
+  ┃ ▶ topic: "{{ 'missing' }}"   # optional, enum(a)
+  ┃          ^
+
+  ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+  ┃ `/count` has the wrong type for its declaration. Change the value to the
+  ┃ declared type.
+  ┃
+  ┃ The validator reported: `"many" is not of type "number"`
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:3:8
+  ┃   ---
+  ┃   topic: "{{ 'missing' }}"   # optional, enum(a)
+  ┃ ▶ count: many                # required number
+  ┃   $schema:
+  ┃     topic: enum(a)
+  ┃
+  ┃ property: count
 ```
 
 `Missing` means a top-level property is absent. A field missing *inside* a
@@ -1771,21 +2314,31 @@ value is that value's problem, routed by the property's own row: with
 `config: '{ name: string(required) }(required)'` and `config: {}`, `config` is
 present but invalid, never a `name` property to collect. Every report keeps
 the problem's JSON Pointer: that `SchemaValidation` message reads
-`/config: "name" is a required property`, and a dropped optional's reason
-leads with the pointer when the problem lies inside the value
-(`/content_policy/1: "Duration(3mo)" is not valid under any of the schemas …`).
+`/config: "name" is a required property`, and a dropped optional's warning
+sends the pointer as its own fact, `detail.pointer`, when the problem
+lies inside the value (`/content_policy/1`, or `/config/name` for the missing
+key), beside the validator's words in `detail.validator_message`
+(`"Duration(3mo)" is not valid under any of the schemas …`) for a wrong type
+or a broken rule.
 
-The `Missing` row above is the **launch** view, and it splits by mode and by
-constraint. `eager` means "validate at launch when present"; `required` means
-"the value must be present by the time the composition completes".
+The `Missing` row above is the **launch** view of an agent prompt, and it
+splits by constraint, the same way for `compose` and `inline-compose`. `eager`
+means "validate at launch when present"; `required` means "the value must be
+present by the time the composition completes".
 
-| Declaration | `compose` at launch | `inline-compose` at launch | Both at completion |
-|---|---|---|---|
-| `eager`, not required | validate when present; absence continues | validate when present; absence continues | valid if present |
-| `required; eager` | prompt when allowed, otherwise `MissingProperties` | prompt when allowed, otherwise `MissingProperties` | must be present and valid |
-| `required`, not eager | judged after the document's own expression has run: prompt when allowed, otherwise `MissingProperties` | absent: never prompted, never a launch error (deferred); present, `null` included: type-checked | must be present and valid |
-| `generated; required` | exempt from launch collection | exempt from launch collection | must be present and valid |
-| neither | continue | continue | valid if present |
+| Declaration | At launch (`compose` and `inline-compose`) | At completion |
+|---|---|---|
+| `eager`, not required | validate when present; absence continues | valid if present |
+| `required; eager` | judged after the document's own expression has run: prompt when allowed, otherwise `MissingProperties` | must be present and valid |
+| `required`, not eager | absent, or `null` written by the document: never prompted, never a launch error (deferred); a supplied value, a caller's `null` included: type-checked | must be present and valid |
+| `generated; required` | exempt from launch collection | must be present and valid |
+| neither | continue | valid if present |
+
+A sequence or group container is not a prompt: it needs every `required`
+input it declares before its first task, whether its list is written inline or
+in a file it references. A body step that sends the document's own prompt to
+a provider is a prompt, and follows the table above (see
+[Sequences → Container inputs and prompt inputs](flow-control/sequences.md#container-inputs-and-prompt-inputs)).
 
 `eager` controls validation timing and `required` controls presence. Therefore
 `file(eager)` expresses an optional file that is resolved and validated at
@@ -1803,13 +2356,15 @@ marks the property as using its default:
 $schema:
   retries: number(required; default(3))   # absent or null: runs with retries = 3
   depth: number(default(2))               # absent or null: runs with depth = 2
-  topic: string(required)                 # absent: prompted, as before
-  count: number(required)                 # `count: null`: judged by type; null is not a number
+  topic: string(required; eager)          # absent: prompted, as before
+  count: number(required)                 # `count=null` from a caller: judged by type; null is not a number
 ```
 
 - A missing key and an explicit `null` are the same value. `required` asks
   only whether the key was written: `count: null` meets it and then fails
-  the `number` type, while a missing `count` is a missing property. The
+  the `number` type, while a missing `count` is a missing property. At an
+  agent prompt's launch, a `count: null` the document writes for a non-eager
+  property is instead a placeholder, deferred to completion. The
   full rule is SimplifiedSchema's
   [Validation](../../../simplified-schema/docs/topics/validation.md) page.
 - Earlier releases treated an optional property's default as documentation
@@ -1830,7 +2385,7 @@ SimplifiedSchema when an actor inside the run is meant to produce the value.
 
 ### Interactive Mode
 
-When required properties are missing, claudine offers to collect them interactively. Interactive Mode is allowed only when **every** condition is true:
+When properties due at launch are missing (a prompt's `required; eager` properties, or any `required` input of a sequence or group container), claudine offers to collect them interactively. A required, non-eager property of a prompt is never collected; it is due at the [completion verdict](#when-a-required-property-is-due). Interactive Mode is allowed only when **every** condition is true:
 
 1. `prompt_for_missing` is `true` (the default user-config value),
 2. stdin is attached to a TTY,
@@ -1944,14 +2499,29 @@ missing include blocks launch through the existing typed diagnostic.
 `--dry-run` fires no `initialize` and follows no proxy, so a dependency that
 only initialization creates can still fail discovery. Sequences retain their
 separate static-preflight boundary: create required includes **before starting
-the sequence**. A prior task in that sequence cannot satisfy preflight. A task's
-prompt is composed before its own initialization; changes to an existing
-include during that initialization do not enter that already-composed prompt.
+the sequence**. A prior task in that sequence cannot satisfy preflight. At its
+turn, a `prompt:` task whose document declares `initialize` is composed once
+before that event, then reread after it: the reread's schema verdict, prompt,
+and admission check are the ones the launch uses, as for `compose`. So an
+`initialize` `set_frontmatter` on the task's own document, or a change it makes
+to an existing include, reaches the prompt the agent receives.
 
 
 A document declaring an `initialize` lifecycle stack defers the full invocation-boundary verdict and missing-value collection. Explicitly supplied eager file partials are still completed before initialization, as described above. `initialize` runs before schema validation (R4), and it can add or repair the very property a verdict would reject — writing frontmatter with `set_frontmatter`, or producing a file a `file`-typed property points at. Judging first would fail the document for a violation the next stage is about to fix, and prompting the caller would ask a question the document is about to answer itself.
 
-The verdict is instead reached by the **stabilized reread**: canonical preparation re-reads the document after `initialize` returns and validates that read. A violation that survives `initialize` is therefore reported *after* the document's own `initialize` has run and *through* its own `blocked`/`finalize` stacks, as the same typed `CompositionError` a directly-invoked document reports. A proxied target follows the identical order through its staged bootstrap, which is what makes the diagnostic route-independent.
+The verdict is instead reached by the **stabilized reread**: canonical preparation re-reads the document after `initialize` returns and validates that read. A violation that survives `initialize` is therefore reported *after* the document's own `initialize` has run and *through* its own `blocked`/`finalize` stacks, as the same typed `CompositionError` a directly-invoked document reports. A proxied target follows the identical order through its staged bootstrap, and a sequence `prompt:` task's document through the reread its launch makes after its `initialize`, which is what makes the diagnostic route-independent. For example, with this task document, `claudine compose needs.md` and a sequence task `prompt: ./needs.md` both deliver `Summary: ready` and pass the completion check:
+
+```markdown
+---
+$schema:
+  summary: string(required)
+initialize:
+  - set_frontmatter: ["./needs.md", "summary", "ready"]
+---
+Summary: {{ summary || '(pending)' }}
+```
+
+The sequence's pre-flight check and `--dry-run` count such a rewrite as a value supplied before the check, so they report no missing `summary` for it. A `set` in the same `initialize` is different: its writes end with the event, so the reread does not see them and the property is still missing.
 
 Documents without an `initialize` are unaffected: nothing can change their frontmatter between the read and the verdict, so they are judged where they are read.
 
@@ -1976,10 +2546,10 @@ For every flavor (`compose`, `inline-compose`, `sequence`):
 3. Compose through Darkmatter.
 4. Build the effective schema for the composed document.
 5. Validate effective frontmatter.
-6. If required values are missing and Interactive Mode is allowed: collect, apply as overrides, re-compose, re-validate.
+6. If values due at launch are missing and Interactive Mode is allowed: collect, apply as overrides, re-compose, re-validate.
 7. Proceed to provider/model resolution only after validation succeeds.
 
-`inline-compose` validates at `SchemaPhase::Launch` (see [Inline Composition](#inline-composition)); `compose` keeps the unphased authoring verdict. A required property whose own expression resolved to `null` after composition is a `MissingProperties` gap for `compose` — collected interactively once, or a launch error when Interactive Mode is denied — and is never a wrong-type failure. `inline-compose` never prompts for a required, non-eager property and never refuses to launch over its absence; the completion verdict is where that is reported. A value it does have is judged by its declared type at launch, so one that resolves to `null` for a type that does not admit `null` refuses the launch. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
+`compose` and `inline-compose` both validate an agent prompt at `SchemaPhase::Launch` (see [Required vs Optional](#required-vs-optional)). Only a missing `required; eager` property is collected interactively once, or is a launch error when Interactive Mode is denied; that includes an eager property whose own expression resolved to `null`, which is a gap and never a wrong-type failure. Neither mode prompts for a required, non-eager property or refuses to launch over its absence, or over a `null` the document wrote for it; the completion verdict is where that is reported, and `compose` refuses before `start` only when the admission check proves the property cannot arrive (see [Checking a deferred property before launch](#checking-a-deferred-property-before-launch)). A value supplied for it is judged by its declared type at launch, so a caller's `null` for a type that does not admit `null` refuses the launch. A sequence or group container's own required inputs are still all due before its first task. A non-string `prompt` still surfaces as `PromptPropertyWrongType` before schema scrubbing; a *missing* `prompt` is judged only after eager collection and caller overlays, so it surfaces as `PromptPropertyMissing` only when no layer supplies one. The original `$schema` declaration is preserved byte-for-byte during the inline rewrite — interactive values collected for one run are never written back to the source file.
 
 Source loading (shared by all three commands) parses frontmatter strictly. A document whose `---` block contains malformed YAML — e.g. inconsistent block-scalar indentation — surfaces as a `FrontmatterParse` error that renders Darkmatter's rich frontmatter-parse block (file link, YAML location, offending-line excerpt), not as a misleading `PromptPropertyMissing`.
 
@@ -1995,7 +2565,7 @@ Plain `ctx.*` in a composed document describes the caller's **launch context** �
 
 - **One owner.** The launch anchor and the launch repository/topology/host evidence are paired as a single operation on `InvocationContext` (`capture_launch_context` for a fresh document epoch, `extend_launch_context` for a same-epoch reread), together with the environment of the document that context is a view of (see [One Environment per Document](#one-environment-per-document)). A caller cannot combine a launch directory with prompt-derived evidence, so moving a prompt, task, group, overlay, or system-prompt file cannot change launch-facing `ctx.*` values (`ctx.area`, `ctx.repo_root`, `ctx.current_packages`, …). A source stored in another repository never substitutes that repository for the launch repository.
 - **`ctx.cwd` is invocation state.** Darkmatter exposes the absolute, portable launch directory through its no-I/O `Invocation` context group. Supplied invocation evidence never rediscovers the process CWD; ambient compatibility capture reports `null` with a partial-capture diagnostic if its one boundary read fails.
-- **Caller file parameters retain their authoring anchor.** Darkmatter materializes only overrides whose selected effective schema arm is `file` or `file(eager)`. Lazy local values retain the first unprobed candidate, eager values select the first existing file, recursive lazy values are rejected, and remote lazy values remain URLs. The raw override stays in the input layer while effective frontmatter and expressions receive the anchored absolute value, so later document handoffs cannot reinterpret the caller's relative text.
+- **Caller file parameters retain their authoring anchor.** Darkmatter materializes only overrides whose selected effective schema arm is `file` or `file(eager)`. Lazy local values retain the first unprobed candidate, eager values select the first existing file, recursive lazy values are rejected, and remote lazy values remain URLs. The raw override stays in the input layer while effective frontmatter and expressions receive the selected file: spelled from the launch checkout's root (`sub/mod.md`) and bound to the absolute path it selected, so later document handoffs cannot reinterpret the caller's relative text. See [Spelling and identity](#spelling-and-identity).
 - **`ctx` is evaluated once for each composition run.** A composition run is one document being composed and executed: a document invoked directly or adopted through `proxy`, each sequence step (a concurrent group shares one capture until a sibling re-enters), each loop iteration, and each retry or resume attempt. Transclusion does not start a run: a document and every file it includes share one `ctx`. `current` is observed once per lifecycle event. Each run prepares one target-adjusted early-binding snapshot after provider/model resolution — a new document epoch — and reuses that exact snapshot through shell preflight, body and effective-frontmatter composition, schema evaluation, loop conditions, and every lifecycle event of the run. Only the groups the run's composed tree names are captured, so a run that names no Git fact observes no Git state.
 - **Git working state belongs to the run; everything else to the invocation.** Git working state — `branch`, `worktree`, `merge_conflicts`, the staged, dirty, and untracked file keys, and `recent_commits` — can change between runs, including by another process, so each run observes it once, on the run's first request for it, and holds it for the rest of the run. Which run first mentioned a property has no effect on what a later run sees. The launch directory, repository identity, package topology, area, host facts, languages, and documents are observed once per invocation and never rediscovered, so a hop cannot move `ctx.cwd` or `ctx.repo_root`. The environment sits between the two: each document captures it once and every run of that document reuses it (see [One Environment per Document](#one-environment-per-document)).
 
@@ -2278,7 +2848,7 @@ failure:
     - retry:
         max_attempts: 2
         with:
-            reason: "{{ err.msg }}"
+            reason: "{{ err.message }}"
 ```
 
 **Launch identity is rebuilt at the fresh-read boundary, not snapshotted at adoption.** Every retry/resume re-materializes the active document from disk and recomputes the whole launch bundle against *that* read — provider, the profile and binary it selects, the resume protocol that profile supports, model, interactivity, the permission mode `--yolo` actually achieves for that pair, the structured-output shape it implies, the MCP tag set lexed from the refreshed body, the provider argv, and the environment overlay (`harness_orch/loop_control/target_launch.rs::rebuild_launch_identity`, called at every fresh-read boundary). An attempt therefore launches with the identity the document it is about to run resolves to now, not with an adoption-time snapshot.
@@ -2289,13 +2859,89 @@ A document with no `agent:` can keep the planned provider. One whose `agent:` na
 
 Retry and resume want opposite things from that rebuild. A **retry** opens a fresh session, so there is nothing to conflict with: it simply launches under the refreshed plan, and a document that changed `agent:`, `interactive:`, its permission mode, or its MCP `#tag`s before the retry gets a child spawned from the refreshed plan rather than the invocation's. A **resume** reuses a session the old plan opened, so a moved facet is a genuine conflict and refuses.
 
-> **The resume session-compatibility key.** A `resume` retains the live provider session only when a compatibility key of the target's launch properties still matches across the canonical refresh; when a facet changed, the resume refuses with `CompositionError::LifecycleResumeIncompatible { facets }`, names the incompatible facets, and recommends `retry` to start a fresh session. The key is computed from the *final* typed launch bundle (`AttemptLaunch` — the resolved argv plus the effective child environment `build_harness_launch` produces) and digested with `biscuit_hash::xx_hash`; it distinguishes inline (`--append-system-prompt`) from file-backed (`--append-system-prompt-file`) system-prompt delivery, hashing the file's *content* rather than its unstable temp path. Its facets are provider, model, binary, resume protocol, workspace CWD, permission mode, interactivity, structured output, system prompt, and the MCP signal set; each is also projected and pinned at L1 (`harness_orch::session_key::tests`).
+> **The resume session-compatibility key.** A `resume` retains the live provider session only when a compatibility key of the target's launch properties still matches across the canonical refresh; when a facet changed, the resume refuses with `lifecycle/not-allowed/resume` (`CompositionError::LifecycleResumeIncompatible { changed }`), lists each changed facet as a typed `err.detail.changed` item, and recommends `retry` to start a fresh session. Values are published only for plain settings, masked; see [Error Architecture — What a resume refusal publishes](error-architecture.md#what-a-resume-refusal-publishes). The key is computed from the *final* typed launch bundle (`AttemptLaunch` — the resolved argv plus the effective child environment `build_harness_launch` produces) and digested with `biscuit_hash::xx_hash`; it distinguishes inline (`--append-system-prompt`) from file-backed (`--append-system-prompt-file`) system-prompt delivery, hashing the file's *content* rather than its unstable temp path. Its facets are provider, model, binary, resume protocol, workspace CWD, permission mode, interactivity, structured output, system prompt, the MCP signal set, and the provider overlay; each is also projected and pinned at L1 (`harness_orch::session_key::tests`).
 >
 > **Reachability.** Every facet a document can move drives a real refusal end-to-end. Five isolating L2 rows — `level2_lifecycle_resume_refuses_when_refresh_changes_{model,provider,interactivity,permission_mode,mcp_server_set}` — each prove no second provider launch, the changed facet named on the pane, and `retry` recommended. Three further facets are named by those same rows rather than by a row of their own, because none has a document surface independent of the facet that determines it: `binary` and `resume protocol` move with `provider`, and `structured output` with `interactivity`. The converse — no false refusal — is `level2_lifecycle_resume_with_dropped_launch_flag_stays_compatible`, which proves an intentionally dropped resume-only flag does not trip the key.
 >
 > The remaining two facets are **immutable invocation inputs**, which R8 defines as such rather than leaving them as unreachable requirements. `workspace CWD` is resolved from the process launch directory before any document is read, and the only document surfaces over launch identity — `agent:`, `model:`, `interactive:` — name no directory. `system prompt` refers to delivered *content*, which is composed once at invocation and captured; the one mutation a lifecycle stack could attempt, rewriting the discovered `system-prompt.md`, provably moves neither delivery path. Both are carried in the key for completeness and held by L1 tests where they are computed. `SessionCompatibilityKey::extra` is deliberately empty: no provider adapter has a precise resume identity to contribute.
 >
-> **Refusal lifecycle shape.** `start` fires *before* the key comparison, so a refusal is a post-`start`, pre-spawn failure and takes the same shared typed catch protocol as every other failure in that window: `failure`, then exactly one `finalize`, both carrying the `LifecycleResumeIncompatible` diagnostic as `err.*` so a document's cleanup and `err`-aware recovery still run. `success` does not fire. Routing does not weaken the refusal — the re-run `failure` stack's `resume` control action is not dispatched from this path, so the provider is still never spawned a second time. All five L2 refusal rows assert the full trace, and `loop_control::tests::retry_resume::a_refused_resume_routes_through_failure_then_finalize_with_err` pins the routing decision at L1.
+> **Refusal lifecycle shape.** `start` fires *before* the key comparison, so a refusal is a post-`start`, pre-spawn failure and takes the same shared typed catch protocol as every other failure in that window: `failure`, then exactly one `finalize`, both carrying the `LifecycleResumeIncompatible` diagnostic as `err.*` so a document's cleanup and `err`-aware logging still run. `success` does not fire. Routing does not weaken the refusal — no flow-control directive in the re-run `failure` or `finalize` stack is dispatched from this path (a `resume` there does not spawn the provider a second time, and a `retry` there does not open a new session), and the refusal is the document's result. All five L2 refusal rows assert the full trace, and `loop_control::tests::retry_resume::a_refused_resume_routes_through_failure_then_finalize_with_err` pins the routing decision at L1.
+
+#### What a resumed session keeps
+
+A resume continues the session with the launch settings the session was
+opened with. The decision Claudine made for the first launch is reused, not
+remade: `--yolo` and `yolo: true` resume with the bypass the provider
+actually received, an ordinary launch resumes with ordinary permissions, and
+a bypass request the provider could not honor (Pi has no bypass; OpenCode and
+Kilo apply theirs only to a non-interactive `run`) is still not applied.
+Write grants for an inline document outside the workspace, the model, the
+output format, and settings delivered through the child environment (the
+same environment the opener received) all carry over.
+
+Each provider keeps some settings in its session and needs others again on
+its resume command. Claudine re-sends only what the session does not keep,
+after the forwarded tail, which still appears exactly once:
+
+| Provider | The session keeps | The resume command repeats | Through the environment |
+| --- | --- | --- | --- |
+| Claude | the system prompt, which Claude records with the conversation (repeated when the tail turns that off with `--system-prompt-snapshot off` or `--bare`) | output format, `--dangerously-skip-permissions`, `--permission-mode`, `--add-dir`, `--model` | |
+| Codex | | `--sandbox` (`workspace-write` for Claudine's universal `--sandbox`) and `--add-dir` between `exec` and `resume`; `--dangerously-bypass-approvals-and-sandbox`, `--model`, the system prompt `-c` override, `--json`, `--output-last-message` after the tail | |
+| Gemini | | `--approval-mode`, `--include-directories`, `--model`, `--output-format`, `--allowed-mcp-server-names` | system prompt (`GEMINI_SYSTEM_MD`) |
+| Goose | the model (restored by `--session-id`) | `--system` | `GOOSE_MODE`, `GOOSE_MODEL` |
+| Kimi | | `--wire`, `--yolo`, `--model`, `--add-dir`, `--agent-file` (the replacement prompt) | |
+| Kilo | | `--auto`, `--dangerously-skip-permissions`, `--model`, `--format` | MCP (the Kilo config overlay) |
+| OpenCode | | `--dangerously-skip-permissions`, `--model`, `--format`, `--print-logs`, `--log-level` | MCP, appended instructions, permission and write overlays (`OPENCODE_CONFIG_CONTENT`) |
+| Pi | the model, when none was given (the session's active branch supplies it) | `--approve` or `--no-approve`, `--mode`, `--model`, `--append-system-prompt`, `--system-prompt` | |
+| Qwen | | every setting: `--yolo`, `--approval-mode`, `--include-directories`, `--sandbox`, `--model`, `--output-format`, `--input-format`, `--append-system-prompt`, `--system-prompt` | |
+| Antigravity | | `--dangerously-skip-permissions`, `--mode`, `--add-dir`, `--sandbox`, `--model`, `--output-format` | |
+
+For example, a Claude document run with `--yolo` whose first attempt fails
+and resumes (arguments abbreviated):
+
+```text
+first attempt:  claude … --dangerously-skip-permissions --model sonnet
+resume:         claude -r <session> --print … --dangerously-skip-permissions --model sonnet
+```
+
+**A setting the provider cannot carry refuses the resume.** OpenCode's
+`run --session` has no option that replaces the system prompt, so a session
+opened with a replacement prompt (`--rsp`) cannot be resumed with it. Rather
+than continue under a different prompt, Claudine refuses before spawning
+with `lifecycle/not-allowed/resume-setting`. `err.detail.provider` names the
+provider and `err.detail.settings` lists the setting names (here
+`["system_prompt"]`), never their values. A changed setting is still
+`lifecycle/not-allowed/resume`; the setting check runs only when nothing
+changed.
+
+#### Recovering from a refused resume
+
+Both refusals end the document's run: its `failure` and `finalize` see the
+refusal as `err`, but a `retry` written there does not run. Recover one level
+up, in the sequence or group that runs the document. There the refusal keeps
+its own `err.code`, with the task on `err.trail`, and a container `retry`
+reruns the task with a fresh session:
+
+```yaml
+# review.yaml: run with `claudine sequence review.yaml`
+kind: sequence
+sequence:
+  - name: review
+    prompt: ./review.md   # review.md resumes its session in `failure`
+failure:
+  - when: >-
+      err.code == 'lifecycle/not-allowed/resume'
+      || err.code == 'lifecycle/not-allowed/resume-setting'
+    then:
+      - warn: "The session cannot continue; starting a new one."
+      - retry: 1
+```
+
+A container `retry` reruns its attempt from the first task, so put tasks
+that are not safe to repeat outside this sequence (see
+[Sequences — Container lifecycle and recovery](flow-control/sequences.md#container-lifecycle-and-recovery)).
+Inside the document, the way to avoid the refusal is to use `retry` instead
+of `resume` after an edit that changes a launch setting.
 
 ### Target-specific behavior
 

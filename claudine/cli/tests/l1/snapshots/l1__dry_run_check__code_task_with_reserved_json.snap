@@ -7,33 +7,36 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.task_with_reserved",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "`with.seq.index` in review targets a reserved key; generated step fields and `seq`, `group`, and `loop` are executor-owned, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned here",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 6,
-        "column": 28,
-        "inserted": false
+        "column": 28
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "source_path": "/work/seq.yaml",
-        "property": "sequence[0].with.seq.index",
-        "key": "seq.index"
-      },
-      "hint": "Rename `with.seq.index`; that key is the executor's.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].with.seq.index"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "with_reserved_key",
+        "task": "review",
+        "key": "seq.index",
+        "property": "sequence[0].with.seq.index",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`."
     },
     {
       "code": "dm.check.not_checked",
@@ -46,7 +49,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`with.seq.index` in review targets a reserved key; generated step fields and `seq`, `group`, and `loop` are executor-owned, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned here",
+          "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,
@@ -75,7 +78,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`with.seq.index` in review targets a reserved key; generated step fields and `seq`, `group`, and `loop` are executor-owned, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned here",
+          "message": "`with.seq.index` in the task `review` sets a reserved key. Generated step fields and `seq`, `group`, and `loop` belong to the executor, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned there. Rename `with.seq.index`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,

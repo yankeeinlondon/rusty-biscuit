@@ -1,15 +1,20 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
 seq.yaml
-  ✗ invalid `sequence:` source: expected a list, a file reference, an
-    expression, or a shell expansion, got number
-      at seq.yaml:1:11
-      hint: Write `sequence:` as a list of tasks, or give it a reference,
-            expression, or shell expansion that produces a list.
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
+  ┃ `sequence` is number, but a sequence source must be a list of tasks, a file
+  ┃ reference, an expression, or a shell expansion. Write it as a list of
+  ┃ tasks, or give it a reference, expression, or shell expansion that produces
+  ┃ a list.
+  ┃
+  ┃ seq.yaml:1:11
+  ┃ ▶ sequence: 42
+  ┃             ^
+
   ℹ not checked: tasks (`sequence` could not be read)
 
 Dry run found 1 error and 0 warnings; 1 check not run. Previewed 0 of 0 tasks.

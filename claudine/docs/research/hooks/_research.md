@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Hooks** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Hooks research on **{{seq.name}}** failed to complete!"
-    warn: "The Hooks research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Hooks research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Hooks Research on {{seq.name}}
 

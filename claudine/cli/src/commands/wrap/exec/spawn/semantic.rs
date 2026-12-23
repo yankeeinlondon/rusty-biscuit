@@ -475,8 +475,7 @@ pub(crate) fn run_child_stream_semantic(
         .map(|s| s.to_string())
         .collect();
     let plain = crate::log::is_plain();
-    let stderr_term = crate::log::terminal();
-    let termination_term = stderr_term.clone();
+    let termination_term = crate::log::stderr_terminal();
     let stderr_span = Span::current();
     let (mut bridge_for_thread, finalize_for_main, bridge_early_rx) = match stderr_bridge {
         Some(StderrBridgeHandle {
@@ -555,12 +554,10 @@ pub(crate) fn run_child_stream_semantic(
                 ring.push_back(line.clone());
             }
 
-            let formatted = crate::output::try_format_api_error(&line, &stderr_term);
-            let output_line = formatted.as_deref().unwrap_or(&line);
             let output_line = if plain {
-                biscuit_terminal::prelude::strip_escape_codes(output_line)
+                biscuit_terminal::prelude::strip_escape_codes(&line)
             } else {
-                output_line.to_string()
+                line.clone()
             };
 
             if suppress_stderr_on_success || capture_always {
@@ -644,20 +641,22 @@ pub(crate) fn run_child_stream_semantic(
         session.finish();
     }
 
-    // Surface the early-termination message as a styled `Warning` line on
-    // stderr so the user sees an immediate reason for the kill (the summary
-    // re-derives the same message via `apply_early_termination_to_summary`
-    // below). Every variant carries a message — the catch-all `Some(_)`
-    // arm keeps the match exhaustive as new variants are added without
-    // silently dropping the inline notification.
-    if let Some(message) = early_termination
-        .as_ref()
-        .and_then(early_termination_message)
-    {
-        let rendered = Status::new(&message)
-            .state(StatusState::Warning)
-            .render(&termination_term);
-        stream_output.emit_stderr_line(&rendered);
+    if let Some(termination) = early_termination.as_ref() {
+        signal_hub.emit_bespoke(termination.to_signal_event(), SignalSource::Stream);
+    }
+
+    if let Some(termination) = early_termination.as_ref() {
+        let signal = termination.to_signal_event();
+        if let Some(occurrence) = signal_hub.event_occurrence(&signal) {
+            if occurrence.claim_terminal_delivery() {
+                let rendered = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None)
+                    .with_timestamps(true).render(&termination_term);
+                stream_output.emit_stderr_line(&rendered);
+            }
+        } else if let Some(message) = early_termination_message(termination) {
+            let rendered = Status::new(&message).state(StatusState::Warning).render(&termination_term);
+            stream_output.emit_stderr_line(&rendered);
+        }
     }
 
     kill_process_group(&mut child);
@@ -765,13 +764,7 @@ pub(crate) fn run_child_stream_semantic(
     // exit code reflects SIGTERM rather than a meaningful provider status.
     if let Some(termination) = early_termination.as_ref() {
         apply_early_termination_to_summary(&mut summary, termination);
-        // Bespoke signal mirror (E5): every termination synthesized into the
-        // summary is also a taxonomy signal. `Stream` because the temporal
-        // guards judge stream content/liveness; for OpenCode bridge-origin
-        // trips the bridge already emitted the same kind from
-        // `fire_early_termination` and the sink's correlation window folds
-        // this second emission into it.
-        signal_hub.emit_bespoke(termination.to_signal_event(), SignalSource::Stream);
+        // The typed occurrence was captured before the live termination notice.
     }
 
     // Merge stderr-derived diagnostics after both reader threads have

@@ -3,6 +3,7 @@
 //! host's offset reads the request's captured clock reading instead of the
 //! live clock.
 
+use crate::markdown::compose::expression::fault::{FunctionFailure, FunctionFault, FunctionRule};
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime};
 use serde_json::Value;
 
@@ -74,12 +75,21 @@ fn join_nonempty(parts: &[String]) -> String {
 /// `"MMMM Do YYYY"`, `"D MMMM [YYYY]"`, `"D MMMM YYYY"`, and
 /// `"ddd, MMMM Do, YYYY"`/`long`. The `[YYYY]` token includes the year only
 /// when it differs from the current (captured) year.
-fn date(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn date(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
+    const DATE_FORMATS: &[&str] = &[
+        "MMMM Do", "short", "MMMM Do [YYYY]", "short-optional", "MMMM Do YYYY", "D MMMM [YYYY]", "D MMMM YYYY",
+        "ddd, MMMM Do, YYYY", "long",
+    ];
     let args = call.args();
     let (Some(iso), Some(format)) = (args.text(0), args.text(1)) else {
         return Ok(Value::Null);
     };
-    let parsed = bound_date(iso, clock).ok_or_else(|| format!("date() invalid ISO date or datetime: {iso:?}"))?;
+    let parsed = bound_date(iso, clock).ok_or_else(|| {
+        FunctionFailure::new(
+            format!("date() invalid ISO date or datetime: {iso:?}"),
+            FunctionFault::new(FunctionRule::InvalidDate).with("value", iso),
+        )
+    })?;
 
     let month = parsed.format("%B").to_string();
     let weekday = parsed.format("%a").to_string();
@@ -95,71 +105,76 @@ fn date(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
         "D MMMM [YYYY]" => join_nonempty(&[format!("{day} {month}"), optional_year]),
         "D MMMM YYYY" => format!("{day} {month} {year}"),
         "ddd, MMMM Do, YYYY" | "long" => format!("{weekday}, {month} {day_ordinal}, {year}"),
-        other => return Err(format!("date() unknown format: {other:?}")),
+        other => {
+            return Err(FunctionFailure::new(
+                format!("date() unknown format: {other:?}"),
+                FunctionFault::unknown_option("format", other, DATE_FORMATS),
+            ));
+        }
     };
     Ok(Value::String(out))
 }
 
 /// The one `unknown | null` argument a date validator inspects as sent.
-fn inspected<'a>(call: &'a BoundCall<'_>) -> Result<&'a Value, String> {
+fn inspected<'a>(call: &'a BoundCall<'_>) -> Result<&'a Value, FunctionFailure> {
     bound(call.args().get(0), "date validator", 0)
 }
 
 /// `is_date(x)` / `is_date_utc(x)`: strict `YYYY-MM-DD` text (the format is
 /// timezone-agnostic). Only text can be `true`.
-fn is_date(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_date(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     let ok = inspected(call)?.as_str().is_some_and(|text| parse_iso_date(text).is_some());
     Ok(Value::Bool(ok))
 }
 
 /// `is_date_time(x)` / `is_date_time_utc(x)`: strict ISO datetime text.
-fn is_date_time(call: &BoundCall<'_>) -> Result<Value, String> {
+fn is_date_time(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(inspected(call)?.as_str().is_some_and(parse_iso_datetime)))
 }
 
 type RelativeDate = fn(&Value, NaiveDate, chrono::FixedOffset) -> bool;
 
-fn relative(call: &BoundCall<'_>, clock: &ClockReading, test: RelativeDate, utc: bool) -> Result<Value, String> {
+fn relative(call: &BoundCall<'_>, clock: &ClockReading, test: RelativeDate, utc: bool) -> Result<Value, FunctionFailure> {
     Ok(Value::Bool(test(inspected(call)?, clock.today(utc), clock.zone(utc))))
 }
 
-fn is_today(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_today(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_today_with, false)
 }
 
-fn is_today_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_today_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_today_with, true)
 }
 
-fn is_yesterday(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_yesterday(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_yesterday_with, false)
 }
 
-fn is_yesterday_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_yesterday_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_yesterday_with, true)
 }
 
-fn is_tomorrow(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_tomorrow(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_tomorrow_with, false)
 }
 
-fn is_tomorrow_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_tomorrow_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_tomorrow_with, true)
 }
 
-fn is_this_month(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_this_month(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_this_month_with, false)
 }
 
-fn is_this_month_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_this_month_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_this_month_with, true)
 }
 
-fn is_this_year(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_this_year(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_this_year_with, false)
 }
 
-fn is_this_year_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn is_this_year_utc(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     relative(call, clock, is_this_year_with, true)
 }
 
@@ -187,15 +202,19 @@ struct DurationSpec {
 /// case-insensitive unit. `mo`/`month(s)` are months and `y`/`year(s)` are
 /// years (both calendar-aware); `m`/`min`/`minute(s)` are minutes — so the
 /// bare `m` always means minutes, never months.
-fn parse_duration_spec(s: &str) -> Result<DurationSpec, String> {
+/// A refused duration: its native reason, the `duration_fault` token, and
+/// the unit when the unit is what was refused.
+type DurationRefusal = (String, &'static str, Option<String>);
+
+fn parse_duration_spec(s: &str) -> Result<DurationSpec, DurationRefusal> {
     let trimmed = s.trim();
     let digits_end = trimmed.find(|c: char| !c.is_ascii_digit()).unwrap_or(trimmed.len());
     if digits_end == 0 {
-        return Err(format!("expected a leading number in {trimmed:?}"));
+        return Err((format!("expected a leading number in {trimmed:?}"), "no_number", None));
     }
-    let count: i64 = trimmed[..digits_end].parse().map_err(|_| format!("invalid count in {trimmed:?}"))?;
+    let count: i64 = trimmed[..digits_end].parse().map_err(|_| (format!("invalid count in {trimmed:?}"), "bad_count", None))?;
     let unit = trimmed[digits_end..].trim().to_ascii_lowercase();
-    let overflow = || format!("duration overflow in {trimmed:?}");
+    let overflow = || (format!("duration overflow in {trimmed:?}"), "overflow", None);
     let (months, fixed): (i64, Duration) = match unit.as_str() {
         "s" | "sec" | "secs" | "second" | "seconds" => (0, Duration::try_seconds(count).ok_or_else(overflow)?),
         "m" | "min" | "mins" | "minute" | "minutes" => (0, Duration::try_minutes(count).ok_or_else(overflow)?),
@@ -204,8 +223,8 @@ fn parse_duration_spec(s: &str) -> Result<DurationSpec, String> {
         "w" | "wk" | "wks" | "week" | "weeks" => (0, Duration::try_weeks(count).ok_or_else(overflow)?),
         "mo" | "mos" | "month" | "months" => (count, Duration::zero()),
         "y" | "yr" | "yrs" | "year" | "years" => (count.checked_mul(12).ok_or_else(overflow)?, Duration::zero()),
-        "" => return Err(format!("missing unit in {trimmed:?}")),
-        other => return Err(format!("unknown duration unit {other:?}")),
+        "" => return Err((format!("missing unit in {trimmed:?}"), "missing_unit", None)),
+        other => return Err((format!("unknown duration unit {other:?}"), "unknown_unit", Some(other.to_string()))),
     };
     let months = u32::try_from(months).map_err(|_| overflow())?;
     Ok(DurationSpec { months, fixed })
@@ -223,27 +242,40 @@ fn two_dates_and_duration(
     call: &BoundCall<'_>,
     clock: &ClockReading,
     name: &str,
-) -> Result<(NaiveDateTime, NaiveDateTime, DurationSpec), String> {
+) -> Result<(NaiveDateTime, NaiveDateTime, DurationSpec), FunctionFailure> {
     let args = call.args();
-    let instant = |index: usize| -> Result<NaiveDateTime, String> {
+    let instant = |index: usize| -> Result<NaiveDateTime, FunctionFailure> {
         let text = bound(args.text(index), name, index)?;
         bound_date(text, clock)
             .and_then(|date| date.and_hms_opt(0, 0, 0))
-            .ok_or_else(|| format!("{name}() invalid ISO date or datetime: {text:?}"))
+            .ok_or_else(|| {
+                FunctionFailure::new(
+                    format!("{name}() invalid ISO date or datetime: {text:?}"),
+                    FunctionFault::new(FunctionRule::InvalidDate).with("value", text),
+                )
+            })
     };
     let diff = bound(args.text(2), name, 2)?;
-    let spec = parse_duration_spec(diff).map_err(|reason| format!("{name}() invalid duration {diff:?}: {reason}"))?;
+    let spec = parse_duration_spec(diff).map_err(|(reason, token, unit)| {
+        let mut fault = FunctionFault::new(FunctionRule::InvalidDuration).with("value", diff).with("duration_fault", token);
+        if let Some(unit) = unit {
+            fault = fault.with("unit", unit);
+        }
+        FunctionFailure::new(format!("{name}() invalid duration {diff:?}: {reason}"), fault)
+    })?;
     Ok((instant(0)?, instant(1)?, spec))
 }
 
 /// `base + spec`, or the overflow domain error of `name`.
-fn threshold(base: NaiveDateTime, spec: &DurationSpec, name: &str) -> Result<NaiveDateTime, String> {
-    add_duration_spec(base, spec).ok_or_else(|| format!("{name}() duration arithmetic overflowed"))
+fn threshold(base: NaiveDateTime, spec: &DurationSpec, name: &str) -> Result<NaiveDateTime, FunctionFailure> {
+    add_duration_spec(base, spec).ok_or_else(|| {
+        FunctionFailure::new(format!("{name}() duration arithmetic overflowed"), FunctionFault::new(FunctionRule::Overflow))
+    })
 }
 
 /// `date_delta(date1, date2, diff)`: true when the two dates are at least
 /// `diff` apart, regardless of order.
-fn date_delta(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn date_delta(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     let (a, b, spec) = two_dates_and_duration(call, clock, "date_delta")?;
     let (earlier, later) = if a <= b { (a, b) } else { (b, a) };
     Ok(Value::Bool(later >= threshold(earlier, &spec, "date_delta")?))
@@ -251,14 +283,14 @@ fn date_delta(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, Strin
 
 /// `older_than(date1, date2, diff)`: true when `date1` is at least `diff`
 /// older (earlier) than `date2`.
-fn older_than(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn older_than(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     let (first, second, spec) = two_dates_and_duration(call, clock, "older_than")?;
     Ok(Value::Bool(second >= threshold(first, &spec, "older_than")?))
 }
 
 /// `newer_than(date1, date2, diff)`: true when `date1` is at least `diff`
 /// newer (later) than `date2`.
-fn newer_than(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, String> {
+fn newer_than(call: &BoundCall<'_>, clock: &ClockReading) -> Result<Value, FunctionFailure> {
     let (first, second, spec) = two_dates_and_duration(call, clock, "newer_than")?;
     Ok(Value::Bool(first >= threshold(second, &spec, "newer_than")?))
 }

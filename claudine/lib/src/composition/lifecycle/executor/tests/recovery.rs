@@ -91,7 +91,7 @@ fn claudine_lifecycle_try_keeps_binding_failure_fatal() {
     let dir = tempfile::tempdir().unwrap();
     let (outcome, events, _) = run(
         dir.path(),
-        json!({ "start": [{ "message": "{{ try(err.msg, 'fallback') }}" }, { "message": "after" }] }),
+        json!({ "start": [{ "message": "{{ try(err.message, 'fallback') }}" }, { "message": "after" }] }),
     );
     match expression_error(&outcome) {
         ExpressionError::Binding(binding) => match binding.as_ref() {
@@ -113,10 +113,11 @@ fn claudine_lifecycle_try_keeps_binding_failure_fatal() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let source_path = dir.path().join("t.md");
     let config =
-        parse_lifecycle_config(&json!({ "failure": [{ "message": "{{ try(err.msg, 'fallback') }}" }] }), &source_path)
+        parse_lifecycle_config(&json!({ "failure": [{ "message": "{{ try(err.message, 'fallback') }}" }] }), &source_path)
             .unwrap();
     let fm = map(json!({}));
     let (_engine_dir, engine) = temp_engine();

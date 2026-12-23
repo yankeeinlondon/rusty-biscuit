@@ -720,21 +720,21 @@ fn level2_lifecycle_initialize_proxy_compose_error_renders_styled_block() {
 
     let pane = run_compose_await_exit(&staged);
 
-    // The styled `BlockError` renders the type name as its title (e.g.
-    // "⤫ TransclusionError: …") inside a `┃`-bordered box. The crude fallback
-    // (`log::error(report.to_string())`) prints a single un-bordered
-    // "Error: Transclusion error: …" line instead — so the block title plus a
-    // border glyph together prove the typed error survived to the walker.
+    assert_eq!(
+        pane.matches("(transclude/missing-file)").count(),
+        1,
+        "the target's transclusion failure must render once; pane:\n{pane}"
+    );
     assert!(
-        pane.contains("TransclusionError"),
-        "the compose error must render as a typed block (not a crude line); pane:\n{pane}"
+        pane.contains("target.md:4:1") && pane.contains("::file _no_such_partial.md"),
+        "the entry must locate the target's authored include; pane:\n{pane}"
     );
     assert!(
         pane.contains('┃'),
         "the compose error must render inside a styled `┃`-bordered block; pane:\n{pane}"
     );
     assert!(
-        !pane.contains("Error: Transclusion error"),
+        !pane.lines().any(|line| line.trim_start().starts_with("Error:")),
         "the crude single-line fallback must not be used; pane:\n{pane}"
     );
 }
@@ -1265,16 +1265,21 @@ fn level2_lifecycle_retry_re_renders_sandbox_for_the_refreshed_provider() {
 /// The rendered selection diagnostic, workspace paths normalized so two runs in
 /// two temporary directories can be compared byte for byte.
 ///
-/// Starts at the typed identity header, which is what scopes the comparison to
+/// Starts at the entry's heading, which is what scopes the comparison to
 /// the diagnostic: everything a route renders before it (the execution header,
 /// the opening attempt's own output, the `failure` markers) is route-specific by
-/// design and is asserted separately.
+/// design and is asserted separately. The heading's observation time is cut
+/// off, since the two arms run at different moments.
 fn selection_diagnostic(pane: &str, staged: &Staged) -> Vec<String> {
+    const CODE: &str = "(agent/not-installed)";
     let workspace = staged.workspace.path().display().to_string();
     pane.lines()
-        .skip_while(|line| !line.contains("agent resolution failed"))
+        .skip_while(|line| !line.contains(CODE))
         .take_while(|line| !line.trim().starts_with("L2_CTL_EXIT"))
-        .map(|line| line.trim().replace(&workspace, "<WS>"))
+        .map(|line| match line.find(CODE) {
+            Some(at) => line[..at + CODE.len()].trim().to_string(),
+            None => line.trim().replace(&workspace, "<WS>"),
+        })
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -1287,12 +1292,11 @@ fn selection_diagnostic(pane: &str, staged: &Staged) -> Vec<String> {
 /// binary with the profile's bare executable name. A retry into a provider that
 /// is not on `PATH` therefore passed canonical preparation, fired `start`, and
 /// died at process spawn — while invoking the same document directly refused
-/// during selection with the typed `agent resolution failed` diagnostic.
+/// during selection with the typed `agent/not-installed` entry.
 ///
 /// Both arms run the **same document bytes**: the direct arm is staged from the
-/// file the retry arm's `failure` stack actually wrote, so the frontmatter
-/// excerpt each diagnostic carries is identical by construction and the two
-/// renderings are comparable in full.
+/// file the retry arm's `failure` stack actually wrote, so the two renderings
+/// are comparable in full.
 ///
 /// `PATH` is deliberately [`isolated_path`], not [`augmented_path`]: this is the
 /// one row whose contract is that `gemini` is *absent*, and the developer's own
@@ -1331,6 +1335,10 @@ fn level2_lifecycle_retry_to_an_unavailable_provider_matches_direct_selection() 
     );
 
     let direct_diagnostic = selection_diagnostic(&direct_pane, &direct);
+    assert!(
+        direct_diagnostic.iter().any(|line| line.contains("The `gemini` provider is not installed.")),
+        "fixture check: the direct arm must name the provider it refused; pane:\n{direct_pane}"
+    );
     assert!(
         direct_diagnostic.len() >= 2,
         "fixture check: the direct arm must render a header and a body — without \
@@ -2819,15 +2827,16 @@ Original body
          provider spawn, and close the run through `failure` then `finalize`; pane:\n{pane}"
     );
     assert!(
-        flat.contains("resume incompatible after refresh"),
-        "the refusal must surface the typed diagnostic header; pane:\n{pane}"
+        flat.contains(RESUME_REFUSED_TITLE) && flat.contains(RESUME_REFUSED_CODE),
+        "the refusal must surface the classified diagnostic header; pane:\n{pane}"
     );
     assert!(
-        flat.contains("`model`"),
-        "the diagnostic must name the changed facet; pane:\n{pane}"
+        flat.contains("- the model: `llamacpp/opener-model` became `llamacpp/refreshed-model`"),
+        "the diagnostic must name the changed facet with its before and after values; \
+         pane:\n{pane}"
     );
     assert!(
-        flat.contains("Use `retry` to start a fresh session with the new plan"),
+        flat.contains(RESUME_REFUSED_REMEDY),
         "the diagnostic must recommend retry as the way forward; pane:\n{pane}"
     );
 }
@@ -2898,6 +2907,16 @@ fn stage_resumable(doc: &str, session_id: &str, follow_up: &str) -> Staged {
     }
 }
 
+/// The title of the `lifecycle/not-allowed/resume` template.
+const RESUME_REFUSED_TITLE: &str = "Resume Refused After Launch Settings Changed";
+
+/// The classification the refusal's header names.
+const RESUME_REFUSED_CODE: &str = "(lifecycle/not-allowed/resume)";
+
+/// The template's remedy sentence.
+const RESUME_REFUSED_REMEDY: &str =
+    "Use `retry` instead of `resume` to start a new session with the refreshed settings.";
+
 /// The full event trace every AC15 refusal row must produce.
 ///
 /// The resumed attempt re-enters at `start`, so that marker is expected; the
@@ -2925,6 +2944,10 @@ const REFUSED_RESUME_EVENTS: [&str; 7] = [
 /// the live session was never handed the new plan, the run still closed through
 /// `failure` then `finalize`, the diagnostic names every expected facet, and it
 /// recommends `retry`.
+///
+/// Each expected facet is the start of one changed-setting bullet as the
+/// template words it (`the provider:` for a facet shown with its before and
+/// after values, `the MCP servers` for one shown by name alone).
 fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) {
     let flat = flattened(pane);
     let lines = event_lines(staged);
@@ -2946,19 +2969,17 @@ fn assert_resume_refused(staged: &Staged, pane: &str, expected_facets: &[&str]) 
          `failure` then exactly one `finalize`; pane:\n{pane}"
     );
     assert!(
-        flat.contains("resume incompatible after refresh"),
-        "the refusal must surface the typed diagnostic header; pane:\n{pane}"
+        flat.contains(RESUME_REFUSED_TITLE) && flat.contains(RESUME_REFUSED_CODE),
+        "the refusal must surface the classified diagnostic header; pane:\n{pane}"
     );
-    let unwrapped = flat.split_whitespace().collect::<String>();
     for facet in expected_facets {
-        let code_span = format!("`{facet}`").split_whitespace().collect::<String>();
         assert!(
-            unwrapped.contains(&code_span),
+            flat.contains(&format!("- {facet}")),
             "the diagnostic must name the changed facet `{facet}`; pane:\n{pane}"
         );
     }
     assert!(
-        flat.contains("Use `retry` to start a fresh session with the new plan"),
+        flat.contains(RESUME_REFUSED_REMEDY),
         "the diagnostic must recommend retry as the way forward; pane:\n{pane}"
     );
 }
@@ -3010,7 +3031,11 @@ Original body
     assert_resume_refused(
         &staged,
         &pane,
-        &["provider", "profile/binary", "resume protocol"],
+        &[
+            "the provider: `claude` became `goose`",
+            "the provider program:",
+            "the resume protocol: `claude:true` became `goose:true`",
+        ],
     );
 }
 
@@ -3058,7 +3083,10 @@ Original body
     assert_resume_refused(
         &staged,
         &pane,
-        &["interactivity", "structured-output mode"],
+        &[
+            "interactive or non-interactive mode: `non-interactive` became `interactive`",
+            "the structured-output mode:",
+        ],
     );
 }
 
@@ -3097,7 +3125,11 @@ Original body
 
     let pane = run_compose_await_exit_with_args(&staged, "--yolo");
 
-    assert_resume_refused(&staged, &pane, &["permission mode"]);
+    assert_resume_refused(
+        &staged,
+        &pane,
+        &["the permission mode: `bypass` became `prompt`"],
+    );
 }
 
 /// AC15 — `MCP server set`.
@@ -3146,7 +3178,7 @@ Original body
          document:\n{refreshed}"
     );
 
-    assert_resume_refused(&staged, &pane, &["MCP server set"]);
+    assert_resume_refused(&staged, &pane, &["the MCP servers"]);
 }
 
 /// **Review-11 finding 3 — AC15 over a *composed* MCP tag set.**
@@ -3209,7 +3241,7 @@ Original body naming its server only after composition #{{{{ probe }}}} here
          so only the composed tag set moved; body:\n{body}"
     );
 
-    assert_resume_refused(&staged, &pane, &["MCP server set"]);
+    assert_resume_refused(&staged, &pane, &["the MCP servers"]);
 }
 
 /// `defer` from `failure` parses and dispatches, but its runtime home (the
@@ -3248,7 +3280,7 @@ Body
     );
     let lc = pane.to_lowercase();
     assert!(
-        lc.contains("defer") && lc.contains("not implemented"),
+        lc.contains("(lifecycle/not-allowed)") && lc.contains("`defer` cannot run yet") && lc.contains("is not available"),
         "the defer-not-implemented error must surface; pane:\n{pane}"
     );
 }
@@ -4096,16 +4128,23 @@ fn level2_lifecycle_initialize_proxy_cycle_guarded() {
     let pane = run_compose_await_exit(&staged);
 
     let lines = event_lines(&staged);
+    // A long temp directory (macOS) splits a chain path across rows with a hyphen.
+    let unwrapped: String = common::report_words(&pane)
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
 
     assert!(
         lines.iter().any(|l| l == "target-init"),
         "target initialize must run before the back-proxy; got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        pane.contains("CompositionError: proxy chain forms a cycle")
-            && pane.contains("hands off to")
-            && pane.contains("Active chain")
-            && pane.contains("hop limit of 16"),
+        pane.contains("(sequence/conflict)")
+            && pane.contains("The `proxy` to `@doc.md` would re-enter a document that is still running")
+            && pane.contains("The active chain, in order:")
+            && unwrapped.contains("/doc.md`")
+            && unwrapped.contains("/target.md`")
+            && pane.contains("more than 16 hops"),
         "the typed cycle diagnostic must surface its reason, active chain, and bound; pane:\n{pane}"
     );
 }
@@ -4122,15 +4161,15 @@ fn level2_lifecycle_initialize_proxy_cycle_guarded() {
 // above only checks the diagnostic text, not the source's catch stacks.
 
 /// The three catch-stack blocks every AC29 refusal source shares: `blocked`
-/// records the typed `err.kind`/`err.variant`, `finalize` records `err.msg`
+/// records the typed `err.type`/`err.code`, `finalize` records `err.message`
 /// under a `when: err` guard and then a bare `source-finalize` marker (so a
 /// duplicate `finalize` would show two of them).
 const AC29_CATCH_STACKS: &str = "blocked:\n  \
-     - {append_line: ['events.log', \"{{ 'blocked-kind=' + err.kind }}\"]}\n  \
-     - {append_line: ['events.log', \"{{ 'blocked-variant=' + err.variant }}\"]}\n\
+     - {append_line: ['events.log', \"{{ 'blocked-kind=' + err.type }}\"]}\n  \
+     - {append_line: ['events.log', \"{{ 'blocked-variant=' + err.code }}\"]}\n\
      finalize:\n  \
      - when: \"err\"\n    \
-     then: {append_line: ['events.log', \"{{ 'finalize-msg=' + err.msg }}\"]}\n  \
+     then: {append_line: ['events.log', \"{{ 'finalize-msg=' + err.message }}\"]}\n  \
      - {append_line: ['events.log', 'source-finalize']}\n";
 
 /// Assert the shared AC29 outcome: the source `initialize` ran exactly once, the
@@ -4152,20 +4191,20 @@ fn assert_ac29_source_catch(lines: &[String], pane: &str) {
         lines
             .iter()
             .any(|l| l.starts_with("blocked-kind=") && l.len() > "blocked-kind=".len()),
-        "the source blocked stack must fire and observe a non-empty err.kind; \
+        "the source blocked stack must fire and observe a non-empty err.type; \
          got {lines:?}; pane:\n{pane}"
     );
     assert!(
         lines
             .iter()
             .any(|l| l.starts_with("blocked-variant=") && l.len() > "blocked-variant=".len()),
-        "the source blocked stack must observe a non-empty err.variant; got {lines:?}; pane:\n{pane}"
+        "the source blocked stack must observe a non-empty err.code; got {lines:?}; pane:\n{pane}"
     );
     assert!(
         lines
             .iter()
             .any(|l| l.starts_with("finalize-msg=") && l.len() > "finalize-msg=".len()),
-        "the source finalize stack `when: err` must be truthy and observe a non-empty err.msg; \
+        "the source finalize stack `when: err` must be truthy and observe a non-empty err.message; \
          got {lines:?}; pane:\n{pane}"
     );
     assert_eq!(
@@ -4231,7 +4270,7 @@ fn level2_lifecycle_initialize_proxy_cycle_routes_source_blocked_finalize() {
 
     assert_ac29_source_catch(&lines, &pane);
     assert!(
-        pane.contains("cycle") || pane.contains("hop limit"),
+        pane.contains("(sequence/conflict)") && pane.contains("would re-enter a document that is still running"),
         "the LifecycleProxyCycle diagnostic must surface; pane:\n{pane}"
     );
 }
@@ -4307,7 +4346,7 @@ fn level2_lifecycle_initialize_proxy_hop_limit_routes_source_blocked_finalize() 
         "the over-limit target must never activate; got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        pane.contains("cycle") || pane.contains("hop limit"),
+        pane.contains("(sequence/conflict)") && pane.contains("more than 16 hops"),
         "the hop-limit diagnostic must surface; pane:\n{pane}"
     );
 }
@@ -4324,8 +4363,8 @@ fn level2_lifecycle_initialize_proxy_hop_limit_routes_source_blocked_finalize() 
 /// `parse_harness_plan` rejects the target's `timeout: "not a duration"` with a
 /// typed `HarnessError`. The fix routes this through `blocked` → `finalize`
 /// carrying `err_info`, so the target's `blocked` list observes
-/// `err.kind`/`err.variant` and the `when: "err"` guard on `finalize` list
-/// observes `err.msg`. The provider never launches.
+/// `err.type`/`err.code` and the `when: "err"` guard on `finalize` list
+/// observes `err.message`. The provider never launches.
 #[test]
 #[serial(level2_lifecycle_control)]
 fn level2_lifecycle_proxy_target_harness_plan_failure_routes_blocked_finalize_with_err() {
@@ -4347,11 +4386,11 @@ fn level2_lifecycle_proxy_target_harness_plan_failure_routes_blocked_finalize_wi
          initialize:\n  \
          - {append_line: ['events.log', 'target-init']}\n\
          blocked:\n  \
-         - {append_line: ['events.log', \"{{ 'blocked-err-kind=' + err.kind }}\"]}\n  \
-         - {append_line: ['events.log', \"{{ 'blocked-err-variant=' + err.variant }}\"]}\n\
+         - {append_line: ['events.log', \"{{ 'blocked-err-type=' + err.type }}\"]}\n  \
+         - {append_line: ['events.log', \"{{ 'blocked-err-code=' + err.code }}\"]}\n\
          finalize:\n  \
          - when: \"err\"\n    \
-         then: {append_line: ['events.log', \"{{ 'finalize-err-msg=' + err.msg }}\"]}\n  \
+         then: {append_line: ['events.log', \"{{ 'finalize-err-msg=' + err.message }}\"]}\n  \
          - {append_line: ['events.log', 'target-finalize']}\n\
          ---\n\
          target body\n";
@@ -4373,24 +4412,20 @@ fn level2_lifecycle_proxy_target_harness_plan_failure_routes_blocked_finalize_wi
         "a pre-provider harness-plan parse failure must not launch the provider; \
          got {lines:?}; pane:\n{pane}"
     );
-    // The target's blocked stack fired and observed the typed err payload. The
-    // typed HarnessError (`InvalidTimeout` → `composition.lifecycle_invalid`) is
-    // classifiable, so the deprecated `err.kind` alias now reads as its
-    // `err.category` facet (`composition`), not the internal Rust type name.
-    assert!(
-        lines.iter().any(|l| l == "blocked-err-kind=composition"),
-        "blocked stack must fire and observe err.kind='composition' (alias of err.category); \
-         got {lines:?}; pane:\n{pane}"
-    );
-    assert!(
-        lines.iter().any(|l| l.starts_with("blocked-err-variant=")),
-        "blocked stack must observe a non-empty err.variant; got {lines:?}; pane:\n{pane}"
-    );
+    for expected in [
+        "blocked-err-type=parameters",
+        "blocked-err-code=parameters/invalid-value",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "blocked must observe {expected:?}; got {lines:?}; pane:\n{pane}"
+        );
+    }
     // The target's finalize stack fired and its `when: "err"` guard was truthy,
-    // so err.msg reached the failed-finalize stack.
+    // so err.message reached the failed-finalize stack.
     assert!(
-        lines.iter().any(|l| l.starts_with("finalize-err-msg=") && l.len() > "finalize-err-msg=".len()),
-        "finalize stack `when: err` must be truthy and observe a non-empty err.msg; \
+        lines.iter().any(|l| l.starts_with("finalize-err-msg=The timeout `not a duration`") && l.contains("is not a duration Claudine understands")),
+        "finalize stack `when: err` must be truthy and observe a non-empty err.message; \
          got {lines:?}; pane:\n{pane}"
     );
     assert!(
@@ -4465,8 +4500,10 @@ fn level2_lifecycle_proxy_target_lifecycle_parse_failure_fires_no_catch_events()
          fact; got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        pane.contains("stack"),
-        "the typed lifecycle-stack diagnostic must be rendered; pane:\n{pane}"
+        pane.contains("Invalid Lifecycle Shape: success[0] (lifecycle/invalid-type)")
+            && pane.contains("This `when` item guards nothing.")
+            && pane.contains("target.md:4"),
+        "the typed lifecycle-stack diagnostic must be rendered at the target's authored item; pane:\n{pane}"
     );
 }
 
@@ -4489,24 +4526,9 @@ fn level2_lifecycle_proxy_target_lifecycle_parse_failure_fires_no_catch_events()
 /// `emit_failure_finalize_with_err` (terminal is always `Failure` because
 /// pre-flight already passed).
 ///
-/// ## The migrated values
-///
-/// This site used to wrap the underlying error via
-/// `from_action_failure("harness_attempt", ...)`, so the stacks observed the
-/// synthesized labels `err.kind = "LifecycleAction"` / `err.variant =
-/// "harness_attempt"` — which described *the machinery that noticed* rather than
-/// the failure. Error-propagation Phase 5 (§D7) passes the typed diagnostic
-/// through, and `err.kind`/`err.variant` are now deprecated aliases of
-/// `err.category`/`err.code`, so the stacks observe `config` /`config.invalid`.
-///
-/// That is strictly more useful here, and worth stating plainly: a malformed
-/// `exit_expressions` regex genuinely **is** a config-validation failure. An
-/// author writing `when: err.category == "config"` now matches it; under the
-/// old labels no faceted clause could.
-///
 /// Asserts the ordered markers prove: `start` fired → the provider never ran
 /// (pre-spawn error) → `failure` list fired with the `err` interpolated →
-/// `finalize` list fired with `err.msg`.
+/// `finalize` list fired with the classified error message and regex reason.
 #[test]
 #[serial(level2_lifecycle_control)]
 fn level2_lifecycle_post_start_setup_failure_routes_failure_finalize_with_err() {
@@ -4524,11 +4546,11 @@ exit_expressions:
 start:
   - {append_line: ["events.log", "start"]}
 failure:
-  - {append_line: ["events.log", "{{ 'failure-kind=' + err.kind }}"]}
-  - {append_line: ["events.log", "{{ 'failure-variant=' + err.variant }}"]}
+  - {append_line: ["events.log", "{{ 'failure-type=' + err.type }}"]}
+  - {append_line: ["events.log", "{{ 'failure-code=' + err.code }}"]}
 finalize:
   - when: "err"
-    then: {append_line: ["events.log", "{{ 'finalize-msg=' + err.msg }}"]}
+    then: {append_line: ["events.log", "{{ 'finalize-msg=' + err.message }}"]}
   - {append_line: ["events.log", "finalize"]}
 ---
 Body
@@ -4550,44 +4572,29 @@ Body
         "a pre-spawn guard-validation failure must not launch the provider; \
          got {lines:?}; pane:\n{pane}"
     );
-    // The failure stack fired with the typed err payload (NOT the legacy
-    // drop path, which never runs the failure stack). The post-spawn
-    // `attempt_result?` site passes the typed error through, so the stacks see
-    // its real facets rather than a synthesized label (see the doc comment).
     assert!(
-        lines.iter().any(|l| l == "failure-kind=config"),
+        lines.iter().any(|l| l == "failure-type=config"),
         "failure stack must fire and observe the typed error's category \
-         (err.kind='config'); got {lines:?}; pane:\n{pane}"
+         (err.type='config'); got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        lines.iter().any(|l| l == "failure-variant=config.invalid"),
+        lines.iter().any(|l| l == "failure-code=config/malformed"),
         "failure stack must observe the typed error's code \
-         (err.variant='config.invalid'); got {lines:?}; pane:\n{pane}"
+         (err.code='config/malformed'); got {lines:?}; pane:\n{pane}"
     );
-    // The finalize stack fired and its `when: "err"` guard was truthy.
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("finalize-msg=") && l.len() > "finalize-msg=".len()),
-        "finalize stack `when: err` must be truthy and observe a non-empty err.msg; \
-         got {lines:?}; pane:\n{pane}"
-    );
-    assert!(
-        lines.iter().any(|l| l == "finalize"),
-        "the terminal finalize must fire; got {lines:?}; pane:\n{pane}"
-    );
-    // Ordering: start precedes failure precedes finalize.
     let pos = |needle: &str| lines.iter().position(|l| l == needle);
     let start_pos = pos("start").expect("start marker");
-    let failure_pos = lines
-        .iter()
-        .position(|l| l.starts_with("failure-kind="))
-        .expect("failure marker");
+    let failure_pos = pos("failure-code=config/malformed").expect("failure marker");
+    let message_pos = lines.iter()
+        .position(|line| line.starts_with("finalize-msg=The pattern") && line.contains("is not a valid regular expression"))
+        .unwrap_or_else(|| panic!("finalize must receive the rendered message: {lines:?}; pane:\n{pane}"));
     let finalize_pos = pos("finalize").expect("finalize marker");
     assert!(
-        start_pos < failure_pos && failure_pos < finalize_pos,
+        start_pos < failure_pos && failure_pos < message_pos && message_pos < finalize_pos,
         "expected start → failure → finalize ordering; got {lines:?}; pane:\n{pane}"
     );
+    assert_eq!(lines.iter().filter(|l| *l == "finalize").count(), 1, "{lines:?}");
+    assert!(lines[message_pos..finalize_pos].iter().any(|line| line.contains("unclosed character class")), "{lines:?}");
 }
 
 /// Run a compose in a real tmux pane and settle on either `expected_lines`
@@ -5027,6 +5034,10 @@ fn stage_shipped_optional_commit_message() -> Staged {
         "{\"prompt_for_missing\": false}",
     )
     .unwrap();
+    // The pane is a terminal, so the prompt's unapproved `success` commands
+    // would prompt. Saved before the baseline commit so it adds no dirty file;
+    // `prefix` runs a placeholder command as its resolved bytes.
+    common::write_shell_permissions(&root, "prefix git\nexact just commit\n");
     assert!(init_git_repo(&root), "git init failed");
     fs::write(
         root.join("Cargo.toml"),
@@ -5171,7 +5182,7 @@ fn run_shipped_optional_commit_message(commit_message: Option<&str>) -> (Vec<Str
     );
     let pane = run_until_settled_with_params(
         &staged,
-        "--goose --yolo",
+        "--goose",
         &params,
         5,
         &[("TTS_PROVIDER", "say")],
@@ -6301,13 +6312,18 @@ fn level2_lifecycle_equivalence_stdout_stderr_routing_matches_direct_run() {
 fn level2_lifecycle_proxy_inside_sequence_step_is_contained() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
+    let sequence_doc = "kind: sequence\n\
+         title: sequence with a proxy step\n\
+         sequence:\n  \
+         - {name: alpha, prompt: '@router.md'}\n  \
+         - {name: beta, prompt: '@router.md'}\n";
     let target_doc = "---\n\
          title: sequence proxy target\n\
          success:\n  \
          - {append_line: ['events.log', 'target-ran']}\n\
          ---\n\
          sequence proxy target body\n";
-    let staged = stage_sequence_proxy_pair(target_doc);
+    let staged = stage_sequence_proxy(sequence_doc, target_doc);
 
     // Two steps, each proxying to the target once: 2 `target-ran` markers.
     let pane = run_sequence_until_target_runs(&staged, 2);
@@ -6373,18 +6389,37 @@ fn run_sequence_until_target_runs(staged: &Staged, expected_runs: usize) -> Stri
 // path dropped. These two rows close that gap: a looping sequence target and a
 // target-authored `model:`, each compared against a direct invocation.
 
-fn stage_sequence_proxy_pair(target_doc: &str) -> Staged {
-    let sequence = "kind: sequence\nsequence:\n  \
-        - {name: alpha, prompt: '@router.md'}\n  \
-        - {name: beta, prompt: '@router.md'}\n";
-    let router = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
-    let mut staged = stage_proxy_pair(sequence, target_doc, true);
-    let sequence_path = staged.workspace.path().join("sequence.yaml");
-    fs::rename(&staged.md_file, &sequence_path).unwrap();
-    staged.md_file = sequence_path;
-    fs::write(staged.workspace.path().join("router.md"), router).unwrap();
+const SEQUENCE_STEP_ROUTER: &str = "---\ninitialize:\n  - {proxy: '@target.md'}\n---\nStep router\n";
+
+/// Stage a YAML sequence whose prompt tasks call `router.md`, which proxies to
+/// `target.md`, with a succeeding provider.
+///
+/// The sequence is YAML because only a YAML sequence may give its rows a
+/// `prompt` action; a Markdown sequence's rows are states.
+fn stage_sequence_proxy(sequence_yaml: &str, target_doc: &str) -> Staged {
+    let mut staged = stage_proxy_pair(sequence_yaml, target_doc, true);
+    let root = staged.workspace.path().to_path_buf();
+    fs::remove_file(&staged.md_file).unwrap();
+    staged.md_file = root.join("doc.yaml");
+    fs::write(&staged.md_file, sequence_yaml).unwrap();
+    fs::write(root.join("router.md"), SEQUENCE_STEP_ROUTER).unwrap();
     staged
 }
+
+/// Two prompt tasks whose routing documents hand off to the looping target.
+const SEQ_LOOP_SOURCE: &str = "kind: sequence\n\
+     title: sequence with a looping proxy step\n\
+     sequence:\n  \
+     - {name: alpha, prompt: '@router.md'}\n  \
+     - {name: beta, prompt: '@router.md'}\n";
+
+/// A two-step sequence source whose every step proxies to the pinned-model
+/// target. Mirrors [`SEQ_LOOP_SOURCE`] but reaches [`EQUIV_PINNED_MODEL_TARGET`].
+const SEQ_MODEL_SOURCE: &str = "kind: sequence\n\
+     title: sequence pinned-model launch facet\n\
+     sequence:\n  \
+     - {name: alpha, prompt: '@router.md'}\n  \
+     - {name: beta, prompt: '@router.md'}\n";
 
 /// Run `claudine sequence --goose <doc>` in tmux and block until `events.log`
 /// holds `expected_lines` markers, or the run exits (so a run that
@@ -6461,7 +6496,7 @@ fn level2_lifecycle_sequence_step_proxy_to_looping_target_owns_the_loop() {
 
     // Routed: a two-step sequence, each step proxying to the same looping target.
     // Per step: 1 target-init + 3 provider-ran + 3 target-finalize; two steps → 14.
-    let routed = stage_sequence_proxy_pair(EQUIV_LOOP_TARGET);
+    let routed = stage_sequence_proxy(SEQ_LOOP_SOURCE, EQUIV_LOOP_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 14);
     let routed_lines = event_lines(&routed);
 
@@ -6518,7 +6553,7 @@ fn level2_lifecycle_sequence_step_proxy_rebuilds_target_launch_bundle() {
     // Routed: a two-step sequence, each step proxying to the pinned-model target.
     // Per step: sig=initialize, provider-ran, sig=success, env.MODEL, sig=finalize
     // = 5 markers; two steps → 10.
-    let routed = stage_sequence_proxy_pair(EQUIV_PINNED_MODEL_TARGET);
+    let routed = stage_sequence_proxy(SEQ_MODEL_SOURCE, EQUIV_PINNED_MODEL_TARGET);
     let routed_pane = run_sequence_until_settled(&routed, 10);
     let routed_lines = event_lines(&routed);
 
@@ -6807,8 +6842,9 @@ fn level2_lifecycle_overlay_installed_initialize_shell_is_denied_by_target_polic
          target's lifecycle contract — it deleted the sentinel instead; pane:\n{pane}"
     );
     assert!(
-        prose.contains("is not valid in"),
-        "the operator must see the target-side denial diagnostic; flattened \
+        prose.contains("(lifecycle/not-allowed/shell)"),
+        "the operator must see the target-side denial classified as an initialize \
+         shell refusal; flattened \
          pane:\n{prose}"
     );
     assert!(
@@ -7765,21 +7801,9 @@ fn level2_lifecycle_staged_invocation_ignores_inherited_provider_selectors() {
 // carries that variant out through each coordinator/harness boundary and renders
 // the same block on a real terminal. These rows do.
 //
-// Each row runs one failure fixture through all three routes and compares the
-// rendered diagnostic. The only difference the contract permits between routes
-// is proxy provenance — the `flow control redirected` line — which is asserted
-// present on the two proxy routes and absent on the direct one.
-//
-// ## The divergence these rows caught
-//
-// `prepare_and_run_active_document` had no schema pre-validation in front of its
-// pre-flight compose, while the invocation boundary (`run_composition_inner`)
-// did. A proxied target therefore reached Darkmatter's built-in schema
-// validation first and failed with the raw `MarkdownError: schema validation
-// failed` — different variant, different remediation text, and no frontmatter
-// excerpt — where the identical document invoked directly produced the typed
-// `CompositionError: schema validation`. Both schema rows below fail against
-// that ordering, which is what makes them non-vacuous as regression cover.
+// Each row compares the target's classified title and full diagnostic body.
+// The redirect notice is separate. When the caller and a proxy supply the
+// same invalid value, each route must name its own supplier.
 
 /// Which entry reason drives one cell of the matrix.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -7845,10 +7869,8 @@ struct DiagnosticFixture {
     /// The `with:` mapping each router carries. `{}` when the failure needs no
     /// overlay.
     overlay: &'static str,
-    /// The rendered typed identity: error-family name plus variant label, as the
-    /// `ErrorHeader` renders it. This is the identity AC28 is about — not a
-    /// substring of the human-readable prose underneath it.
-    identity: &'static str,
+    /// The rendered classification in the entry heading.
+    classification: &'static str,
     /// What the diagnostic must name so the operator lands on the right file.
     ///
     /// Which *thing* carries the attribution is a property of the error family,
@@ -7865,7 +7887,7 @@ const DIAG_SCHEMA_FAILURE: DiagnosticFixture = DiagnosticFixture {
                  ---\ntarget body\n",
     direct_setters: "",
     overlay: "{}",
-    identity: "CompositionError: schema validation",
+    classification: "(parameters/invalid-type)",
     attribution: "target.md",
 };
 
@@ -7880,7 +7902,7 @@ const DIAG_INVALID_OVERLAY: DiagnosticFixture = DiagnosticFixture {
     target_doc: "---\n$schema:\n    count: 'number(required)'\n---\ntarget body\n",
     direct_setters: "count=not-a-number",
     overlay: "{count: 'not-a-number'}",
-    identity: "CompositionError: schema validation",
+    classification: "(parameters/invalid-type)",
     attribution: "target.md",
 };
 
@@ -7892,8 +7914,8 @@ const DIAG_PREPARATION_FAILURE: DiagnosticFixture = DiagnosticFixture {
     target_doc: "---\ntitle: preparation failure target\n---\n::file _no_such_partial.md\n",
     direct_setters: "",
     overlay: "{}",
-    identity: "TransclusionError: file not found in ::file",
-    attribution: "no_such_partial.md",
+    classification: "(transclude/missing-file)",
+    attribution: "target.md:4:1",
 };
 
 /// One cell's observable outcome.
@@ -7968,7 +7990,7 @@ fn run_diagnostic_route(route: DiagnosticRoute, fixture: &DiagnosticFixture) -> 
     }
     kill_session_by_name(&session);
 
-    let tail = diagnostic_tail(&pane, fixture.identity, &exit_token, &staged);
+    let tail = diagnostic_tail(&pane, fixture.classification, &exit_token, &staged);
     RouteDiagnostic {
         lines: event_lines(&staged),
         tail,
@@ -8002,7 +8024,7 @@ fn parse_exit_token(pane: &str, token: &str) -> Option<i32> {
 /// physical spelling is replaced first because it contains the other.
 fn diagnostic_tail(
     pane: &str,
-    identity: &str,
+    classification: &str,
     exit_token: &str,
     staged: &Staged,
 ) -> Vec<String> {
@@ -8010,9 +8032,16 @@ fn diagnostic_tail(
     let physical = std::fs::canonicalize(staged.workspace.path())
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| workspace.clone());
-    pane.lines()
-        .skip_while(|line| !line.contains(identity))
+    let lines: Vec<_> = pane.lines()
         .take_while(|line| !line.trim().starts_with(exit_token))
+        .collect();
+    let Some(code_line) = lines.iter().position(|line| line.contains(classification)) else {
+        return Vec::new();
+    };
+    let Some(heading) = lines[..=code_line].iter().rposition(|line| line.trim_start().starts_with("■ Error:")) else {
+        return Vec::new();
+    };
+    lines[heading..].iter()
         .map(|line| line.trim().replace(&physical, "<WS>").replace(&workspace, "<WS>"))
         .filter(|line| !line.is_empty())
         .collect()
@@ -8057,17 +8086,14 @@ fn assert_diagnostic_cell(
          failure status; pane:\n{pane}"
     );
 
-    // The typed identity — error family plus variant label — rendered exactly
-    // once. Counting is the duplicate-rendering assertion: a diagnostic caught
-    // and re-rendered at two boundaries (the historical failure mode on the
-    // proxy routes) shows up here as two.
-    let renderings = pane.matches(fixture.identity).count();
+    // A diagnostic delivered at two boundaries repeats its classification.
+    let renderings = pane.matches(fixture.classification).count();
     assert_eq!(
         renderings,
         1,
         "{route:?}: the typed diagnostic `{}` must be rendered exactly once, \
          got {renderings}; pane:\n{pane}",
-        fixture.identity,
+        fixture.classification,
     );
 
     assert!(
@@ -8081,6 +8107,18 @@ fn assert_diagnostic_cell(
     // document or reference on every route. A router that put its own name here
     // would send the operator to the wrong file.
     let body = diagnostic_body(&diag.tail);
+    if fixture.classification == "(parameters/invalid-type)" {
+        assert!(
+            body.contains(r#""not-a-number" is not of type "number""#) && body.contains("property: /count"),
+            "{route:?}: the entry must name the actual value, type and key; pane:\n{pane}"
+        );
+    } else {
+        assert!(
+            body.contains("No file exists at `_no_such_partial.md`, which `::file` names")
+                && body.contains("▶ ::file _no_such_partial.md"),
+            "{route:?}: the entry must retain the failed reference, its verdict, and its authored line; pane:\n{pane}"
+        );
+    }
     assert!(
         diag.tail.iter().any(|line| line.contains(fixture.attribution))
             || body.contains(fixture.attribution),
@@ -8143,11 +8181,9 @@ fn assert_diagnostic_cell(
     }
 }
 
-/// Compare diagnostics across routes, including any route-specific value source.
-fn assert_route_equivalent_diagnostic(
-    fixture: &DiagnosticFixture,
-    value_sources: Option<(&str, &str)>,
-) {
+/// Run one fixture through all three routes and assert both halves of AC28: each
+/// cell is individually sound, and the three rendered diagnostics are identical.
+fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
     let cells: Vec<(DiagnosticRoute, RouteDiagnostic)> = DiagnosticRoute::ALL
         .iter()
         .map(|route| (*route, run_diagnostic_route(*route, fixture)))
@@ -8157,26 +8193,31 @@ fn assert_route_equivalent_diagnostic(
         assert_diagnostic_cell(*route, fixture, diag);
     }
 
-    // Compare with the word wrap undone: a proxied target resolves through the
-    // launch directory and renders its physical spelling, which normalizes to
-    // the same `<WS>` path but can wrap at a different column than the direct
-    // route's argv spelling.
-    fn reflowed(tail: &[String]) -> (Vec<&String>, String) {
-        let unbordered = tail.iter().filter(|line| !line.starts_with('┃')).collect();
-        (unbordered, diagnostic_body(tail))
-    }
-    let (_, direct) = &cells[0];
-    let (header, direct_body) = reflowed(&direct.tail);
-    let proxy_body = if let Some((direct_source, proxy_source)) = value_sources {
-        assert!(direct_body.contains(direct_source), "{}", direct.pane);
-        direct_body.replace(direct_source, proxy_source)
-    } else {
-        direct_body
+    // Compare the full reflowed body and the heading through its classification.
+    // Observation times and independently checked supplier text can differ.
+    let reflowed = |route: DiagnosticRoute, tail: &[String]| {
+        let heading = tail.iter().take_while(|line| !line.starts_with('┃'))
+            .cloned().collect::<Vec<_>>().join(" ");
+        let (title, _) = heading.split_once(fixture.classification)
+            .expect("captured classified heading");
+        let mut body = diagnostic_body(tail).split_whitespace().collect::<Vec<_>>().join(" ");
+        if !fixture.direct_setters.is_empty() {
+            let supplier = if route.is_proxy() {
+                " The value comes from the `proxy` action's `with.count`."
+            } else {
+                " The value comes from a setter. The setter was written as `count=not-a-number`."
+            };
+            let (before, after) = body.split_once(supplier)
+                .unwrap_or_else(|| panic!("{route:?}: expected supplier {supplier:?} in {body:?}"));
+            body = format!("{before}{after}");
+        }
+        (title.to_string(), body)
     };
+    let (_, direct) = &cells[0];
     for (route, diag) in &cells[1..] {
         assert_eq!(
-            reflowed(&diag.tail),
-            (header.clone(), proxy_body.clone()),
+            reflowed(*route, &diag.tail),
+            reflowed(DiagnosticRoute::Direct, &direct.tail),
             "{route:?}: the same target failing the same way must produce the \
              same typed identity and the same actionable rendering as the direct \
              route (acceptance criterion 28); direct pane:\n{}\n\nrouted pane:\n{}",
@@ -8186,14 +8227,13 @@ fn assert_route_equivalent_diagnostic(
 }
 
 /// **Acceptance criterion 28, schema failure.** A target whose own frontmatter
-/// violates its `$schema` renders one typed `CompositionError: schema
-/// validation` on all three routes.
+/// violates its `$schema` renders one `parameters/invalid-type` entry on all routes.
 #[test]
 #[serial(level2_lifecycle_control)]
 fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE, None);
+    assert_route_equivalent_diagnostic(&DIAG_SCHEMA_FAILURE);
 }
 
 /// **Acceptance criteria 24 and 28, invalid overlay.** An invalid `proxy.with`
@@ -8205,13 +8245,7 @@ fn level2_lifecycle_diagnostic_matrix_schema_failure_is_route_equivalent() {
 fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(
-        &DIAG_INVALID_OVERLAY,
-        Some((
-            "the command-line setter `count=not-a-number`",
-            "the `proxy` action's `with.count`",
-        )),
-    );
+    assert_route_equivalent_diagnostic(&DIAG_INVALID_OVERLAY);
 
     // Anti-vacuity for this fixture specifically: the target authors no `count`,
     // so a run that never applied the overlay would fail as *missing* rather
@@ -8219,7 +8253,7 @@ fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
     // verdict is therefore proof the overlay landed in the target's frontmatter.
     let routed = run_diagnostic_route(DiagnosticRoute::InitializeProxy, &DIAG_INVALID_OVERLAY);
     assert!(
-        !routed.pane.contains("Required propert"),
+        !routed.pane.contains("(parameters/missing)"),
         "the overlay must have supplied `count` — a missing-property diagnostic \
          would mean the row never exercised overlay validation at all; pane:\n{}",
         routed.pane
@@ -8228,14 +8262,14 @@ fn level2_lifecycle_diagnostic_matrix_invalid_overlay_is_route_equivalent() {
 
 /// **Acceptance criterion 28, typed target-preparation failure.** A failure that
 /// is not a schema verdict — an unresolvable `::file` transclusion — keeps its
-/// typed `TransclusionError` identity and its actionable rendering across all
+/// `transclude/missing-file` classification and its actionable rendering across all
 /// three routes.
 #[test]
 #[serial(level2_lifecycle_control)]
 fn level2_lifecycle_diagnostic_matrix_preparation_failure_is_route_equivalent() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE, None);
+    assert_route_equivalent_diagnostic(&DIAG_PREPARATION_FAILURE);
 }
 
 // ── Review 7, finding 1: `initialize` precedes the schema verdict ───────────
@@ -8598,7 +8632,7 @@ fn assert_still_invalid_target_pays_its_closure(target_doc: &str) {
         );
 
         assert!(
-            pane.contains("CompositionError: schema validation"),
+            pane.matches("(parameters/invalid-type)").count() == 1,
             "{route:?}: the verdict must still be rendered, and as the typed \
              identity the direct route renders; pane:\n{pane}"
         );

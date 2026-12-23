@@ -44,5 +44,25 @@ pub fn resolve_proxy_target(
     crate::harness::resolve_harness_path(target, source_path, request_context)
 }
 
+/// [`resolve_proxy_target`] for a target that may be bound to a selected file
+/// (`target_file`): a bound target opens that entry
+/// ([`resolve_bound_harness_path`](crate::harness::resolve_bound_harness_path)),
+/// any other resolves its text beside `source_path`.
+///
+/// ## Errors
+///
+/// As [`resolve_proxy_target`].
+pub fn resolve_call_target(
+    target: &str,
+    target_file: Option<&darkmatter::markdown::compose::FileValue>,
+    source_path: &std::path::Path,
+    request_context: &biscuit_file::FileResolutionContext,
+) -> Result<std::path::PathBuf, crate::harness::HarnessError> {
+    match target_file {
+        Some(file) => crate::harness::resolve_bound_harness_path(target, file, source_path),
+        None => resolve_proxy_target(target, source_path, request_context),
+    }
+}
+
 #[cfg(test)]
 mod tests;

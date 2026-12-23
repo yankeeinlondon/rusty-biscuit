@@ -288,7 +288,7 @@ evidence:
   limitations: Shape only.
 - id: live-app-server-0-157-1
   method: disposable_test
-  location: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  location: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   version: 0.157.1
   observed_on: 2026-09-28
   claim: 'Disposable Claudine-managed app-server sessions on macOS with an isolated
@@ -841,7 +841,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -863,7 +863,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers. Generation was held open by the scripted model for three seconds.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -882,7 +882,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -902,7 +902,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers. Written directly, not through the adapter, which never resends.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -924,7 +924,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -949,7 +949,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers. Process cleanup observed for one exec_command tool only.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos
@@ -969,7 +969,7 @@ verification:
   limitations: Real Codex 0.157.1 on macOS through Claudine's production app-server session and codex-app-server adapter (revision 1), stdio transport, disposable CODEX_HOME, scripted local Responses-API model. No cloud inference, Linux, native Windows, other transports, review/compaction/subagent turns, or MCP servers. Documents why the owner closes stdin only after settlement.
   evidence_ids:
   - live-app-server-0-157-1
-  fixture: claudine/features/2026-09-08-steering/verification/codex-macos-0.157.1.json
+  fixture: claudine/docs/research/providers/steering/fixtures/codex-macos-0.157.1.json
   launch_mode: non_interactive
   origin: claudine
   os: macos

@@ -10,7 +10,7 @@ use crate::common;
 use common::{LspFixture, LspWorkspace};
 use serde_json::{Value, json};
 
-const CONSTRAINT: &str = "dm.schema.constraint";
+const CONSTRAINT: &str = "parameters/invalid-value";
 
 #[test]
 fn an_existing_plan_in_spec_is_a_constraint_diagnostic_and_the_spec_is_clean() {
@@ -50,7 +50,7 @@ fn an_existing_plan_in_spec_is_a_constraint_diagnostic_and_the_spec_is_clean() {
             .cloned()
             .unwrap_or_default()
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == CONSTRAINT)
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, CONSTRAINT))
             .map(|diagnostic: &Value| diagnostic["range"]["start"]["line"].as_u64().unwrap())
             .collect()
     };

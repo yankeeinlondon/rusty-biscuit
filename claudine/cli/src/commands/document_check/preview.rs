@@ -8,21 +8,22 @@
 //! A warning the preparation reports, which a real run would print, is a
 //! warning row.
 //!
-//! The prompt's inclusions are checked apart from the preparation, by the
-//! condition-blind walk a real run's pre-flight makes
+//! The prompt's inclusions are checked apart from the preparation, by a
+//! reference walk that follows the guards composition follows
 //! ([`composition::unresolved_inclusions`]), so a broken `::file`, `::code`,
-//! `prologue:`, or `epilogue:` is reported even when the preparation fails
-//! first (an expression such as `{{ 3 / 0 }}`) or a false `::block`
-//! condition leaves it out. The preparation's own failure on the same
-//! reference is not a second row. A preparation failure that names no file
-//! names the prompt's, so the input check's located copy of the same
-//! failure (an inline `prompt:` read as a frontmatter value) is held once.
+//! `prologue:`, or `epilogue:` the run would read is reported even when the
+//! preparation fails first (an expression such as `{{ 3 / 0 }}`); one a
+//! false `when=` leaves out is not read. The preparation's own failure on
+//! the same reference is not a second row. A preparation failure that names
+//! no file names the prompt's, so the input check's located copy of the
+//! same failure (an inline `prompt:` read as a frontmatter value) is held
+//! once.
 
 use std::borrow::Cow;
 
 use claudine::composition::{CallerInputLayers, InlinePromptInput};
 use darkmatter::markdown::compose::passive::{Deferral, DeferralReason, DeferredConstruct, PassiveSession};
-use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row, warning_diagnostics};
+use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_row};
 
 use super::*;
 
@@ -51,9 +52,12 @@ impl WalkedReferences {
 
 impl Check {
     /// An unknown-key rewrite can change inputs and composition at the
-    /// task's reread, including by supplying an absent property.
+    /// task's reread, including by supplying an absent property: one
+    /// declared before the task's turn, or one of the prompt's own
+    /// `initialize`, which runs before the reread the task is judged on.
     pub(super) fn rewrites_unknown_keys(&self, task: &PromptTask<'_>) -> bool {
         self.turn_session(task).rewrites_unknown_keys(&task.prompt.resolved_path)
+            || self.invocation.as_ref().is_some_and(|invocation| super::initialized::own_rewrites(task.prompt, invocation).unknown_keys)
     }
 
     /// Prepares the task's prompt passively and keeps its preview, or records
@@ -65,9 +69,8 @@ impl Check {
         if self.purpose == Purpose::Advisory {
             return;
         }
-        // The condition-blind reference walk stands on its own: a
-        // preparation that fails before it reaches an inclusion (or never
-        // reaches one a false condition leaves out) does not hide it.
+        // The reference walk stands on its own: a preparation that fails
+        // before it reaches an inclusion does not hide it.
         let references = self.reference_rows(task, missing);
         let walked = &references.rows;
         // A schema the run's initializer writes first leaves the
@@ -86,7 +89,7 @@ impl Check {
         // A preflight inclusion refusal stops before these writes. The
         // nested body walk has already reached the task's own turn.
         let turn_session = |check: &Self| {
-            if walked.is_empty() || task.references_at_turn() { check.turn_session(task) } else { check.session() }
+            if walked.is_empty() || task.references_at_turn() { check.turn_session(task) } else { check.task_session(task) }
         };
         let Some((session, prepared)) =
             self.prepare_preview(task, preview_session(turn_session(self), task, missing), false)
@@ -114,7 +117,8 @@ impl Check {
                 if !stopped_before {
                     self.warning_rows(task, &prepared, &references);
                 }
-                self.assigned_schema_rows(task, &prepared);
+                let assigned = self.assigned_schema_rows(task, &prepared);
+                self.completion_rows(task, &prepared, missing, &assigned);
                 // A document's own lifecycle `shell` actions are audited
                 // before it launches; a sequence root's events are the
                 // walk's.
@@ -147,7 +151,8 @@ impl Check {
                         self.prepared_launch.insert(task.subject, launch);
                         self.deferral_rows(task, &retried, &deferrals);
                         self.warning_rows(task, &prepared, &references);
-                        self.assigned_schema_rows(task, &prepared);
+                        let assigned = self.assigned_schema_rows(task, &prepared);
+                        self.completion_rows(task, &prepared, missing, &assigned);
                         self.previews.push(marked(&prepared.prompt, &retried));
                     }
                     Some((_, Err(CompositionError::ComposedBodyEmpty { .. }))) | None => {}
@@ -172,7 +177,7 @@ impl Check {
     /// nothing (Phase 1c's probe of the invocation document at a step
     /// naming another executable): the approval discovery and the
     /// composition, each reporting what it proves under the document's
-    /// subject, beside `walked`, the condition-blind reference walk's rows,
+    /// subject, beside `walked`, the reference walk's rows,
     /// which no step position changes. No preview is kept.
     ///
     /// A real run stops at the first of these that refuses; each proves
@@ -186,7 +191,7 @@ impl Check {
         }
         self.approval_refused(task, &[], walked);
         let Some((session, prepared)) =
-            self.prepare_preview_with(task, probe_session(self.session(), task), !walked.is_empty(), false)
+            self.prepare_preview_with(task, probe_session(self.task_session(task), task), !walked.is_empty(), false)
         else {
             return;
         };
@@ -204,7 +209,8 @@ impl Check {
         inline_input: Option<InlinePromptInput>,
         cause: &darkmatter::findings::EmptyBodyCause,
     ) {
-        let (message, hint, source) = if let Some(input) = inline_input {
+        let mut detail = cause.event_detail();
+        let (message, hint, source, excerpt) = if let Some(input) = inline_input {
             let (input, source) = match input {
                 InlinePromptInput::Frontmatter { position: Some((line, column)) } => {
                     (input, DiagnosticSource::at(Some(file.to_path_buf()), line, column))
@@ -224,8 +230,10 @@ impl Check {
                 }
             };
             let (message, hint) = input.finding_text(cause);
-            (message, hint, source)
+            detail["input"] = input.token().into();
+            (message, hint, source, None)
         } else {
+            let excerpt = cause.authored_excerpt().cloned().map(|excerpt| excerpt.in_file(file.to_path_buf()));
             let file = Some(file.to_path_buf());
             let source = match cause.authored_position() {
                 Some((line, column)) => DiagnosticSource::at(file, line, column),
@@ -235,13 +243,15 @@ impl Check {
                 format!("the prompt for this task is empty: {}", cause.phrase()),
                 cause.hint(claudine::composition::prompt_body()),
                 source,
+                excerpt,
             )
         };
         self.push_row(
             task.subject,
-            Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
+            classified(Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
                 .with_source(source)
-                .with_trail(task.trail.clone()),
+                .with_excerpt(excerpt)
+                .with_trail(task.trail.clone()), "body/empty", detail),
         );
     }
 
@@ -257,20 +267,24 @@ impl Check {
 
     /// A `not checked` schema row for each property `prepared`'s schema
     /// declares whose value the root's `initialize` assigns before this
-    /// composition. The preview judged the value held before that stack ran,
-    /// which passing proves nothing about the one the run judges.
-    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) {
-        let Some(launch) = &prepared.launch_schema else { return };
+    /// composition, which it returns. The preview judged the value held
+    /// before that stack ran, which passing proves nothing about the one the
+    /// run judges.
+    fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) -> std::collections::BTreeSet<String> {
+        let Some(launch) = &prepared.launch_schema else { return std::collections::BTreeSet::new() };
+        let sequence = self.mode == super::Mode::Sequence;
         let assigned: std::collections::BTreeSet<String> = self
             .root_initialize
-            .composed_assignments(self.mode == super::Mode::Sequence)
+            .composed_assignments(sequence)
             .filter(|key| launch.effective.declares_top_level_property(key))
+            .filter(|key| !sequence || self.root_write_reaches(task, key))
             .cloned()
             .collect();
-        for name in assigned {
-            let reason = DeferralReason::WrittenAtLaunch { name };
+        for name in &assigned {
+            let reason = DeferralReason::WrittenAtLaunch { name: name.clone() };
             self.not_checked(task.subject, "schema check", &reason.describe(), None);
         }
+        assigned
     }
 
     /// A warning row for each warning of `prepared` (a tolerated
@@ -281,7 +295,7 @@ impl Check {
     /// refusal, which stops a real run before composition could warn.
     fn warning_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition, walked: &WalkedReferences) {
         let warnings: Vec<_> = prepared.warnings.iter().filter(|warning| warning.invalid_trigger_source().is_none()).collect();
-        let records = warning_diagnostics(warnings.iter().copied());
+        let records = claudine::composition::report_diagnostics::composition_warning_diagnostics(&prepared.warnings);
         for (warning, diagnostic) in warnings.into_iter().zip(records) {
             // The repository's guardrails file is one subject for every
             // inline prompt that reads it: one row under the root, at it.
@@ -333,7 +347,7 @@ impl Check {
         // declarations then in force. A direct composition resolves its
         // inclusions under its target.
         let at_turn = task.references_at_turn();
-        let session = if at_turn { self.turn_session(task) } else { self.session() };
+        let session = if at_turn { self.turn_session(task) } else { self.task_session(task) };
         let launch = at_turn || self.mode != Mode::Sequence;
         let observed = if at_turn {
             preview_session(session.clone(), task, missing)
@@ -419,7 +433,7 @@ impl Check {
         let rereads_root = matches!(task.earlier, EarlierCheck::Probe { .. }) && {
             let document = &task.prompt.resolved_path;
             let turn = self.turn_session(task);
-            let early = self.session();
+            let early = self.task_session(task);
             deferrals.iter().any(|deferral| {
                 deferral.construct == DeferredConstruct::AppendedBody || deferral.key.as_deref().is_some_and(|key| {
                     turn.rewritten_field(document, key).is_some() && early.rewritten_field(document, key).is_none()
@@ -442,7 +456,7 @@ impl Check {
             EarlierCheck::None | EarlierCheck::Approval => return false,
             EarlierCheck::Discovery(reference) => {
                 let Some(invocation) = self.invocation.clone() else { return false };
-                let session = preflight_session(self.session(), task, missing);
+                let session = preflight_session(self.task_session(task), task, missing);
                 reference.defer_approval_inputs(&session);
                 let epoch = invocation.begin_document_epoch();
                 let graph_context = invocation.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
@@ -467,7 +481,7 @@ impl Check {
                 }
             }
             EarlierCheck::Probe { written } => {
-                let session = preflight_session(self.session(), task, missing);
+                let session = preflight_session(self.task_session(task), task, missing);
                 for name in written {
                     session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
                 }
@@ -489,7 +503,7 @@ impl Check {
         // Made under the stage's target: `compose/prep.rs` installs it
         // before its shell pre-flight, and Phase 1c's probe before it
         // composes.
-        let session = preflight_session(self.session(), task, missing);
+        let session = preflight_session(self.task_session(task), task, missing);
         let Some(options) = self.passive_prepare_options(task, session.clone(), true) else {
             return false;
         };
@@ -522,7 +536,7 @@ impl Check {
     fn blacklist_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)], walked: &[Diagnostic]) -> bool {
         // A `prompt:` document's approval discovery runs before any task's
         // target is selected.
-        let Some(options) = self.passive_prepare_options(task, preflight_session(self.session(), task, missing), false) else {
+        let Some(options) = self.passive_prepare_options(task, preflight_session(self.task_session(task), task, missing), false) else {
             return false;
         };
         match composition::document_shell_blacklist(task.prompt, &options, task.mode) {
@@ -697,6 +711,12 @@ impl Check {
         }
     }
 
+    /// Whether an invocation setter names `key`, which then outranks a
+    /// task's `with:` entry for it; a `null` setter clears the key.
+    pub(super) fn setter_decides(&self, key: &str) -> bool {
+        self.setters.contains_key(key)
+    }
+
     /// The canonical preparation options of `task`'s prompt as a dry run
     /// recording into `session`: the caller fold with explicit `with:` data
     /// above inherited values. With `launch`, it also sets the selected
@@ -721,9 +741,9 @@ impl Check {
             values.retain(|key, _| !task.with_late.contains(key));
             (values, call.overrides.data_keys().clone())
         } else {
-            let mut values = self.setters.clone();
-            values.extend(task.with_evaluated.clone());
-            (values, task.with_evaluated.keys().cloned().collect())
+            let mut values = task.with_evaluated.clone();
+            values.extend(self.setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            (values, task.with_evaluated.keys().filter(|key| !self.setter_decides(key)).cloned().collect())
         };
         // A task's own file can change independently of its caller's
         // values. Expressions and schema checks read the same rewrite
@@ -741,6 +761,16 @@ impl Check {
             layers.caller_input_records.clone_from(&call.records);
             layers.caller_input_records.retain(|key, _| !task.with_late.contains(key));
             layers.data_defaults.clone_from(&call.defaults);
+            layers.inherited.clone_from(&call.inherited);
+            // A late `with:` value replaces its key at the task's turn, so
+            // the sender's value for that key must not fill it here.
+            if let Some(inherited) = layers.inherited.as_mut()
+                && task.with_late.iter().any(|key| inherited.values.contains_key(key))
+            {
+                std::sync::Arc::make_mut(&mut inherited.values).retain(|key, _| !task.with_late.contains(key));
+            }
+            layers.value_tiers.clone_from(&call.tiers);
+            layers.value_tiers.retain(|key, _| !task.with_late.contains(key));
             layers.value_suppliers.clone_from(call.overrides.suppliers());
         }
         let epoch = invocation.begin_document_epoch();
@@ -755,13 +785,17 @@ impl Check {
         options.file_resolution_context = context;
         options.source_repo_root = source_repo_root;
         options.file_ref_fallback_dir = Some(invocation.launch_cwd().to_path_buf());
+        // A key the invocation set keeps the setter as its supplier.
         options.value_suppliers.extend(
-            task.with_evaluated.keys().map(|key| (key.clone(), composition::task_with_supplier(key))),
+            task.with_evaluated.keys().filter(|key| !self.setter_decides(key))
+                .map(|key| (key.clone(), composition::task_with_supplier(key))),
         );
         options.data_override_keys.extend(data_keys);
-        // Runtime writes replace caller values below explicit task inputs.
+        // Runtime writes replace caller values below explicit task inputs in
+        // the root's own view. A called document inherits them beneath its
+        // own values instead, through the walk's call (`caller_layers`).
         for key in self.assigned_at_run.iter().filter(|key| {
-            !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
+            call.is_none() && !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
         }) {
             if key != "model" {
                 options.caller_input_records.remove(key);
@@ -789,6 +823,8 @@ impl Check {
             options.lifecycle_group = Some(Map::new());
         }
         let mut prepared_context = epoch.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
+        options.invocation_context = Some(invocation);
+        options.document_epoch = Some(epoch);
         if launch {
             let identity = match &task.launch {
                 LaunchStage::Probe(identity) => Some(identity),
@@ -797,13 +833,24 @@ impl Check {
             if let Some(LaunchIdentity::Known(target)) = identity {
                 prepared_context.set_model_identity(Some(target.model.clone().unwrap_or_else(|| "default".into())));
             }
-            for (key, value) in self.launch_env(task, &session) {
+            // The bypass the launch requests comes from the document's
+            // effective state under these caller layers, read as the live
+            // preparation reads it: frontmatter only, nothing run, and every
+            // read observed through this dry run's session. The invocation's
+            // request decides it alone.
+            let yolo = if self.shared.yolo {
+                Some(true)
+            } else {
+                options.prepared_context = Some(prepared_context.clone());
+                options.passive = Some(session.clone());
+                composition::read_selection_hints(task.prompt, &options)
+                    .map(|hints| hints.yolo_enabled(false))
+            };
+            for (key, value) in self.launch_env(task, &session, yolo) {
                 prepared_context.env_mut().insert(key, value);
             }
         }
         options.prepared_context = Some(prepared_context);
-        options.invocation_context = Some(invocation);
-        options.document_epoch = Some(epoch);
         options.passive = Some(session);
         options.allow_empty_body = task.allow_empty_body;
         Some(options)
@@ -817,8 +864,12 @@ impl Check {
     /// chosen only at launch declares `AGENT`, `MODEL`, and the
     /// `ctx.agent`/`ctx.model` derived from them written at launch in
     /// `session`, so what reads one is not checked; so is an operation only
-    /// a group supplies.
-    fn launch_env(&self, task: &PromptTask<'_>, session: &PassiveSession) -> std::collections::BTreeMap<String, String> {
+    /// a group supplies. `yolo` is the bypass the document's effective hints
+    /// request; `None` when they could not be read, which leaves `env.YOLO`
+    /// written at launch unless the invocation requested the bypass.
+    fn launch_env(
+        &self, task: &PromptTask<'_>, session: &PassiveSession, yolo: Option<bool>,
+    ) -> std::collections::BTreeMap<String, String> {
         let identity = match &task.launch {
             LaunchStage::Probe(identity) => identity.clone(),
             LaunchStage::Direct | LaunchStage::RootStep | LaunchStage::Task => {
@@ -835,18 +886,11 @@ impl Check {
                 None
             }
         };
-        match task.launch {
+        let mut env = match task.launch {
             LaunchStage::Direct => {
-                // A hint of the wrong type refuses the run before it composes;
-                // the selection check reports it (`selection.rs::document_hints`).
-                let yolo = composition::parse_selection_hints_from_frontmatter(task.prompt.markdown.frontmatter())
-                    .map_or(self.shared.yolo, |hints| hints.yolo_enabled(self.shared.yolo));
                 let mut env = std::collections::BTreeMap::new();
-                match target {
-                    Some(target) => crate::commands::wrap::composition::install_agent_env_for_composition(target, yolo, &mut env),
-                    None => {
-                        env.insert("YOLO".to_string(), yolo.to_string());
-                    }
+                if let Some(target) = target {
+                    crate::commands::wrap::composition::install_agent_env_for_composition(target, self.shared.yolo, &mut env);
                 }
                 env
             }
@@ -869,33 +913,43 @@ impl Check {
                 }
                 env
             }
+        };
+        match yolo {
+            Some(yolo) => {
+                env.insert("YOLO".to_string(), yolo.to_string());
+            }
+            None if self.shared.yolo => {
+                env.insert("YOLO".to_string(), "true".to_string());
+            }
+            None => {
+                env.remove("YOLO");
+                session.defer_written("env.YOLO", DeferralReason::WrittenAtLaunch { name: "env.YOLO".to_string() });
+            }
         }
+        env
     }
 }
 
-/// The warning row of `drop` in `document`, at the value the document wrote,
-/// or naming the document alone for a caller's or a composed value.
+/// The warning row of `drop` in `document`, at the property the document
+/// wrote (where its value starts on the key's line, else its key, as the
+/// real run locates it), or naming the document alone for a caller's or a
+/// composed value.
 pub(super) fn dropped_row(check: &Check, document: &Path, drop: &composition::DroppedOptional) -> Diagnostic {
-    let source = if drop.source == composition::DroppedOptionalSource::Frontmatter {
-        check.locate_in(document, "", Some(&drop.property), true)
-    } else {
-        DiagnosticSource::file_only(Some(document.to_path_buf()))
-    };
-    Diagnostic::actionable(
-        OPTIONAL_DROPPED,
-        Severity::Warning,
-        drop.message(),
-        format!("give `{}` a value its schema accepts, or remove it", drop.property),
-    )
-    .with_source(source)
+    let authored = (drop.source == composition::DroppedOptionalSource::Frontmatter).then(|| {
+        let key = check.locate_in(document, "", Some(&drop.property), false);
+        let value = check.locate_in(document, "", Some(&drop.property), true);
+        (if key.line.is_none() || value.line == key.line { value } else { key }, None)
+    });
+    claudine::composition::report_diagnostics::dropped_optional_diagnostic(document, drop, authored)
 }
 
 /// `session` declaring `task`'s absent values and `missing`, and each value
 /// the run writes before the task composes as known only at launch
-/// ([`PromptTask::written`], and `loop` inside a loop).
+/// ([`PromptTask::written`], [`PromptTask::own_rewritten`], and `loop`
+/// inside a loop).
 fn preview_session(session: PassiveSession, task: &PromptTask<'_>, missing: &[(String, DeferralReason)]) -> PassiveSession {
     let session = preflight_session(session, task, missing);
-    for name in &task.written {
+    for name in task.written.iter().chain(&task.own_rewritten) {
         session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
     }
     // Each pass of a loop, the enclosing container's or the document's own,

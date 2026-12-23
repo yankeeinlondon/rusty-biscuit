@@ -38,9 +38,9 @@ fn one_row(fixture: &CliProcessFixture, args: &[&str], code: &str) -> Value {
 }
 
 fn assert_file_only(row: &Value, file: &str) {
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
-    assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row:#?}");
-    assert!(row["span"].is_null(), "{row:#?}");
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
+    assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row:#?}");
+    assert!(row.get("span").is_none(), "retired span fields are absent: {row:#?}");
 }
 
 /// The words of a live run's stderr with excerpts enabled, as on a terminal.
@@ -52,22 +52,26 @@ fn live_words(fixture: &CliProcessFixture, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    String::from_utf8_lossy(&output.stderr).split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::common::report_words(&String::from_utf8_lossy(&output.stderr))
 }
 
-fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: &str) {
-    let row = one_row(fixture, args, "dm.schema.type_mismatch");
+/// `supplier` is the supplying operation's `via` token, the detail field
+/// holding the name it proves, and that name.
+fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: (&str, &str, &str)) {
+    let row = one_row(fixture, args, "parameters/invalid-type");
     assert_file_only(&row, "typed.md");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains(supplier)), "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "type_mismatch", "{row:#?}");
+    let (via, field, name) = supplier;
+    assert_eq!((&row["detail"]["via"], &row["detail"][field]), (&Value::from(via), &Value::from(name)), "{row:#?}");
 }
 
 #[test]
 fn a_schema_row_for_a_setter_value_has_no_document_position() {
     let fixture = stage("supplied-origin-schema", &[("typed.md", TYPED)]);
-    assert_supplied_schema_row(&fixture, &["compose", "typed.md", "qty=abc"], "the command-line setter `qty=abc`");
+    assert_supplied_schema_row(&fixture, &["compose", "typed.md", "qty=abc"], ("setter", "setter_argument", "qty=abc"));
     fs::write(fixture.cwd().join("typed.md"), TYPED.replace("qty: 3", "qty: abc")).unwrap();
-    let row = one_row(&fixture, &["compose", "typed.md"], "dm.schema.type_mismatch");
-    assert_eq!(row["source"]["line"], 5, "{row:#?}");
+    let row = one_row(&fixture, &["compose", "typed.md"], "parameters/invalid-type");
+    assert_eq!(row["location"]["line"], 5, "{row:#?}");
 }
 
 #[test]
@@ -75,15 +79,15 @@ fn a_schema_row_for_a_sequence_supplied_value_has_no_document_position() {
     let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n    with:\n      qty: abc\n";
     let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n";
     let fixture = stage("supplied-origin-sequence-schema", &[("typed.md", TYPED), ("seq.yaml", sequence), ("plain.yaml", plain)]);
-    assert_supplied_schema_row(&fixture, &["sequence", "seq.yaml"], "the task's `with.qty`");
-    assert_supplied_schema_row(&fixture, &["sequence", "plain.yaml", "qty=abc"], "the command-line setter `qty=abc`");
+    assert_supplied_schema_row(&fixture, &["sequence", "seq.yaml"], ("with", "supplier_key", "qty"));
+    assert_supplied_schema_row(&fixture, &["sequence", "plain.yaml", "qty=abc"], ("setter", "setter_argument", "qty=abc"));
 }
 
 #[test]
 fn a_live_schema_failure_shows_no_excerpt_of_a_displaced_value() {
     let fixture = stage("supplied-origin-schema-live", &[("typed.md", TYPED)]);
     let words = live_words(&fixture, &["compose", "typed.md", "qty=abc"]);
-    assert!(words.contains("setter `qty=abc`") || words.contains("setter qty=abc"), "{words}");
+    assert!(words.contains("The value comes from a setter. The setter was written as `qty=abc`."), "{words}");
     assert!(!words.contains("qty: 3"), "{words}");
     // The document's own value is excerpted.
     fs::write(fixture.cwd().join("typed.md"), TYPED.replace("qty: 3", "qty: abc")).unwrap();
@@ -112,7 +116,7 @@ fn a_supplied_prompt_or_hint_of_the_wrong_type_cites_no_document_value() {
 fn a_supplied_inline_prompt_of_the_wrong_type_is_not_placed_at_the_documents() {
     let inline = "---\nagent: goose\nprompt: Visible.\n---\n";
     let fixture = stage("supplied-origin-prompt", &[("inline.md", inline)]);
-    let row = one_row(&fixture, &["inline-compose", "inline.md", "prompt=[1,2]"], "dm.schema.type_mismatch");
+    let row = one_row(&fixture, &["inline-compose", "inline.md", "prompt=[1,2]"], "parameters/invalid-type");
     assert_file_only(&row, "inline.md");
     // The document's own wrong value is excerpted.
     fs::write(fixture.cwd().join("inline.md"), "---\nagent: goose\nprompt: [1, 2]\n---\n").unwrap();
@@ -124,16 +128,35 @@ fn a_supplied_inline_prompt_of_the_wrong_type_is_not_placed_at_the_documents() {
 fn a_dropped_override_is_not_blamed_on_the_documents_value() {
     let optional = TYPED.replace("number(required)", "number");
     let fixture = stage("supplied-origin-dropped", &[("typed.md", &optional)]);
-    let row = one_row(&fixture, &["compose", "typed.md", "qty=abc"], "composition.optional_dropped");
+    let row = one_row(&fixture, &["compose", "typed.md", "qty=abc"], "parameters/invalid-type");
     assert_file_only(&row, "typed.md");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains("from override")), "{row:#?}");
+    assert_eq!(row["severity"], "warn", "{row:#?}");
+    assert_eq!(row["detail"]["consequence"], "dropped", "{row:#?}");
+    assert_eq!(row["detail"]["via"], "caller", "{row:#?}");
     let words = live_words(&fixture, &["compose", "typed.md", "qty=abc"]);
-    assert!(words.contains("(from override,") && !words.contains("(from frontmatter,"), "{words}");
+    assert!(words.contains("The value comes from the caller.") && !words.contains("the document's frontmatter"), "{words}");
 
     fs::write(fixture.cwd().join("typed.md"), optional.replace("qty: 3", "qty: abc")).unwrap();
-    let row = one_row(&fixture, &["compose", "typed.md"], "composition.optional_dropped");
-    assert_eq!(row["source"]["line"], 5, "{row:#?}");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains("from frontmatter")), "{row:#?}");
+    let row = one_row(&fixture, &["compose", "typed.md"], "parameters/invalid-type");
+    assert_eq!(row["location"]["line"], 5, "{row:#?}");
+    assert_eq!(row["severity"], "warn", "{row:#?}");
+    assert_eq!(row["detail"]["consequence"], "dropped", "{row:#?}");
+    assert_eq!(row["detail"]["via"], "frontmatter", "{row:#?}");
+}
+
+/// The document's own wrong value is the same failure whether the document is
+/// launched or reached through a `proxy`, so both entries say where it came from.
+#[test]
+fn a_documents_own_wrong_value_names_the_frontmatter_on_the_direct_and_proxied_routes() {
+    let router = "---\nagent: goose\ninitialize:\n  - proxy: ./typed.md\n---\n\nRoute.\n";
+    let fixture = stage("supplied-origin-authored-routes", &[
+        ("typed.md", &TYPED.replace("qty: 3", "qty: abc")), ("router.md", router),
+    ]);
+    for document in ["typed.md", "router.md"] {
+        let words = live_words(&fixture, &["compose", document]);
+        assert!(words.contains("(parameters/invalid-type)"), "{document}: {words}");
+        assert!(words.contains("The value comes from the document's frontmatter."), "{document}: {words}");
+    }
 }
 
 #[test]
@@ -150,7 +173,7 @@ fn a_proxy_supplied_launch_setting_names_the_proxy() {
 #[test]
 fn a_supplied_expression_failure_is_one_row_naming_the_file_alone() {
     let fixture = stage("supplied-origin-expression", &[("doc.md", "---\nagent: goose\ntitle: x\n---\n\nBody.\n")]);
-    let row = one_row(&fixture, &["compose", "doc.md", "title={{ 1 + }}"], "dm.expression.parse_failure");
+    let row = one_row(&fixture, &["compose", "doc.md", "title={{ 1 + }}"], "expression/malformed");
     assert_file_only(&row, "doc.md");
 }
 
@@ -177,11 +200,11 @@ fn a_sequence_documents_supplied_value_is_not_placed_in_it() {
     let rows = dry_rows(&fixture, &["sequence", "seq.yaml", "qty=abc"]);
     assert!(!rows.is_empty(), "{rows:#?}");
     for row in &rows {
-        assert!(row["source"]["line"].is_null(), "{rows:#?}");
+        assert!(row["location"]["line"].is_null(), "{rows:#?}");
     }
     fs::write(fixture.cwd().join("seq.yaml"), sequence.replace("qty: 3", "qty: abc")).unwrap();
     let rows = dry_rows(&fixture, &["sequence", "seq.yaml"]);
-    assert!(rows.iter().any(|row| row["source"]["line"] == 5), "{rows:#?}");
+    assert!(rows.iter().any(|row| row["location"]["line"] == 5), "{rows:#?}");
 }
 
 /// `$schema=…` is not a setter (a setter key starts with a letter or `_`), so
@@ -201,7 +224,7 @@ fn a_dollar_schema_word_is_an_argument_and_a_set_schema_is_judged_by_both_runs()
 
     fs::remove_dir_all(&launches).unwrap();
     let set = ["compose", "doc.md", "--set", "{\"$schema\":\"./nosuch.yaml\"}"];
-    let row = one_row(&fixture, &set, "composition.schema_load");
+    let row = one_row(&fixture, &set, "schema/missing-file");
     assert_file_only(&row, "doc.md");
     let words = live_words(&fixture, &set);
     assert!(words.contains("nosuch.yaml") && !launches.exists(), "{words}");

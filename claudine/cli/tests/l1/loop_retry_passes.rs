@@ -16,9 +16,11 @@ if [ \"$2\" = 2 ] && [ \"$n\" -lt \"$3\" ]; then echo $((n + 1)) > \"$1.failures
 echo \"$1$2\"\n";
 
 /// Run `claudine sequence` on `doc`, returning the event log lines, the
-/// external log lines, and the process output.
+/// external log lines, and the process output. The user's rules approve the
+/// steps' programs, whose arguments read `loop`.
 fn run(doc: &str) -> (Vec<String>, Vec<String>, std::process::Output) {
     let fixture = CliProcessFixture::named("loop-retry");
+    crate::common::write_shell_permissions(fixture.home(), "prefix flaky-step\nprefix echo\n");
     fs::write(fixture.cwd().join("seq.yaml"), doc).unwrap();
     write_executable(&fixture.bin_dir().join("flaky-step"), STEP);
     let output = fixture

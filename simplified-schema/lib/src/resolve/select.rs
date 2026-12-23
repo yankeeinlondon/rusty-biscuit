@@ -145,7 +145,7 @@ pub fn select_schema_file(
         Ok(outcome) => outcome,
         Err(_) => unreachable!("an ungated selection admits every location"),
     };
-    observed::record_probes(&probes.attempted);
+    observed::record_probes(&probes.attempted, &probes.search_roots);
     SchemaFileSelection {
         reference: trimmed.to_string(),
         outcome,
@@ -174,7 +174,7 @@ pub(crate) fn select_schema_file_checked(
     let trimmed = reference.trim();
     let mut probes = Probes::default();
     let outcome = select(trimmed, base_dir, schema_roots, request_context, Some(admit), &mut probes);
-    observed::record_probes(&probes.attempted);
+    observed::record_probes(&probes.attempted, &probes.search_roots);
     match outcome {
         Ok(outcome) => Ok(SchemaFileSelection {
             reference: trimmed.to_string(),
@@ -224,7 +224,7 @@ fn select(
             return Ok(());
         }
         *refused.borrow_mut() = Some(path.to_path_buf());
-        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string() })
+        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string(), cause: None })
     };
     let selected = select_admitted(trimmed, base_dir, schema_roots, request_context, Some(&guarded), probes);
     match (selected, refused.into_inner()) {
@@ -298,6 +298,7 @@ fn select_admitted(
                 }
             }
             probes.extend(recorded.attempted.iter().cloned());
+            probes.search_roots.extend(recorded.search_roots.iter().cloned());
             let path = recorded.path.clone();
             // WHY: a recording that starts after this reference was selected
             // keeps the served selection with the served text, or its
@@ -316,6 +317,7 @@ fn select_admitted(
         let mut own = Probes::default();
         let outcome = select_on_disk(&file_ref, trimmed, base_dir, schema_roots, request_context, Some(&noting), &mut own);
         probes.extend(own.attempted.iter().cloned());
+        probes.search_roots.extend(own.search_roots.iter().cloned());
         let outcome = outcome?;
         if let SelectionOutcome::Found(path) = &outcome
             && buffers::keeps_selections()
@@ -325,6 +327,7 @@ fn select_admitted(
                 path: path.clone(),
                 admitted: admitted.into_inner().into(),
                 attempted: own.attempted.into(),
+                search_roots: own.search_roots.into(),
             });
         }
         Ok(outcome)
@@ -382,6 +385,7 @@ fn resolve_admitted(
     match detailed {
         Ok(detailed) => {
             probes.extend(detailed.probed_paths());
+            probes.search_roots.extend(detailed.search_roots());
             Ok(detailed)
         }
         Err(refusal) => {
@@ -480,6 +484,8 @@ pub fn is_bare_name(file_ref: &FileReference) -> bool {
 struct Probes {
     seen: BTreeSet<PathBuf>,
     attempted: Vec<PathBuf>,
+    /// The folders a recursive reference searched.
+    search_roots: Vec<PathBuf>,
 }
 
 impl Probes {

@@ -215,6 +215,68 @@ pub struct CargoManifest {
     pub examples: Option<Vec<CargoTarget>>,
     /// `[[bench]]`.
     pub benches: Option<Vec<CargoTarget>>,
+    /// `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`, then
+    /// their `[target.<spec>]` forms, each table's entries by key; empty
+    /// when none are written.
+    pub dependencies: Vec<CargoDependency>,
+    /// `[workspace.dependencies]`, which members inherit with
+    /// `workspace = true`; each is [`CargoDependencyKind::Normal`] with no
+    /// target.
+    pub workspace_dependencies: Vec<CargoDependency>,
+    /// Valid dependency configuration this loader records but does not
+    /// model: `[patch]`, `[replace]`, and the legacy `dev_dependencies` and
+    /// `build_dependencies` spellings.
+    pub dependency_limits: Vec<Limitation>,
+}
+
+/// One dependency declaration. Omitted settings carry Cargo's defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoDependency {
+    /// The table key as written.
+    pub key: String,
+    /// The provider's package name: `package` when written (a rename),
+    /// else the key.
+    pub package: String,
+    /// Whether `package` was written.
+    pub renamed: bool,
+    pub kind: CargoDependencyKind,
+    /// The `[target.<spec>]` the declaration is under, as written.
+    pub target: Option<String>,
+    pub source: CargoDependencySource,
+    /// `optional`; omitted means `false`.
+    pub optional: bool,
+    /// `features` in written order; omitted and `[]` both add none.
+    pub features: Vec<String>,
+    /// The JSON Pointer of the declaration.
+    pub pointer: String,
+    pub location: Option<SourceLocation>,
+}
+
+/// Which dependency table a declaration is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoDependencyKind {
+    Normal,
+    Dev,
+    Build,
+}
+
+/// Where Cargo takes a dependency from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CargoDependencySource {
+    /// `path`, as written (relative to the declaring manifest's directory).
+    /// A `version` beside it applies only on publication.
+    Path(String),
+    /// A registry version requirement: a plain string entry or `version`.
+    Registry { version: String },
+    /// `git`.
+    Git { url: String },
+    /// `workspace = true`: the entry of the same key in the workspace's
+    /// `[workspace.dependencies]`.
+    Workspace,
+    /// A table naming none of the above (Cargo reads it as any registry
+    /// version, with a warning).
+    Other,
 }
 
 /// `[package]`. An empty table still bounds a package; it names no crate.
@@ -270,15 +332,74 @@ pub enum CargoBuildScript {
     Unsupported(Limitation),
 }
 
-/// One declared target. An omitted `path` asks Cargo to infer it.
+/// One declared target. An omitted `path` asks Cargo to infer it; an omitted
+/// setting carries Cargo's default for the target's kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CargoTarget {
+    /// The artifact kind. A `[lib]` is [`CargoTargetKind::ProcMacro`] when
+    /// its `crate-type` is `["proc-macro"]`, or, without a `crate-type`,
+    /// when `proc-macro = true`.
+    pub kind: CargoTargetKind,
     /// `name`; required for every target kind except `[lib]`.
     pub name: Option<String>,
     /// `path`, package-relative and inside the package.
     pub path: Option<String>,
     /// A target-level override of the package's edition.
     pub edition: Option<RustEdition>,
+    /// `test`: whether `cargo test` builds the target by default. Omitted
+    /// means `true`, except for an example or a bench.
+    pub test: bool,
+    /// `harness`: whether libtest supplies `main`. Omitted means `true`.
+    pub harness: bool,
+    /// `required-features` as written, in order (an empty string included).
+    /// Cargo ignores it on a library; see
+    /// [`effective_required_features`](Self::effective_required_features).
+    pub required_features: Vec<String>,
+    /// The library's `proc-macro` setting as written; `false` when omitted
+    /// and on every other kind. An explicit `crate-type` decides
+    /// [`kind`](Self::kind) ahead of it.
+    pub proc_macro: bool,
+}
+
+impl CargoTarget {
+    /// The features Cargo requires before it builds the target: none for a
+    /// library, whose `required-features` Cargo ignores.
+    #[must_use]
+    pub fn effective_required_features(&self) -> &[String] {
+        match self.kind {
+            CargoTargetKind::Lib | CargoTargetKind::ProcMacro => &[],
+            _ => &self.required_features,
+        }
+    }
+}
+
+/// A Cargo target's artifact kind, in nextest's spelling. The order is the
+/// fixed order reports sort targets by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoTargetKind {
+    Lib,
+    #[serde(rename = "proc-macro")]
+    ProcMacro,
+    Bin,
+    Test,
+    Example,
+    Bench,
+}
+
+impl CargoTargetKind {
+    /// The kind's name in a nextest `kind(…)` predicate and on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lib => "lib",
+            Self::ProcMacro => "proc-macro",
+            Self::Bin => "bin",
+            Self::Test => "test",
+            Self::Example => "example",
+            Self::Bench => "bench",
+        }
+    }
 }
 
 /// Loads a `Cargo.toml` strictly.
@@ -329,17 +450,40 @@ pub fn load_cargo_manifest(path: &Path, bytes: &[u8]) -> Result<CargoManifest, M
     };
     let lib = match cx.table(root, "", "lib")? {
         None => None,
-        Some(table) => Some(cx.target(table, "/lib", false)?),
+        Some(table) => Some(cx.target(table, "/lib", CargoTargetKind::Lib)?),
     };
+    let mut dependency_limits = Vec::new();
+    let workspace_dependencies = match workspace {
+        Some(workspace) => cx.dependency_table(workspace, "/workspace", "dependencies", CargoDependencyKind::Normal, None, true)?,
+        None => Vec::new(),
+    };
+    let mut dependencies = cx.dependency_tables(root, "", None, &mut dependency_limits)?;
+    if let Some(targets) = cx.table(root, "", "target")? {
+        for (spec, value) in targets {
+            let at = child("/target", spec);
+            let TomlValue::Table(table) = value else {
+                return Err(cx.error(&at, "must be a table"));
+            };
+            dependencies.extend(cx.dependency_tables(table, &at, Some(spec), &mut dependency_limits)?);
+        }
+    }
+    for key in ["patch", "replace"] {
+        if cx.table(root, "", key)?.is_some() {
+            dependency_limits.push(cx.limitation(&child("", key), &format!("`[{key}]` overrides are not modeled")));
+        }
+    }
     Ok(CargoManifest {
         package,
         workspace: workspace.is_some(),
         workspace_edition,
         lib,
-        bins: cx.targets(root, "bin")?,
-        tests: cx.targets(root, "test")?,
-        examples: cx.targets(root, "example")?,
-        benches: cx.targets(root, "bench")?,
+        bins: cx.targets(root, "bin", CargoTargetKind::Bin)?,
+        tests: cx.targets(root, "test", CargoTargetKind::Test)?,
+        examples: cx.targets(root, "example", CargoTargetKind::Example)?,
+        benches: cx.targets(root, "bench", CargoTargetKind::Bench)?,
+        dependencies,
+        workspace_dependencies,
+        dependency_limits,
     })
 }
 
@@ -433,9 +577,12 @@ impl TomlCx<'_> {
         Ok(path.to_owned())
     }
 
-    fn target(&self, table: &Table, at: &str, needs_name: bool) -> Result<CargoTarget, ManifestError> {
+    /// A target table of `kind`; for `[lib]`, `kind` is
+    /// [`CargoTargetKind::Lib`] and the table's `crate-type` and
+    /// `proc-macro` settle whether it is a proc-macro.
+    fn target(&self, table: &Table, at: &str, kind: CargoTargetKind) -> Result<CargoTarget, ManifestError> {
         let name = self.nonempty_string(table, at, "name")?;
-        if needs_name && name.is_none() {
+        if kind != CargoTargetKind::Lib && name.is_none() {
             return Err(self.error(at, "needs a name"));
         }
         let path = match table.get("path") {
@@ -444,10 +591,173 @@ impl TomlCx<'_> {
             Some(_) => return Err(self.error(&child(at, "path"), "must be a nonempty string")),
         };
         let edition = table.get("edition").map(|value| self.edition(value, &child(at, "edition"))).transpose()?;
-        Ok(CargoTarget { name, path, edition })
+        let (kind, proc_macro) = if kind == CargoTargetKind::Lib {
+            self.library_kind(table, at)?
+        } else {
+            (kind, false)
+        };
+        Ok(CargoTarget {
+            kind,
+            name,
+            path,
+            edition,
+            test: self.flag(table, at, "test")?
+                .unwrap_or(!matches!(kind, CargoTargetKind::Example | CargoTargetKind::Bench)),
+            harness: self.flag(table, at, "harness")?.unwrap_or(true),
+            required_features: self.strings(table, at, "required-features")?.unwrap_or_default(),
+            proc_macro,
+        })
     }
 
-    fn targets(&self, root: &Table, key: &str) -> Result<Option<Vec<CargoTarget>>, ManifestError> {
+    /// A library's kind and its written `proc-macro` setting. An explicit
+    /// `crate-type` decides the kind; `proc-macro` decides it only without
+    /// one, as in Cargo.
+    fn library_kind(&self, table: &Table, at: &str) -> Result<(CargoTargetKind, bool), ManifestError> {
+        let proc_macro = self.flag(table, at, "proc-macro")?.unwrap_or(false);
+        let kind = match self.strings(table, at, "crate-type")? {
+            None if proc_macro => CargoTargetKind::ProcMacro,
+            None => CargoTargetKind::Lib,
+            Some(types) if types.iter().any(|ty| ty == "proc-macro") => {
+                if types.iter().any(|ty| ty != "proc-macro") {
+                    return Err(self.error(&child(at, "crate-type"), "cannot mix `proc-macro` with other crate types"));
+                }
+                CargoTargetKind::ProcMacro
+            }
+            Some(_) => CargoTargetKind::Lib,
+        };
+        Ok((kind, proc_macro))
+    }
+
+    /// An array of strings, in written order; `None` when absent. An empty
+    /// string is a value, not an omission.
+    fn strings(&self, parent: &Table, at: &str, key: &str) -> Result<Option<Vec<String>>, ManifestError> {
+        let at = child(at, key);
+        match parent.get(key) {
+            None => Ok(None),
+            Some(TomlValue::Array(items)) => items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match item {
+                    TomlValue::String(text) => Ok(text.clone()),
+                    _ => Err(self.error(&format!("{at}/{index}"), "must be a string")),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some),
+            Some(_) => Err(self.error(&at, "must be an array of strings")),
+        }
+    }
+
+    fn location(&self, pointer: &str) -> Option<SourceLocation> {
+        location(self.text, locate_or_parent(pointer, |pointer| biscuit_file::locate_toml(self.text, pointer)))
+    }
+
+    fn limitation(&self, pointer: &str, reason: &str) -> Limitation {
+        Limitation { pointer: pointer.to_owned(), location: self.location(pointer), reason: reason.to_owned() }
+    }
+
+    /// The three dependency tables of `parent` (the document root or one
+    /// `[target.<spec>]` table at `at`).
+    fn dependency_tables(
+        &self, parent: &Table, at: &str, target: Option<&str>, limits: &mut Vec<Limitation>,
+    ) -> Result<Vec<CargoDependency>, ManifestError> {
+        let mut found = Vec::new();
+        for (key, kind) in [
+            ("dependencies", CargoDependencyKind::Normal),
+            ("dev-dependencies", CargoDependencyKind::Dev),
+            ("build-dependencies", CargoDependencyKind::Build),
+        ] {
+            found.extend(self.dependency_table(parent, at, key, kind, target, false)?);
+        }
+        for legacy in ["dev_dependencies", "build_dependencies"] {
+            if self.table(parent, at, legacy)?.is_some() {
+                limits.push(self.limitation(&child(at, legacy), "the legacy underscore spelling is not modeled"));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The entries of the dependency table `parent.key`; none when it is
+    /// absent or empty. `in_workspace` reads `[workspace.dependencies]`,
+    /// whose entries cannot inherit or be optional.
+    fn dependency_table(
+        &self, parent: &Table, at: &str, key: &str, kind: CargoDependencyKind, target: Option<&str>, in_workspace: bool,
+    ) -> Result<Vec<CargoDependency>, ManifestError> {
+        let Some(table) = self.table(parent, at, key)? else { return Ok(Vec::new()) };
+        let at = child(at, key);
+        table
+            .iter()
+            .map(|(name, value)| self.dependency(name, value, &child(&at, name), kind, target, in_workspace))
+            .collect()
+    }
+
+    fn dependency(
+        &self, key: &str, value: &TomlValue, at: &str, kind: CargoDependencyKind, target: Option<&str>, in_workspace: bool,
+    ) -> Result<CargoDependency, ManifestError> {
+        if key.is_empty() {
+            return Err(self.error(at, "needs a nonempty dependency name"));
+        }
+        let mut dependency = CargoDependency {
+            key: key.to_owned(),
+            package: key.to_owned(),
+            renamed: false,
+            kind,
+            target: target.map(str::to_owned),
+            source: CargoDependencySource::Other,
+            optional: false,
+            features: Vec::new(),
+            pointer: at.to_owned(),
+            location: self.location(at),
+        };
+        let table = match value {
+            TomlValue::String(version) if !version.is_empty() => {
+                dependency.source = CargoDependencySource::Registry { version: version.clone() };
+                return Ok(dependency);
+            }
+            TomlValue::Table(table) => table,
+            _ => return Err(self.error(at, "must be a nonempty version string or a table")),
+        };
+        dependency.features = self.strings(table, at, "features")?.unwrap_or_default();
+        if let Some(index) = dependency.features.iter().position(String::is_empty) {
+            return Err(self.error(&format!("{at}/features/{index}"), "must be a nonempty string"));
+        }
+        if let Some(optional) = self.flag(table, at, "optional")? {
+            if in_workspace {
+                return Err(self.error(&child(at, "optional"), "cannot be set in [workspace.dependencies]"));
+            }
+            dependency.optional = optional;
+        }
+        match self.flag(table, at, "workspace")? {
+            Some(_) if in_workspace => {
+                return Err(self.error(&child(at, "workspace"), "cannot be set in [workspace.dependencies]"));
+            }
+            Some(true) => {
+                // Cargo ignores every other source key beside an inherited
+                // entry (with an unused-key warning), so they decide nothing.
+                dependency.source = CargoDependencySource::Workspace;
+                return Ok(dependency);
+            }
+            Some(false) => return Err(self.error(&child(at, "workspace"), "must be true when written")),
+            None => {}
+        }
+        if let Some(package) = self.nonempty_string(table, at, "package")? {
+            dependency.package = package;
+            dependency.renamed = true;
+        }
+        let path = self.nonempty_string(table, at, "path")?;
+        let git = self.nonempty_string(table, at, "git")?;
+        let version = self.nonempty_string(table, at, "version")?;
+        self.nonempty_string(table, at, "registry")?;
+        dependency.source = match (path, git, version) {
+            (Some(_), Some(_), _) => return Err(self.error(at, "cannot name both a path and a git repository")),
+            (Some(path), None, _) => CargoDependencySource::Path(path),
+            (None, Some(url), _) => CargoDependencySource::Git { url },
+            (None, None, Some(version)) => CargoDependencySource::Registry { version },
+            (None, None, None) => CargoDependencySource::Other,
+        };
+        Ok(dependency)
+    }
+
+    fn targets(&self, root: &Table, key: &str, kind: CargoTargetKind) -> Result<Option<Vec<CargoTarget>>, ManifestError> {
         let at = child("", key);
         match root.get(key) {
             None => Ok(None),
@@ -457,7 +767,7 @@ impl TomlCx<'_> {
                 .map(|(index, item)| {
                     let at = format!("{at}/{index}");
                     match item {
-                        TomlValue::Table(table) => self.target(table, &at, true),
+                        TomlValue::Table(table) => self.target(table, &at, kind),
                         _ => Err(self.error(&at, "must be a table")),
                     }
                 })

@@ -99,7 +99,22 @@ JSON pointer; each `ConfigProblem` carries a `ConfigProblemKind`
 (`UnknownKey`, whose pointer names the key and whose position is the key
 token; `Syntax`; `InvalidSetting`), which `claudine doctor`
 (`lib/src/doctor/`) reports without the message, since messages can quote
-authored values. A legacy `config.json` beside a canonical
+authored values. An `InvalidSetting` problem also carries `ConfigProblem::rule`
+(`load.rs::ConfigRule`: the schema refusal with its type, value, and limit, a
+pair rule, a flat entry, an unreadable file, or a conversion failure), which
+`diagnostics/user_events.rs::config_rule_facts` sends as `detail.rule` and
+typed operands, the value masked and bounded. A semantic refusal carries
+`ConfigRule::Refused(Refusal)`, a typed-read failure `TypedRead` (serde's
+words in `parser_message`), and an unlocated save refusal `EditRefused`; only
+a problem built with `rule: None` reaches the template's general sentence.
+**A producer sends facts, never its own sentence**: `error::Refusal`
+(`Check` token, `name`, `value`, `provider`; `text` is `Display` only) backs
+`ConfigValidation`, `LinkingError`, `PolicySourceDiscovery`, and
+`PolicyAmbiguousContext`; `composition::error::Fault<R>` (`LoopRule`,
+`LoopActionRule`, `SequenceRule`) and Darkmatter's `ShapeFault` back the
+lifecycle, loop, and sequence grammar variants, and `RemovedSpelling` backs
+`RemovedGrammar`. Every new producer site names a rule; the template words
+it (`docs/topics/error-architecture.md`, "A producer sends facts"). A legacy `config.json` beside a canonical
 `<base>/.claudine/config.yaml` is converted by the temporary
 `json_conversion` module through Darkmatter's `ConfigTransaction` and
 migration receipt. Event and provider maps list their keys explicitly; the
@@ -272,7 +287,11 @@ conversion, created `~/.darkmatter.yaml`, or refresh (its `Commands` arm is
 errors) so a failed write is a top-level error, exit 1; report exit is 1 on
 any `error` row, else 0. Human output turns plain when stdout is not a
 terminal (`log::set_plain`). Tests: `cli/tests/l1/doctor.rs` (the held-lock
-repair case waits out Darkmatter's 2 s `LOCK_DEADLINE`; the `/dev/full`
+repair case shortens Darkmatter's 2 s `LOCK_DEADLINE` through the
+`test-fixtures` seam `CLAUDINE_TEST_DOCTOR_LOCK_DEADLINE_MS`, read in
+`doctor/registration.rs::test_lock_deadline`, which installs Darkmatter's
+writer hook: claudine lib's `test-fixtures` feature enables
+`darkmatter/effects-instrumentation` for it; the `/dev/full`
 write-error case is Linux-only; every spawned case but the healthy home sets
 the `test-fixtures` seam `CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES`, read in
 `doctor/path.rs`, so a Windows child starts no real shell); user docs
@@ -320,10 +339,33 @@ into ordered `LifecycleNode`s — a leaf `LifecycleAction` or a
 `LifecycleConditional` (`when` + `then`/`else` bodies, at most five levels) —
 and every node carries its authored `LifecyclePath`
 (`failure[0].else[1].shell`), which is what diagnostics name. A dictionary
-bundle expands in a fixed canonical order at parse time. Every retired spelling
+bundle expands in a fixed canonical order at parse time. An action may also be
+one scalar call (`- set_frontmatter(spec, 'k', [])`, a call's path is the
+scalar's own, `start[0]`) as a list item or a whole root, parsed by
+Darkmatter (see the `darkmatter` skill's `lifecycle.md`, "Actions written as
+calls"); its failure is `CompositionError::LifecycleCall` carrying the
+`LifecycleCallFailure` whole, located through `FrontmatterHighlight::Call`.
+Claudine rejects an unknown called verb (`LifecycleUnknownVerb`). A
+`side_effect:` task is not a stack and refuses a call. `shell` call bytes are
+resolved at approval: standalone in `prepare.rs` through the shared shell
+walk, in a sequence at preflight (`PreflightGraph::record_call_stamps`, carried
+by `PromptTaskRequest.shell_call_stamps` → `PrepareOptions.shell_call_stamps`
+→ `ShellWalkOptions.call_stamps`; a task with no stamp is refused at launch),
+and `preflight.rs::approve_commands` requires a byte approval for them
+(`DiscoveredCommand::exact_call`). Prewarm skips a `say` call. Every retired spelling
 (the old stack/aggregator keys, the speech-ordering flag, communication
 `message`/`sound`/`route` parameters, and the retired loop-value names) is
-`CompositionError::RemovedGrammar` with a replacement hint. The directive
+`CompositionError::RemovedGrammar` with a replacement hint. When the
+registered schema refuses a document, `schema/mod.rs::prefer_removed_grammar`
+reports the lifecycle parser's error instead of the schema's `parameters/*`
+problem for a retired spelling and for an action written as a call
+(`LifecycleCall`, `LifecycleCallRejected`, and `LifecycleUnknownVerb` whose
+value is a call scalar), and, when the lifecycle parses, the passive call
+check's `LifecycleCallRejected` (`lifecycle::reject_incompatible_calls`, no
+schema: an operand of the wrong type, a nested expression's own code), so a
+call keeps its registered code on every schema-aware route (direct, inline,
+values, launch pre-validation) and in a `prep` caller's `err.code`; a bare
+verb or a mapping keeps the schema's finding. The directive
 verbs live in one list (`signatures.rs::LIFECYCLE_CONTROL_VERBS`); `prep` is
 the one directive that returns (`LifecycleControlAction::returns`), so it is
 exempt from the last-item rule. `edit` (open a file in the user's editor
@@ -349,8 +391,8 @@ by `composition/schema/globals.rs` (`prepare_namespace_catalog` over the
 embedded inventory, `claudine_globals()`/`host_global()`; never a trigger or
 document schema), and
 `bindings.rs` and the registry take their names from it; Darkmatter's own
-globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`) are declared in
-`darkmatter/schemas/darkmatter.yaml`, whose resolved `fm` is the built-in
+globals (`fm`, `ctx`, `current`, `env`, `err`, `timing`) are declared one
+file each in `darkmatter/registration/`, whose resolved `fm` is the built-in
 baseline. `claudine/registration/current.yaml` (`extend: true`) adds
 `claudine_pid`/`agent_pid` to Darkmatter's `current`. That is no global:
 `GlobalCatalog::current_extension()` holds it, `current_member()` reads it
@@ -399,7 +441,7 @@ container (sequence/group) events and lookups have no attempt, so
 [Context Variables → Process IDs in `current`](claudine/docs/topics/state-management/context-variables.md#process-ids-in-current)
 and [Lifecycle → Process IDs in events](claudine/docs/topics/flow-control/lifecycle.md#process-ids-in-events).
 Trigger files are `kind: schema-trigger`; a top-level `match:` list
-is AND and `group:` is OR. A discovered trigger that fails to load (envelope,
+is AND and `group:` is OR. `registration/blast-radius.yaml` is the one additive member (`registration-mode: additive`): it never identifies Claudine, layers under any host, and, as a template payload, is recorded `null` in the shipped artifact (`shipped.rs::prepare_registered`) so registration prepares it from text. A discovered trigger that fails to load (envelope,
 payload, or import) is skipped with Darkmatter's `InvalidTriggerFinding` and
 the valid ones still apply; `discover_schema_owner` records it in
 `InvocationContext::trigger_findings()` (`composition/schema/findings.rs`)
@@ -423,15 +465,22 @@ scan in `lib/tests/common/lifecycle_ownership_scan.rs` and fail on a Claudine
 definition of a Darkmatter-owned lifecycle item, a `MAX_PROXY_HOPS`
 comparison, a refusal or parser-twin error built outside its one mapping, or an
 unreviewed seam `impl` or registration; a new adapter adds an allowlist entry,
-with its reason, to the guard that scans its file. `lib/tests/l1/lifecycle_lift_ready_guard.rs` still
+with its reason, to the guard that scans its file. `lib/tests/l1/located_diagnostic_guard.rs` and
+`cli/tests/l1/located_diagnostic_guard.rs` account for every place that builds
+a located diagnostic (Darkmatter's shared scan, see the `darkmatter` skill's
+`testing.md`): a new one keeps its captured site or gets a `NoSite` entry with
+its reason, and the accepted file-only refusals (initialized reread, nested
+sequence source command, `_loop_*` read, lifecycle `shell` blacklist, unknown
+lifecycle verb) are `LinkOnly` entries. `lib/tests/l1/lifecycle_lift_ready_guard.rs` still
 reads the moved slice, so the caller injects the effect catalog
 (`LifecycleParseOptions`). Loop values are the host-declared `loop` global
 (`loop.count`, …), supplied to Darkmatter main compose through
 `ComposeOptions::with_host_globals`; `fm.loop` is the loop configuration.
 `retry.with` shares `proxy.with`'s evaluation (Darkmatter `executor.rs::resolve_with_overlay`)
 and travels as `StackControl::Retry.overlay` into
-`HarnessPromptState.pending_retry_overlay`; `prompt.rs::active_overlay` layers
-it over the retained proxy overlay (retry wins a shared key). The retried
+`HarnessPromptState.pending_retry_overlay`; `prompt.rs::retry_overlay` layers
+it over the inputs a handoff captured (retry wins a shared key; an invocation
+setter still beats it, `PrepareOptions::retry_supplies`). The retried
 attempt's preflight read only looks at it and `materialize_harness_prompt`
 consumes it, so it applies to exactly one transition; resume and proxy
 adoption clear it.
@@ -443,7 +492,7 @@ frontmatter is parsed with its authored counterpart
 author wrote it non-null, so a filled one is never a second placement, never
 gives `set` a flag, and never makes an empty stack/item/body non-empty.
 Claudine's authored source is `prepare.rs::authored_lifecycle_values` (source
-frontmatter plus proxy overlay and layered overrides); sequence task
+frontmatter plus retry overlay and layered overrides); sequence task
 `side_effect:`/`setup:`/`teardown:` stacks parse as authored (`None`). A
 `null` flag is omitted everywhere (`start: { no_error: null }` is an empty
 stack), except on `set`, which refuses any authored flag. Flags read through
@@ -464,13 +513,80 @@ gate `no_error` reads `false` from the parser. Tests:
 `composition/lifecycle/tests/grammar.rs::no_error_must_be_a_boolean_in_both_homes`,
 `prepare/service/tests.rs::a_loop_document_prepares_as_authored_and_an_invalid_loop_flag_is_refused`.
 
-**Launch keeps the declared type.** `SchemaPhase::Launch` relaxes presence for
-non-eager `required` properties but not their type: an omitted one is
-`Deferred`, while one written or resolved as `null` is judged by its type (a
-`string(required)` holding `null` refuses the inline launch;
-`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
-Direct `compose` still promotes a required top-level `null` to
-`MissingProperties` (`classify.rs::promote_null_required_to_missing`).
+**Launch judges by use, not by mode.** `schema::SchemaUse` decides the phase:
+`Prompt` (`compose`, `inline-compose`, sequence prompt and body steps, the
+dry-run `prompt_inputs`) judges at `SchemaPhase::Launch` through Darkmatter's
+`validate_prompt_launch`, so a non-eager `required` property may be absent, and
+a `null` the document wrote for it (`schema::document_owned_keys`: no caller
+layer replaces it, and not a literal `null` inherited state also holds; once
+composed, only a key `value_winners` credits to the document, since
+Darkmatter's `merge_underlay` records an inherited `null` over the document's
+`null` as the caller's) is a placeholder, both `Deferred`; a
+supplied value, a caller's `null` included, is judged by its type
+(`defaults_tests.rs::launch::a_supplied_null_or_wrong_type_is_judged_by_type_at_launch`).
+`Container` (a sequence or group owner's own inputs,
+`preflight/inputs.rs::check_stored_owner`, `sequence::document::prepare_sequence_document_values`)
+keeps the unphased verdict, and only there is a required top-level `null`
+promoted to `MissingProperties` (`classify.rs::promote_null_required_to_missing`).
+Regressions: `lib/tests/l1/prompt_launch_contract.rs`.
+A deferred property is judged before `start` by Darkmatter's passive
+`lifecycle::prompt_completion::analyze_completion` (no action, expression,
+or read runs; exact-token `mentions_property` silences an inline warning).
+Callers: the per-attempt `composition::admission::PromptAdmission::check`
+(CLI `harness_orch/loop_control.rs::admit_prompt_phase`; a certain `compose`
+miss is `CompositionError::RequiredProperty` → `blocked`,
+`output/required-property`), the sequence barrier
+`SequenceCheck::completion_refusal` over `check_sequence_tree` with
+`CompletionCheck::Findings` (`sequence/preflight/completion.rs`, CLI
+`wrap/sequence/mod.rs::completion_barrier` → root `blocked`; an earlier
+writer it cannot list, `Reach::unknown`, makes every later occurrence
+non-decisive: a `shell:` task, a hook holding Darkmatter's
+`lifecycle::writes_unknown_files`, a root `initialize` rewrite with
+unknown keys, a body step whose text may run a command; occurrences are
+explicit prompts, root body steps, and nested body steps, judged against
+the call `Loader::record_body_call` keeps per step in check mode and the
+document `Walk::body_source` finds; a root `sequence:` whole reference
+adds its document's events as container facts, `ReferencedRoot`; a
+literal, unguarded, non-`no_error` `prep`/`proxy` at the top of the root's
+`start`, a nested sequence's `initialize`/`start`, or a prompt's own
+`initialize`/`start` that its route reaches (`entry_handoffs`' walk: an
+earlier `stop` ends its event, an earlier non-returning control its route,
+a `when: "true"` branch counts as written, any other guard makes it
+`RouteReach::Maybe`, never decisive) is judged as the Markdown prompt it calls,
+`CheckedTask::handoffs`/`SequenceCheck::root_handoffs`, read through
+`resolve_proxy_target` and `NestedSources`, with `with:` keys and the
+caller's possible keys pending, and each target's own entry-stack calls
+followed by the same rules (`completion.rs::Walk::handoff`: cycle guard on
+the chain, `MAX_HANDOFF_CHAIN`, a `start` link certain only when the target's
+own check is clean); an occurrence's still-pending own `initialize` (and the
+root's, only while `SequenceCheckRequest::root_initialize_ran` is false: the
+dry run; the live barrier and failed-run report pass true) is read by the
+same walk, `initialize_route`; keys that `initialize` rewrites into the
+occurrence's own file (`Walk::own_initialize_rewrites`, through
+`initializer_writes::writes_to_document`; unknown keys make it
+non-decisive) are pending, since a prompt task whose document authors
+`initialize` defers its verdict to the stabilized reread
+(`task_run.rs::runs_own_initialize` → `jit.rs::compose_step_selecting`
+with `SchemaStage::DeferToStabilizedReread`; the dry run's
+`tasks.rs::written_before_called` adds `initialized::own_rewrites`), which the shared
+`InvocationKnowledge::Run` analysis takes as settled: `Never` leaves no
+finding, `Maybe` only possible ones (also the dry run's direct
+`previewed_completion`); handoff targets are judged against their own prepared
+schema in both `CompletionCheck` modes, and the dry run reports them in
+`document_check/inputs.rs::handoff_rows`; the CLI walks a graph
+whose only candidate is such a call through
+`PreflightGraph::has_entry_handoff`; the
+barrier runs again on a retried root attempt), and the dry
+run's `document_check/inputs.rs::completion_rows`. Every surface places a
+finding at `RequiredPropertyFinding::declaration` (Darkmatter's
+`DeclarationSite`: root-union arm, referenced file and its arm): a live
+refusal is enriched with the attempt's text before `capture_user_event`
+(`frontmatter_block_spec` highlights `DeclarationSite::dotted`), a warning
+goes through `CompositionError::required_property_record`, and
+`RequiredProperty` is an `is_document_failure`, so `compose` prints its
+captured, located records. Regressions:
+`cli/tests/l1/required_property_{runtime,sequence,dry_run}.rs`. User-facing
+contract: `claudine/docs/topics/composition.md` ("When a required property is due").
 Defaults fill missing or `null` values whether or not the property is required
 (`PropertyState::Defaulted`).
 
@@ -541,7 +657,7 @@ unlaunched document out of `seq.outputs`. `prep` is a returning action
 chain `enter_call`, one cycle domain with proxies); the CLI runner
 (`commands/prep_target.rs`, installed by compose/inline-compose/sequence)
 re-enters `run_composition_inner`/`run_sequence_target` in process with the
-overlay as data setters. A failed call is `LifecyclePrepFailed` (a dispatch
+call's captured inputs (`SharedComposeArgs::handed`). A failed call is `LifecyclePrepFailed` (a dispatch
 failure `no_error` tolerates). Not built: `kind: group` targets and static
 approval inventory of `prep` targets.
 **Dry run.** `--dry-run` on compose/inline-compose/sequence is the passive
@@ -555,7 +671,11 @@ help) right after the `--output` refusal, before tracing, telemetry,
 `request::darkmatter_config()`, migration, registration refresh, and
 `ensure_config_exists`; `--json` (`SharedComposeArgs`, clap `requires =
 "dry_run"`) selects one envelope on stdout, else the human report on stderr
-then previews on stdout. The check exits `0` for a clean or informational
+then previews on stdout. The human report is Darkmatter's
+`FindingReport::render_human` (`document_check/outcome.rs`): each finding is a
+`DiagnosticEntry` log entry, the one `md` uses (see the `darkmatter` skill's
+`errors.md`), under its subject heading, and `not checked` stays a grouped
+one-line row after the entries. The check exits `0` for a clean or informational
 report, `1` for warnings only, and `2` for errors or invalid CLI usage.
 Configuration is read with `dispatch::loader::load_claudine_config_passive` (YAML, else the
 legacy `config.json` projected by `json_conversion::project_legacy`, else
@@ -579,7 +699,7 @@ refusal whose text holds the invalid verdict's error gets `related` to it
 Skipped triggers (`report_trigger_findings`, from `trigger_findings()`) and
 the retired-guardrails warning (`RETIRED_GUARDRAILS_STAGE`, `path` = the
 file) are root rows too; an unreadable launch directory or failed
-`request::initialize` is `run_unprepared`'s one `io.read_failed` row
+`request::initialize` is `run_unprepared`'s one `system/file/not-readable` row
 (`main.rs::unprepared_dry_run`). Tests:
 `cli/tests/l1/dry_run_invocation_prerequisites.rs`. Provider findings come from
 the real selectors: `wrap/sequence/providers.rs::select_traced` for sequence
@@ -587,8 +707,9 @@ sites (`SelectionSite.consulted` lists every enclosing document, so the trace
 names one with no `agent`) and `wrap/composition/target.rs::decide_target`
 (`TargetDecision::{Chosen, Picker, Refused}`) for compose; each pushes a
 `wrap/selection_trace.rs` link in the branch that consults a source, and the
-check renders `SelectionTrace::lines()` (values through `mask_secrets`) as the
-finding's notes. The check's own codes (`composition.provider_*`,
+check sends `SelectionTrace::facts()` (values through `mask_secrets`) as the
+`agent/*` event's typed `consulted` list, which the template renders;
+`lines()` remains the legacy record's notes. The check's own codes (`composition.provider_*`,
 `no_executable`, `model_required`, …) are rows of
 `lib/src/diagnostics/registry.rs`. The forwarded provider tail is judged by
 the launch's own `provider_tail_report::SwitchContext::check`
@@ -599,7 +720,7 @@ blacklist is judged without running anything by
 `check_builtin_blacklist`/`check_template_blacklist` approval uses): the
 walk's `Loader::judge_blacklist` over the graph's commands and template
 candidates, `document_shell_blacklist` over a prompt's discovered body and
-lifecycle commands (frontmatter `$(…)` stays `dm.shell.failure`), and
+lifecycle commands (frontmatter `$(…)` stays `shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`), and
 `lifecycle_blacklist_refusals` over the prepared lifecycle. The pre-run
 probe of a looping root binds no `loop` in both runs
 (`preview.rs::prepare_unlooped`). A wrapper that only adds where its cause failed
@@ -612,7 +733,7 @@ the mapping pre-flight's `audit_failure` uses) takes its cause's registered code
 (tests: `error/tests.rs::every_location_wrapper_speaks_with_its_cause`,
 `cli/tests/l1/lifecycle_wrapper_identity.rs`). Ahead of that, any variant
 whose cause chain holds an unknown `current` member read takes
-`composition.unknown_current_member` with `detail.path`, decided only by
+`expression/unknown` with `detail.path`, decided only by
 `error/render/mod.rs::unknown_current_member_in` (Darkmatter's
 `expression::unknown_current_member_at` per link, plus `LoopExpressionCause`
 and `TaskGuardFailure`); a bare evaluation error at the lifecycle envelope
@@ -644,7 +765,7 @@ The launch environment comes from the live builders, per pass:
 `passive_prepare_options(task, session, launch)` inserts
 `Check::launch_env` into the prepared context when `launch`, by
 `PromptTask::launch` (`LaunchStage::Direct` →
-`install_agent_env_for_composition` with the `yolo:` hint;
+`install_agent_env_for_composition`;
 `RootStep`/`Probe(identity)` → `wrap/sequence::root_step_env`; `Task` →
 `wrap/sequence::task_env`, plus a looping document's `OPERATION`), from
 the identity `check_provider_and_model` recorded in `Check::identities`
@@ -701,7 +822,7 @@ seam `CLAUDINE_TEST_SOURCE_OPENS`, `composition/source_open_log.rs`),
 `document_check/preview.rs` turns each `session.deferrals()` entry into a
 `not checked` row and marks the construct in the human preview
 (`[not evaluated in a dry run]`); `ComposedBodyEmpty` becomes
-`dm.compose.empty_body`. Chained composition uses `EmptyBodyCause::phrase`
+`body/empty`. Chained composition uses `EmptyBodyCause::phrase`
 and `hint(composition::prompt_body())`. Error remedies have one source,
 `CompositionError::remedy()`:
 - the sequence hint;
@@ -775,8 +896,19 @@ then the runtime writes made before approval, kept in
 `RootRun::approval_values` for retries) over the task's `with:`, as the
 task's turn does; the walk drops a `with:` entry a caller value replaces from
 the reference's late keys. Every layer that adds a runtime write names it
-(`runtime_set_supplier`), and `AnchoredOverlay::retry` names a `retry.with`
-apart from a `proxy.with`. `body_prompt_path` picks the invocation for top-level
+(`runtime_set_supplier`), and `RetryOverlay::supplier` names a `retry.with`
+apart from a `proxy.with`. Supplier operation identity is typed separately
+from that wording, and each layer has its own Darkmatter `SupplySite`: a
+command-line setter is `Setter` (`setter`), a task's `with:` is `With`
+(`with`), a runtime `set` is `LifecycleSet` (`lifecycle_set`, from
+`runtime_set_supplier`), and a `proxy.with` or `retry.with` is
+`LifecycleAction` (`lifecycle_action`, naming the action and key).
+`Supplier::with_origin` independently marks CLI setters `Caller` and authored
+runtime setters / task / proxy / retry inputs `Author`.
+`LayeredOverrides::apply_to` retains that metadata; schema events read the operation as
+`detail.via`, and a supplier's proven source wins over the displaced value's
+location. Never recover the operation by matching a supplier noun.
+`body_prompt_path` picks the invocation for top-level
 body steps, including whole-file task lists, and the enclosing document
 for nested bodies. Row locations and list-owner validation still use
 the authored list. A root body step's Phase 1c probe is the preview
@@ -838,7 +970,22 @@ rewrites that outrank setters; without a loop compose/inline-compose declare
 none. `assigned_schema_rows` leaves a schema-declared assigned key `not
 checked`. In a sequence `Check::session()`
 (`after_root_initialize`) declares every key the root's `set` assigns
-`defer_written` for every pass, the pre-flight inclusion walk included. What
+`defer_written` for every pass, the pre-flight inclusion walk included,
+except that a pass composing a called prompt (`task_session`,
+`turn_session`) skips a key `Check::root_write_reaches` finds decided
+below the write (a setter, `with:`, the prompt's own value, or an inherited
+value another document wrote; `SequenceCheck::written_beyond_root_entry`
+keeps a key something other than the root's `initialize`/`start` also
+writes in `PromptTask::written`, and a root `start` write is judged by the
+same rule there). The walk applies it to a called document's rows' `with:`
+values: `Loader::root_writes_decided` (installed with the step view in
+`seed_steps` and a nested call) names the keys that document decides, a
+`with:` value is evaluated under Darkmatter's
+`PassiveSession::lifting_written` of them, and `check_sequence_tree` drops
+them from the slot's runtime-written set before moving a value to
+`with_late`. A real
+run's report builds its walk with `CallerInputLayers::invocation` set to
+the captured setters (`RunState::caller`), as `phase1c` does. What
 the root's `initialize` writes is derived once, in
 `document_check/initialized.rs::RootInitialize` (`pending` in a dry run,
 `ran()` for a real run's preflight report, which reads the written values as
@@ -896,7 +1043,7 @@ as unchecked. A sequence owner that already refused the same document keeps
 its own verdict. Then
 `wrap/runaway_guard.rs::frontmatter_guard_layer` (the live
 guards' frontmatter reader: `patterns: []`, unknown `scope` agent, a regex
-that does not compile, `config.invalid`) judges each known
+that does not compile, `config/invalid-value`) judges each known
 `exit_expressions`/`guard_settings` the schema accepted, and
 `claudine::harness::check_harness_durations` checks each known, schema-accepted
 timeout and locates each refusal at its key. It shares field and relationship
@@ -904,8 +1051,8 @@ validation with the live harness plan parser. The parsed hard durations feed
 `interactivity::interactive_timeout_conflict` independently of any other
 duration refusal. The live pipeline uses the same field parsing through
 `frontmatter_timeout_duration`. A flag or `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`
-still proves a conflict beside a late frontmatter timeout. Those refusals (`composition.inline_interactive_unsupported`,
-`composition.interactive_timeout_conflict`) come from
+still proves a conflict beside a late frontmatter timeout. Those refusals (`agent/unsupported`,
+`session/conflict`) come from
 `wrap/composition/interactivity.rs`, which the executor calls too
 (`dry_run_interactive_session.rs`, `dry_run_launch_values.rs`); `-i` beside
 `--timeout`/`--step-timeout` is a clap conflict. Both take a
@@ -917,7 +1064,14 @@ located line/column via `SettingOrigin::document_key`, else `Supplied`);
 `agent` that chose the provider. The live model stage reads a nonempty
 `MODEL` value from its environment plan once and hands the same verdict to
 retry. Live and dry checks use `wrap::flags::has_forwarded_model` for native
-switch values. Empty CLI and frontmatter strings contribute no model.
+switch values. Empty CLI and frontmatter strings contribute no model. An
+empty winning document `model` (`''`, `[]`, `['']`) still replaced the
+inherited one: neither `prepare.rs::apply_model_input` nor
+`preflight/providers.rs::predict_key` reopens the inherited model for it
+(`lifecycle_handoff_state.rs::empty_model_launch!`). A caller setter's
+`agent` (`null`, `[]`, a name) also outranks a runtime `set` in prediction
+(`apply_agent_evidence`, `defer_runtime_written`;
+`sequence_task_providers.rs::setter_over_a_runtime_agent!`).
 These four launch refusals render through
 `error/render/launch.rs` (never the catch-all), and the block's hint and the
 dry row's are one `CompositionError::launch_remedy` (tests:
@@ -925,7 +1079,7 @@ dry row's are one `CompositionError::launch_remedy` (tests:
 A sequence task's refusal is printed under its step-failure line as the same
 block plus the task trail and prompt (`launch_block_in_task(LaunchTask)`;
 `task_run.rs::WrapperPromptRunner::launch_failure` records it keyed by the
-task diagnostic's `err.msg`, a root body step renders it in `iterate.rs`;
+task diagnostic's `err.message`, a root body step renders it in `iterate.rs`;
 `launch_refusal_blocks.rs::sequence_tasks`). A selection hint of the wrong
 type (`yolo`, `interactive`, `model`, `agent`) is one dry row, the one live
 reaches first: `selection.rs::launch_schema_refusal` runs the launch's
@@ -1019,8 +1173,8 @@ the preview session declares each missing name with Darkmatter's
 `PassiveSession::defer_absent` (`DeferralReason::MissingInput`), so a read of
 it stays as written (marked `[missing input]`, no `not checked` row) and the
 schema stage does not report it again; the input check
-(`tasks.rs::prompt_inputs`, judged in the mode the task composes in, so an
-inline completion-only `required` may stay absent) is the one finding. A
+(`tasks.rs::prompt_inputs`, judged as the prompt launch judges it, so a
+completion-only `required` may stay absent in either mode) is the one finding. A
 prompt or body whose owner misses an input (`waiting_prompts`,
 `owner_missing`, `root_absent`) previews with the owner's names absent and
 does not report them again. `check_sequence_tree` reruns discovery with every
@@ -1095,12 +1249,12 @@ and `recover_operation_file`'s same-name suggestions are Darkmatter's
 `InputDiscoveryOptions::recovering()`, which skips what it cannot read. A
 check-mode root property is `sequence[i]` (the authored key), a real run's
 stays `tasks[i]`. A root with no `sequence` key is
-`CompositionError::SequenceUndefined` (`composition.sequence_undefined`) in
+`CompositionError::SequenceUndefined` (`sequence/missing`) in
 both: the real run raises it from `phase1c.rs`'s plan, the check records it as
 a root failure and reads no task (`RootList::Unread`), except a YAML
 `kind: sequence` root with the retired `list:` rows key, which both refuse
 with Darkmatter's shared `misplaced_rows_key` finding (`sequence::retired_list_shape`;
-`dm.list.invalid_root` at `/list`, reason `wrong_rows_key`). The root authoring pass in `check.rs` makes the refusals
+`list/invalid-type`, `list/missing`, `list/unknown` at `/list`, reason `wrong_rows_key`). The root authoring pass in `check.rs` makes the refusals
 `commands/sequence.rs` makes before any list is read (declaration setters,
 root grammar, lifecycle, removed `seq.*` reads), so a `$( … )` root list
 still reports them. With an unavailable list, input discovery prepares only
@@ -1111,20 +1265,136 @@ a task position or composing a preview. After the graph walk
 each prompt task's document is judged by `validate_lifecycle_literals`, the
 per-document half of `PreflightGraph::validate_prompt_lifecycle_literals`. A real run never sets `check`, so its fail-fast order and
 errors are unchanged (`cli/tests/l1/sequence_preflight_baselines.rs` pins
-them). Missing inputs are one `composition.missing_properties` row per value,
+them). Missing inputs are one `parameters/missing` row per value,
 graded by `tasks.rs::missing_input_severity` (Rule 10's cohort) with the
 configuration's `prompt_for_missing`. A file the real command would ask the
 caller to choose (`document_check/choice.rs`: the root picker, through
 `operation_file::{attempts_autocomplete, picker_can_ask,
 candidate_references}`, and the `compose`/`inline-compose` supplied
 eager-file chooser, through `schema_interactive::supplied_file_candidates`)
-is a `composition.file_choice_pending` warning where it would ask and find
+is a `parameters/ambiguous` warning where it would ask and find
 files, else the route's refusal; a sequence root's supplied file is always
 its refusal. The `test-fixtures` seam `CLAUDINE_TEST_DRY_RUN_TERMINAL`
 (`stdin,stderr`) injects the terminal the check grades against
 (`cli/tests/l1/dry_run_file_choices.rs`, a code fixture's `terminal.txt`). Tests: `cli/tests/l1/dry_run_check.rs`,
 `lib/src/composition/sequence/preflight/tests/check_tree.rs`, fixtures
 `cli/tests/fixtures/check/`.
+
+**Document report projection and delivery.** `composition::report_diagnostics`
+(`failure.rs`, `warning.rs`) builds the same Darkmatter finding records for
+real document commands and dry-run collection. `ReportContext` carries facts
+the caller already proved: document, task trail, authored source/excerpt,
+related declaration, and supplied prompt source. Mapping follows presentation
+wrappers and prefers a typed Darkmatter cause's specific records; it does not
+change `select_effective_diagnostic`, handler `err.*`, check ordering, filters,
+or data envelopes. Missing inputs and prompt failures stay Claudine-owned;
+optional drops use `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable`. `authored_value_sites`
+uses a preparation's already-loaded source, never a render-time read, and
+captures the whole dropped property (`CapturedSite::frontmatter_property` /
+`data_property`): the location is the value when it starts on the key's
+line, else the key, and a mapping, list, or block scalar marks every line.
+`emit_dropped_optional_warnings` gets `None` only for the reread after an
+`initialize` (the text may have been rewritten), which names the file alone;
+`document_check/preview.rs::dropped_row` locates the dry run's row the same
+way.
+
+`cli/src/output/error_walker.rs::emit_document_failure` owns real
+`compose`/`inline-compose`/`sequence` document delivery. It draws
+`DiagnosticEntry` through `emit_document_entries` using
+`log::stderr_terminal`; an already-emitted context preserves the typed cause
+and suppresses the outer duplicate. Early lifecycle evaluation failures use
+the same entries before `failure`/`finalize`, and their existing emitted
+wrapper survives. Warnings from `composition_warning_diagnostics`,
+`trigger_warning_diagnostic`, and `dropped_optional_diagnostic` use the same
+helper, respecting existing `--silent`, ordering, and trigger-once behavior.
+Provider/runtime, model-required and interactive-session controls,
+configuration, usage, approval, and standalone-wrapper failures keep their
+own blocks. Source-aware enrichment uses
+`CompositionError::enrich_supplied_frontmatter_from_source` (or
+`enrich_frontmatter`): `FrontmatterExcerpt` retains the document identity,
+the source it read, and per property the primary line and the `CapturedSite`
+established during capture (`property_site`; `site_at_line` for a record
+that proved only a line), so `failure_diagnostics` hands the template the
+site with its neighboring lines and never one line cut from them. An authored
+inline-compose `sequence` conflict is anchored at `sequence`
+(`FrontmatterHighlight::Properties { anchor }`); a supplied one captures no
+site. A lifecycle `err.location` reads the same located record
+(`CompositionError::located_user_event_occurrence`, set in
+`staged_boot.rs::route_stabilized_failure` and `loop_control.rs`). A schema
+problem about an undeclared or removed key is reported at the object that
+owns it, so every lookup keys on `error::offending_pointer(problem)` (path
+plus `offending_property`): `frontmatter_block_spec`,
+`capture_validation_properties`, `property_site`/`property_line` callers.
+Never key one on `problem.path` alone. Tests:
+`cli/tests/l1/authored_site_context.rs`. The dry run's locator
+(`document_check/mod.rs::task_error_source`) publishes a mapping refused
+for a key it lacks (`lacks_required_key`: a group with no `tasks`, a `loop`
+with no condition) at the property that holds it, any other located
+refusal at its value, and a missing input at its inline `$schema.<name>`
+declaration when the check holds that file's text (`locate_held_path`),
+else the file alone. A sequence `loop:` refusal stops the real run in
+`commands/sequence.rs` (and the root's cap template in
+`wrap/sequence::root_loop_frame`) before the preflight report, so those
+call sites place it with `CompositionError::locate_loop_refusal`
+(`FrontmatterExcerpt::capture_token`: the key for `ConditionMissing` and
+`UnknownKey`, else the value; a `CapturedSite::data_text` caret in a data
+file, `authored_text` in Markdown frontmatter; none under a setter-supplied
+top-level key). `failure_diagnostics` takes a column only from a site's
+caret. Tests: `cli/tests/l1/missing_key_sites.rs`,
+`loop_refusal_sites.rs` (one case per loop rule, live and dry). The other
+refusals that stop a real run before that report are placed the same way,
+each from text the caller already holds and never under a supplied key:
+`locate_sequence_refusal` (the early stops in `commands/sequence.rs`; a
+carried `SequenceSite` position gets its excerpt, an unpositioned variant is
+found by key or value), `locate_removed_read`
+(`prepare.rs::reject_removed_sequence_reads_in_source` and the sequence
+command; a body position is used only when the loaded body line matches the
+held text), and `locate_refused_command` (`prepare.rs::approve_document_shell`, which
+`compose/prep.rs`, the staged boot, the harness reread, and a root body
+step's probe in `wrap/sequence/jit.rs` all go through; blacklist, no-approver,
+and declined refusals of a frontmatter property). A sequence task's prompt
+document is audited by the graph, not that function, so
+`wrap/sequence/mod.rs::approve_preflight_graph` calls
+`PreflightGraph::locate_refused_prompt_command`, which adds the `with` and call
+keys of every task referencing the document to the caller's supplied keys. A retired read found while a
+task's document renders is captured in `lifecycle/bindings.rs` from its
+`SourceRef::OnDiskSpan` context. `typed_failure_diagnostic` reads a
+`RemovedGrammar` site as it does a `SequenceSite`. A wrapper's excerpt is
+read only on the document-failure route (`is_document_failure`); the outer
+renderer's `selected_occurrence` answers from the inner error, so a located
+refusal must be a document failure to show its lines
+(`SequenceInteractiveRejected` is one, placed at its key). The exceptions
+are the no-approver and declined refusals of a frontmatter command, which are
+not document failures: `diagnostics/user_events.rs::located_approval_refusal`
+answers from the outermost wrapper, also for a `SequenceShellFailed` whose
+cause is such a refusal (a root's `sequence: "$( … )"`, placed at its value by
+the shell runner in `commands/sequence.rs` through `locate_sequence_refusal`). A refused harness duration is not a `CompositionError`
+at all: `HarnessError::InvalidTimeout.site` carries its capture, set by
+`harness::locate_timeout_refusal` in `wrap/composition/runner.rs` from a
+fresh read, and in `harness_orch/loop_control.rs::prepare_harness_plan_phase`
+(a proxy target, retry, resume) from `AttemptDocument::authored`, the text and
+supplied keys of the read that attempt composed (kept only when the text
+writes the refused string under an unsupplied key). `from_harness_error`
+publishes it with `EventOccurrence::new_with_source` and pins the location, so
+`SequenceTaskPromptLaunch`'s file-only placement does not replace it. A task's
+own `timeout:` (`SequenceTaskTimeoutInvalid`, raised in
+`sequence/task/mod.rs::command_timeout`) is placed by
+`CompositionError::locate_task_timeout` from `PreflightGraph::captured_text`
+at `PreflightTask::field_location("timeout")`, only for a literal value. Tests: `cli/tests/l1/authored_site_context.rs`. Raw-text
+capture alone
+cannot prove the document of a prompt-property error. Existing wrappers keep
+their original source when another document enriches the error. The mapper
+never attaches a wrapper's retained line to a different typed source file.
+A classified entry shows source only where its code's template places
+`::code`, cut from the site captured with the occurrence: the site's lines
+marked, an unmarked neighboring line on each side, a caret under a proven
+column, and no line numbers
+(`cli/tests/l1/contextual_errors.rs::a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors`).
+A record whose producer captured no site shows its `file:line:column` link
+alone; it has no automatic one-line excerpt and no frontmatter appendix. Only an unclassified `DiagnosticEntry` keeps the
+one-line excerpt with a caret for a proven column.
+Supplied/inserted/transformed positions borrow no document excerpt;
+`display` metadata remains outside serialization and finding identity.
 
 **Real-run preflight report.** A real `claudine sequence` that fails before
 `start` (`root.started` false in `wrap/sequence/mod.rs::execute_sequence`)
@@ -1135,10 +1405,11 @@ over the caller's values plus every runtime write; errors and warnings only)
 finds anything. The wrapper is `Semantic` and every facet, `Display`, severity,
 `variant`, and `diagnostic_source` come from `render::checked_diagnostic(cause)`
 (the cause's own selection), so `err.*`, snapshots, and `finalize` see exactly
-the old failure; `error_walker::try_render_block_report` prints the report once
+the old failure; `error_walker::emit_document_failure` prints the report once
 in place of the block (`render_preflight_report`, last line "The run stopped
-at: …", left out when a row's message already is the cause's or its suffix
-after `…: `). Rows must say what the replaced block said: a missing input
+at: …", left out when an entry's message already is the cause's or its suffix
+after `…: `; the same `render_human` entries as the dry run). Entries must say
+what the replaced block said: a missing input
 carries its schema description, and a selection failure the typed
 `SequenceTaskProviderProblem::remedy()` the block also shows. On the first attempt whose preflight passes, `preflight_advisories`
 (`Purpose::Advisory`: walk and schema-key checks only; no selection, inputs, or
@@ -1185,7 +1456,7 @@ keeps the composition's located error, narrowed by
 an invalid optional sits beside them, which becomes the drop the run makes
 once the required value is fixed), and `check_sequence` runs the root's
 `drop_invalid_optionals` as `commands/sequence.rs` does; each drop is one
-`composition.optional_dropped` warning per `(document, property)`
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` warning per `(document, property)`
 (`DroppedOptional::message`, the run's own warning; dry run only, never in a
 preflight failure report). `commands/compose::authored_prompt` judges the
 invocation document's original `prompt:` before a scrub can hide an invalid
@@ -1239,7 +1510,7 @@ Every lifecycle `EffectEngine` in `cli/src` takes its mutation root from
 `claudine::invocation_context::lifecycle_mutation_root(invocation, context)`,
 never `launch_scope().local_root()` directly: it refuses a retained
 failed launch discovery (`CompositionError::LaunchRepositoryUnreadable`,
-`io.read_failed`) so the launch-directory fallback is used only after a
+`system/file/not-readable`) so the launch-directory fallback is used only after a
 successful observation of no working tree. A direct wrapper's memory-file
 harness (empty lifecycle) passes `None`. Tests:
 `invocation_context::tests::lifecycle_mutation_root_*`,
@@ -1252,7 +1523,7 @@ A lifecycle action failure that no error return carries is shown through
 four looping owners), `report_container_failure` for the root sequence's
 recorded failures (`RootRun::report_recorded`, skipping the error its producer
 already reported) and a step's `TaskOutcome.secondary_errors`. Both report
-the complete `err.msg` (`LifecycleErrorInfo::msg`), which is never shortened
+the complete `err.message` (`LifecycleErrorInfo::msg`), which is never shortened
 (run, step, and setup errors read it too). Tests:
 `cli/tests/l1/lifecycle_refusal_reports.rs`,
 `lib/src/composition/looping/engine/tests/gate_action_errors.rs`.
@@ -1269,13 +1540,13 @@ remote reads under each `network` setting (`allow` fetches, `ask` is one
 `NetworkNeedsApproval` not-checked row with no request, `deny` the real
 refusal) are pinned per reader in `cli/tests/l1/dry_run_network_approval.rs`;
 `prepare.rs::dry_run_deferred_schema` keeps a slot template the dry run
-deferred from being judged again as `composition.schema_load`.
+deferred from being judged again as the typed cause classification.
 A real run's pre-launch schema check resolves a `$schema` template through
 `composition::launch_slot_session` (the invocation's config snapshot plus the
 CLI's terminal approval handler, `wrap::launch_slot_session`), and hands that
 session to the first run's preparation through `PrepareOptions::slot_session`
 (compose, inline-compose, and a sequence step's JIT compose; a later loop pass
-resolves afresh). A slot refusal is `composition.schema_slot_failed` with the
+resolves afresh). A slot refusal is the typed cause classification with the
 slot's code in `detail.slot_code`; its `slots` field keeps Darkmatter's typed,
 located record of each failed slot, which the dry run's `push_error_in`
 reports in its place. Tests: `cli/tests/l1/launch_network_slots.rs`.
@@ -1466,9 +1737,9 @@ There are eight executables (`ExecutableField::ALL`). `compose:` and
 `inline-compose:` are Markdown-only `prompt:` arms with a forced mode. Their
 targets, and `prompt:`'s, are plain file references
 (`grammar::plain_target`; a top-level `->`/`::` is
-`composition.task_target_invalid`). The loader checks the target with
+`sequence/not-allowed`). The loader checks the target with
 `composition::classify_document` (non-null key presence on the target's
-authored frontmatter; a mismatch is `composition.operation_mismatch`).
+authored frontmatter; a mismatch is `sequence/invalid-type`).
 The authored-form option table comes from the `$key-advice-scope` in
 `registration/sequence.yaml`, read by `reserved::allows_task_option` for
 steps, group legs, and `kind: task` files before option values are checked.
@@ -1476,10 +1747,18 @@ After target classification, input discovery and graph preparation both
 call `reject_prompt_sequence_options` to reject explicit `operation` or
 `flow` on `prompt:` calls that resolve to a Markdown or data sequence.
 Group defaults for these options apply only to legs that run composition
-documents. A forbidden option is `composition.task_option_invalid`.
+documents. A forbidden option is `sequence/not-allowed`.
 `default-values` is a sequence declaration (`SEQUENCE_DECLARATION_KEYS`).
-A non-mapping value or a reserved key inside it is
-`composition.default_values_invalid`.
+The shared validator (`grammar::validate_default_values`) refuses a
+non-mapping value as `sequence/invalid-type` (`default_values_not_mapping`)
+and a reserved key inside it as `sequence/not-allowed`
+(`default_values_reserved_key`). The shipped schemas type the property
+`null | object`, so a list or scalar can also fail a schema check that runs
+first, as `parameters/invalid-type` (`type_mismatch`): a directly composed
+prompt reports only that (at `/default-values`), and sequence pre-flight
+reports both for a task row (root finding at `/sequence/N/default-values`).
+`null` passes the schema, so it is always the validator's. Handoff targets
+and task prompts are judged by the validator before any schema verdict.
 
 Sequence tasks accept an exclusive `sequence:` list or file reference. At
 a Markdown owner's `sequence:` source, `is_list_document` recognizes a
@@ -1488,7 +1767,7 @@ under the owner's prepared values. A whole `kind: sequence` or unkinded
 `sequence:` wrapper takes the legacy executable route, with its own values
 and events. A selector always reads foreign data. The source role controls
 whether those rows declare states or executable tasks. Executable dispatch
-to a whole list is `composition.list_not_runnable`, including a group
+to a whole list is `sequence/not-allowed`, including a group
 catalog reference. The fixture corpus exercises executable tasks as whole
 YAML files and keeps Markdown trigger, completion, state, and refusal
 controls on the Markdown route. Inside a Claudine run `load_data`
@@ -1558,7 +1837,7 @@ wrong type, retired key, name type, missing name, reserved state key, kept
 with their Claudine codes), then Darkmatter's `PreparedList` under the
 registered `sequence` policy (`formal::sequence_policy`, from
 `registration::sequence_list_rendering`), with ordered template defaults,
-`$state` (`dm.list.state`/`dm.list.invalid_declaration`), the run's
+`$state` (`list/invalid-type`, `list/invalid-value`/`list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown`), the run's
 `sequence_id` as a validation field (formal routes only:
 `source.rs::plan_list_document`, the whole `kind: list` route, lays no run
 field over `$state`, so it judges what `load_data` judges), and the
@@ -1662,8 +1941,9 @@ a refusal at admission is an unstarted failure (no container event runs), one at
 container. User docs:
 [Sequences → Sequence documents](topics/flow-control/sequences.md#sequence-documents-schema-state-and-template).
 Inline and referenced children both seed their own live frontmatter from
-the folded caller inputs (`task/sequence.rs::sequence_values`), including
-the union of caller and callee isolation. Events, guards, descendants,
+the folded caller inputs (`task/sequence.rs::sequence_values`), which only
+the sender's isolation filtered (`build_child_inputs`); the child's own
+`isolated` markers govern what it sends on. Events, guards, descendants,
 and loop controls see that scope. Runtime writes still publish upward.
 A whole referenced document also prepares its authored values via
 `PreflightGraph::prepare_whole_document` (the current file through the
@@ -1673,11 +1953,20 @@ each `start` reread (nested, leg, task file, loop pass, retry, container
 proxy) the document's `$schema` judges, and a refusal blocks the started
 container. A root `sequence: child.yaml` is judged
 at each root step after the step composes
-(`cli/.../iterate.rs::judge_referenced_root_document`, the step's
-`input_layers` and `compose_context`), where the direct control is judged;
-its prepared values are the state the step's row runs in (`run_step_task`'s
-`referenced`), and its authored values the row's `when:` reads
-(`PreflightGraph::authored_document`), never the invoking root's. A
+(`cli/.../iterate.rs::judge_referenced_root_document`): the step's
+preparation of the root is the sender of a `build_child_inputs` call, and
+the document prepares under those complete layers (`adopting` keeps the
+step's approvals and environment, and the loop values stay), with only the
+writes its own rows made and the step's `seq` overlay laid over them. `run_sequence_steps` holds
+`RuntimeState::isolate_mutations` across the rows of such a reference, so
+the root's earlier writes are inherited state beneath the document's own
+values (the root's own step composition still reads them), and dropping
+the isolation publishes the rows' writes upward, as a nested call's does.
+The prepared values are the state the step's row runs in (`run_step_task`'s
+`referenced`) and what its `when:` reads (`root_step_guard` after the
+judgment, no overrides), never the invoking root's. Pre-flight seeds such
+rows from the reference's layers alone (`Loader::seed_steps`: the root's
+`caller_setters`, which carry its writes, lie only over its own rows). A
 container proxy's `start` reread (`prepare_nested_sequence`, task origin ==
 frozen whole document) reads its target as a reference to itself, so the
 target's root `$schema` stays its document schema, never an inline check.
@@ -1695,7 +1984,8 @@ so a `with:` hint through it stays circular), a `$(…)` key, `agent`/`model`,
 or a key some `set` writes, in which case it stays
 authored and joins the view's late keys, so its command is a template) for the root
 events, the root steps' seed (`seed_steps`; a root `sequence: child.yaml`
-seeds from the child, and `owner_schema` types none of its rows), and a
+seeds from the child, and `owner_schema` types its rows by the child's
+`$schema`, as `Loader::shell_schema_owner` names it on every walk), and a
 referenced document's events and children. Each replaced key's authored
 value travels with its view (`Loader::step_authored`/`seed_authored`,
 installed, swapped, and restored beside `step_frontmatter`/`step_seed`;
@@ -1775,7 +2065,15 @@ Darkmatter's docs tree. In process they are Claudine's registered host:
 `composition/schema/bundle.rs::claudine_hosts()` (one `OnceLock` per process)
 verifies the compiled format 4 inventory with Darkmatter's
 `VerifiedSnapshot::from_embedded` and loads it with
-`registration::load_embedded`, and `discover_schema_owner` passes it through
+`registration::load_embedded_deferred` (`bundle::compiled_profile`: the YAML
+kinds are prepared at their first lookup, which a whole-YAML validation such
+as a `kind: sequence` root makes and a Markdown composition does not, and the
+declared-type check is not run per process;
+`RegistrationInventory::claudine_lists()`, so publish, setup, doctor's repair
+and `claudine registrations`, runs both through
+`bundle::verified_compiled_profile`, and
+`claudine_schemas_embedded.rs::the_compiled_profile_defers_nothing_that_refuses`
+proves the compiled inventory against the eager load), and `discover_schema_owner` passes it through
 `with_claudine_registration` before root trigger discovery, so registered
 payloads (root unions included, `inline-composition.yaml`) form the lowest
 trigger layer and every schema-root trigger, a same-name disk copy included,
@@ -1821,7 +2119,7 @@ library type (`hash`, `allowed-tools`, `tools`, `skills`, `compatibility`,
 `argument-hint`) at its use site (`tools(isolated)@./linking.yaml`), never in
 its definition: an arm carrying a marker makes the type unshareable, so it
 stops being stored once in `$defs`. Co-matching triggers must agree on a
-key's marker or the registered-host merge reports `dm.host.trigger_conflict`,
+key's marker or the registered-host merge reports `integration/conflict`,
 so `title`/`description`/`metadata` are isolated in the shared layer and not
 redeclared by `sequence-document.yaml`. `shared.yaml` declares
 `default-values: object(isolated)`, and `formal-sequence-file.yaml` extends
@@ -1848,7 +2146,7 @@ identifies, and together they identify the nine keys
 plus `sections`, `kind: inline-compose`, and `kind: sequence`
 (`lib/tests/l1/claudine_identification.rs`). The
 container types live in `registration/sequence.yaml`, not `lifecycle-events.yaml`.
-The lifecycle families (`stack`/`item`/`conditional`, `initialize-*`,
+The lifecycle families (`branch-stack`/`item`/`conditional`, `initialize-*`,
 `cancelled-*`, literal `then`/`else` keys) and the containers (`task`
 reached from `sequence:` items and `group` `tasks:` legs) are recursive
 named types, which the resolver stores once in `$defs`: every container
@@ -1882,19 +2180,175 @@ top-level texts whose runtime reader refuses a non-string (`prompt`,
 `description`, `argv`, a task `timeout`) stays a converting `string`
 ([Schemas → Text that must be written as text](topics/schemas.md#text-that-must-be-written-as-text)).
 
-## Sequence call inputs and provider evidence
+## Call inputs and provider evidence
 
-`sequence/caller_values.rs` folds live caller values and evaluated `with`
-at each call. Filter the caller, callee and baseline isolated keys
-before applying explicit inputs. Keep fallback records in `CallerInputLayers::data_defaults`
-through preparation and lifecycle handoffs. Darkmatter installs those
-values before schema defaults and resolves file leaves using the records’
-authoring contexts.
+Every call (a root's whole `sequence:` reference, a nested referenced or
+inline sequence, a prompt task, a lifecycle `proxy` or `prep`) builds the
+called document's inputs with
+`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)`;
+never add a second path. The builder takes a `DocumentInputSnapshot` (the
+sender's live values, the source of each value it did not write, its isolated
+keys, and its declared and received fallbacks), the call's `CallInputs`
+(`with:`, call defaults, the writing file's context), and the
+`InvocationInputLayers`. It reads no receiving document and opens no file.
+User docs and the precedence diagram:
+[Flow Control Reference → What a called document receives](topics/flow-control/flow-control-reference.md#what-a-called-document-receives).
+
+`sequence/caller_values.rs::Sender` is the sequence side of that call:
+`Sender::snapshot` takes the scope's live state and `Sender::call` returns the
+layers. A scope that has only state, not a preparation report, builds its
+snapshot with `DocumentInputSnapshot::of_state` from the layers it received
+and its own document's authored frontmatter (`Sender::authored`; for a task,
+`PreflightTask::sender_authored`, recorded by the walk from `Loader::owner`):
+setter/`with:` keys take their supplier, authored leaves the scope's own
+context, leaves it left to its sender (at every depth of a mapping both
+write) the received `ValueSources`, and the rest a fallback. Never infer a
+supplier by comparing values; runtime writes are recorded afterwards with
+`with_runtime_write`, equal or not (`RuntimeState::hand_off` tracks handed
+keys, not values; a container loop action records every key it writes;
+`LoopIterationContext::produced` marks run-produced keys as data).
+`whole_reference_layers` and `Loader::whole_reference_call` make a root
+reference a call like any other.
+
+The result is a `CallerInputLayers`, applied in this order by the called
+document's preparation:
+
+1. invocation setters (`value_tiers` names them `SourceTier::Invocation`). A
+   `null` setter is carried like any other and clears the key, as a `null`
+   `with:` value does, leaving the fallbacks;
+2. the call's `with:` (`SourceTier::Input`), each replacing its whole key;
+3. the document's own frontmatter;
+4. `inherited` (`InheritedInputs`: values plus Darkmatter `ValueSources`),
+   merged beneath the frontmatter by Darkmatter through
+   `PrepareOptions::inherited` and `ComposeOptions::with_inherited_frontmatter`;
+5. `data_defaults`, then the document's own `default-values` and schema
+   defaults.
+
+Only the sender's schemas isolate a key; a called document's own `isolated`
+marker governs what it sends on. A value the sender took from `default-values`
+travels as a fallback, never as live state. `CallerInputLayers::invocation`
+holds the setters as the command captured them once a root's runtime write has
+replaced one in the root's own view (`RootPlanRequest::layers`), so a called
+document still receives the setter. A reader that needs a called document's
+values without composing it uses `CallerInputLayers::folded_values` (or
+`PromptCallInputs::folded_values`); the merge inside is Darkmatter's
+`inherit_beneath`. A list with no frontmatter is its sender's lexical scope and
+reads the sender's resolved value for a setter-supplied key. Every
+value-bearing transport prints keys only in `Debug`.
+
+Each consumer that judged a document from its frontmatter plus overrides must
+also read `inherited`: provider prediction (`preflight/providers.rs`,
+`HintLayers::inherited`), schema pre-validation
+(`schema::pre_validate_layered_for_mode`), the passive preview
+(`document_check/preview.rs::passive_prepare_options`), and the CLI step path
+(`StepScope`, `StepComposeContext`, `PromptTaskRequest` carry `inherited` and
+`value_tiers` beside `data_defaults`).
+
+**Lifecycle handoffs.** A `proxy` or `prep` captures its inputs where the
+directive fires, through `lifecycle/executor.rs::CallCapture`
+(`StackExecutionContext::call_capture`, `proxy_request`; the harness's
+`MaterializedHarnessPrompt::proxy_request`). The sender is the context's
+`CallSender` (`from_prepared`, `from_bootstrap`, a loop's `LoopSeed::sender`,
+a loop gate's pass sender `LoopIterationOutput::sender`, a root sequence's
+`sequence::document::root_call_sender`, a nested sequence's events, gate, and
+children `task/sequence.rs::own_sender`, a group's `TaskExecution::scope_sender`;
+the last three share `caller_values::Sender::call_sender`), plus the runtime
+cell's own `set` writes and whatever the live frontmatter cell holds beyond
+the event's frontmatter. A context with no sender (a task's own `side_effect:`
+stack, which admits no directive; passthrough wrappers; the row guard) falls
+back to the event's frontmatter under the registered contract's isolation and
+no setter; give a new production context that can make a call a sender
+(`cli/tests/l1/container_prep_state.rs`). Darkmatter's `PrepRequest::frontmatter` is the running
+stack's working state, so a `set` before a `prep` in the same stack is
+captured.
+
+The one `Arc<CallerInputLayers>` rides `EvaluatedProxyRequest::inputs` →
+`ProxyHandoff::inputs` → the target's preparation
+(`CallerInputLayers::adopting` in `coordinator.rs::repoint_prompt_state`,
+`compose/prep.rs::HandedInputs` for the command loop, a sequence step, and a
+root sequence's `run_proxy`) and `PrepCall::inputs` →
+`SharedComposeArgs::handed`. A target's frontmatter is never edited. A
+sequence a `prep` calls reads the handed state through
+`CallerInputLayers::called_with` (`RootPlanRequest::handed`,
+`RootEventInputs::handed`, `StepComposeContext`) and `Loader::seed_steps`.
+Requests and handoffs compare by `Arc` identity.
+
+A runtime cell outlives a proxy (a step's cell, a harness prompt state), so
+adoption calls `RuntimeState::hand_off`: the source's writes stay in the cell
+for its owner, reach the target as inherited state, and `own_snapshot` /
+`own_mutations_with_sources` stop layering them over the target. A nested
+sequence's or a group's container `proxy` captures its inputs like a `prep`
+from the same event (`stack.call_capture().child_inputs("proxy", …)` in the
+`Proxy` arms of `task/sequence.rs` and `task/group.rs`) and
+`run_container_proxy` hands those layers unchanged to the prompt target
+(`prompt_request_from`) or the approved sequence (`run_sequence_with(…,
+Some(handed))`, whose `start` rereads reuse them); it never rebuilds a sender
+from the cloned task (`cli/tests/l1/container_proxy_state.rs`).
+
+`retry.with` is the only overlay left (`types.rs::RetryOverlay`,
+`PrepareOptions::retry_overlay`). It ranks above a call's `with:` and below
+invocation setters and runtime writes (`PrepareOptions::overrides_with_retry`),
+and `CallSender::without_attempt_values` keeps it out of the state a handoff
+from the retried attempt passes.
+
+**File bindings.** A selected `file` value shows its repository-relative
+spelling as plain JSON, and its identity (selected absolute path plus
+selecting context) travels beside it as Darkmatter's `FileValueBindings`,
+keyed by value path; never re-derive an identity from the text. Claudine
+seeds every lifecycle working state with the prepared report's
+`file_values` (`PreparedComposition::file_values`,
+`SequenceDocumentPreparation::file_values`, `OwnerValues::file_values`)
+through `SharedFrontmatter::with_bindings`, so a file operand in an event
+(`absolute(spec)`, a file action, a `proxy`/`prep` target) opens the
+selected file. Bindings cross a call through
+`DocumentInputSnapshot::with_file_values` (the sender's live values),
+`CallInputs::with_file_values` (a whole-value `with:` copy),
+`CallerInputRecord::with_file_values` (`RetryOverlay::input_record`, so a
+fresh read keeps the entry), and `LayeredOverrides::insert_bound` for a
+runtime write that copied a file whole, surfaced to preparation as
+`PrepareOptions::override_files`. A plain write replaces the binding, so a
+string that merely equals a spelling has none. Within a sequence the
+carriers are: `run_step_task`/`root_step_guard` take the referenced root's
+`OwnerValues` (values and files); `CallerInputLayers::folded_files` is the
+binding twin of `folded_values` (inline lists, container `prep`/whole-value
+sets, preflight `selection_scope`); `caller_values::Sender::call_sender`
+takes a bound `SharedFrontmatter`; preflight's `LayeredView` and
+`step_frontmatter`/`step_seed` are bound views; `sequence_values_with_writes`
+binds runtime writes from `RuntimeState::mutation_files`;
+`resolve_graph_shell_approvals` stamps with the passive compose report's
+`file_values`; preflight evaluates a task's `with:` tracked
+(`reapproval::compose_approval_value_tracked`,
+`resolve_target_value_tracked`) into `PreparedWith::evaluated_files`, which
+every `Sender::call` of the graph walk (`record_prompt_reference` callers,
+`load_sequence_with`, `load_markdown_sequence`) and input discovery's
+`inputs.rs::call_layers` pass on, so a nested child's exact shell stamp names
+the caller's file; the loop engine's `bound_view` keeps a sender binding only for
+keys whose value is unchanged. Darkmatter's evaluator reads a file operand's
+binding from the `ResolutionContext`, not from the state, so every
+`EvaluationSession`/`SubtreeCompose` over a bound state also passes
+`resolution.with_file_values(state.data().bindings())`
+(`reapproval::compose_approval_value`, `templates.rs`, late values,
+`containers.rs::prepare_shell_call`), and `SharedFrontmatter`'s
+`DocumentFrontmatter::file_values` feeds `LoopExpressionLookup` and the
+sequence lookup. User
+docs: [Composition → Spelling and identity](claudine/docs/topics/composition.md#spelling-and-identity).
+Tests: `cli/tests/l1/{file_value_contract,with_file_provenance,compose_caller_file_provenance}.rs`.
+
+A preparation's sender isolation is `child_inputs::sender_authority`: the
+report's keys joined with `schema::document_isolated_keys`, because a
+document with no assembled schema reports only Darkmatter's baseline and
+would pass its lifecycle stacks to a target.
+
 `sequence/grammar.rs` validates `default-values:` on sequence roots and
 eligible tasks before preparation. A written fallback declaration must be a
-mapping. Null entries inside it supply no fallback for their keys.
+mapping. Null entries inside it supply no fallback for their keys. A prompt
+document's own declaration meets the same `validate_default_values` in
+`prepare.rs::admitted_default_values` (every canonical preparation stage;
+a sequence-class document is left to the grammar, so a dry run reports it
+once), and `Loader::predict_provider` refuses it at pre-flight, so a prompt
+task never reads a malformed one as no fallback.
 The task grammar also rejects reserved `with:` keys before a task is
-prepared, using `composition.task_with_reserved`.
+prepared, using `sequence/not-allowed`.
 
 `Loader::load_task` classifies static targets. A `DeferredTarget` retains
 its authored executable and active file ancestry until execution resolves it
@@ -1976,17 +2430,36 @@ library caller that captured none), built per source document with
 layers) or `for_prepared`/`resolve` where only a prepared `ComposeContext`
 exists. There is no policy root, whitelist/blacklist file, or directory
 fallback. `harness/shell.rs` decides in `md`'s order: built-in blacklist
-(before yolo, cache, or rules) → `Invalid` fails with
-`HarnessError::ShellPermissionsInvalid` (`config.invalid`) → a `!` match asks
+(before recorded set, cache, or rules) → a recorded set
+(`ShellApprovalOptions::closed_approvals`) authorizes only its normalized
+exact keys and refuses a miss before rules, cache, or handler → `Invalid` fails with
+`HarnessError::ShellPermissionsInvalid` (`config/invalid-value`) → a `!` match asks
 (the request carries `exclusion`) → `ShellPermissions::preapproves` per
 segment → cache → handler. "Always allow" saves through
 `config::permissions::persist::save_user_approval` and into
 `ShellApprovalOptions::run_rules` (the rest of the run); a `NotSaved` keeps the
-approval and warns `dm.config.not_saved`. There is no permanent deny. A
+approval and warns `system/file/not-writable`. There is no permanent deny. A
 template fill meets `check_filled_chain` then
 `filled_template_needs_approval` against the exclusions of the graph's
 recorded permissions (sequence) or `StackExecutionContext::shell_exclusions`
 (lifecycle). Parity with `md` is pinned by `lib/tests/l1/shell_permission_parity.rs`.
+
+**YOLO is not a shell input.** `--yolo`/`-y`, `CLAUDINE_YOLO`, and effective
+frontmatter `yolo` reach only provider launch
+(`EffectiveSelectionHints::yolo_enabled`, `CompositionExecutionRequest::provider_yolo`);
+no approval option, policy, or handler reads them, and there is no automatic
+allow handler. Every shell site builds ordinary options with the real
+`shell_options.rs::prompt_handler` (stdin and stderr terminals). The only
+YOLO-aware step is diagnostic: at a launch boundary that knows the request,
+`shell_options.rs::mark_provider_bypass(requested, options, error)` calls
+`CompositionError::with_provider_bypass_requested` (`composition/error/user_events.rs`)
+when `options.closed_approvals` is `None`, which adds
+`provider_bypass_requested: true` to an exact `shell/not-approved/non-interactive`
++ `approval_required` occurrence (declared in
+`darkmatter/user-events/shell/not-approved/event.md`, producer contract
+`claudine.provider_bypass_refusal`). Known-graph, root-source, closed, and
+pre-run probe refusals stay unmarked. Tests: `cli/tests/l1/yolo_shell_approval.rs`
+and `dry_run_launch_identity.rs` (live and dry `env.YOLO` parity).
 
 Document, lifecycle and sequence shells share Darkmatter's typed template
 filler. An exact approval fixes resolved bytes; a template approval permits
@@ -2015,6 +2488,31 @@ the first spawn. Shared redirection targets identify original destinations:
 `2>&1 > /dev/null` retains stderr on original stdout; never collapse it to
 stderr's own capture channel. Native `native_task_` and `native_lifecycle_`
 CLI regressions prove routing and downstream output on every OS. See [Pre-flight Checks](topics/pre-flight-checks.md).
+
+**Which `$schema` types a sequence shell placeholder.** One rule for the
+launch walk, the dry run, and every nested reread: the sequence document the
+command is written in. `Loader::shell_schema_owner` holds that document's
+canonical path, separately from `Loader::owner` (which follows prepared values
+and can switch to a data path). It is set where a walk enters a whole sequence
+document (root, a root `sequence:` reference, a referenced YAML or Markdown
+document), kept through inline lists, inline groups, their events, and rows
+selected as data (`./rows.yaml -> rows`), and cleared around a `kind: task`
+file, a group file, and a catalog group, whose holes are `string`. Each
+`PreflightTask` stores it (`shell_schema_owner`) and `restore_task_owner` puts
+it back on every reread, so a reread projects the same shape the audit
+approved; never derive the owner from the reread's own source path.
+`Loader::owner_schema` prepares each owner once per walk (`owner_schemas`,
+absent and failed lookups included) and serves both `prepare_site` and the
+guard path. `prepare_owner_schema` records the owner and every schema file it
+read in the captured sources, so `PreflightGroup::sources` and
+`PreflightGraph::sources_unchanged` see a schema-only edit and the group fast
+path cannot keep a stale shape. An inline container's `$schema` stays an
+admission and isolation check (`prepared_task_schema`) and types no command.
+Pinned by the `shell_schema_owner_` tests (`preflight/tests/prepared_shell_values.rs`,
+`preflight/tests/check_tree.rs`, `task/tests/referenced_owner_schema.rs`,
+`task/tests/group_freshness.rs`, `cli/tests/l1/sequence_shell_templates.rs`).
+Author-facing rule: [Pre-flight Checks](topics/pre-flight-checks.md) → "Which
+document types a placeholder".
 
 Sequence shell-site static analysis (`SequencePreflight::prepare_site`) parses each
 placeholder occurrence once into Darkmatter's `PreparedInterpolation` (raw view for
@@ -2097,8 +2595,13 @@ a bundle of several verbs, and `loop-bundle`, short only; a category, and
 one-verb count), so each family's `entry` (category | bundle) types root,
 `then`/`else`, and list-item dictionaries alike; only `item` adds the
 conditional, so a root/body dictionary holding `then` is a schema error
-(every cycle runs stack → `item[]` → conditional → `then`/`else`, and the
-acyclic `entry` is inlined at both references). `loop` is
+(every cycle runs `branch-stack` → `item[]` → conditional → `then`/`else`,
+and the acyclic `entry` is inlined at each reference). A stack root
+(`stack`, `initialize-stack`, `cancelled-stack`) is the body's arms plus
+`call-action` (one call written as a string, judged by the parser's call
+check), written inline at each event and stored in no `$defs` entry; a
+list item also takes a call, a `then`/`else` body (`*-branch-stack`) does
+not. `loop` is
 `loop-bundle | loop-single`; the schema leaves `when` beside a root/body
 dictionary's actions to the parser, as a bundle's `when` always was. `claudine_schemas.rs::single_action_*`
 judge every family × position by schema and parser; `claudine_schemas.rs::generated_verb_keys_equal_the_darkmatter_catalogs`
@@ -2141,14 +2644,20 @@ the stacks' category 3 and always-false warnings, located in
 by every schema layer (`DeclaredTypes::for_schema`), and Claudine's globals
 by its host catalog, which `claudine_registry()` registers
 (`register_global_catalog`); sequence preflight sites add
-`with_global_catalog(claudine_globals())`. A shipped prompt or fixture
+`with_global_catalog(claudine_globals())`. A container's stacks (inline or
+referenced sequence, group, task, catalog, called Markdown sequence) are
+checked during sequence preflight through
+`lifecycle::reject_incompatible_container_calls` (Darkmatter's
+`reject_incompatible_calls_at` with the owner's `LifecycleCallSite`), so a
+rejection is located in the file that wrote the handler; a new container
+loader must pass its owner. A shipped prompt or fixture
 that trips it holds a real bug, so fix the call; never work around the check.
-The function catalog (`darkmatter/schemas/partials/functions.yaml`, read
+The function catalog (`darkmatter/registration/partials/functions.yaml`, read
 through `expression_function_catalog()`) and the argument categories are
 Darkmatter's library; `claudine context --expressions` renders that catalog
 and states no conversion rule. DMLS shows the same verdict while editing
-(`dm.expression.incompatible_call`), plus `dm.expression.uncertain_call`
-warnings that `[expressions] strict` widens and `dm.expression.always_false_call`
+(`expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`), plus `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many`
+warnings that `[expressions] strict` widens and `expression/arguments/invalid-value`
 warnings (a malformed literal `file_exists` reference, which composition
 reports too); see the darkmatter skill's `dmls.md`. `is_file_type` is a
 generated lifecycle verb, so `action.yaml` and `lifecycle.yaml` carry its
@@ -2160,8 +2669,9 @@ validate all members before member start, retaining `LateValues`, prompt
 `DocumentShellValues`, epoch/context, and lexical group scope through dispatch.
 First-task commands with known values support exact or shape approval; terminal
 event placeholders require templates. Membership is checked before filling and
-before policy evaluation, so `--yolo` cannot authorize a command introduced by a
-reread after execution begins. The shell runtime rejection chain omits rejected
+before policy evaluation, so nothing (a configured prefix, a handler, or
+YOLO) can authorize a command introduced by a reread after execution begins;
+`admit_deferred_graph` always passes the run's recorded approvals. The shell runtime rejection chain omits rejected
 values; earlier document schema validation can disclose them. Approval is
 separate from result caching: current membership, validators, the built-in
 blacklist, the `!` entries, and direct targets still apply.
@@ -2251,11 +2761,12 @@ of a topic doc.
 - [Composition](topics/composition.md) — `compose`, `inline-compose`, `sequence`, lifecycle stacks, provider selection
 - [Schemas](topics/schemas.md) — the `claudine/registration/` folder (its file kinds, the composition and document-kind triggers, the inline `prompt`/`sections` union and what it validates), the authored vs published layout, setup order, hand edits and recovery, event/action-type permissions, what only the parser checks, the registered layer below disk triggers, and DMLS's registration-only use for diagnostics, completion, and hover; the strict launch policy is in [Composition](topics/composition.md#claudines-trigger-schemas-in-the-launch-verdict)
 - [Lifecycle](topics/flow-control/lifecycle.md) — Claudine as a host of Darkmatter's lifecycle (renames, registrations, how failures route, the `finalize` exceptions), the seven events, the list/dictionary stack grammar with `when`/`then`/`else`, action forms, `err`/`timing`/`current` globals, validation errors. The host-neutral model (Darkmatter's five events, host registration, the `md` host, recovery modes) is `darkmatter/docs/topics/lifecycle/index.md` and `error-handling.md`
-- [Flow Control](topics/flow-control/flow-control.md) and [Flow Control Reference](topics/flow-control/flow-control-reference.md) — the `stop`/`skip`/`error`/`retry`/`resume`/`proxy`/`defer` directives, per-event runtime limits, retry/resume re-entry, `proxy` handoffs and the `with:` overlay
+- [Flow Control](topics/flow-control/flow-control.md) and [Flow Control Reference](topics/flow-control/flow-control-reference.md) — the `stop`/`skip`/`error`/`retry`/`resume`/`proxy`/`defer` directives, per-event runtime limits, retry/resume re-entry, `proxy` handoffs, `with:` inputs, and the precedence diagram for what a called document receives
 - [Timeouts](topics/timeouts.md) — the two timeout rules, four env vars, precedence, termination path, the post-exit stream-reader wait (`stream_reader_timeout`), the single output worker that keeps a blocked terminal from stalling the parser or the wrapper (`wrap/output_worker.rs`; run output is a queued frame, and once a run creates the worker every diagnostic — `crate::log`, signal notices, `--perf`, tracing, the panic hook, the library's `render::console` lines — is one too, through `crate::terminal_gate::write`; signal handlers never write the terminal), exit reasons, and the three runaway content guards
 - [Signal Handling](topics/signal-handling.md) — user Ctrl+C vs wrapper-driven SIGTERM/SIGKILL, the unified wait loop, termination labels (`Aborted`/`Interrupted`/`TimedOut`), non-interactive ladder, Windows parity
 - [System Prompt](topics/system-prompt.md) — launch-context discovery, `--append`/`--replace`, Darkmatter preparation, per-provider delivery
 - [MCP Catalog](topics/mcp-catalog.md) and [MCP Mode](topics/mcp-mode.md)
+- [Blast Radius](topics/blast-radius.md) — `claudine blast-radius` and `select-tests`: options, the human view, what needs a person, the slice plan, exits; the report's data shape is Darkmatter's `darkmatter/docs/topics/blast-radius-report.md`
 - [Protect Service](topics/protect-service.md) — deny catalog, scan surfaces, rule groups, merge semantics, dispatch integration
 - [Messaging](topics/messaging.md) — outbound routes (Discord/Slack/Signal/WhatsApp), the config-TUI route manager, webhook redaction invariants, the desktop-notification boundary
 - [Traces and Logging](topics/traces-and-logging.md), [Log Reporting](topics/log-reporting.md)
@@ -2273,7 +2784,10 @@ See [Research Contracts](research-contracts.md) before changing this workflow.
 Composition projects provider and model flags through caller inputs in
 `compose/setters.rs`. Data sequence flags update the root fallbacks.
 The selection graph keeps explicit model records through runtime writes and
-clears them at a call with `with.model: null`. Use the resolved target's
+clears them at a call with `with.model: null`. An invocation model setter
+outranks `with.model`, `null` included; without one, an immediate
+`with.model` is `ModelInput::With` (`TaskWith`) for that target only and
+reaches the next call as inherited state. Use the resolved target's
 model reason through preparation and harness replays. `ctx.model` uses
 Darkmatter's explicit model identity. The child `MODEL` comes from the
 actual argv. `provider/default_model/` predicts Tier 6 from the
@@ -2289,4 +2803,206 @@ Cross-provider summaries, per-provider hooks research, ACP support, and the
 schema-enforced topic fleets are indexed in
 [research-index.md](research-index.md).
 
-Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
+Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. A located position keeps its authored site for the report (`proved`, filled at `finish` by `(file, line, column)`): `located_in` marks from the located byte through the end of the property's value, `retain_schema_keys` keeps each key verdict's property (YAML, JSON, JSON5, and JSONL rows in the row's own file), and `carried_position` keeps a position another layer proved, from the line that layer cut (`SequenceSite::captured`, set by `sequence/data.rs::at_offset` for a parser that alone held the text) or from text the check already holds (`held_line`); none of them reads a file. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
+
+
+## Classified execution occurrences
+
+Public delivery uses classified occurrences; legacy snapshots remain for
+persistence and existing wire consumers. `CompositionError::user_event_occurrence()` and
+`attach_user_event()` preserve typed document occurrences and collected-check
+selection. `DroppedOptional` keeps the problem's code and typed operands, not
+only its message, so type, constraint, key, and file failures stay distinct:
+`property` is the discarded top-level value (the identity the dedupe and
+authored-site lookups use), and `pointer`, `offending_properties`,
+`suggestion`, `replacement`, `keyword`, and `file_reference` describe the
+member that failed. Every drop is built by
+`composition/schema/translate.rs::dropped_optional`; add an operand there and
+in `dropped_optional_diagnostic`, never at one drop site.
+`diagnostics::user_events::{selected,from_claudine_error,from_harness_error,from_signal,from_runtime_kind}`
+classifies typed sources; never classify their message text. `ObservedSignal`
+captures an equality-neutral, serialization-skipped attachment at observation;
+carry it through live/final delivery instead of projecting the signal again.
+`darkmatter::user_events::migration::CROSSWALK` records exact selector expansion
+for cutover and routine-record exclusions. The snapshot adapter accepts a single exact replacement or a retained typed
+discriminator; ambiguous catch-alls remain unclassified. Never infer a category
+from prose.
+See `darkmatter/docs/errors/user-events.md` for detail and inheritance contracts.
+
+## Classified public failures
+
+Public user entries, machine diagnostic slots and lifecycle `err` share
+Darkmatter's captured `UserEvent`. Use slash-separated `code`, derived `type`,
+`subtype` and optional `kind`, prepared `title`/`message`, `location`,
+`disposition` and UTC `at`/optional `retry_at`. `trail`, `related` and object
+`detail` are always present. Cause is one level and narrows independently.
+Do not re-create an occurrence at live/final boundaries. Keep
+`DiagnosticSnapshot` for persistence and existing wire consumers.
+Human user entries use `LogEntry` with timestamps and existing stream routes.
+The lifecycle artifact publishes active catalog codes and detail names.
+See `claudine/docs/topics/error-architecture.md` and
+`darkmatter/docs/errors/user-events.md` for transport and selector migration.
+
+**The template writes the message.** Every classified code's title,
+explanation, and remedy come from its Markdown template under
+`darkmatter/user-events/<code…>/event.md`; Claudine's producers send typed
+facts in `detail` and never a sentence, `hint`, or `notes`. Consequences for
+this crate:
+
+- To reword a message, edit the template, not a `CompositionError`
+  `Display` or a `render/` block (those serve the native library renderer
+  only).
+- `err.message` and the report record's `message` are the template's prose
+  alone: no source excerpt and no `::code` line. Tests that assert wording
+  assert the template's text; tests that assert behavior read `err.code`
+  and `err.detail`.
+- A literal "The message for this event could not be prepared." means a
+  producer sent a fact the selected template does not declare (or the wrong
+  type). Fix the producer or the template; the fallback keeps severity,
+  time, cause, the delivery claim, and the run's own result.
+- Display lines Claudine still adds after capture go through
+  `EventOccurrence::with_evidence` (`output/error_report.rs`: provider and
+  exit code; `from_lifecycle_error`: the lifecycle phase;
+  `RestoredDiagnostic::with_context`). Keep them neutral context; an
+  explanation or remedy belongs in the template.
+- Adding a fact: producer, template `$schema.detail`, a read in the body or
+  a `detail-usage` entry, the producer's entry in Darkmatter's
+  `producer_contracts.rs` with its proof test, then
+  `just user-event-catalog --write` in `darkmatter/` and root
+  `just shipped-schemas` (refreshes `lib/generated/globals.lifecycle.json`).
+  The Darkmatter repo skill's `user-events.md` has the full checklist.
+
+Every occurrence Claudine delivers is `app: claudine`:
+`diagnostics::user_events::attributed` (Darkmatter's `with_app`) runs in
+`capture`, `selected`, `user_event_occurrence`, the lifecycle context and
+bindings, and the default emitter. It keeps the delivery claim, so attribute
+the existing occurrence; never rebuild one to change `app`. A changed `app`
+is a new prepared view, so a carrier attributes once when it stores the
+occurrence (`CapturedOccurrence::new`, `RestoredDiagnostic`, the CLI's
+`capture_cli_error`, a preparation's `warnings` via `attributed_warnings`),
+and every later selection shares that `Arc`. The dry run's `--json`
+envelope attributes each finding as it serializes (`outcome.rs`).
+
+Lifecycle refusals send typed facts only (`reason` token, `property`,
+`action`, `event`, `certain`); the template writes the words.
+`classification` picks `lifecycle/not-allowed/shell` for a
+`LifecycleActionPlacement` of `shell` at `initialize` (direct or overlay)
+and `lifecycle/not-allowed/resume` for `LifecycleResumeIncompatible
+{ source_path, changed }`. `SessionCompatibilityKey::incompatibilities`
+returns `SessionCompatibilityChange { property, before?, after? }` in field
+order then `extra` keys; only the eight plain settings publish values
+(`mask_secrets`), while `system_prompt`, `mcp_servers`, `overlay`, and
+`extra:<key>` publish the token alone. The status block's labels come from
+`SessionCompatibilityProperty::label`, not the template. Claudine's supplied
+paths are indexed under `claudine.composition_error` in Darkmatter's
+`producer_contracts.rs` and proven by
+`composition::error::execution_user_events::lifecycle_refusals`; change both
+with the producer.
+
+**Resume launch contract.** A resume re-sends the opener's injected settings
+the session does not keep, per `WrapperProfile::resume_settings`
+(`wrap/resume.rs::assemble_resume_args`; `Replay::{Retained, AfterTail,
+BeforeToken, UnlessRecorded, Unsupported}`). Every option a profile's
+producers inject must be listed there, or it is read as a switch and dropped
+on resume (the lost-`--yolo` defect); environment and config-overlay
+delivery needs no entry. `Replay::Unsupported` raises
+`UnsupportedResumeSettings`, routed as
+`CompositionError::LifecycleResumeSettingUnsupported` →
+`lifecycle/not-allowed/resume-setting` (`provider`, `settings` names only).
+The compatibility check (`session_key.rs`) runs first, so a changed setting
+is always `lifecycle/not-allowed/resume`. Both refusals go through
+`route_resume_refusal`, which runs `failure`/`finalize` but dispatches no
+directive from them. Per-provider table:
+[Composition — What a resumed session keeps](topics/composition.md#what-a-resumed-session-keeps).
+
+**Recovery delays and task causes.** `retry`/`resume` `delay` is validated
+by Darkmatter (`lifecycle/invalid-value/duration`, `LifecycleInvalidDuration`)
+at preparation for literals and at handler evaluation for computed values;
+the wait itself is `loop_control/recovery_wait.rs` (see
+[architecture.md](architecture.md)). A sequence prompt task's unsuccessful
+exit is `SequenceTaskPromptFailed` (`agent/exited`) carrying the document's
+`failed_exit_cause` (`wrap/composition/mod.rs::failed_exit_cause`) as
+`err.cause`; typed launch, preparation, and authored errors stay unwrapped
+(`SequenceTaskPromptLaunch`). See
+[Error Architecture](topics/error-architecture.md#rules-for-a-typed-wrapper)
+and [Flow Control Reference](topics/flow-control/flow-control-reference.md#waiting-before-the-next-attempt).
+
+The same rule holds for `parameters/*`, `schema/*`, `list/*`,
+`frontmatter/malformed`, `config/*`, and `integration/*` (strict templates;
+`reason` is a snake_case token, never `error.to_string()`). Claudine's
+producers, indexed in `producer_contracts.rs`:
+
+- `claudine.diagnostics` (`output/error_report.rs` view runs
+  `check_occurrence`): `invalid_model` sends `via`
+  (`environment`/`config`/`caller`) plus `variable` or `file`;
+  `argument_rejected` sends `forwarded` and `line_shown` booleans.
+- `claudine.parameter_facts`, `claudine.report_diagnostics`,
+  `claudine.cli_arguments`, `claudine.document_check`: parameter facts.
+  `CompositionError::InvalidReference` (`invalid_reference`) also sends
+  `failure` (`resolution_failure_name` of its source's class).
+- `claudine.document_facts`: `frontmatter/malformed`
+  (`source_yaml_syntax`) and `schema/*`; a root `DuplicateKey` omits
+  `property`.
+- `claudine.claudine_error` / `claudine.config_problem`
+  (`diagnostics/user_events.rs`): one token per `ClaudineError` /
+  config-problem kind. A `ConfigProblemKind::Syntax` with
+  `ConfigProblem::parser_message` is `config/malformed` `yaml_syntax` and
+  quotes it as `parser_message` (`.json` stays `json5_parse`; without a
+  parser message it is `syntax`). Untyped `ConfigValidation(String)` and the
+  protect/policy refusals quote their string as `description`, the one
+  prose exception; `config/missing-file` (`config_not_found`) keeps `file`.
+- `claudine.document_check_config`: the dry run passes Darkmatter's config
+  tokens through and replaces its old prose `hint` with
+  `real_run: refuses_permission | refuses_file`.
+- `claudine.composition_error_config`: `loop_max_iterations_zero`,
+  `loop_max_iterations_not_integer` (`config/invalid-value`, `name:
+  CLAUDINE_MAX_ITERATIONS`, masked `value`); when the record has no file,
+  `LoopMaxIterationsEnvInvalid::source_path` (the looping document) becomes
+  its location.
+
+The runtime families (`agent/*`, `session/*`, `shell/*`, `system/*`,
+`internal/bug`) send typed facts too, never prose:
+`diagnostics/user_events/runtime_facts.rs` (`owns`, `admitted`) keeps only the
+members of a run summary's or snapshot's bag that an `agent/*`, `session/*`,
+or `system/*` template declares. `admitted` is a hand-kept allowlist, one
+match arm per template with each fact's name and shape (`Text`, `Texts`,
+`Number`, `Flag`); it is not derived from the template, so a fact added to
+or removed from one of those templates must be added to or removed from its
+arm in the same change (`tests::agent_session_proofs` and
+`tests::runtime_proofs` drive every code with a full bag). The composition
+fact modules `agent_facts` and `system_facts` (hooked in
+`attach_classified`) answer each `CompositionError` wrapper. `reason` is the signal kind, runtime label,
+persisted code, or variant token (`invariant` on `internal/bug`), and outside
+text travels only as a named quotation such as `provider_message` or
+`os_error`.
+
+
+## Classified lifecycle delivery
+
+`LifecycleEmitter::emit_user_event` delivers a captured event, with a default
+timed stderr entry. Custom emitters can override that route. Claim terminal
+delivery only when writing to the terminal; passive views stay repeatable.
+`CompositionError::LifecycleActionFailed` retains the original lifecycle event,
+snapshot, and typed cause across CLI returns. Shell audit outcomes retain the
+first typed failed command for handlers while reporting every failure in order.
+
+Captured errors delegate their diagnostic role to the inner error, including
+transparent already-emitted wrappers. `UnresolvedFileReference` retains the
+original `ValidationProblem` across interactive downgrade; preserve its typed
+locating path without duplicating it as a property. Completion entry evidence
+uses retained schema status and problem records, never new file reads. Dropped
+optional evidence includes the known source, stage and dropped consequence.
+Markdown row refusals promote typed document/source/action/row/name into their
+canonical detail; list contributing files use `detail.file`.
+CLI ownership refusals and `ChildEnvironmentError` use caller parameter or
+command classifications rather than an internal fallback. Terminal lifecycle
+scope is evidence added to the captured occurrence; step delivery reuses that
+occurrence and its shared delivery claim.
+
+CLI duration parsing uses `compose::parse_duration_flag` and retains
+`DurationFlagError` through real and passive routes; its caller classification
+has option/value and no document location. Harness frontmatter keeps its own
+parameter classification. `wrap::flags::RetiredCompositionFlag` retains the
+retired switch and replacement, projecting `parameters/removed`. Do not turn
+these known refusals into untyped reports or infer caller provenance from the
+harness's internal synthetic path.

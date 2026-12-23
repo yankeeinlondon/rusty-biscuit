@@ -6,6 +6,7 @@ use claudine::system_prompt::PreparedSystemPrompt;
 use color_eyre::eyre::{Result, bail};
 
 use super::{PromptDelivery, WrapperProfile, has_flag, option_value};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use crate::commands::wrap::exec::control::{FallbackLaunch, StdioControl};
 use crate::commands::wrap::exec::pi_rpc::PiRpcSession;
 
@@ -157,5 +158,27 @@ impl WrapperProfile for PiWrapper {
             "--session-id".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// Pi recalculates launch resources and trust on resume, so the trust
+    /// decision and the structured mode are repeated. `-p` is not: the
+    /// follow-up arrives on stdin, which already selects print mode, and RPC
+    /// rejects it. Without an explicit model the session's active branch
+    /// supplies one.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("-p", Replay::Retained),
+            ResumeOption::switch("--print", Replay::Retained),
+            ResumeOption::switch("--approve", Replay::AfterTail),
+            ResumeOption::switch("--no-approve", Replay::AfterTail),
+            ResumeOption::value(MODE_FLAG, Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--append-system-prompt", Replay::AfterTail),
+            ResumeOption::value("--system-prompt", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

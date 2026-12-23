@@ -3,6 +3,7 @@
 //! Split out of the `wrap_commands.rs` god file; shared fixtures live in
 //! `common::wrap`.
 
+#[cfg(unix)]
 use predicates::str::contains;
 use std::fs;
 use crate::common;
@@ -15,14 +16,16 @@ fn assert_retired_wrapper_flag(flag: &str, replacement: &str) {
     fixture.seed_user_config();
     write_dry_run_provider_stub(fixture.bin_dir(), "claude");
 
-    fixture
+    let assertion = fixture
         .command()
         .args(["claude", flag, "file.md"])
         .assert()
         .failure()
-        .stdout(predicates::str::is_empty())
-        .stderr(contains(format!("{flag} has been retired")))
-        .stderr(contains(replacement));
+        .stdout(predicates::str::is_empty());
+    let stderr = common::report_words(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    assert!(stderr.contains("parameters/removed"), "{stderr}");
+    assert!(stderr.contains(&format!("{flag}` has been removed")), "{stderr}");
+    assert!(stderr.split_whitespace().collect::<String>().contains(&replacement.split_whitespace().collect::<String>()), "{stderr}");
 }
 
 #[test]
@@ -50,7 +53,7 @@ fn compose_missing_file_with_setter_only() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("missing file reference"),
+        plain.contains("No file was named"),
         "expected missing-file error, got: {plain}"
     );
 }
@@ -66,7 +69,7 @@ fn compose_empty_key_setter_errors() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("setter key must not be empty"),
+        plain.contains("A setter has an empty key"),
         "expected empty-key setter error, got: {plain}"
     );
 }
@@ -143,15 +146,13 @@ fn compose_missing_explicit_system_prompt_fails_visibly() {
         ])
         .assert()
         .code(1)
-        // The path is named, but a `StatusBlock` word-wraps it at the terminal
+        // The path is named, but the entry word-wraps it at the terminal
         // width, so match the file name's tail rather than the whole path — the
         // assertion is "the operator is told which file", not "the path is on
         // one line".
-        .stderr(contains("system prompt file not found"))
+        .stderr(contains("The system prompt file"))
         .stderr(contains("system-prompt.md"))
-        // `ClaudineError` reaches the walker through the diagnostic registry,
-        // so this renders a coded block rather than the generic `Error:` line.
-        .stderr(contains("io.read_failed"));
+        .stderr(contains("parameters/missing-file"));
 }
 
 #[cfg(unix)]
@@ -215,14 +216,17 @@ fn old_compose_inline_command_is_unknown() {
 
 #[test]
 fn retired_compose_flag_rejected_in_wrapper() {
-    assert_retired_wrapper_flag("--compose", "claudine compose --<provider> <file>");
+    assert_retired_wrapper_flag(
+        "--compose",
+        "Run claudine compose with the provider switch and the file instead.",
+    );
 }
 
 #[test]
 fn retired_frontmatter_prompt_flag_rejected_in_wrapper() {
     assert_retired_wrapper_flag(
         "--frontmatter-prompt",
-        "claudine inline-compose --<provider> <file>",
+        "Run claudine inline-compose with the provider switch and the file instead.",
     );
 }
 
@@ -230,7 +234,7 @@ fn retired_frontmatter_prompt_flag_rejected_in_wrapper() {
 fn retired_prompt_file_flag_rejected_in_wrapper() {
     assert_retired_wrapper_flag(
         "--prompt-file",
-        "the provider CLI directly (claudine compose has different semantics)",
+        "Run the provider's own CLI directly; claudine compose has different semantics.",
     );
 }
 
@@ -352,13 +356,13 @@ fn compose_initialize_when_evaluation_error_exits_non_zero() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("evaluation error") && stderr.contains("initialize"),
+        stderr.contains("(expression/unknown)") && stderr.contains("initialize"),
         "stderr must name the lifecycle evaluation error and the event; stderr was:\n{stderr}"
     );
     // Distinguishes a crashed guard from a clean `false` — the user must not
     // confuse a swallowed raise with a deliberately-skipped branch.
     assert!(
-        stderr.contains("crashed expression"),
+        stderr.contains("missing_root"),
         "stderr must distinguish a crashed guard from a clean false; stderr was:\n{stderr}"
     );
     // The provider was never launched: the composed body never reached stdout.
@@ -409,7 +413,7 @@ fn compose_initialize_error_with_failure_raise_surfaces_failure_evaluation_error
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("evaluation error"),
+        stderr.contains("(expression/unknown)"),
         "stderr must mention the lifecycle evaluation error; stderr was:\n{stderr}"
     );
     assert!(
@@ -419,7 +423,7 @@ fn compose_initialize_error_with_failure_raise_surfaces_failure_evaluation_error
     // The original `error(...)` reason alone must NOT be the only thing on
     // stderr — the catch-event raise replaces it as the surfaced error.
     assert!(
-        stderr.contains("crashed expression"),
+        stderr.contains("missing_root"),
         "stderr must distinguish the crashed guard from a clean false; stderr was:\n{stderr}"
     );
     // The provider was never launched: the composed body never reached stdout.
@@ -476,7 +480,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     // The styled evaluation-error block names the event and the surface.
-    let eval_offset = stderr.find("evaluation error").unwrap_or_else(|| {
+    let eval_offset = stderr.find("(expression/unknown)").unwrap_or_else(|| {
         panic!("stderr must carry the lifecycle evaluation error; stderr was:\n{stderr}")
     });
     let marker_offset = stderr.find("FINALIZE_MARKER_ZZZ").unwrap_or_else(|| {
@@ -493,7 +497,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
 
     // Exactly one styled emission — the early emit suppresses the outer
     // renderer's duplicate.
-    let header_count = stderr.matches("lifecycle evaluation error").count();
+    let header_count = stderr.matches("(expression/unknown)").count();
     assert_eq!(
         header_count, 1,
         "the lifecycle evaluation error must be emitted exactly once; got {header_count}; \
@@ -502,7 +506,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
 }
 
 /// Error surface (compose): a missing source file under `--dry-run` is a
-/// finding on **stderr** (`dm.reference.missing_document` in the JSON
+/// finding on **stderr** (`parameters/missing-file` in the JSON
 /// report), exits 2, and leaves stdout clean. The check never falls back to
 /// the interactive autocomplete a real run offers on a TTY.
 #[cfg(unix)]
@@ -527,7 +531,7 @@ fn compose_dry_run_missing_file_errors_to_stderr_with_clean_stdout() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("the document does not exist") && stderr.contains("does-not-exist.md"),
+        stderr.contains("(parameters/missing-file)") && stderr.contains("does-not-exist.md` does not exist"),
         "the report names the missing document; stderr was:\n{stderr}"
     );
 
@@ -537,7 +541,7 @@ fn compose_dry_run_missing_file_errors_to_stderr_with_clean_stdout() {
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.reference.missing_document", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "parameters/missing-file", "{envelope}");
 }
 
 /// The nested-span regression fixtures are byte-identical copies of
@@ -627,11 +631,8 @@ fn run_with_marker(
 }
 
 fn assert_nested_span_rejection(stderr: &str, property: &str) {
-    // A sequence that stops at preflight shows the report's row instead of
-    // the error block's title.
     assert!(
-        stderr.contains("nested interpolation inside a string literal")
-            || (stderr.contains(" nests ") && stderr.contains("inside the string literal")),
+        stderr.contains("(expression/not-allowed)") && stderr.contains("where it is literal text and is never interpolated"),
         "stderr must carry the nested-span error; stderr was:\n{stderr}"
     );
     assert!(stderr.contains(property), "stderr must name `{property}`:\n{stderr}");
@@ -679,10 +680,10 @@ fn compose_rejects_the_pre_fix_incident_before_any_provider_starts() {
 }
 
 /// The dry run's nested-span finding: it names the property and the nested
-/// span rather than the run's error text.
+/// span.
 fn assert_dry_run_nested_span(stderr: &str, property: &str, span: &str) {
     assert!(
-        stderr.contains(&format!("lifecycle property `{property}")) && stderr.contains(&format!("nests `{span}` inside the string literal")),
+        stderr.contains(&format!("Expression Not Allowed Here: {property}")) && stderr.contains(&format!("`{span}` sits inside the quoted string")),
         "stderr must carry the nested-span finding; stderr was:\n{stderr}"
     );
 }
@@ -868,7 +869,7 @@ fn synthesized_mixed_and_ordinary_frontmatter_values_still_launch() {
         run_with_marker(&fixture, &marker, &["compose", "--goose", doc.to_str().unwrap()]);
     assert!(success, "valid forms must run:\n{stderr}");
     assert_eq!(provider_runs(&marker), 1, "the provider launches exactly once");
-    assert!(!stderr.contains("nested interpolation"), "{stderr}");
+    assert!(!stderr.contains("expression/not-allowed"), "{stderr}");
     assert!(stderr.contains("Body in {{area}}"), "the prompt keeps the data literal:\n{stderr}");
     assert!(stderr.contains("a in claudine b"), "{stderr}");
 }

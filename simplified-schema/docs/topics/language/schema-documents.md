@@ -1,6 +1,6 @@
 # Schema Resolution and Standalone Documents
 
-How a schema reference finds its file, how a standalone YAML file declares that it holds a SimplifiedSchema (or defines a YAML document kind, or declares a host namespace), and how the library checks that file before reading it.
+How a schema reference finds its file, how a standalone YAML file declares that it holds a SimplifiedSchema (or defines a YAML document kind, or declares a namespace), and how the library checks that file before reading it.
 
 ## Schema Resolution
 
@@ -159,7 +159,7 @@ A standalone YAML file can be a SimplifiedSchema authoring document, recognized 
 | [informal](#informal-envelope) (`StandaloneSchemaEnvelope::Pure`) | a mapping with `$schema` and no key other than `$schema`, `types`, `description`, `categories` | `$schema`, and optionally `types`, `description`, `categories` | `schema.yaml`, judged as if it declared `kind: schema` | yes |
 | [`kind: schema`](#kind-schema) (`Tagged`) | `kind: schema` | `$schema`, `types`, or both, and optionally `description`, `categories`; a `types`-only file may also carry a `name` | `schema.yaml` | yes; a `types`-only file is an import source only |
 | [`kind: yaml-schema`](#kind-yaml-schema) (`YamlSchema`) | `kind: yaml-schema` | `$schema` (required), and optionally `types`, `description`, `categories` | `yaml-schema.yaml` | no: [selected by `kind`](#a-yaml-schema-is-selected-by-kind-never-referenced) |
-| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `extend`, `description`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
+| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `extend`, `description`, `categories`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
 | [`kind: expression-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`ExpressionSchema`) | `kind: expression-schema` | `categories` and `types` (required), and optionally `description` | `expression-schema.yaml` | no: a callable catalog |
 | [`kind: mutation-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`MutationSchema`) | `kind: mutation-schema` | `categories` and `types` (required), and optionally `description` | `mutation-schema.yaml` | no: a callable catalog |
 
@@ -274,10 +274,11 @@ types:
   libraries that declare one (see [A label is unique within its schema
   root](#a-label-is-unique-within-its-schema-root)).
 
-A host's global catalog (such as Darkmatter's `darkmatter.yaml`) is an
-ordinary `kind: schema` envelope with `$schema` declarations. The host
-registers it through its own loader; named by a document's `$schema`, it is
-read like any other schema document.
+A global catalog kept in one file is an ordinary `kind: schema` envelope with
+one `$schema` declaration per global. A program registers it through its own
+loader; named by a document's `$schema`, it is read like any other schema
+document. Darkmatter and Claudine instead declare each global in its own
+[`kind: namespace-schema`](#kind-namespace-schema) file.
 
 ### `kind: yaml-schema`
 
@@ -511,9 +512,9 @@ that reads the catalog, such as Darkmatter.
 
 ### `kind: namespace-schema`
 
-A namespace schema declares one host namespace: the global a host's
-expressions read, such as `seq` or `loop`. It is an input to a host's global
-catalog and nothing else:
+A namespace schema declares one namespace: a global that expressions read,
+such as Claudine's `seq` or Darkmatter's own `ctx`. It is an input to a
+program's global catalog and nothing else:
 
 ```yaml
 kind: namespace-schema
@@ -533,11 +534,52 @@ types:
 | `$schema` | required, written as one mapping (an object schema, so `$extends` and `$constraints` compose as usual); `$schema: {}` declares a namespace with no properties. A reference string or a root-union list is refused |
 | `extend` | optional YAML boolean; `true` [adds members to an existing root](#extending-an-existing-root) instead of declaring a new one. Omitted or `false` is an ordinary declaration |
 | `description` | optional string |
+| `categories` | optional list of display headings in order, each `Name` or `Name -> description`; when written, every `category(...)` the namespace carries must name one of them ([below](#namespace-categories)). Omitted or `null` leaves category names unrestricted |
 | `types` | optional mapping of named types, `{}` included; private to this file |
 
 No other key is allowed, and neither `description` nor `types` may be written
-as `null`: omit the key instead. Which names a host reserves (its own
-globals, expression roots) is the host's check, not this library's.
+as `null`: omit the key instead.
+
+#### Namespace categories
+
+A namespace that writes `categories:` limits the `category(...)` names its
+members may carry. A written list must be nonempty and hold only YAML
+strings: `- "5"` is the name `5`, while a bare `- 5` is a number and is
+refused at that entry, on every reader alike (`md schema validate`, the
+editor, and a host's registration). Each entry is trimmed; a blank name, a
+blank description after `->`, and a name repeating an earlier entry are
+refused at the entry, the repeat with a link to the first.
+
+```yaml
+kind: namespace-schema
+namespace: ctx
+categories:
+    - Invocation
+    - Repository -> facts about the Git checkout
+$schema:
+    $extends: context@./partials/context-variables.yaml
+```
+
+Names are compared exactly, letter case included: `category(Repository)` is
+accepted under `- Repository` and refused under `- repository`. The check
+covers the annotations written in the file's own `types`, used or not, and
+those that survive in its effective `$schema` after imports and `$extends`:
+nested members, patterns, list items, union alternatives, and named types a
+member reaches (a recursive type is visited once). An imported library's
+declarations count only where the namespace reaches them, and a member the
+namespace declares itself replaces an inherited member's annotation. An
+[`extend: true`](#extending-an-existing-root) file is checked against its
+own list only.
+
+If `context-variables.yaml` above writes
+`branch: string(category(repository))`, preparation refuses the namespace
+with `SchemaError::NamespaceCategory` (see
+[Diagnostics](../diagnostics.md#a-namespace-category-refusal)). The error
+has two locations: it is located at `category(repository)` in the library,
+which is where to fix the annotation, and relates to this file's
+`categories:` list, where the other fix is to add the name. Which names a
+host reserves (its own globals, expression roots) is the host's check, not
+this library's.
 
 #### Extending an existing root
 
@@ -576,20 +618,47 @@ unknown top-level key and is refused like one.
 Opened as a whole YAML document (`md schema validate loop.yaml`, or the file
 open in the editor), a namespace file is first judged by
 `namespace-schema.yaml`, which reads a `null` optional field as absent and
-admits a reference `$schema`. Its `namespace-schema` kind check then runs the
-same preparation a host's registration runs
-([`prepare_namespace_document`](#resolving-a-namespaces-payload)), so the
-file is reported exactly as registering it would refuse it:
+admits a reference `$schema`. Its `namespace-schema` kind check then makes the
+checks a host's registration makes of the file alone
+([`prepare_namespace_document`](#resolving-a-namespaces-payload)): its labels,
+its `$schema`, and every entry of `types`, including one `$schema` never uses.
+It stops at the first problem and reports it at the authored entry. Each of
+these files has one:
 
-```text
+```yaml
 kind: namespace-schema
 namespace: thing
-description:           # kind check: `description`: must not be null; omit it instead
-$schema:
-    item: Missing      # kind check: unknown named type `Missing` in the inline `$schema`
+description:            # must not be null; omit it instead
+$schema: {}
 ```
 
-This checks the file itself; naming it from another document is still
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: Missing       # unknown named type `Missing`
+```
+
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: string
+types:
+    entry: strng        # unknown named type `strng`, though `item` never uses `entry`
+```
+
+```yaml
+kind: namespace-schema
+namespace: thing
+$schema:
+    item: string
+types:
+    owner: person@./absent.yaml  # the file does not exist
+```
+
+Rules about the host, such as a name it may not declare, are checked only when
+the file is registered. Naming the file from another document is still
 refused (see below).
 
 Read one with `parse_namespace_schema_document(text, path)`, which admits it
@@ -632,15 +701,30 @@ let Some(SchemaRoot::Single(members)) = resolved.simplified else { unreachable!(
 
 Envelope admission is the caller's step (`parse_namespace_schema_document`);
 `resolve_namespace_payload` reads only `$schema` and `types`, and refuses a
-`$schema` that is not a mapping. `resolve::prepare_namespace_document(text,
-path, &context, shipped)` is the two steps together, plus the check that the
-result is one object: it returns the `NamespaceSchemaDocument`, the resolved
-object, and its `ResolvedSchema`, or a `NamespaceDocumentError` saying which
-step refused the file. Every reader that judges a namespace file calls it, so
-they all accept and refuse the same files. An empty `$schema: {}` resolves to an object
+`$schema` that is not a mapping. Two functions do more in one call, and each
+returns the `NamespaceSchemaDocument`, the resolved object, and its
+`ResolvedSchema`, or a `NamespaceDocumentError` saying which step refused the
+file:
+
+| Function | Checks |
+| --- | --- |
+| `resolve::prepare_namespace_document(text, path, &context, shipped)` | the envelope, that `$schema` resolves to one object, and every `types` declaration, used or not |
+| `resolve::resolve_namespace_document(text, path, &context, shipped)` | the same, except `types` declarations `$schema` never uses |
+
+Call `prepare_namespace_document` unless you check the declarations yourself.
+Host registration does: it runs `resolve::check_declared_types` over every
+kind of bundled file, so it refuses the same namespace files.
+
+An empty `$schema: {}` resolves to an object
 with no members. A host that loads the namespace from a checked bundle runs
 this inside the bundle's scope, so its imports follow
 [path-based imports](#path-based-imports-inside-a-bundle).
+
+A host that compiles a namespace into its binary calls
+`resolve::prepare_embedded_namespace_document` instead. It takes the text and
+the documents its imports may name, and reads nothing from the disk. It also
+resolves every declaration in `types`, so one that `$schema` never uses cannot
+hide a mistake: that is `NamespaceDocumentError::UnresolvedTypes`.
 
 A namespace file is never a schema in its own right:
 
@@ -833,7 +917,7 @@ A host prepares all six for its registry with its own `ShippedSources`
 form in its own shipped artifact; Darkmatter does. A host that ships kind
 definitions of its own appends them to the six and prepares the whole table
 with `yaml_documents::prepare_shipped_definitions_from` (Darkmatter ships
-`darkmatter/schemas/list.yaml` this way). This is the definition
+`darkmatter/registration/list.yaml` this way). This is the definition
 of a `yaml-schema`:
 
 ```yaml

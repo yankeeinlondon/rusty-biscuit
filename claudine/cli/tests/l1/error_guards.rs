@@ -972,7 +972,7 @@ mod corpus {
             ),
             (
                 "ClaudineError::ConfigValidation",
-                Box::new(ClaudineError::ConfigValidation("bad field".to_string())),
+                Box::new(ClaudineError::ConfigValidation(claudine::error::Refusal::of(claudine::error::Check::SessionNotFound).text("bad field"))),
             ),
             (
                 "ClaudineError::McpCatalogNotFound",
@@ -982,7 +982,7 @@ mod corpus {
                 "ClaudineError::McpProviderNotSupported",
                 Box::new(ClaudineError::McpProviderNotSupported {
                     provider: Provider::Goose,
-                    reason: "no MCP".to_string(),
+                    reason: claudine::error::McpUnsupported::NoMcp,
                 }),
             ),
             (
@@ -1012,7 +1012,7 @@ mod corpus {
             ),
             (
                 "ClaudineError::LinkingError",
-                Box::new(ClaudineError::LinkingError("link failed".to_string())),
+                Box::new(ClaudineError::LinkingError(claudine::error::Refusal::of(claudine::error::Check::LinkDestinationWithoutParent).text("link failed"))),
             ),
             (
                 "ClaudineError::UrlError",
@@ -1033,6 +1033,7 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     raw: "5x".to_string(),
                     detail: "unknown unit".to_string(),
+                    site: None,
                 }),
             ),
             (
@@ -1094,6 +1095,7 @@ mod corpus {
                     remedy: "close the block with `::end-block`".to_string(),
                     command: None,
                     cause: None,
+                    facts: None,
                 }),
             ),
             (
@@ -1108,11 +1110,13 @@ mod corpus {
                     line: 4,
                     property: None,
                     failure: ShellApprovalFailure::Blacklisted("destructive".to_string()),
+                    authored: None,
                 }),
             ),
             (
                 "CompositionError::SchemaLoad",
                 Box::new(CompositionError::SchemaLoad {
+                    diagnostics: Vec::new(),
                     source_path: PathBuf::from("run.md"),
                     message: "no such schema".to_string(),
                 }),
@@ -1129,6 +1133,7 @@ mod corpus {
             (
                 "CompositionError::SchemaParse",
                 Box::new(CompositionError::SchemaParse {
+                    diagnostics: Vec::new(),
                     source_path: PathBuf::from("schema.yaml"),
                     property: Some("agent".to_string()),
                     message: "unknown type".to_string(),
@@ -1163,6 +1168,7 @@ mod corpus {
                         line: Some(4),
                         property: Some("title".to_string()),
                         reason: "the key `title` appears more than once".to_string(),
+                        fault: claudine::composition::AgentFrontmatterFault::DuplicateKey("title".to_string()),
                         agent_edit: true,
                     }),
                 }),
@@ -1222,7 +1228,7 @@ mod corpus {
             // `default-values`, and a target that is not a plain reference.
             (
                 "CompositionError::SequenceTaskOptionInvalid",
-                Box::new(CompositionError::SequenceTaskOptionInvalid {
+                Box::new(CompositionError::SequenceTaskOptionInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::OptionNotRead),
                     option: "with".to_string(),
                     executable: Some(claudine::composition::ExecutableField::Shell),
                     inline: false,
@@ -1319,6 +1325,9 @@ mod corpus {
                         property: "products".to_string(),
                         message: "required property is missing".to_string(),
                         kind: claudine::composition::CompletionProblemKind::Missing,
+                        code: simplified_schema::ValidationProblemCode::MissingRequired,
+                        evidence: None,
+                        replacement: None,
                     }],
                     status: claudine::composition::SchemaStatusReport {
                         source_path: PathBuf::from("run.md"),
@@ -1327,6 +1336,22 @@ mod corpus {
                         has_invalid_optional: false,
                         raw_json_schema: true,
                     },
+                }),
+            ),
+            // The pre-launch completion refusal.
+            (
+                "CompositionError::RequiredProperty",
+                Box::new(CompositionError::RequiredProperty {
+                    source_path: PathBuf::from("run.md"),
+                    finding: Box::new(darkmatter::lifecycle::prompt_completion::RequiredPropertyFinding::new(
+                        darkmatter::lifecycle::prompt_completion::RequiredPropertyDetail {
+                            property: "revision".to_string(),
+                            problem: darkmatter::lifecycle::prompt_completion::RequiredPropertyProblem::Missing,
+                            certainty: darkmatter::lifecycle::prompt_completion::RequiredPropertyCertainty::Certain,
+                        },
+                        darkmatter::findings::Severity::Error,
+                        None,
+                    )),
                 }),
             ),
             (
@@ -1350,7 +1375,7 @@ mod corpus {
             (
                 "CompositionError::ComposeFailed(ExpressionInvalid)",
                 Box::new(CompositionError::ComposeFailed(interpolation_failure(
-                    ExpressionError::Parse("unbalanced parenthesis".to_string()),
+                    ExpressionError::Parse("unbalanced parenthesis".into()),
                 ))),
             ),
         ]

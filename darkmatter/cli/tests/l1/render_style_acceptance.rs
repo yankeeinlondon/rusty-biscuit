@@ -86,10 +86,10 @@ fn a_misspelled_frontmatter_style_key_warns_in_render_and_fails_in_compose() {
     fixture.write_file("cwd/doc.md", MISSPELLED);
 
     let render = run(&fixture, &["render", "doc.md", "--output", "json"]);
-    assert_eq!(codes(&render), (Some(0), vec!["warning:dm.style.unknown_key".to_owned()]));
+    assert_eq!(codes(&render), (Some(0), vec!["warn:style/unknown".to_owned()]));
 
     let compose = run(&fixture, &["compose", "doc.md", "--output", "json"]);
-    assert_eq!(codes(&compose), (Some(1), vec!["error:dm.schema.unknown_key".to_owned()]));
+    assert_eq!(codes(&compose), (Some(1), vec!["error:parameters/unknown".to_owned()]));
 }
 
 /// With `"<string>": unknown` declared under `style`, neither command reports
@@ -113,10 +113,10 @@ fn an_hr_margin_setter_fails_as_an_unknown_property() {
     let output = run(&fixture, &["doc.md", "style.hr.margin=4", "--output", "plain"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(output.stdout.is_empty(), "nothing is rendered: {}", stdout(&output));
-    assert!(stderr(&output).contains("`style.hr.margin`"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("(parameters/unknown)") && stderr(&output).contains("style.hr.margin"), "{}", stderr(&output));
 
     let (status, records) = codes(&run(&fixture, &["doc.md", "style.hr.margin=4", "--output", "json"]));
-    assert_eq!((status, records), (Some(1), vec!["error:dm.schema.unknown_key".to_owned()]));
+    assert_eq!((status, records), (Some(1), vec!["error:parameters/unknown".to_owned()]));
 }
 
 /// `style="{ margin: "` is not a mapping: an ordinary schema type mismatch
@@ -129,12 +129,15 @@ fn a_malformed_whole_style_setter_is_a_schema_type_mismatch() {
     let output = run(&fixture, &["doc.md", "style={ margin: ", "--output", "json"]);
     let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", stdout(&output)));
     let (status, records) = codes(&output);
-    assert_eq!((status, records), (Some(1), vec!["error:dm.schema.type_mismatch".to_owned()]));
+    assert_eq!((status, records), (Some(1), vec!["error:parameters/invalid-type".to_owned()]));
     let record = &value["diagnostics"][0];
+    assert_eq!(record["detail"]["reason"], "type_mismatch", "{record:#}");
     let message = record["message"].as_str().expect("a message");
-    assert!(message.contains("`style` takes a mapping"), "{record:#}");
-    assert!(message.contains("`style={ margin: `"), "{record:#}");
-    assert!(record["source"].is_null(), "a setter is in no file: {record:#}");
+    assert!(message.contains("`style` has the wrong type"), "{record:#}");
+    assert_eq!(record["detail"]["property"], "style", "{record:#}");
+    assert_eq!(record["detail"]["value"], "style={ margin: ", "{record:#}");
+    assert_eq!(record["origin"], "caller", "{record:#}");
+    assert!(record["location"].is_null(), "a setter is in no file: {record:#}");
 }
 
 /// A repeated whole-style setter replaces the earlier assignment before it is
@@ -162,11 +165,52 @@ fn a_custom_style_schema_setter_typo_suggests_the_custom_key() {
         let output = run(&fixture, &["doc.md", setter, "--output", "json"]);
         let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", stdout(&output)));
         let (status, records) = codes(&output);
-        assert_eq!((status, records), (Some(1), vec!["error:dm.schema.unknown_key".to_string()]), "{value:#}");
-        value["diagnostics"][0]["message"].as_str().expect("a message").to_string()
+        assert_eq!((status, records), (Some(1), vec!["error:parameters/unknown".to_string()]), "{value:#}");
+        value["diagnostics"][0]["detail"].clone()
     };
-    let message = messages("style.acent=blue");
-    assert!(message.contains("did you mean `style.accent`?"), "{message}");
-    let message = messages("style.magin=4");
-    assert!(!message.contains("did you mean"), "{message}");
+    let detail = messages("style.acent=blue");
+    assert_eq!(detail["suggestions"], serde_json::json!(["style.accent"]), "{detail:#}");
+    let detail = messages("style.magin=4");
+    assert!(detail.get("suggestions").is_none(), "{detail:#}");
+}
+
+/// A style finding shows the key where its layer wrote it: the document's
+/// `style:` property between its frontmatter neighbors, or the `--style`
+/// file's own line. A setter was written in no file and shows none, and a
+/// machine message never carries the lines.
+#[test]
+fn a_style_finding_shows_the_authored_key_of_its_own_layer() {
+    let fixture = CliProcessFixture::named("acceptance-style-site");
+    fixture.write_file("cwd/doc.md", "---\ntitle: T\nstyle:\n  page:\n    margin-left: banana\n    bogus-key: 1\nauthor: me\n---\n# Body\n");
+    fixture.write_file("cwd/plain.md", "# Body\n");
+    fixture.write_file("cwd/theme.yaml", "page:\n  margin-left: banana\n  other: 2\n");
+    let rows = |output: &Output| stderr(output).replace("\r\n", "\n").lines().map(|row| row.trim().to_owned()).collect::<Vec<_>>();
+    let blocks = |rows: &[String], expected: &[&str]| rows.windows(expected.len()).filter(|window| *window == expected).count();
+
+    let document = run(&fixture, &["render", "doc.md", "--output", "plain"]);
+    let shown = rows(&document);
+    assert_eq!(document.status.code(), Some(1), "{shown:#?}");
+    let invalid = ["┃ doc.md:5:5", "┃   style:", "┃     page:", "┃ ▶     margin-left: banana", "┃       bogus-key: 1", "┃   author: me"];
+    assert_eq!(blocks(&shown, &invalid), 1, "{shown:#?}");
+    let unknown = ["┃ doc.md:6:5", "┃     page:", "┃       margin-left: banana", "┃ ▶     bogus-key: 1", "┃   author: me", "┃   ---"];
+    assert!(blocks(&shown, &unknown) >= 1, "{shown:#?}");
+    assert!(!shown.iter().any(|row| row.contains("# Body")), "the body is no context of a frontmatter key: {shown:#?}");
+
+    let file = run(&fixture, &["render", "plain.md", "--style", "theme.yaml", "--output", "plain"]);
+    let shown = rows(&file);
+    assert_eq!(file.status.code(), Some(1), "{shown:#?}");
+    let invalid = ["┃ theme.yaml:2:16", "┃   page:", "┃ ▶   margin-left: banana", "┃                  ^", "┃     other: 2"];
+    assert_eq!(blocks(&shown, &invalid), 1, "{shown:#?}");
+
+    let setter = run(&fixture, &["render", "plain.md", "style.page.margin-left=banana", "--output", "plain"]);
+    let shown = rows(&setter);
+    assert_eq!(setter.status.code(), Some(1), "{shown:#?}");
+    assert!(shown.iter().any(|row| row.contains("(style/invalid-value)")) && !shown.iter().any(|row| row.contains('▶')), "{shown:#?}");
+
+    let data = run(&fixture, &["render", "doc.md", "--output", "json"]);
+    let value: Value = serde_json::from_slice(&data.stdout).unwrap_or_else(|error| panic!("{error}: {}", stdout(&data)));
+    for record in value["diagnostics"].as_array().unwrap_or_else(|| panic!("{value:#}")) {
+        let message = record["message"].as_str().unwrap_or_else(|| panic!("{record:#}"));
+        assert!(!message.contains("author: me") && !message.contains("margin-left: banana") && !message.contains('▶'), "{record:#}");
+    }
 }

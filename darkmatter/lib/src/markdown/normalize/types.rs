@@ -122,6 +122,16 @@ pub struct StructureIssue {
 
     /// Suggested fix (if applicable).
     pub suggestion: Option<String>,
+
+    /// The offending heading's level; `None` for [`StructureIssueKind::MultipleH1`].
+    pub level: Option<HeadingLevel>,
+
+    /// The level the heading is judged against: the document's root level
+    /// for a hierarchy violation, the previous heading's for a skipped level.
+    pub reference_level: Option<HeadingLevel>,
+
+    /// How many H1 headings the document has, for [`StructureIssueKind::MultipleH1`].
+    pub count: Option<usize>,
 }
 
 impl StructureIssue {
@@ -138,7 +148,23 @@ impl StructureIssue {
             line_number,
             description,
             suggestion: None,
+            level: None,
+            reference_level: None,
+            count: None,
         }
+    }
+
+    /// Records the heading's level and the level it is judged against.
+    pub fn with_levels(mut self, level: HeadingLevel, reference_level: HeadingLevel) -> Self {
+        self.level = Some(level);
+        self.reference_level = Some(reference_level);
+        self
+    }
+
+    /// Records how many headings the issue counts.
+    pub fn with_count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
     }
 
     /// Adds a suggestion to this issue.

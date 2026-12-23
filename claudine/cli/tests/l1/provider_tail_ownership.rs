@@ -116,8 +116,8 @@ fn a_resolved_provider_that_takes_no_value_fails_before_its_spawn() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty(), "Claude must never be spawned");
-    assert!(stderr.contains("`-c` takes no further value for Claude"), "{stderr}");
-    assert!(stderr.contains("`model_reasoning_effort=low`"), "names the token: {stderr}");
+    assert!(stderr.contains("does not fit claude: the switch takes no value"), "{stderr}");
+    assert!(stderr.contains("`-c model_reasoning_effort=low`"), "names the token: {stderr}");
     assert!(stderr.contains("`--`"), "{stderr}");
     assert!(!stderr.contains("Forwarding provider arguments"), "no notice for a refused launch: {stderr}");
 }
@@ -144,8 +144,8 @@ fn a_union_setter_row_resolved_to_claude_fails_before_its_spawn() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty(), "Claude must never be spawned");
-    assert!(stderr.contains("`-c` takes no further value for Claude"), "{stderr}");
-    assert!(stderr.contains("`x=y`"), "names the forwarded token: {stderr}");
+    assert!(stderr.contains("does not fit claude: the switch takes no value"), "{stderr}");
+    assert!(stderr.contains("`-c x=y`"), "names the forwarded token: {stderr}");
     assert!(!stderr.contains("phase=2"), "the setter is not provider data: {stderr}");
     assert_eq!(probe(&fixture), "", "no lifecycle ran");
 }
@@ -166,7 +166,7 @@ fn a_sequence_fails_before_step_one_when_a_known_step_provider_disagrees() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty(), "no step may start");
-    assert!(stderr.contains("`-c` takes no further value for Claude"), "{stderr}");
+    assert!(stderr.contains("does not fit claude: the switch takes no value"), "{stderr}");
 }
 
 /// Codex `--image` is a list at `exec` and one value at `exec resume`: the
@@ -190,7 +190,7 @@ fn a_resume_is_checked_at_the_resume_entrypoint() {
     let launches = launches(&log);
     assert_eq!(launches.len(), 1, "the resume must not spawn: {launches:?}");
     assert_eq!(occurrences(&launches[0], &["--image", "a.png", "b.png"]), 1, "{launches:?}");
-    assert!(stderr.contains("`--image` takes no further value for Codex"), "{stderr}");
+    assert!(stderr.contains("The forwarded argument `--image b.png`") && stderr.contains("does not fit codex: the switch takes no value"), "{stderr}");
     assert!(stderr.contains("`exec resume` command"), "{stderr}");
 }
 
@@ -205,7 +205,7 @@ fn a_claudine_option_interrupting_a_value_run_fails_rather_than_reattaching() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty());
-    assert!(stderr.contains("`-c` takes a value for Codex"), "{stderr}");
+    assert!(stderr.contains("For codex (its `exec` command), `-c` takes a value, and none was forwarded"), "{stderr}");
     assert_names_the_declared_setter(&stderr);
 }
 
@@ -221,9 +221,9 @@ fn a_disagreement_without_a_terminal_fails_with_guidance() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty());
-    assert!(stderr.contains("ambiguous provider argument"), "{stderr}");
-    assert!(stderr.contains("Claude: takes no value") && stderr.contains("Codex: takes one value"), "{stderr}");
-    assert!(stderr.contains("`--codex`") && stderr.contains("`--`"), "{stderr}");
+    assert!(stderr.contains("The candidate providers read the word after `-c` differently"), "{stderr}");
+    assert!(stderr.contains("claude takes no value") && stderr.contains("codex takes one value"), "{stderr}");
+    assert!(stderr.contains("`--codex`") && stderr.replace(' ', "").contains("after`--`"), "{stderr}");
 
     // Naming the provider settles it.
     let (code, stderr) = run(&fixture, &["compose", &file, "--codex", "-c", "foo"]);
@@ -242,7 +242,7 @@ fn a_caller_agent_setter_does_not_narrow_the_candidates() {
     let (code, stderr) = run(&fixture, &["compose", &file, "agent=codex", "-c", "foo"]);
 
     assert_ne!(code, 0, "{stderr}");
-    assert!(stderr.contains("ambiguous provider argument"), "{stderr}");
+    assert!(stderr.contains("The candidate providers read the word after `-c` differently"), "{stderr}");
 }
 
 /// A templated `agent` is not evaluated: every provider stays a candidate.
@@ -256,8 +256,8 @@ fn a_templated_agent_keeps_every_provider_a_candidate() {
     let stderr = flat(&strip_ansi(&String::from_utf8_lossy(&output.stderr)));
 
     assert!(!output.status.success(), "{stderr}");
-    assert!(stderr.contains("ambiguous provider argument"), "{stderr}");
-    assert!(stderr.contains("Gemini"), "every provider is a candidate: {stderr}");
+    assert!(stderr.contains("The candidate providers read the word after `-c` differently"), "{stderr}");
+    assert!(stderr.contains("- gemini "), "every provider is a candidate: {stderr}");
 }
 
 // ── The authored `$schema` (criterion 29) ──
@@ -280,7 +280,7 @@ fn schema_names_come_from_a_source_relative_union() {
 
     assert_ne!(code, 0, "`phase` is a parameter, so `-c` is left empty: {stderr}");
     assert!(launches(&log).is_empty());
-    assert!(stderr.contains("`-c` takes a value for Codex"), "{stderr}");
+    assert!(stderr.contains("For codex (its `exec` command), `-c` takes a value, and none was forwarded"), "{stderr}");
     assert_names_the_declared_setter(&stderr);
 }
 
@@ -298,7 +298,7 @@ fn a_raw_json_schema_contributes_its_top_level_names() {
 
     let (code, stderr) = run(&fixture, &["compose", &file, "--codex", "-c", "phase=2"]);
     assert_ne!(code, 0, "`phase` is declared, so `-c` is left empty: {stderr}");
-    assert!(stderr.contains("`-c` takes a value for Codex"), "{stderr}");
+    assert!(stderr.contains("For codex (its `exec` command), `-c` takes a value, and none was forwarded"), "{stderr}");
     assert_names_the_declared_setter(&stderr);
 
     // A nested property is not a top-level name: the setter is the switch's.
@@ -347,7 +347,7 @@ fn a_templated_schema_makes_a_contested_setter_an_error() {
 
     assert_ne!(code, 0, "{stderr}");
     assert!(launches(&log).is_empty());
-    assert!(stderr.contains("cannot tell whether `k=…` after `-c`"), "{stderr}");
+    assert!(stderr.contains("It is unclear whether `k=…` after `-c`"), "{stderr}");
     assert!(stderr.contains("--set"), "{stderr}");
 }
 
@@ -396,7 +396,7 @@ fn argv_cannot_be_set_by_name() {
     ] {
         let (code, stderr) = run(&fixture, &args);
         assert_ne!(code, 0, "{args:?}: {stderr}");
-        assert!(stderr.contains("reserved for positional arguments"), "{args:?}: {stderr}");
+        assert!(stderr.contains("`argv` is reserved for the words after the file"), "{args:?}: {stderr}");
     }
     assert!(launches(&log).is_empty());
 
@@ -434,9 +434,10 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
     );
 }
 
-#[test]
-fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
-    let fixture = CliProcessFixture::named("own-argv-sequence-isolated");
+/// A task whose own schema isolates `argv` and that authors one, run with
+/// `words` after the sequence file; the `argv` its `success` recorded.
+fn isolated_task_argv(name: &str, words: &[&str]) -> String {
+    let fixture = CliProcessFixture::named(name);
     stub(&fixture, "codex", "exit 0");
     doc(
         &fixture,
@@ -445,10 +446,22 @@ fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
     );
     let seq = doc(&fixture, "seq.yaml", "kind: sequence\nagent: codex\nsequence: [{name: task, prompt: task.md}]\n");
 
-    let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);
+    let (code, stderr) = run(&fixture, &[&["sequence", seq.as_str()], words].concat());
 
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(probe(&fixture).trim(), r#"argv=["local"]"#);
+    probe(&fixture).trim().to_string()
+}
+
+/// A document's own `isolated` marker governs what it passes on, not what it
+/// receives: the invocation's words reach it above the `argv` it authors.
+#[test]
+fn a_tasks_own_isolated_marker_does_not_block_the_invocations_argv() {
+    assert_eq!(isolated_task_argv("own-argv-sequence-isolated", &["one", "two"]), r#"argv=["one","two"]"#);
+}
+
+#[test]
+fn a_task_keeps_its_authored_argv_when_the_invocation_gives_no_words() {
+    assert_eq!(isolated_task_argv("own-argv-sequence-authored", &[]), r#"argv=["local"]"#);
 }
 
 #[test]
@@ -529,7 +542,7 @@ fn help_opens_no_composition_file() {
         let (code, stdout, stderr) = run_for_help(&fixture, &[subcommand, "missing.md", "--", "--help"]);
         assert_eq!(code, 1, "{subcommand} missing.md -- --help: {stderr}");
         assert!(!stdout.contains(ROOT_HELP), "help after `--` is the provider's: {stdout}");
-        assert!(stderr.contains("CompositionError"), "{stderr}");
+        assert!(stderr.contains("command/invalid-value") && stderr.contains("Choosing a file from a partial name needs an interactive terminal"), "{stderr}");
     }
     assert!(launches(&launch_dir).is_empty(), "a help request launched a provider");
 }
@@ -579,7 +592,7 @@ fn help_needs_no_required_argument_on_any_command() {
 /// The missing-value error names the declared setter that stayed Claudine's
 /// and the separate-value or `--` remedy, without echoing any setter value.
 fn assert_names_the_declared_setter(stderr: &str) {
-    assert!(stderr.contains("the `phase` setter after it"), "{stderr}");
+    assert!(stderr.contains("The `phase` setter after it"), "{stderr}");
     assert!(stderr.contains("separate provider value") && stderr.contains("`--`"), "{stderr}");
     assert!(!stderr.contains("phase=2") && !stderr.contains("x=y"), "{stderr}");
 }

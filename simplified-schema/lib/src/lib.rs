@@ -97,7 +97,7 @@ pub use claims::{ClaimCause, ClaimProblem, claimed_values};
 pub use defaults::{AppliedDefault, DefaultPlan, DefaultPreparation};
 pub use discriminant::select_literal_discriminant_arm;
 pub use errors::{
-    CompositionTargetKind, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NotSchemaReason, SchemaError, SlotRelated, SlotResolutionFailure, SlotResultKind, UnresolvedSlots,
+    AdditiveFault, CatalogFault, CatalogRule, CategorySite, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NamespaceCategoryError, NamespaceCategoryReason, NotSchemaReason, PathPatternFailure, SchemaError, SitePosition, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
 };
 pub use frontmatter_shape::{
     FrontmatterExpressionValue, expression_atom, frontmatter_expression_values,
@@ -124,11 +124,12 @@ pub use schema::{SchemaSource, repository_scope_catalog};
 #[cfg(feature = "work-counters")]
 pub use simplified::alias_search_work;
 pub use simplified::{
-    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar,
+    GrammarConstruct, GrammarFault, GrammarRule,
+    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar, RecordContract,
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
     DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, DefinitionTableError, LocatedDefinitionFailure, LocatedRelated,
-    PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaCategory, SchemaConstraintConflictKind,
+    PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaCategory, NamespaceCategory, CategoryAnnotation, SchemaConstraintConflictKind,
     SchemaConstraintOrigin, SchemaConstraintParticipant, SchemaCursor, SchemaCursorRole, CompositionOperandPart, SchemaDeclaration,
     SchemaReferenceSite, SchemaRoot, SchemaShape, SchemaSourceId, SchemaSourceMap, SchemaSourcePath,
     SchemaSourcePathSegment, SchemaSpanKind, SchemaUnionRejection, SchemaValueEntry, SchemaValueKind,
@@ -143,7 +144,7 @@ pub use simplified::{
     locate_standalone_definition_failure,
     locate_type_definition_cursor, locate_type_definition_cursor_in_scalar, mapping_separator,
     parse_property_definition, parse_property_definition_with_source, parse_schema_declaration,
-    parse_namespace_schema_document, parse_type_definition_value,
+    parse_namespace_schema_document, parse_namespace_schema_document_with_mode, parse_type_definition_value,
     parse_schema_declaration_with_source, parse_schema_table, parse_schema_table_with_source, parse_selected_standalone_schema_document, parse_standalone_schema_document, parse_standalone_schema_document_with_mode, parse_standalone_schema_document_setting_aside,
     parse_yaml_schema,
     suggestions_for_def, suggestions_for_path, to_json_schema, to_json_schema_with_definitions,
@@ -151,14 +152,14 @@ pub use simplified::{
 pub use span::{SourceSpan, Spanned, line_col_of_offset, line_of_offset};
 pub use timings::{CompileCache, ValidationStage, ValidationTimings};
 pub use validate::{
-    CACHE_SIZE_ENV, DEFAULT_CACHE_SIZE, LayerRole, LayeredIdentity, PositionMap, SchemaDigest, SchemaIdentity, ValidatorCache,
+    CACHE_SIZE_ENV, DEFAULT_CACHE_SIZE, LayerRole, LayeredIdentity, PositionMap, RecordCheck, SchemaDigest, SchemaIdentity, ValidatorCache,
 };
 pub use validation::{
     CallerFileReferenceProvenance, FileReferenceDiagnostic, JsonPointer, SCHEMA_CONSTRAINT_CODE,
     SCHEMA_INVALID_FILE_REFERENCE_CODE, SCHEMA_KIND_CHECK_CODE, SCHEMA_MISSING_REQUIRED_CODE, SCHEMA_PREPARE_CODE,
     SCHEMA_TYPE_MISMATCH_CODE, SCHEMA_UNKNOWN_KEY_CODE, SCHEMA_REMOVED_KEY_CODE, SCHEMA_NEAR_MISS_KEY_CODE,
     REMOVED_KEYS_ANNOTATION, ADVISE_UNKNOWN_KEYS_ANNOTATION, ValidationProblem, ValidationProblemCode,
-    ValidationEvidence, ValidationProblemKind, authored_node_at,
+    DeclarationFault, DeclarationSubject, KeywordFault, ProblemSupplier, ValidationEvidence, ValidationProblemKind, authored_node_at,
 };
 
 /// Benchmarking seam: empties this crate's process-wide schema caches so the

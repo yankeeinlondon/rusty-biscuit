@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Resume** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Resume research on **{{seq.name}}** failed to complete!"
-    warn: "The Resume research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Resume research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Resume Research on {{seq.name}}
 

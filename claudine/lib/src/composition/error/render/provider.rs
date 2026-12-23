@@ -157,7 +157,9 @@ impl CompositionError {
         if let Some(hint) = self.sequence_hint() {
             return Some(hint);
         }
+        if let Some(hint) = self.launch_remedy() { return Some(hint); }
         match self.presented() {
+            Self::SequenceInteractiveRejected { .. } => Some(Self::SEQUENCE_INTERACTIVE_REMEDY.to_string()),
             Self::InlinePromptDirectiveFailed { remedy, .. } => Some(remedy.clone()),
             Self::RemovedGrammar { replacement, .. } => Some(replacement.clone()),
             presented => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(presented)
@@ -268,7 +270,7 @@ fn empty_body_explanation(cause: &darkmatter::findings::EmptyBodyCause) -> Prose
         EmptyBodyCause::AuthoredEmpty => Prose::new("The document has no body after its frontmatter."),
         EmptyBodyCause::Whitespace => Prose::new("The document's body contains only whitespace."),
         EmptyBodyCause::ExcludedBlocks { blocks } => {
-            let mut text = String::from("Every block of the body was left out because its condition was false:");
+            let mut text = String::from("Every block was left out because its condition was false:");
             for block in blocks {
                 text.push_str(&format!("\n- line {}: {}", block.line, code_span(&block.condition)));
             }

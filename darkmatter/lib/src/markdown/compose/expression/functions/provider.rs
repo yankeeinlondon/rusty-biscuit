@@ -6,6 +6,7 @@ use sniff::remote::FocusedProviderClient;
 
 use super::ResolutionContext;
 use crate::markdown::compose::expression::{ExpressionError, ProviderFailureKind};
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 use crate::markdown::compose::remote_fetch::{SharedExecutorError, block_on_shared_executor};
 
 /// Resolves the caller repository's remote for a provider call.
@@ -20,9 +21,12 @@ pub(super) fn resolve(
     #[allow(unused_mut)]
     let mut resolved = resolve_remote_at(context.caller_dir(), remote)
         .map_err(|error| provider_error(function, error))?
-        .ok_or_else(|| ExpressionError::Other {
-            function: function.to_string(),
-            message: "the caller repository has no usable configured remote".to_string(),
+        .ok_or_else(|| {
+            ExpressionError::failed(
+                function,
+                "the caller repository has no usable configured remote",
+                FunctionFault::new(FunctionRule::NoRemote),
+            )
         })?;
     #[cfg(test)]
     if let Some(transport) = test_transport::current() {
@@ -136,10 +140,11 @@ pub(super) fn authored_remote(
     match value {
         None => Ok(None),
         Some(serde_json::Value::String(name)) if !name.trim().is_empty() => Ok(Some(name)),
-        Some(_) => Err(ExpressionError::Other {
-            function: function.to_string(),
-            message: "remote must be a non-empty string naming a configured remote".to_string(),
-        }),
+        Some(_) => Err(ExpressionError::failed(
+            function,
+            "remote must be a non-empty string naming a configured remote",
+            FunctionFault::empty("remote"),
+        )),
     }
 }
 
@@ -165,20 +170,24 @@ pub(super) fn authored_direction(
         None => true,
         Some("ascending") => false,
         Some("descending") => true,
-        Some(_) => {
-            return Err(ExpressionError::Other {
-                function: function.to_string(),
-                message: "direction must be ascending or descending".to_string(),
-            });
+        Some(other) => {
+            return Err(ExpressionError::failed(
+                function,
+                "direction must be ascending or descending",
+                FunctionFault::unknown_option("direction", other, &["ascending", "descending"]),
+            ));
         }
     };
     if direction.is_some() && sort == Some("provider-default") {
-        return Err(ExpressionError::Other {
-            function: function.to_string(),
-            message: "direction cannot be combined with sort: \"provider-default\"; \
-                      the provider's own order is preserved as returned"
-                .to_string(),
-        });
+        return Err(ExpressionError::failed(
+            function,
+            "direction cannot be combined with sort: \"provider-default\"; \
+             the provider's own order is preserved as returned",
+            FunctionFault::new(FunctionRule::UnsupportedCombination)
+                .with("parameter", "direction")
+                .with("conflicts_with", "sort")
+                .with("value", "provider-default"),
+        ));
     }
     Ok(descending)
 }
@@ -198,10 +207,11 @@ where
     match block_on_shared_executor(future) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(provider_error(function, error)),
-        Err(SharedExecutorError::Panicked) => Err(ExpressionError::Other {
-            function: function.to_string(),
-            message: "provider query worker panicked".to_string(),
-        }),
+        Err(SharedExecutorError::Panicked) => Err(ExpressionError::failed(
+            function,
+            "provider query worker panicked",
+            FunctionFault::new(FunctionRule::InternalDefect).with("defect", "worker_panicked"),
+        )),
         Err(SharedExecutorError::Unavailable) => Err(provider_error(
             function,
             sniff::SniffError::RemoteInit {

@@ -21,9 +21,15 @@ mod function_binding_registry;
 mod function_binding_conversions;
 #[cfg(feature = "effects-instrumentation")]
 mod function_catalog_parity;
+mod user_event_records;
+mod document_schema_events;
 mod compose_diagnostic_identity;
 mod compose_read_set;
 mod composition_defaults;
+mod file_value_composition;
+mod file_value_effects;
+mod file_value_reads;
+mod file_value_transclusion;
 mod list_error_catalog;
 mod list_rendering;
 mod list_data;
@@ -77,6 +83,8 @@ mod inclusion_target_sites;
 mod skipped_inclusion_warning_sites;
 mod directive_error_document;
 mod directive_target_analysis;
+mod directive_targets_compose;
+mod guarded_inclusion;
 mod empty_package_area;
 mod entry_point_parity;
 mod feature_review_incident;
@@ -106,6 +114,7 @@ mod host_recorder;
 mod git_prefilter;
 
 mod absent_property_contract;
+mod additive_triggers;
 mod plain_corpus;
 mod fm_namespace_contract;
 mod hashing_guard;
@@ -116,6 +125,8 @@ mod isolated_inheritance;
 mod isolated_keys;
 mod registered_list_kinds;
 mod registered_yaml_kinds;
+mod builtin_namespaces;
+mod registration_baseline;
 mod shell_child_environment;
 mod schemas_effective_presence;
 mod schemas_core_type_values;
@@ -142,9 +153,14 @@ mod backslash_escape_spans;
 mod binding_contract;
 mod base_schema_end_to_end;
 mod benchmark_fixtures;
+mod blast_radius_brackets;
+mod blast_radius_events;
+mod blast_radius_functions;
+mod blast_radius_report;
 #[cfg(feature = "effects-instrumentation")]
 mod blocking_policy;
 mod blockquote_list_spacing;
+mod captured_excerpts;
 mod clean_compose_equivalence;
 mod clean_counters;
 mod clean_parity;
@@ -207,6 +223,8 @@ mod passive_shared_observations;
 mod report_diagnostics;
 mod diagnostic_source_provenance;
 mod diagnostic_projection;
+mod diagnostic_entry;
+mod diagnostic_excerpts;
 mod runtime_blocking;
 mod frontmatter_coercion_engine;
 mod frontmatter_extraction;
@@ -232,6 +250,7 @@ mod lifecycle_edit_schema_parity;
 mod lifecycle_event_binding;
 mod lifecycle_generated_operands;
 mod lifecycle_operand_validation;
+mod lifecycle_recovery_delay;
 mod lifecycle_run_protocol;
 mod link_interpolation_integration;
 mod literal_token;
@@ -258,6 +277,7 @@ mod object_spread;
 mod observed_validation;
 mod path_function_contracts;
 mod path_lookup_guard;
+mod located_diagnostic_guard;
 mod nested_composition;
 mod persistent_cache_disabled;
 mod predict_conflicts;
@@ -275,6 +295,7 @@ mod reference_inline_and_suppressed_inclusions;
 mod reference_malformed_inclusions;
 mod section_site_guard;
 mod section_value_origin;
+mod inherited_frontmatter;
 mod supplied_value_origin;
 mod reference_missing_target_class;
 mod typed_diagnostic_codes;
@@ -293,6 +314,8 @@ mod render_tree_hr_snapshots;
 mod render_tree_roundtrip;
 mod request_context_epoch;
 mod schema_phase_validation;
+mod prompt_launch_layers;
+mod prompt_launch_placeholders;
 mod schema_quoting_safety;
 mod schema_embedded_trigger_bundles;
 mod shipped_artifacts;
@@ -302,6 +325,8 @@ mod effective_schema_layering;
 mod layered_validator_identities;
 #[cfg(feature = "work-counters")]
 mod raw_declaration_projection;
+#[cfg(feature = "work-counters")]
+mod hot_path_work_counters;
 #[cfg(feature = "work-counters")]
 mod shared_schema_preparation;
 mod schema_enhancements_matrix;
@@ -429,4 +454,52 @@ mod lifecycle_created_files;
 mod lifecycle_passive_compose;
 mod lifecycle_schema_generation;
 mod lifecycle_schema_parity;
+mod lifecycle_call_form_schema;
 mod yaml_serializer_guard;
+
+mod user_event_authoring;
+
+mod user_event_catalog;
+
+mod user_event_templates;
+
+mod user_event_occurrences;
+
+mod user_event_document_producers;
+
+#[cfg(feature = "effects-instrumentation")]
+mod user_event_presentation;
+
+mod user_event_gallery;
+
+mod document_user_events;
+
+mod document_reference_events;
+
+mod document_data_events;
+
+mod execution_user_events;
+
+mod user_event_lifecycle_refusals;
+mod user_event_sentences;
+mod user_event_schema_producers;
+mod user_event_parameters_producers;
+mod user_event_config_producers;
+mod user_event_expression_producers;
+mod user_event_reference_producers;
+mod user_event_orchestration_producers;
+mod user_event_sequence_producers;
+mod user_event_result_producers;
+mod user_event_runtime_producers;
+mod user_event_required_property;
+mod prompt_completion;
+
+mod user_event_migration;
+
+mod error_contract_domains;
+mod error_contract_guards;
+mod error_contract_handlers;
+mod error_contract_index;
+mod error_record_contracts;
+
+mod schema_aggregate_events;

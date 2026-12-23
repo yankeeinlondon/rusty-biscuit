@@ -12,7 +12,7 @@ description: |-
 target: "{{ frontmatter(review, 'implemented') ? find_last_index(review) : review }}"
 # the non-indexed review is iteration 0 (`file_index` reports it as -1)
 iteration: "{{ file_index(target) < 0 ? 0 : file_index(target) }}"
-report: "{{ dirname(target) + '/' + 'implementation-report-' + iteration + '.md' }}"
+report: "{{ dirname(absolute(target)) + '/' + 'implementation-report-' + iteration + '.md' }}"
 initial-review: "{{ review }}"
 yolo: true
 initialize:

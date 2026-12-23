@@ -9,7 +9,9 @@
 //!   `--strict-config`) passes to `app-server` unchanged;
 //! - `--model`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`,
 //!   and `--ephemeral` become `thread/start` parameters, and `exec resume
-//!   <id>` becomes `thread/resume`;
+//!   <id>` becomes `thread/resume` with the same parameters, wherever the
+//!   options sit around the `resume` subcommand (a resumed launch carries
+//!   `--sandbox` ahead of it);
 //! - `--output-last-message` is written by the session itself, as exec does;
 //! - `--json` and `--color` only shape exec's own printing.
 //!
@@ -70,19 +72,7 @@ pub(crate) fn plan(args: &[String], cwd: &Path) -> Result<ManagedLaunch, Unmappe
         return Err(Unmapped::NotExec);
     }
     let mut resume = None;
-    if let Some(&subcommand) = tokens.peek()
-        && !subcommand.starts_with('-')
-    {
-        tokens.next();
-        if subcommand != "resume" {
-            return Err(Unmapped::Subcommand(subcommand.to_string()));
-        }
-        match tokens.next() {
-            Some(id) if !id.starts_with('-') => resume = Some(id.to_string()),
-            Some(flag) => return Err(Unmapped::Option(format!("resume {flag}"))),
-            None => return Err(Unmapped::MissingValue("resume".into())),
-        }
-    }
+    let mut subcommand_seen = false;
 
     let mut server_args = vec!["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()];
     let mut params = Map::new();
@@ -91,6 +81,18 @@ pub(crate) fn plan(args: &[String], cwd: &Path) -> Result<ManagedLaunch, Unmappe
     let mut bypass = false;
     let mut sandbox = None;
     while let Some(token) = tokens.next() {
+        if !token.starts_with('-') && !subcommand_seen {
+            subcommand_seen = true;
+            if token != "resume" {
+                return Err(Unmapped::Subcommand(token.to_string()));
+            }
+            match tokens.next() {
+                Some(id) if !id.starts_with('-') => resume = Some(id.to_string()),
+                Some(flag) => return Err(Unmapped::Option(format!("resume {flag}"))),
+                None => return Err(Unmapped::MissingValue("resume".into())),
+            }
+            continue;
+        }
         let (flag, inline) = match token.split_once('=') {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
             _ => (token, None),

@@ -7,20 +7,45 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.model_required",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
       "severity": "error",
-      "message": "OpenCode needs a model in a non-interactive run, and none was found",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 2,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter"
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 2,
+          "column": 1,
+          "note": "provider: from `agent`"
+        }
+      ],
+      "detail": {
+        "reason": "model_required",
+        "provider": "OpenCode",
+        "property": "model",
+        "env_vars": [
+          "OPENCODE_MODEL"
+        ],
+        "provider_origin": {
+          "file": "/work/doc.md",
+          "key": "agent",
+          "line": 2,
+          "column": 1
+        },
+        "certain": true
+      },
+      "title": "Model Selection Is Missing",
+      "message": "OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.\n\nThese environment variables can also name the model:\n\n- `OPENCODE_MODEL`"
     }
   ],
   "summary": {

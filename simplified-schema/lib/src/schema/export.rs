@@ -329,6 +329,7 @@ fn write_object_constraints(constraints: &[Constraint]) -> Result<Mapping, Simpl
             Constraint::Isolated => ("isolated", true.into()),
             Constraint::Integer => ("integer", true.into()),
             Constraint::Closed => ("closed", true.into()),
+            Constraint::ErrorRecord(contract) => ("error-record", contract.as_keyword().into()),
             other => {
                 return Err(unsupported(&format!(
                     "the object constraint `{}` has no `$constraints` spelling",

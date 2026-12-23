@@ -1,5 +1,5 @@
 //! Generator for the generated lifecycle verb types in
-//! `darkmatter/schemas/partials/lifecycle.yaml`.
+//! `darkmatter/registration/partials/lifecycle.yaml`.
 //!
 //! By default this prints each generated region between its marker lines.
 //! With `--write` it replaces the lines between every
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../schemas/partials/lifecycle.yaml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../registration/partials/lifecycle.yaml");
     let current = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) => {

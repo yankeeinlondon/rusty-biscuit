@@ -82,7 +82,14 @@ impl TaskExecution<'_> {
             Ok(context) => context,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
+        // A group has no document: its events, gate, and legs send the state
+        // of the scope that declared it.
+        let sender = match self.scope_sender() {
+            Ok(sender) => sender,
+            Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+        };
         let private_stack = StackExecutionContext {
+            sender: Some(&sender),
             source_path: &group.origin_path,
             file_resolution_context: &own_context,
             ..self.stack.with_private_cells(&runtime, Some(&live))
@@ -297,7 +304,7 @@ impl TaskExecution<'_> {
                         // A failure beats a pending `break`.
                         if let Some(ambient) = loop_stack.loop_values { ambient.breaks.discard(); }
                         let info = runner.primary_error().cloned().or(error)
-                            .unwrap_or_else(|| LifecycleErrorInfo::from_action_failure("error", "group finalization failed"));
+                            .unwrap_or_else(|| LifecycleErrorInfo::from_action_fault("group", "group finalization failed", darkmatter::lifecycle::error::ActionFault::CleanupFailed));
                         result.secondary.extend(runner.secondary_errors().iter().cloned().map(|info|
                             TaskDiagnostic { stage: TaskStage::Primary, info }));
                         result.result = super::PrimaryResult::Failed(TaskDiagnostic { stage: TaskStage::Primary, info });
@@ -311,7 +318,7 @@ impl TaskExecution<'_> {
                     }
                     return result;
                 }
-                Decision::Retry { delay, overlay } => {
+                Decision::Retry { delay, overlay, overlay_files } => {
                     binding = GroupBinding::default();
                     // A looping group replaces only the failed attempt of
                     // this pass: its runtime writes return to the pass's
@@ -320,7 +327,7 @@ impl TaskExecution<'_> {
                         frame.retry_pass();
                         checkpoint.restore(&runtime);
                     }
-                    if let Err(failure) = runtime.set_batch_from(self.stack.effect_engine, &overlay, &Map::new(), &group.origin_path) {
+                    if let Err(failure) = runtime.set_bound_batch_from(self.stack.effect_engine, &overlay, &overlay_files, &Map::new(), &group.origin_path) {
                         let diagnostic = TaskDiagnostic {
                             stage: TaskStage::Primary,
                             info: LifecycleErrorInfo::from_error_or_action("set", &failure),
@@ -350,8 +357,11 @@ impl TaskExecution<'_> {
                         RefusalRoute::FinalizeIfOwedReadingRefusal | RefusalRoute::FinalizeIfOwed => LifecycleSignal::Finalize,
                     };
                 }
-                Decision::Proxy { target, overlay } => {
-                    let result = execution.run_container_proxy(&target, overlay);
+                Decision::Proxy { target, target_file, overlay, overlay_files } => {
+                    // Captured from the event that fired the directive, as a
+                    // `prep` there is: the group's declaring scope is the sender.
+                    let inputs = stack.call_capture().child_inputs("proxy", &overlay, &overlay_files, None);
+                    let result = execution.run_container_proxy(&target, target_file.as_ref(), overlay, &inputs);
                     if matches!(result.result, super::PrimaryResult::Succeeded)
                         && let Some(parent) = self.runtime
                         && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)

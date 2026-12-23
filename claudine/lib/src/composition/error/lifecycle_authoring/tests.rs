@@ -1,3 +1,4 @@
+use darkmatter::lifecycle::error::{ShapeFault, ShapeRule};
 use std::path::PathBuf;
 
 use darkmatter::lifecycle::error::ActionExprError;
@@ -15,7 +16,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
     let s = |text: &str| text.to_string();
     vec![
         (
-            LifecycleError::LifecycleInvalid {
+            LifecycleError::LifecycleInvalid { fault: ShapeFault::of(ShapeRule::LoopType),
                 property: s("loop"),
                 message: s("`loop` must be an object, got string"),
                 source_file: path(),
@@ -54,7 +55,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleCallRejected { .. }),
         ),
         (
-            LifecycleError::RemovedGrammar {
+            LifecycleError::RemovedGrammar { rule: darkmatter::lifecycle::error::RemovedRule::Stack, action: None,
                 source_path: path(),
                 path: s("start.stack"),
                 removed: s("stack"),
@@ -63,7 +64,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::RemovedGrammar { .. }),
         ),
         (
-            LifecycleError::LifecycleStackInvalidShape {
+            LifecycleError::LifecycleStackInvalidShape { fault: ShapeFault::of(ShapeRule::ItemEmpty),
                 source_path: path(),
                 property: s("start[0]"),
                 message: s("a stack item cannot be empty"),
@@ -89,7 +90,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleActionInvalidShortForm { .. }),
         ),
         (
-            LifecycleError::LifecycleActionInvalidLongForm {
+            LifecycleError::LifecycleActionInvalidLongForm { fault: ShapeFault::of(ShapeRule::InvalidValue),
                 source_path: path(),
                 property: s("start[0].shell"),
                 action: s("shell"),
@@ -192,7 +193,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleWithUnsupported { .. }),
         ),
         (
-            LifecycleError::LifecycleWrongArity {
+            LifecycleError::LifecycleWrongArity { fault: ShapeFault::of(ShapeRule::Arity),
                 source_path: path(),
                 property: s("start[0].stop"),
                 verb: s("stop"),
@@ -201,13 +202,15 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleWrongArity { .. }),
         ),
         (
-            LifecycleError::LifecycleShortFormRemoved {
+            LifecycleError::Call(Box::new(darkmatter::lifecycle::error::LifecycleCallFailure {
                 source_path: path(),
                 property: s("start[0]"),
-                raw: s("say(\"hi\")"),
-                rewrite: s("say: \"hi\""),
-            },
-            |e| matches!(e, CompositionError::LifecycleShortFormRemoved { .. }),
+                event: s("start"),
+                authored: s("say('hi') + 1"),
+                kind: darkmatter::lifecycle::error::LifecycleCallFailureKind::Shape,
+                span: None,
+            })),
+            |e| matches!(e, CompositionError::LifecycleCall(failure) if failure.event == "start" && failure.property == "start[0]"),
         ),
         (
             LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
@@ -249,7 +252,7 @@ fn every_variant() -> Vec<(LifecycleError, fn(&CompositionError) -> bool)> {
             |e| matches!(e, CompositionError::LifecycleActionOrder { .. }),
         ),
         (
-            LifecycleError::LifecycleInvalidArgs {
+            LifecycleError::LifecycleInvalidArgs { fault: ShapeFault::of(ShapeRule::SingleString),
                 source_path: path(),
                 property: s("failure[0].proxy"),
                 action: s("proxy"),
@@ -318,3 +321,5 @@ fn a_typed_cause_survives_the_conversion() {
     let source = std::error::Error::source(&converted).expect("a source");
     assert!(source.downcast_ref::<darkmatter::markdown::compose::expression::ParseError>().is_some());
 }
+
+mod lifecycle_call_form;

@@ -35,10 +35,13 @@ fn dispatch_proxy_requests_a_handoff_without_touching_active_document() {
     overlay.insert("phase".to_string(), serde_json::json!(2));
     let outcome = outcome_with(StackControl::Proxy {
         target: target.display().to_string(),
+        target_file: None,
         overlay,
+        overlay_files: Default::default(),
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(1).field("proxy")),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         3,
         active.iteration_mut(),
@@ -58,9 +61,9 @@ fn dispatch_proxy_requests_a_handoff_without_touching_active_document() {
     };
     assert_eq!(request.target(), target.display().to_string());
     assert_eq!(
-        request.overlay().get("phase"),
+        supplied(request.inputs(), "phase"),
         Some(&serde_json::json!(2)),
-        "the evaluated overlay rides on the request"
+        "the evaluated `with:` rides on the request"
     );
     assert_eq!(
         request.provenance().source_path(),
@@ -119,10 +122,13 @@ fn dispatch_proxy_to_missing_target_still_only_requests() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Proxy {
         target: missing.display().to_string(),
+        target_file: None,
         overlay: indexmap::IndexMap::new(),
+        overlay_files: Default::default(),
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         3,
         active.iteration_mut(),

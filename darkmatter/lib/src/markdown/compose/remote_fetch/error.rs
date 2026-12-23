@@ -10,7 +10,7 @@
 
 use biscuit_file::file_reference::FetchError;
 
-use crate::markdown::compose::expression::RemoteReadKind;
+use crate::markdown::compose::expression::{RemoteCause, RemoteReadKind};
 use crate::markdown::compose::remote::RemoteReadError;
 
 /// A failed remote fetch: how it failed and the runtime's message for it.
@@ -18,17 +18,22 @@ use crate::markdown::compose::remote::RemoteReadError;
 pub(crate) struct RemoteFetchFailure {
     pub(crate) kind: RemoteReadKind,
     pub(crate) message: String,
+    /// Whether `message` is the HTTP client's words or the runtime's own.
+    pub(crate) cause: RemoteCause,
+    /// The configuration error behind an
+    /// [`InvalidConfiguration`](RemoteCause::InvalidConfiguration) cause.
+    pub(crate) config: Option<Box<crate::config::load::ConfigError>>,
 }
 
 impl RemoteFetchFailure {
-    pub(crate) fn new(kind: RemoteReadKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into() }
+    pub(crate) fn new(kind: RemoteReadKind, cause: RemoteCause, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into(), cause, config: None }
     }
 
     /// A response body that is not UTF-8 text: the source answered, but not
     /// with text, so it is a transport failure.
     pub(crate) fn invalid_utf8(error: std::string::FromUtf8Error) -> Self {
-        Self::new(RemoteReadKind::Transport, format!("invalid UTF-8 in response body: {error}"))
+        Self::new(RemoteReadKind::Transport, RemoteCause::InvalidUtf8, format!("invalid UTF-8 in response body: {error}"))
     }
 }
 
@@ -49,7 +54,7 @@ impl From<FetchError> for RemoteFetchFailure {
             FetchError::UnsupportedScheme(_) => RemoteReadKind::InvalidReference,
             FetchError::ClientBuild(_) => RemoteReadKind::Infrastructure,
         };
-        Self::new(kind, error.to_string())
+        Self::new(kind, RemoteCause::Provider, error.to_string())
     }
 }
 
@@ -61,7 +66,18 @@ impl From<RemoteReadError> for RemoteFetchFailure {
             | RemoteReadError::InvalidConfiguration { .. } => RemoteReadKind::Policy,
             RemoteReadError::InvalidUrl { .. } => RemoteReadKind::InvalidReference,
         };
-        Self::new(kind, error.to_string())
+        let cause = match &error {
+            RemoteReadError::DeniedByPolicy { .. } => RemoteCause::Denied,
+            RemoteReadError::ApprovalRequired { .. } => RemoteCause::ApprovalRequired,
+            RemoteReadError::InvalidConfiguration { .. } => RemoteCause::InvalidConfiguration,
+            RemoteReadError::InvalidUrl { .. } => RemoteCause::InvalidUrl,
+        };
+        let message = error.to_string();
+        let config = match error {
+            RemoteReadError::InvalidConfiguration { config, .. } => Some(config),
+            _ => None,
+        };
+        Self { kind, message, cause, config }
     }
 }
 

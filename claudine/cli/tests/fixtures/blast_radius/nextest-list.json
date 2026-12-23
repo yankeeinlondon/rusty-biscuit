@@ -1,0 +1,163 @@
+{
+  "rust-build-meta": {
+    "target-directory": "@WORKSPACE@/target",
+    "build-directory": "@WORKSPACE@/target",
+    "base-output-directories": [
+      "debug"
+    ],
+    "non-test-binaries": {},
+    "build-script-out-dirs": {},
+    "build-script-info": {},
+    "linked-paths": [],
+    "platforms": {
+      "host": {
+        "platform": {
+          "triple": "x86_64-unknown-linux-gnu",
+          "target-features": "unknown"
+        },
+        "libdir": {
+          "status": "unavailable"
+        }
+      },
+      "targets": []
+    },
+    "target-platforms": [
+      {
+        "triple": "x86_64-unknown-linux-gnu",
+        "target-features": "unknown"
+      }
+    ],
+    "target-platform": null
+  },
+  "test-count": 9,
+  "rust-suites": {
+    "alpha": {
+      "package-name": "alpha",
+      "binary-id": "alpha",
+      "binary-name": "alpha",
+      "package-id": "path+file://@WORKSPACE@/alpha#0.1.0",
+      "kind": "lib",
+      "binary-path": "@WORKSPACE@/target/debug/deps/alpha-c41fa8ff15a6e211",
+      "build-platform": "target",
+      "cwd": "@WORKSPACE@/alpha",
+      "status": "listed",
+      "testcases": {
+        "tests::family::case_1": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "tests::family::case_2": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "tests::family::case_3": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "tests::family_sibling": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        },
+        "tests::unit_ignored": {
+          "kind": "test",
+          "ignored": true,
+          "filter-match": {
+            "status": "mismatch",
+            "reason": "ignored"
+          }
+        },
+        "tests::unit_one": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        }
+      }
+    },
+    "alpha::integration": {
+      "package-name": "alpha",
+      "binary-id": "alpha::integration",
+      "binary-name": "integration",
+      "package-id": "path+file://@WORKSPACE@/alpha#0.1.0",
+      "kind": "test",
+      "binary-path": "@WORKSPACE@/target/debug/deps/integration-73db92b5cb5079e4",
+      "build-platform": "target",
+      "cwd": "@WORKSPACE@/alpha",
+      "status": "listed",
+      "testcases": {
+        "alpha_only": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "mismatch",
+            "reason": "expression"
+          }
+        },
+        "shared_name": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        }
+      }
+    },
+    "beta": {
+      "package-name": "beta",
+      "binary-id": "beta",
+      "binary-name": "beta",
+      "package-id": "path+file://@WORKSPACE@/beta#0.1.0",
+      "kind": "lib",
+      "binary-path": "@WORKSPACE@/target/debug/deps/beta-7dd9fc37852bb74e",
+      "build-platform": "target",
+      "cwd": "@WORKSPACE@/beta",
+      "status": "skipped",
+      "testcases": {}
+    },
+    "beta::integration": {
+      "package-name": "beta",
+      "binary-id": "beta::integration",
+      "binary-name": "integration",
+      "package-id": "path+file://@WORKSPACE@/beta#0.1.0",
+      "kind": "test",
+      "binary-path": "@WORKSPACE@/target/debug/deps/integration-bcfc2c3a5eb1c2cd",
+      "build-platform": "target",
+      "cwd": "@WORKSPACE@/beta",
+      "status": "listed",
+      "testcases": {
+        "shared_name": {
+          "kind": "test",
+          "ignored": false,
+          "filter-match": {
+            "status": "matches"
+          }
+        }
+      }
+    },
+    "beta::unbuilt": {
+      "package-name": "beta",
+      "binary-id": "beta::unbuilt",
+      "binary-name": "unbuilt",
+      "package-id": "path+file://@WORKSPACE@/beta#0.1.0",
+      "kind": "test",
+      "binary-path": "@WORKSPACE@/target/debug/deps/unbuilt-0eb04e2df8c3e31f",
+      "build-platform": "target",
+      "cwd": "@WORKSPACE@/beta",
+      "status": "skipped",
+      "testcases": {}
+    }
+  }
+}

@@ -137,9 +137,11 @@ sequence:
 
 /// A dynamic source that resolves to nothing — the ratified graceful no-op.
 const ZERO_STEP_DOC: &str = "\
-kind: sequence
+---
 items: []
 sequence: \"{{ items }}\"
+---
+Work on {{seq}}.
 ";
 
 /// A parallel group of two **prompt** tasks, both driven by the same scripted
@@ -164,7 +166,7 @@ sequence:
 
 /// A parallel group whose prompt documents both hand off through `proxy`.
 ///
-/// The first target fails schema validation before provider launch. The second
+/// The first target refuses from `initialize`, before provider launch. The second
 /// target succeeds, and the later reader proves that the tolerant group settled
 /// before the sequence continued and that declaration-ordered state merge
 /// remained sequence-owned across both handoffs.
@@ -226,11 +228,18 @@ exit 0
 /// happen in the same scheduler slice. The spacing makes the provider's
 /// observable reasoning → body → tool order unambiguous at the real-terminal
 /// merge boundary exercised by MM-S10.
+///
+/// It also answers with the `relay-…` word of the prompt it was given, when
+/// there is one, so the pane shows a value the launched document read.
 const CLAUDE_ORDERED_STREAM_STUB: &str = r#"#!/bin/sh
+relay=$(sed -n 's/.*\(relay-[a-z-]*\).*/\1/p' | head -n 1)
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-ordered","model":"stub-model"}'
 printf '%s\n' '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"weighing-options"}}'
 sleep 0.3
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"body-payload"}]}}'
+if [ -n "$relay" ]; then
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"target-read %s"}]}}\n' "$relay"
+fi
 sleep 0.3
 printf '%s\n' '{"type":"tool_use","name":"Bash","input":{"command":"stub-tool-call"}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
@@ -289,6 +298,19 @@ const IDLE_STALL_POLLS: u32 = 600;
 /// releasing the stub anyway.
 const IDLE_FLUSH_OBSERVE: Duration = Duration::from_secs(25);
 
+/// The shell approvals [`stage`] saves in the staged home, covering every
+/// `shell:` task of the fixture documents above: a pane is a terminal, so an
+/// unapproved task would prompt instead of running.
+///
+/// The single `printf` tasks are approved by program: their argument holds
+/// the newline the YAML decodes, and an `exact` rule carrying it does not
+/// cover them. The `;` scripts are approved as their decoded bytes.
+const SHELL_RULES: [&str; 3] = [
+    "prefix printf",
+    "exact printf 'alpha-out\n'; sleep 1.2; printf 'alpha-err\n' >&2",
+    "exact sleep 0.6; printf 'beta-err\n' >&2; sleep 1.2; printf 'beta-out\n'",
+];
+
 struct Staged {
     workspace: TestWorkspace,
     bin_dir: PathBuf,
@@ -297,11 +319,15 @@ struct Staged {
     provider_flag: &'static str,
 }
 
-/// Stage a workspace holding `doc_body` at `seq.yaml` plus a `goose` stub.
+/// Stage a workspace holding `doc_body` plus a `goose` stub.
+///
+/// A `kind: sequence` body is a YAML sequence and is written to `seq.yaml`:
+/// only a YAML sequence may give its rows actions. Anything else is a Markdown
+/// sequence document at `seq.md`, whose rows are states.
 ///
 /// `.claudine/config.yaml` is written because a pane is a real TTY: without an
 /// existing config the first-run onboarding wizard takes the terminal and the
-/// sequence never runs.
+/// sequence never runs. `.darkmatter.yaml` saves [`SHELL_RULES`].
 fn stage(name: &str, doc_body: &str) -> Staged {
     let workspace = TestWorkspace::named(name);
     let root = workspace.path().to_path_buf();
@@ -314,7 +340,17 @@ fn stage(name: &str, doc_body: &str) -> Staged {
     );
 
     write(&root.join(".claudine/config.yaml"), "{}");
-    let doc = root.join("seq.yaml");
+    // The commands hold newlines, which `write_shell_permissions` would read
+    // as rule separators.
+    let rules: Vec<String> = SHELL_RULES
+        .iter()
+        .map(|rule| serde_json::to_string(rule).unwrap())
+        .collect();
+    write(
+        &root.join(".darkmatter.yaml"),
+        &format!("permissions:\n  shell-commands: [{}]\n", rules.join(", ")),
+    );
+    let doc = root.join(if doc_body.starts_with("kind: sequence") { "seq.yaml" } else { "seq.md" });
     write(&doc, doc_body);
 
     Staged {
@@ -394,7 +430,7 @@ fn wait_for_exit_marker(harness: &mut TmuxHarness, deadline: Duration) -> Captur
     }
 }
 
-/// Run `claudine sequence --goose --yolo <doc>` in a pane of `cols`x`rows` and
+/// Run `claudine sequence --goose <doc>` in a pane of `cols`x`rows` and
 /// capture the finished frame.
 ///
 /// `extra_env` is the capability lever each test pulls; everything else is held
@@ -443,7 +479,7 @@ fn launch_in_pane(
     let _ = biscuit_test_harness::wait_for_prompt(harness);
 
     let cmd = format!(
-        "{claudine} sequence {} --yolo {}; echo {EXIT_MARKER}$?",
+        "{claudine} sequence {} {}; echo {EXIT_MARKER}$?",
         staged.provider_flag,
         staged.doc.display()
     );
@@ -511,14 +547,16 @@ fn level2_gutter_color_follows_foreground_changes_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
+    // `│` is typed as octal escapes: macOS bash 3.2 garbles typed multibyte input
+    // outside a UTF-8 locale.
     harness.send_text(concat!(
-        "printf '\\033[1;38;5;45m│indexed\\033[0m\\n",
-        "\\033[38;2;3;4;5m│rgb\\033[0m\\n",
-        "\\033[38;5;45mprefix\\033[39m│default\\033[0m\\n",
-        "\\033[38;2;3;4;5mprefix\\033[0m│reset\\n",
-        "\\033[38;5;45;48;2;39;0;0m│background\\033[0m\\n",
-        "\\033[48;5;45m│background-only\\033[0m\\n",
-        "\\033[31m│basic\\033[0m\\n\\033[93m│bright\\033[0m\\n'; echo claudine_rc:$?\n",
+        "printf '\\033[1;38;5;45m\\342\\224\\202indexed\\033[0m\\n",
+        "\\033[38;2;3;4;5m\\342\\224\\202rgb\\033[0m\\n",
+        "\\033[38;5;45mprefix\\033[39m\\342\\224\\202default\\033[0m\\n",
+        "\\033[38;2;3;4;5mprefix\\033[0m\\342\\224\\202reset\\n",
+        "\\033[38;5;45;48;2;39;0;0m\\342\\224\\202background\\033[0m\\n",
+        "\\033[48;5;45m\\342\\224\\202background-only\\033[0m\\n",
+        "\\033[31m\\342\\224\\202basic\\033[0m\\n\\033[93m\\342\\224\\202bright\\033[0m\\n'; echo claudine_rc:$?\n",
     ).as_bytes()).expect("paint sample gutters");
     let capture = wait_for_exit_marker(&mut harness, Duration::from_secs(10));
     assert_eq!(capture.exit_code, 0);
@@ -958,7 +996,9 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
 /// Provider stdout and stderr markers from the surviving task remain on its
 /// attributed stream, and status markers retain their order after the terminal
 /// merges both channels. Assistant Markdown may flush after a later status
-/// event, so no unsupported cross-channel total order is asserted.
+/// event, so no unsupported cross-channel total order is asserted. The value
+/// the surviving router authors reaches its target, whose provider answers
+/// with it on that task's stream.
 #[test]
 #[serial(level2_terminal)]
 fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
@@ -977,15 +1017,15 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     );
     write(
         &root.join("two.md"),
-        "---\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
+        "---\nhanded: from-second-router\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
     );
     write(
         &root.join("failed-target.md"),
-        "---\n$schema:\n  count: 'number(required)'\n---\n\nThis target must not launch.\n",
+        "---\ninitialize:\n  - {error: 'the target refuses to run'}\n---\n\nThis target must not launch.\n",
     );
     write(
         &root.join("success-target.md"),
-        "---\ntitle: successful proxied target\n---\n\nSuccessful target.\n",
+        "---\ntitle: successful proxied target\n---\n\nSuccessful target reads relay-{{ handed }}.\n",
     );
     write(
         &root.join("reader.md"),
@@ -1019,7 +1059,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
         plain.matches("body-payload").count(),
         2,
         "only the surviving proxy target and the post-group reader may launch; \
-         the schema-invalid target must not.\nregion:\n{plain}"
+         the refused target must not.\nregion:\n{plain}"
     );
 
     let raw_lines = framed_region_raw(&capture.frame.raw, PREFLIGHT_DONE_MARKER);
@@ -1037,6 +1077,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     let reasoning = marker_position("weighing-options");
     let _body = marker_position("body-payload");
     let tool = marker_position("stub-tool-call");
+    let _inherited = marker_position("target-read relay-from-second-router");
     assert!(
         reasoning < tool,
         "the terminal must preserve order within the surviving provider's status \
@@ -1362,7 +1403,20 @@ fn level2_zero_step_sequence_renders_a_styled_notice_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-zerostep", ZERO_STEP_DOC);
-    let capture = run_in_pane(&mut harness, &staged, COLS, 50, &[]);
+    // The capability is stated, and forcing switched off, so the styling is
+    // what detection gives a terminal of that capability on a cold pane and a
+    // warm one alike.
+    let capture = run_in_pane(
+        &mut harness,
+        &staged,
+        COLS,
+        50,
+        &[
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("FORCE_COLOR", "0"),
+        ],
+    );
 
     assert_eq!(
         capture.exit_code, 0,

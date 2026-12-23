@@ -7,20 +7,27 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.shell_approval",
+      "code": "shell/not-approved/rejected",
+      "type": "shell",
+      "subtype": "not-approved",
+      "kind": "rejected",
       "severity": "error",
-      "message": "shell command `dd if=doc.md of=ran.txt` is refused by the built-in blacklist: 'dd' is a dangerous command",
-      "source": {
-        "file": "/work/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "remove the command or run another; no approval or `--yolo` runs a blacklisted command"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "blacklisted",
+        "command": "dd if=doc.md of=ran.txt",
+        "certain": true
+      },
+      "title": "Shell Command Is Never Allowed",
+      "message": "The shell command \\`dd if=doc.md of=ran.txt\\` is on the built-in list of dangerous commands, so it never runs. No setting or approval overrides that list; remove the command, or do the work another way."
     }
   ],
   "summary": {

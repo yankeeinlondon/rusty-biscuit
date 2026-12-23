@@ -7,24 +7,29 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.markdown_sequence_without_action",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "Markdown sequence declares no prompt source",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/review.md",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      "trail": [],
+      "related": [],
       "detail": {
+        "reason": "markdown_sequence_without_action",
         "document": "/work/review.md",
-        "property": "sequence"
+        "property": "sequence",
+        "certain": true
       },
-      "hint": "Add a body, prologue, epilogue, or an inline prompt to run for each row."
+      "title": "Required Sequence Value Is Missing",
+      "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row."
     },
     {
       "code": "dm.check.not_checked",
@@ -37,7 +42,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Markdown sequence declares no prompt source",
+          "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row.",
           "source": {
             "file": "/work/review.md",
             "line": 3,

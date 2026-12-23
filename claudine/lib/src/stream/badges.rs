@@ -35,8 +35,7 @@ pub enum BadgeSeverity {
 }
 
 impl BadgeSeverity {
-    /// Stable snake_case identifier — matches the serde projection, so the
-    /// `err.severity` facet string cannot silently drift from the wire form.
+    /// Stable identifier matching the retained badge and snapshot wire form.
     pub fn as_str(self) -> &'static str {
         match self {
             BadgeSeverity::Info => "info",

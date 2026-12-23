@@ -38,18 +38,41 @@ fn graph_and_validate_refs_print_the_same_report_body() {
 Broken references in root.md
 
 docs/root.md
-  file not found in hyperlink  `./gone.md`    root.md:3:1
-  hint: create gone.md, or correct the hyperlink reference
-  file not found in image      `./image.png`  root.md:7:1
-  hint: create image.png, or correct the image reference
+  ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
+  ┃
+  ┃ docs/root.md:3:1
+  ┃   # Root
+  ┃
+  ┃ ▶ [gone](./gone.md)
+  ┃   ^
+  ┃
+  ┃   ::file child.md
+
+  ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
+  ┃
+  ┃ docs/root.md:7:1
+  ┃   ::file child.md
+  ┃
+  ┃ ▶ ![image](./image.png)
+  ┃   ^
 
 docs/child.md (transcluded at root.md:5)
-  file not found in hyperlink  `./child-gone.md`  child.md:3:1
-  hint: create child-gone.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
+  ┃
+  ┃ docs/child.md:3:1
+  ┃   # Child
+  ┃
+  ┃ ▶ [gone](./child-gone.md)
+  ┃   ^
 
 Checked 4 references across 2 documents: 1 ok, 3 broken
 "
     );
+    // The report is the deliverable: stdout only.
+    assert!(refs.stderr.is_empty() && graph.stderr.is_empty(), "{refs:?} {graph:?}");
     let graph_out = stdout_of(&graph);
     assert!(
         graph_out.ends_with(&format!("\n\n{body}")),
@@ -82,7 +105,7 @@ fn validate_refs_shows_every_severity_and_graph_shows_errors() {
     let input = fixture.write_file("cwd/doc.md", "[mail](mailto:a@example.com) [gone](./gone.md)\n");
 
     let refs = stdout_of(&fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap());
-    assert!(refs.contains("unsupported scheme"), "{refs}");
+    assert!(refs.contains("uses a scheme that cannot be checked"), "{refs}");
     assert!(refs.ends_with("1 ok, 1 broken\n  1 info\n"), "{refs}");
 
     let refs_only_info = fixture.write_file("cwd/info.md", "[mail](mailto:a@example.com)\n");
@@ -92,12 +115,12 @@ fn validate_refs_shows_every_severity_and_graph_shows_errors() {
         .arg(&refs_only_info)
         .assert()
         .success()
-        .stdout(predicate::str::contains("unsupported scheme"))
+        .stdout(predicate::str::contains("uses a scheme that cannot be checked"))
         .stdout(predicate::str::contains("Broken references").not())
         .stdout(predicate::str::ends_with("all ok\n  1 info\n"));
 
     let graph = stdout_of(&fixture.command().arg("graph").arg(&input).arg("--validate").output().unwrap());
-    assert!(!graph.contains("unsupported scheme"), "{graph}");
+    assert!(!graph.contains("uses a scheme that cannot be checked"), "{graph}");
 }
 
 #[test]
@@ -148,9 +171,12 @@ fn verbose_prints_each_destination_beside_its_text() {
 
     let output = fixture.command().args(["-v", "validate", "refs"]).arg(&input).output().unwrap();
     let text = stdout_of(&output);
-    let row = text.lines().find(|line| line.contains("doc.md:3:1")).unwrap_or_else(|| panic!("{text}"));
-    assert!(row.contains("doc.md:3:1 <file:///"), "{text}");
+    let row = text.lines().find(|line| line.starts_with("doc.md <")).unwrap_or_else(|| panic!("{text}"));
+    assert!(row.starts_with("doc.md <file:///"), "{text}");
     assert!(row.ends_with("/doc.md>"), "a bare file URI, no fragment: {text}");
+    // An entry's location line keeps its label; the entry renders without the
+    // report's verbosity.
+    assert!(text.contains("┃ doc.md:3:1\n"), "{text}");
 }
 
 #[test]
@@ -207,9 +233,9 @@ fn a_flow_list_reports_each_value_in_data_and_text() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|diagnostic| diagnostic["reference_details"]["reference"] == "./missing.md" || diagnostic["reference"] == "./missing.md")
+        .find(|diagnostic| diagnostic["detail"]["reference_details"]["reference"] == "./missing.md" || diagnostic["detail"]["reference"] == "./missing.md")
         .unwrap_or_else(|| panic!("no diagnostic of the target: {envelope}"));
-    assert_eq!((&located["source"]["line"], &located["source"]["column"]), (&serde_json::json!(3), &serde_json::json!(3)), "{located}");
+    assert_eq!((&located["location"]["line"], &located["location"]["column"]), (&serde_json::json!(3), &serde_json::json!(3)), "{located}");
 }
 
 #[test]
@@ -225,11 +251,11 @@ fn compose_reports_broken_references_on_stderr_without_the_old_wording() {
         .code(1)
         .stdout("")
         .stderr(predicate::str::contains("Broken references in doc.md"))
-        .stderr(predicate::str::contains("file not found in hyperlink"))
-        .stderr(predicate::str::contains("doc.md:3:1"))
-        .stderr(predicate::str::contains("are literal in a file reference"))
+        .stderr(predicate::str::contains("■ Error: Missing File for Link: ./gone*.md (link/missing-file)\n"))
+        .stderr(predicate::str::contains("┃ No file exists at the hyperlink destination `./gone*.md`."))
+        .stderr(predicate::str::contains("┃ doc.md:3:1\n"))
+        .stderr(predicate::str::contains("reads `*`, `?`, and `[` literally"))
         .stderr(predicate::str::contains("Checked 1 reference across 1 document: 0 ok, 1 broken"))
-        .stderr(predicate::str::contains("failure:").not())
         .stderr(predicate::str::contains("is not valid").not())
         .stderr(predicate::str::contains("Invalid Hyperlink").not());
 }
@@ -249,7 +275,9 @@ fn compose_warning_row_names_the_inserting_construct() {
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked").not())
-        .stderr(predicate::str::contains("(line 4, column 5, inside inserted text)"));
+        .stderr(predicate::str::contains("■ Warning: Missing File for Link: ./nope.md (link/missing-file)\n"))
+        .stderr(predicate::str::contains("the hyperlink destination `./nope.md`"))
+        .stderr(predicate::str::contains("┃ doc.md:4:5\n"));
 }
 
 #[test]

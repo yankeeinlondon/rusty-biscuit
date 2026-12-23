@@ -22,7 +22,7 @@ use crate::composition::types::InlineClosurePlan;
 mod persist;
 
 pub use persist::{
-    AgentFrontmatterRejection, EncodeError, encode_agent_values, repair_agent_frontmatter,
+    AgentFrontmatterFault, AgentFrontmatterRejection, EncodeError, encode_agent_values, repair_agent_frontmatter,
 };
 pub(crate) use persist::{opens_stored_token, persisted_data, stored_text};
 
@@ -349,6 +349,7 @@ fn yaml_envelope(yaml: &str) -> Result<String, MarkdownError> {
             reason: "the YAML document cannot be edited as a mapping because it holds a \
                      `---` or `...` document marker line"
                 .to_string(),
+            refusal: None,
         }),
     }
 }
@@ -361,6 +362,7 @@ fn yaml_of_envelope(envelope: &str) -> Result<String, MarkdownError> {
         }
         _ => Err(MarkdownError::FrontmatterTextEdit {
             reason: "the edited YAML document no longer reads as one mapping".to_string(),
+            refusal: None,
         }),
     }
 }

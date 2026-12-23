@@ -8,7 +8,7 @@ use super::helpers::{assert_contains_all, render, test_ctx_lines};
 
 #[test]
 fn parse_lists_operators_and_helpers() {
-    let err = ConditionError::Parse {
+    let err = ConditionError::Parse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken),
         ctx: Box::new(test_ctx_lines(8, "test.md")),
         expr: "a &&& b".into(),
         line: 4,
@@ -42,6 +42,7 @@ fn eval_points_at_state() {
         cause: Box::new(ExpressionError::Other {
             function: "length".into(),
             message: "items not found".into(),
+            fault: None,
         }),
         authored: None,
     };

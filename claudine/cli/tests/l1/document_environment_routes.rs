@@ -353,6 +353,7 @@ mod a_step_runs_approved_text_only_while_its_map_leaves_it_unchanged {
     /// [`COMMAND`].
     fn staged() -> (Fixture, std::path::PathBuf) {
         let fixture = Fixture::new("doc-env-approval", &["a"]);
+        common::write_shell_permissions(fixture.inner.home(), "exact echo ran-stable>>events.log\n");
         let sequence = fixture.write_doc(
             "seq.yaml",
             &format!(
@@ -396,7 +397,7 @@ mod a_step_runs_approved_text_only_while_its_map_leaves_it_unchanged {
         assert_ne!(changed.code, Some(0), "{}", changed.output);
         assert!(fixture.events().is_empty(), "the changed command never ran: {:?}", fixture.events());
         let collapsed = changed.collapsed();
-        for expected in ["echo ran-{{ env.DOC_STABLE }}", "was approved at sequence preflight"] {
+        for expected in ["The shell command `echo ran-{{ env.DOC_STABLE }}>>events.log` was approved before the run as `echo ran-stable>>events.log`, but it now reads"] {
             assert!(collapsed.contains(expected), "`{expected}` missing from:\n{}", changed.output);
         }
     }
@@ -496,9 +497,27 @@ const SHELL_MARK: &str = "$DOC_MARK";
 #[cfg(windows)]
 const SHELL_MARK: &str = "%DOC_MARK%";
 
+/// The command a [`shell_task`] labelled `label` runs at `stage`.
+fn shell_task_command(label: &str, stage: &str) -> String {
+    format!("echo {label}-{stage} {SHELL_MARK}>>events.log")
+}
+
+/// Approve the commands of the [`shell_task`]s labelled `labels`, each with
+/// `events.log` renamed to its paired log.
+fn approve_shell_tasks(fixture: &Fixture, labels: &[(&str, &str)]) {
+    let rules: String = labels
+        .iter()
+        .flat_map(|(label, log)| {
+            ["setup", "task", "teardown"]
+                .map(|stage| format!("exact {}\n", shell_task_command(label, stage).replace("events.log", log)))
+        })
+        .collect();
+    common::write_shell_permissions(fixture.inner.home(), &rules);
+}
+
 /// Each command in a shell task runs under the task's captured environment.
 fn shell_task(label: &str, indent: &str) -> String {
-    let echo = |stage: &str| format!("echo {label}-{stage} {SHELL_MARK}>>events.log");
+    let echo = |stage: &str| shell_task_command(label, stage);
     format!(
         "shell:\n{indent}  - '{setup}'\n{indent}  - '{shell}'\n{indent}  - '{teardown}'\n",
         shell = echo("task"), setup = echo("setup"), teardown = echo("teardown"),
@@ -518,6 +537,7 @@ fn shell_task_events(_fixture: &Fixture, label: &str, map: &str) -> Vec<String> 
 #[test]
 fn task_shells_start_from_the_map_their_step_captured() {
     let fixture = Fixture::new("doc-env-task-shell", &["a", "b"]);
+    approve_shell_tasks(&fixture, &[("first", "events.log"), ("second", "events.log")]);
     let sequence = fixture.write_doc(
         "seq.yaml",
         &format!(
@@ -553,6 +573,7 @@ fn parallel_group_leg_shells_start_from_their_legs_map() {
 fn group_leg_shells_row(name: &str, execution: &str) {
     let execution = if execution == "serial" { "max_parallel: 1\n      " } else { "" };
     let fixture = Fixture::new(name, &["step", "left", "right"]);
+    approve_shell_tasks(&fixture, &[("left", "left.log"), ("right", "right.log")]);
     let sequence = fixture.write_doc(
         "seq.yaml",
         &format!(
@@ -592,6 +613,10 @@ fn group_leg_shells_row(name: &str, execution: &str) {
 #[test]
 fn a_later_step_selects_its_model_and_starts_its_shells_from_its_own_map() {
     let fixture = Fixture::new("doc-env-step-model", &["first-map", "second-map"]);
+    common::write_shell_permissions(
+        fixture.inner.home(),
+        "exact printenv DOC_MARK\nexact echo start-shell $DOC_MARK>>events.log\n",
+    );
     let launches = common::launch_recorder::install(
         &fixture.inner,
         "claude",

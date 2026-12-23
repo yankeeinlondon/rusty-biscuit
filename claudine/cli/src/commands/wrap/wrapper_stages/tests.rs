@@ -282,6 +282,7 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
             true,
             &args,
             &[],
+            &claudine::composition::ProviderTail::default(),
             None,
             &env::EnvPlan::default(),
             claudine::invocation_context::DocumentEnvironment::default(),
@@ -308,12 +309,34 @@ fn passthrough_launch_intent_records_the_child_model() {
             true,
             &args,
             &[],
+            &claudine::composition::ProviderTail::default(),
             None,
             &env_plan,
             claudine::invocation_context::DocumentEnvironment::default(),
         );
         assert_eq!(intent.launch_plan_inputs.invocation.facets.model.as_deref(), model);
     }
+}
+
+/// A passthrough resume appends the forwarded tail once and replays the
+/// injections around it, so the recorded-only inputs carry the actual tail.
+#[test]
+fn passthrough_launch_intent_records_the_forwarded_tail() {
+    let tail = claudine::composition::ProviderTail::new(vec!["--add-dir".into(), "x".into()], None);
+    let base: Vec<String> = ["--add-dir", "x", "--dangerously-skip-permissions"].map(String::from).to_vec();
+    let intent = passthrough_launch_intent(
+        Provider::Claude,
+        Path::new("/usr/local/bin/claude"),
+        true,
+        &wrapper_args_from(&[]),
+        &base,
+        &tail,
+        None,
+        &env::EnvPlan::default(),
+        claudine::invocation_context::DocumentEnvironment::default(),
+    );
+    assert!(intent.launch_plan_inputs.provider_tail == tail, "the recorded inputs carry the forwarded tail");
+    assert_eq!(intent.launch_plan_inputs.invocation.args, base);
 }
 
 const KEY: &str = "OPENCODE_CONFIG_CONTENT";
@@ -450,6 +473,7 @@ fn reject_interactive_timeouts_refuses_each_timeout_with_interactive() {
         let args = wrapper_args_from(argv);
         let err = reject_interactive_timeouts(&args, true).unwrap_err();
         assert_eq!(err.to_string(), message, "argv: {argv:?}");
+        assert_timeout_caller_entry(&err, argv[0]);
     }
 }
 
@@ -490,6 +514,20 @@ fn validate_timeout_constraints_still_requires_non_interactive_for_timeouts() {
             err.to_string().starts_with(message),
             "argv {argv:?} got: {err}"
         );
+        assert_timeout_caller_entry(&err, argv[0]);
         assert!(validate_timeout_constraints(&args, true).is_ok());
     }
+}
+
+/// F2/L1: the real CLI validator crosses the shared event and terminal crates.
+fn assert_timeout_caller_entry(error: &color_eyre::eyre::Report, option: &str) {
+    let occurrence = crate::output::error_walker::selected_occurrence(error.as_ref()).expect("a typed caller refusal");
+    let value = serde_json::to_value(occurrence.finished()).unwrap();
+    assert_eq!(value["code"], "command/invalid-value");
+    assert_eq!(value["origin"], "caller");
+    assert_eq!(value["detail"]["option"], option);
+    assert!(value.get("location").is_none());
+    let shown = crate::output::error_walker::try_render_block_report(error, &Terminal::new_optimistic(100)).unwrap();
+    assert!(shown.contains("command/invalid-value"), "{shown}");
+    assert!(!shown.contains("internal/bug"), "{shown}");
 }

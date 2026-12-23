@@ -37,6 +37,7 @@ pub mod policy;
 pub(crate) mod probe;
 pub(crate) mod site;
 pub mod store;
+pub mod syntax;
 pub mod template;
 pub mod tokenize;
 pub mod types;
@@ -49,8 +50,9 @@ pub use policy::{
     check_builtin_blacklist, check_filled_chain, check_template_blacklist, check_template_exclusion,
     check_user_blacklist, check_whitelist, filled_template_needs_approval, normalize_command,
 };
+pub use syntax::{ShellSyntax, ShellSyntaxRule};
 pub use types::{
-    ErrorHandling, ErrorHandlingOutcome, ShellApprovalDecision, ShellApprovalHandler,
+    ErrorHandling, ErrorHandlingOutcome, PolicyIoTarget, ShellApprovalDecision, ShellApprovalHandler,
     ShellApprovalRequest, ShellChildEnvironment, ShellCommandEntry, ShellCommandOrigin, ShellDirective,
     ShellExpansionError, ShellExpansionOptions, ShellExpansionRuntime, ShellRuleEntry, ShellRuleSet,
     ShellTimeoutBehavior,
@@ -633,7 +635,7 @@ fn directive_is_volatile(effective: &ShellDirective) -> bool {
 /// Builds the discoverability warning emitted the first time a volatile command
 /// is served from cache.
 fn volatile_cache_warning(effective: &ShellDirective, display: &str) -> ComposeWarning {
-    let warning = ComposeWarning::new(
+    let warning = ComposeWarning::routine_notice(
         "shell_expansion",
         format!(
             "'{display}' is a volatile command that appears more than once; it was executed \
@@ -774,6 +776,7 @@ pub(crate) fn execute_prepared_directive(
         )
         // The timeout is already tolerated, so the failure's own advice to
         // allow it does not apply.
+        .with_recovery("empty_string")
         .with_recovery_hint(
             "raise the timeout so the command finishes: a `::timeout:<seconds>` suffix on a `::shell` line or `$(…)` \
              value, `timeout=<seconds>` on a `::shell-block`, or the request's shell timeout",
@@ -1258,6 +1261,24 @@ mod integration_tests {
             "expected exactly one discoverability warning, got: {:?}",
             report.warnings
         );
+    }
+
+    #[test]
+    fn volatile_cache_notice_keeps_its_warning_without_an_event() {
+        use std::path::PathBuf;
+        use biscuit_terminal::errors::SourceContext;
+
+        let content = "::shell uuidgen\n";
+        let document = PathBuf::from("doc.md");
+        let source = SourceContext::new(document.clone(), document, Arc::from(content));
+        let directive = parse_directives(content, source, 0).unwrap().remove(0);
+        assert!(directive_is_volatile(&directive));
+        let warning = volatile_cache_warning(&directive, "uuidgen");
+        let record = crate::markdown::compose::report_diagnostics::warning_diagnostic(&warning);
+        assert!(record.message.contains("uuidgen") && record.message.contains("--no-cache"));
+        assert!(record.event.occurrence().is_none());
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        assert!(crate::markdown::compose::policy::BlockingPolicy::default().deny_all().blocks_warning(&warning));
     }
 
     /// T2 — execution is condition-aware: a `::shell` in a `when:`-false page
@@ -3034,7 +3055,7 @@ name: world
 
         fn handler_error() -> ShellExpansionError {
             ShellExpansionError::PolicyIo {
-                path: PathBuf::from("/approval-handler"),
+                target: PolicyIoTarget::ApprovalOutput,
                 source: std::io::Error::other("approval handler failed"),
             }
         }

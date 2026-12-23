@@ -114,11 +114,14 @@ fn write_target(fixture: &CliProcessFixture) {
     );
 }
 
+/// The `sequence/conflict` template's account of a refused `prep` or `proxy`.
+const REFUSED_HANDOFF: &str = "would re-enter a document that is still running";
+
 const TARGET_TRAIL: [&str; 3] = ["target initialize", "target success", "target finalize"];
 
 fn assert_no_false_cycle(run: &Run) {
     assert!(
-        !run.output.contains("forms a cycle"),
+        !collapsed(run).contains(REFUSED_HANDOFF),
         "an adopted handoff leaves no request behind to collide with: {}",
         run.output
     );
@@ -463,7 +466,7 @@ fn failing_target_row(name: &str, fail_fast: bool) {
     }
     assert_eq!(events(&fixture), expected, "{}", run.output);
     assert_eq!(
-        run.output.matches("step 1/2 failed").count(),
+        run.output.lines().filter(|line| line.trim() == "⤫ step 1/2 failed").count(),
         1,
         "{}",
         run.output
@@ -623,7 +626,7 @@ fn a_cycle_within_one_tasks_chain_is_refused() {
 
     let run = run_sequence(&fixture, &doc);
 
-    assert!(run.output.contains("forms a cycle"), "{}", run.output);
+    assert!(collapsed(&run).contains(REFUSED_HANDOFF), "{}", run.output);
     assert_eq!(events(&fixture), ["step start"], "{}", run.output);
     assert_eq!(run.code, Some(1), "{}", run.output);
 }
@@ -675,22 +678,23 @@ fn refused_handoff_row(name: &str, refused_action: &str, refusal: &str) {
 
     assert_eq!(events(&fixture), ["refused request 1"], "{}", run.output);
     assert_eq!(
-        collapsed(&run).matches(refusal).count(),
+        run.output.lines().filter(|line| line.contains("■ Error:")).count(),
         1,
         "the refusal is reported exactly once: {}",
         run.output
     );
+    assert!(collapsed(&run).contains(refusal), "the refusal keeps its cause: {}", run.output);
     assert_eq!(run.code, Some(1), "{}", run.output);
 }
 
 #[test]
 fn a_refused_cycle_ends_the_loop_with_one_report() {
-    refused_handoff_row("handoff-refused-cycle", "proxy: ./loop.md", "forms a cycle");
+    refused_handoff_row("handoff-refused-cycle", "proxy: ./loop.md", REFUSED_HANDOFF);
 }
 
 #[test]
 fn a_refused_resolution_ends_the_loop_with_one_report() {
-    refused_handoff_row("handoff-refused-resolution", "proxy: ./missing.md", "cannot resolve `./missing.md`");
+    refused_handoff_row("handoff-refused-resolution", "proxy: ./missing.md", "names `./missing.md`, and no file exists there");
 }
 
 #[test]
@@ -743,7 +747,7 @@ fn assert_adopted_target_stays_recorded(run: &Run, events: Vec<String>, source_l
     // `compose` renders the refusal as a box and `sequence` as a one-line
     // summary; both may break inside a word, so match with spaces removed.
     let compact = collapsed(run).replace(' ', "");
-    assert!(compact.contains("formsacycle"), "{}", run.output);
+    assert!(compact.contains(&REFUSED_HANDOFF.replace(' ', "")), "{}", run.output);
     assert!(
         compact.contains("to`./target.md`"),
         "the refused hop is the one back to the adopted target: {}",
@@ -839,10 +843,12 @@ fn a_chain_past_the_hop_limit_is_refused_without_recording_the_refused_target() 
     let adopted: Vec<String> = (0..MAX_PROXY_HOPS).map(|i| format!("hop{i} start")).collect();
     assert_eq!(events(&fixture), adopted, "{}", run.output);
     let compact = collapsed(&run).replace(' ', "");
-    assert_eq!(compact.matches("formsacycle").count(), 1, "{}", run.output);
-    assert!(compact.contains(&format!("hoplimitof{MAX_PROXY_HOPS}")), "{}", run.output);
-    let last_adopted = format!("hop{}.md`", MAX_PROXY_HOPS - 1);
-    assert!(compact.contains(&last_adopted), "the chain ends at {last_adopted}: {}", run.output);
+    assert_eq!(compact.matches(&REFUSED_HANDOFF.replace(' ', "")).count(), 1, "{}", run.output);
+    assert!(compact.contains(&format!("takemorethan{MAX_PROXY_HOPS}hops")), "{}", run.output);
+    let last_adopted = format!("hop{}.md", MAX_PROXY_HOPS - 1);
+    let chain = compact.split_once("activechain,inorder:").expect("the active chain").1;
+    let chain = chain.split_once("Stopthechain").expect("the chain's end").0;
+    assert!(chain.rsplit("-`").next().unwrap().contains(&last_adopted), "the chain ends at {last_adopted}: {}", run.output);
     assert_eq!(
         compact.matches(&format!("hop{MAX_PROXY_HOPS}.md")).count(),
         1,

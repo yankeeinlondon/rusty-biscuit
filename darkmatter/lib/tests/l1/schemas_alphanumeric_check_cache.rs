@@ -68,6 +68,7 @@ fn rejected(property: &str, keyword: &str, value: &str) -> SchemaError {
     SchemaError::Convert {
         property: property.to_string(),
         message: format!("`{keyword}({value:?})` is not a valid `alphanumeric` value for this type"),
+        cause: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn rejected_in_types_file(dir: &Path, keyword: &str, value: &str) -> String {
         message: format!("could not lint SimplifiedSchema payload: {}", rejected("slug", keyword, value)),
         source: Some(Box::new(rejected("slug", keyword, value))),
         span: None,
+        parser_message: None,
     };
     format!("{lint:?}")
 }

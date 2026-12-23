@@ -332,6 +332,19 @@ impl EvaluationLookup for LoopExpressionLookup<'_> {
         )
         .inspect_err(|error| tracing::warn!(%error, "loop expression context is invalid"))
         .ok()
+        .map(|context| match self.frontmatter.file_values() {
+            Some(files) => context.with_file_values(files),
+            None => context,
+        })
+    }
+
+    fn file_bindings(&self, path: &str) -> darkmatter::markdown::compose::FileValueBindings {
+        match self.frontmatter.file_values() {
+            Some(files) if !is_current_path(path) && loop_member(path).is_none() => {
+                darkmatter::markdown::compose::expression::document_file_bindings(files, path)
+            }
+            _ => Default::default(),
+        }
     }
 }
 

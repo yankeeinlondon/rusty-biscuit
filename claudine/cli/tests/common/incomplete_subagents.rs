@@ -130,8 +130,8 @@ success:
   - {append_line: ["events.log", "success-stack-ran"]}
 failure:
   - {append_line: ["events.log", "{{ 'failure-code=' + err.code }}"]}
-  - {append_line: ["events.log", "{{ 'failure-category=' + err.category }}"]}
-  - {append_line: ["events.log", "{{ 'failure-msg=' + err.msg }}"]}
+  - {append_line: ["events.log", "{{ 'failure-category=' + err.type }}"]}
+  - {append_line: ["events.log", "{{ 'failure-msg=' + err.message }}"]}
 ---
 Replay of the 2026-08-31 silent-success incident.
 "#;

@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
 use biscuit_file::toml_crate;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -38,7 +37,7 @@ impl CargoLockVersions {
     pub(crate) fn from_document(document: &CargoLockDocument) -> Self {
         let mut versions: HashMap<String, Vec<String>> = HashMap::new();
         for entry in &document.package.entries {
-            if let (Some(name), Some(version)) = (&entry.name, &entry.version) {
+            if let (Some(name), Some(version)) = (entry.name.lenient(), entry.version.lenient()) {
                 versions
                     .entry(name.clone())
                     .or_default()
@@ -92,15 +91,16 @@ impl CargoLockVersions {
     }
 }
 
-/// The part of a `Cargo.lock` document that [`CargoLockVersions`] and lockfile
-/// corroboration retain.
+/// The part of a `Cargo.lock` document that [`CargoLockVersions`], lockfile
+/// corroboration, and the strict dependency projection
+/// (`parse_cargo_lock_dependencies`) retain.
 ///
-/// Every other key (each entry's `checksum` and `dependencies`, and the
-/// contents of `metadata` and `source`) is skipped through `IgnoredAny` rather
-/// than allocated. Each level is lenient, matching the generic parser this
-/// replaced: a value of the wrong shape becomes an absent value instead of an
-/// error, and [`LockedPackages`] records that it happened so corroboration can
-/// be strict where the version index is not.
+/// Every other key (each entry's `checksum`, and the contents of `metadata`)
+/// is skipped through `IgnoredAny` rather than allocated. Each level is
+/// lenient, matching the generic parser this replaced: a value of the wrong
+/// shape is recorded as [`LockField::WrongType`] (or in [`LockedPackages`])
+/// instead of failing the parse, so the version index can skip it while the
+/// strict views reject it.
 #[derive(Deserialize)]
 pub(crate) struct CargoLockDocument {
     #[serde(default, deserialize_with = "lock_version")]
@@ -132,21 +132,149 @@ pub(crate) struct LockedPackages {
     pub(crate) is_array: bool,
     /// Array elements dropped because they were not tables.
     pub(crate) skipped: usize,
+    /// For each dropped element: its array position, the TOML kind found,
+    /// and its byte range when the parser reports one.
+    pub(crate) skipped_at: Vec<(usize, &'static str, Option<std::ops::Range<usize>>)>,
+    /// The TOML kind `package` held when it was present but not an array.
+    pub(crate) wrong_type: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct LockedPackage {
-    #[serde(default, deserialize_with = "string_or_none")]
-    pub(crate) name: Option<String>,
-    #[serde(default, deserialize_with = "string_or_none")]
-    pub(crate) version: Option<String>,
-    /// Whether the entry names a `source`; a workspace member never does.
     #[serde(default)]
-    pub(crate) source: Option<IgnoredAny>,
+    pub(crate) name: LockField<String>,
+    #[serde(default)]
+    pub(crate) version: LockField<String>,
+    /// A workspace member never names one.
+    #[serde(default)]
+    pub(crate) source: LockField<String>,
+    #[serde(default)]
+    pub(crate) dependencies: LockField<Vec<LockField<String>>>,
+    /// Position in the `package` array, counting non-table elements.
+    #[serde(skip)]
+    pub(crate) index: usize,
+    /// Byte range of the entry in the document, when the parser reports one.
+    #[serde(skip)]
+    pub(crate) span: Option<std::ops::Range<usize>>,
 }
 
-/// One `package` array element; `None` when the element is not a table.
-struct LockedPackageEntry(Option<LockedPackage>);
+/// One value of a lockfile key, keeping a wrong shape apart from absence so
+/// the strict views can reject it while the lenient ones skip it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum LockField<T> {
+    #[default]
+    Absent,
+    Present(T),
+    /// The TOML kind found instead (`integer`, `table`, …).
+    WrongType(&'static str),
+}
+
+impl<T> LockField<T> {
+    /// The value, with a wrong shape read as absent (the lenient views).
+    pub(crate) fn lenient(&self) -> Option<&T> {
+        match self {
+            LockField::Present(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, LockField::Absent)
+    }
+}
+
+/// Visits any TOML value, producing `on_str`/`on_seq` for the accepted kind
+/// and [`LockField::WrongType`] for the rest.
+macro_rules! wrong_kind_visits {
+    ($value:ty) => {
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$value, E> {
+            Ok(LockField::WrongType("boolean"))
+        }
+
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$value, E> {
+            Ok(LockField::WrongType("integer"))
+        }
+
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$value, E> {
+            Ok(LockField::WrongType("integer"))
+        }
+
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$value, E> {
+            Ok(LockField::WrongType("float"))
+        }
+
+        // Also reached by TOML datetimes, which serde sees as a map.
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<$value, A::Error> {
+            IgnoredAny.visit_map(map)?;
+            Ok(LockField::WrongType("table"))
+        }
+    };
+}
+
+impl<'de> Deserialize<'de> for LockField<String> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StringField;
+
+        impl<'de> Visitor<'de> for StringField {
+            type Value = LockField<String>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("any TOML value")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(LockField::Present(value.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(LockField::Present(value))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                IgnoredAny.visit_seq(seq)?;
+                Ok(LockField::WrongType("array"))
+            }
+
+            wrong_kind_visits!(LockField<String>);
+        }
+
+        deserializer.deserialize_any(StringField)
+    }
+}
+
+impl<'de> Deserialize<'de> for LockField<Vec<LockField<String>>> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StringList;
+
+        impl<'de> Visitor<'de> for StringList {
+            type Value = LockField<Vec<LockField<String>>>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("any TOML value")
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(LockField::WrongType("string"))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element::<LockField<String>>()? {
+                    items.push(item);
+                }
+                Ok(LockField::Present(items))
+            }
+
+            wrong_kind_visits!(LockField<Vec<LockField<String>>>);
+        }
+
+        deserializer.deserialize_any(StringList)
+    }
+}
+
+/// One `package` array element: the entry, or the TOML kind found instead
+/// of a table.
+struct LockedPackageEntry(Result<LockedPackage, &'static str>);
 
 fn lock_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LockVersion, D::Error> {
     struct LockVersionVisitor;
@@ -193,55 +321,6 @@ fn lock_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LockVersio
     deserializer.deserialize_any(LockVersionVisitor)
 }
 
-fn string_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    struct StringOrNone;
-
-    impl<'de> Visitor<'de> for StringOrNone {
-        type Value = Option<String>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            formatter.write_str("any TOML value")
-        }
-
-        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-            Ok(Some(value.to_owned()))
-        }
-
-        fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-            Ok(Some(value))
-        }
-
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-            IgnoredAny.visit_seq(seq)?;
-            Ok(None)
-        }
-
-        // Also reached by TOML datetimes, which serde sees as a map.
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            IgnoredAny.visit_map(map)?;
-            Ok(None)
-        }
-    }
-
-    deserializer.deserialize_any(StringOrNone)
-}
-
 impl<'de> Deserialize<'de> for LockedPackageEntry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct EntryVisitor;
@@ -255,32 +334,32 @@ impl<'de> Deserialize<'de> for LockedPackageEntry {
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 LockedPackage::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(|package| LockedPackageEntry(Some(package)))
+                    .map(|package| LockedPackageEntry(Ok(package)))
             }
 
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("string")))
             }
 
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("boolean")))
             }
 
             fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("integer")))
             }
 
             fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("integer")))
             }
 
             fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("float")))
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 IgnoredAny.visit_seq(seq)?;
-                Ok(LockedPackageEntry(None))
+                Ok(LockedPackageEntry(Err("array")))
             }
         }
 
@@ -291,6 +370,13 @@ impl<'de> Deserialize<'de> for LockedPackageEntry {
 impl<'de> Deserialize<'de> for LockedPackages {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct PackagesVisitor;
+
+        fn wrong(kind: &'static str) -> LockedPackages {
+            LockedPackages {
+                wrong_type: Some(kind),
+                ..LockedPackages::default()
+            }
+        }
 
         impl<'de> Visitor<'de> for PackagesVisitor {
             type Value = LockedPackages;
@@ -303,40 +389,51 @@ impl<'de> Deserialize<'de> for LockedPackages {
                 let mut packages = LockedPackages {
                     entries: Vec::with_capacity(seq.size_hint().unwrap_or(0)),
                     is_array: true,
-                    skipped: 0,
+                    ..LockedPackages::default()
                 };
-                while let Some(LockedPackageEntry(entry)) = seq.next_element()? {
-                    match entry {
-                        Some(entry) => packages.entries.push(entry),
-                        None => packages.skipped += 1,
+                let mut index = 0;
+                // `Spanned` locates each entry for the strict view's errors.
+                while let Some(spanned) = seq.next_element::<toml_crate::Spanned<LockedPackageEntry>>()? {
+                    let span = Some(spanned.span());
+                    match spanned.into_inner().0 {
+                        Ok(mut entry) => {
+                            entry.index = index;
+                            entry.span = span;
+                            packages.entries.push(entry);
+                        }
+                        Err(kind) => {
+                            packages.skipped += 1;
+                            packages.skipped_at.push((index, kind, span));
+                        }
                     }
+                    index += 1;
                 }
                 Ok(packages)
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 IgnoredAny.visit_map(map)?;
-                Ok(LockedPackages::default())
+                Ok(wrong("table"))
             }
 
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(LockedPackages::default())
+                Ok(wrong("string"))
             }
 
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(LockedPackages::default())
+                Ok(wrong("boolean"))
             }
 
             fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(LockedPackages::default())
+                Ok(wrong("integer"))
             }
 
             fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(LockedPackages::default())
+                Ok(wrong("integer"))
             }
 
             fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(LockedPackages::default())
+                Ok(wrong("float"))
             }
         }
 

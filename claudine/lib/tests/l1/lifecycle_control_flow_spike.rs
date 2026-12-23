@@ -24,8 +24,8 @@ fn info(code: u8) -> LifecycleErrorInfo {
 }
 fn control(value: Control) -> StackControl {
     match value {
-        Control::Retry => StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: "0s".into(), overlay: indexmap::IndexMap::new() },
-        Control::Resume => StackControl::Resume { message: "continue".into(), max_attempts: 1 },
+        Control::Retry => StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: indexmap::IndexMap::new(), overlay_files: Default::default() },
+        Control::Resume => StackControl::Resume { message: "continue".into(), max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed },
         Control::Error => StackControl::Error { reason: Some("99".into()) },
         Control::Stop => StackControl::Stop,
         _ => panic!("outside differential control subset"),
@@ -97,12 +97,12 @@ fn differential_retry_resume_admission_preserves_launch_session_and_budget_rules
                     for launched in [false, true] {
                         let ceiling = if budget == 0 { attempt.saturating_add(1) } else { budget };
                         let expected = model::recovery(action, attempt, ceiling, session, launched);
-                        let actual = match decide_control(&control(action), attempt, budget, session, launched) {
+                        let actual = match decide_control(&control(action), attempt, budget, 0, session, launched) {
                             ControlDispatch::Retry { reenter_preflight, delay } => {
                                 assert!(delay.is_zero());
                                 Recovery::Retry { preflight: reenter_preflight }
                             }
-                            ControlDispatch::Resume { message } => { assert_eq!(message, "continue"); Recovery::Resume }
+                            ControlDispatch::Resume { message, .. } => { assert_eq!(message, "continue"); Recovery::Resume }
                             ControlDispatch::ResumeWithoutSession => Recovery::NoSession,
                             ControlDispatch::Exhausted => Recovery::Exhausted,
                             other => panic!("unexpected {other:?}"),

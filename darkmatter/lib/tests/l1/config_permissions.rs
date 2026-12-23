@@ -594,6 +594,73 @@ fn a_long_committed_link_chain_is_refused() {
     assert!(error.to_string().contains("more than 40"), "{error}");
 }
 
+/// The classified record a refused reference reaches a handler as.
+fn reference_event(error: &ConfigError) -> (serde_json::Value, String, String) {
+    let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error);
+    let occurrence = records.iter().find_map(|record| record.event.occurrence().cloned()).unwrap_or_else(|| panic!("{error} has no occurrence"));
+    darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.config_problem", &occurrence)
+        .unwrap_or_else(|mismatch| panic!("{error}: {mismatch}"));
+    let event = occurrence.finished();
+    assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+    (occurrence.facts().detail().clone(), occurrence.facts().classification.as_str().to_string(), event.message().to_string())
+}
+
+/// A cycle and an over-long chain share `target_links_refused`; the record
+/// says which one, so each reads with its own correction.
+#[test]
+fn committed_link_refusals_say_which_links_cannot_be_followed() {
+    let cycle = Fixture::new();
+    let tree = cycle.repository(&[
+        (CONFIG_FILE_NAME, FILE, "permissions: ./link.yaml\n"),
+        ("link.yaml", LINK, "other.yaml"),
+        ("other.yaml", LINK, "link.yaml"),
+    ]);
+    let (cycle_detail, code, cycle_message) = reference_event(&reference_error(&cycle.load_repository(&tree)));
+    assert_eq!(code, "config/malformed-path");
+    assert_eq!((cycle_detail["reason"].as_str(), cycle_detail["link_failure"].as_str()), (Some("target_links_refused"), Some("cycle")), "{cycle_detail:#}");
+    assert!(cycle_detail["link"].is_string(), "{cycle_detail:#}");
+    assert!(cycle_message.contains("lead back to one already followed"), "{cycle_message}");
+
+    let chain = Fixture::new();
+    let names: Vec<String> = (0..=41).map(|index| format!("l{index}.yaml")).collect();
+    let mut entries = vec![(CONFIG_FILE_NAME, FILE, "permissions: ./l0.yaml\n")];
+    for index in 0..41 {
+        entries.push((names[index].as_str(), LINK, names[index + 1].as_str()));
+    }
+    entries.push((names[41].as_str(), FILE, "permissions: {}\n"));
+    let tree = chain.repository(&entries);
+    let (chain_detail, _, chain_message) = reference_event(&reference_error(&chain.load_repository(&tree)));
+    assert_eq!((chain_detail["reason"].as_str(), chain_detail["link_failure"].as_str()), (Some("target_links_refused"), Some("too_many")), "{chain_detail:#}");
+    assert!(chain_detail.get("link").is_none(), "{chain_detail:#}");
+    assert!(chain_message.contains("more committed symbolic links than Darkmatter follows"), "{chain_message}");
+    assert_ne!(cycle_message, chain_message);
+    for message in [&cycle_message, &chain_message] {
+        assert!(!message.contains("form a cycle at") && !message.contains("more than 40"), "the loader's own sentence is not sent: {message}");
+    }
+}
+
+/// A committed target whose object Git cannot read reaches the record with
+/// Git's own message, the one quotation this refusal carries.
+#[test]
+fn an_unreadable_committed_target_quotes_gits_message() {
+    let fixture = Fixture::new();
+    let tree = fixture.repository(&[
+        (CONFIG_FILE_NAME, FILE, "permissions: ./policies/real.yaml\n"),
+        ("policies/real.yaml", FILE, "permissions: {}\n"),
+    ]);
+    let repo = git2::Repository::open(fixture.work()).unwrap();
+    let head = repo.head().unwrap().peel_to_tree().unwrap();
+    let folder = head.get_name("policies").unwrap().id().to_string();
+    std::fs::remove_file(repo.path().join("objects").join(&folder[..2]).join(&folder[2..])).unwrap();
+
+    let (detail, code, message) = reference_event(&reference_error(&fixture.load_repository(&tree)));
+    assert_eq!(code, "config/malformed-path");
+    assert_eq!(detail["reason"], "target_committed_unreadable", "{detail:#}");
+    let quoted = detail["git_error"].as_str().expect("Git's message is sent");
+    assert!(!quoted.is_empty() && !quoted.contains("which cannot be read at HEAD"), "only Git's words: {quoted}");
+    assert!(message.contains("Git reported:") && message.contains(quoted), "{message}");
+}
+
 // ---- file reads ----------------------------------------------------------------------
 
 #[test]

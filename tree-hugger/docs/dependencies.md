@@ -19,6 +19,15 @@ Rust implementation works across supported platforms, and it was already in
 the workspace dependency graph. ECMAScript identifiers use a separate escape
 decoder because literal composed and decomposed Unicode identifiers are distinct.
 
+The sixteen `tree-sitter-<language>` grammar crates are optional. Each is
+enabled by its own `lang-<name>` feature, and the `core` and `extended`
+features are lists of them (see [Grammar tiers](./grammar-tiers.md)). The
+library's default is `extended`, so a caller that names no feature keeps every
+grammar. `tree-hugger-cli` asks for `extended` explicitly with
+`default-features = false`; `darkmatter` asks for `core`. A workspace build
+that compiles both unifies the features and carries every grammar; a single
+package's build (an install or a release archive) keeps its own tier.
+
 The `tree-hugger` library depends on `sniff` via `../../sniff/lib` with
 `default-features = false` for the changed-file checkout
 (`package::checkout`): `GitRepo::discover`, `GitRepo::changed_paths` and
@@ -47,6 +56,24 @@ default features off as a dev-dependency for commits, gitlinks, branch
 checkout, and linked worktrees without host signing or credentials. The
 `libgit2-sys >=0.18.3, <0.18.6` constraint matches sniff's Windows MSVC
 compatibility pin. Neither is a production Git backend.
+
+Blast-radius test discovery emits nextest selectors. An `rstest` family's
+test matcher is a regular expression, so the library escapes the family name
+with `regex-syntax` 0.8 (`regex_syntax::escape`), the escaping the `regex`
+engine behind nextest's matcher defines. It was already in the workspace
+graph, so it adds no package.
+
+The library's tests parse every emitted selector with `nextest-filtering`
+`=0.21.3`, a dev-dependency pinned to the parser shipped by nextest 0.9.140,
+and evaluate it against a frozen `cargo nextest list` of a fixture package, so
+no L1 test compiles a nested Cargo package. It adds `guppy`,
+`nextest-metadata`, `target-spec`, `miette` and their dependencies to the
+lockfile for tests only, and raises the workspace's `regex` to 1.12.4,
+`regex-syntax` to 0.8.11 and `winnow` to 1.0.3, the minimums it declares.
+`nextest-filtering` matches only compiled filtersets, and compiling one needs
+a package graph, so the tests also name `guppy` 0.17 (the graph type) and
+`nextest-metadata` 0.14 (binary and test-name types) as dev-dependencies, at
+the versions `nextest-filtering` already brings in; they add no package.
 
 The CLI uses `pulldown-cmark` 0.13 as a dev-dependency to parse Markdown export
 output in integration tests. Runtime Markdown writing uses the CLI's escaping

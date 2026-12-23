@@ -19,7 +19,15 @@ use darkmatter::config::registration::{
     HostClaim, HostSelection, RegisteredHostProfile, RegisteredHosts, load_entries, md_owned_names,
 };
 use darkmatter::markdown::Markdown;
-use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, YamlOutcome, frontmatter_as_json};
+use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, ValidationReport, YamlOutcome, frontmatter_as_json};
+use simplified_schema::yaml_documents::LoadedYamlDocument;
+
+fn problem_paths(report: &ValidationReport) -> Vec<String> {
+    let mut paths: Vec<String> = report.problems.iter().map(|problem| problem.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
 
 /// The manifest's file name inside the installed bundle folder.
 const MANIFEST: &str = "manifest.yaml";
@@ -128,23 +136,14 @@ impl Installed {
             .effective_for(&markdown)
             .unwrap_or_else(|error| panic!("the schema assembles for {frontmatter:?}: {error}"))
             .expect("a schema applies");
-        let mut paths: Vec<String> =
-            effective.validate(&frontmatter_as_json(&markdown)).problems.iter().map(|problem| problem.path.clone()).collect();
-        paths.sort();
-        paths.dedup();
-        paths
+        problem_paths(&effective.validate(&frontmatter_as_json(&markdown)))
     }
 
     /// The route and problem paths of the YAML document `text`.
     fn yaml_problems(&self, text: &str) -> (Route, Vec<String>) {
         let (path, context) = self.write("plan.yaml", text);
         match self.schemas(context).validate_yaml_document(text, &path) {
-            Ok(YamlOutcome::Validated(validation)) => {
-                let mut paths: Vec<String> = validation.report.problems.iter().map(|problem| problem.path.clone()).collect();
-                paths.sort();
-                paths.dedup();
-                (validation.route, paths)
-            }
+            Ok(YamlOutcome::Validated(validation)) => (validation.route, problem_paths(&validation.report)),
             other => panic!("a validated YAML document for {text:?}: {other:?}"),
         }
     }
@@ -383,17 +382,15 @@ fn a_formal_sequence_yaml_requires_an_inline_step_list() {
         ("shared.yaml", include_str!("../../../registration/shared.yaml")),
     ];
     let installed = Installed::new(files);
-    let kind = Route::Kind("sequence".into());
-    for valid in [
-        "kind: sequence\nsequence: []\n",
-        "kind: sequence\nsequence: [plan, 2, true]\n",
-        "kind: sequence\n$schema:\n    spec: string\nplan: \"{{ spec }}\"\nsequence:\n    - name: plan\n      prompt: ./plan.md\n",
-    ] {
-        assert_eq!(installed.yaml_problems(valid), (kind.clone(), Vec::new()), "{valid}");
-    }
-    assert_eq!(installed.yaml_problems("kind: sequence\n"), (kind.clone(), vec![String::new()]), "`sequence` is required");
-    assert_eq!(installed.yaml_problems("kind: sequence\nsequence: ./steps.yaml\n"), (kind.clone(), vec!["/sequence".to_string()]));
-    assert_eq!(installed.yaml_problems("kind: sequence\nsequence:\n    - name: { a: 1 }\n"), (kind, vec!["/sequence/0/name".to_string()]));
+    assert_kind_problems(&installed, "sequence", &[
+        ("kind: sequence\nsequence: []\n", &[]),
+        ("kind: sequence\nsequence: [plan, 2, true]\n", &[]),
+        ("kind: sequence\n", &[""]),
+        ("kind: sequence\nsequence: ./steps.yaml\n", &["/sequence"]),
+        ("kind: sequence\nsequence:\n    - name: { a: 1 }\n", &["/sequence/0/name"]),
+    ]);
+    let authored_schema = "kind: sequence\n$schema:\n    spec: string\nplan: \"{{ spec }}\"\nsequence:\n    - name: plan\n      prompt: ./plan.md\n";
+    assert_eq!(installed.yaml_problems(authored_schema), (Route::Kind("sequence".into()), Vec::new()), "{authored_schema}");
 }
 
 /// Every member of Claudine's inventory, for a test that judges documents
@@ -424,14 +421,22 @@ const ALL_MEMBERS: &Files<'_> = &[
     ("task-file.yaml", include_str!("../../../registration/task-file.yaml")),
 ];
 
-/// The route and problem paths of each `(text, expected)` YAML document,
-/// all expected on `kind`'s route.
-fn assert_kind_problems(kind: &str, cases: &[(&str, &[&str])]) {
-    let installed = Installed::new(ALL_MEMBERS);
+/// Validate each case against the contract selected by its shared YAML declaration.
+fn assert_kind_problems(installed: &Installed, kind: &str, cases: &[(&str, &[&str])]) {
+    let control = cases.first().expect("a fixture control").0;
+    let (path, context) = installed.write("plan.yaml", control);
+    let control = LoadedYamlDocument::load(control, &path).expect("the control parses");
+    let declaration = control.declaration_key();
+    let contract = installed.schemas(context).prepare_yaml_contract(&control)
+        .expect("the schema loads").expect("the kind is registered");
     let route = Route::Kind(kind.into());
+    assert_eq!(contract.route(), &route);
     for (text, expected) in cases {
+        let document = LoadedYamlDocument::load(text, &path).expect("the case parses");
+        assert_eq!(document.declaration_key(), declaration, "{text}");
         let expected: Vec<String> = expected.iter().map(|path| path.to_string()).collect();
-        assert_eq!(installed.yaml_problems(text), (route.clone(), expected), "{text}");
+        let validation = contract.validate(&document);
+        assert_eq!((validation.route, problem_paths(&validation.report)), (route.clone(), expected), "{text}");
     }
 }
 
@@ -440,6 +445,7 @@ fn assert_kind_problems(kind: &str, cases: &[(&str, &[&str])]) {
 #[test]
 fn a_task_file_is_judged_as_a_closed_task() {
     assert_kind_problems(
+        &Installed::new(ALL_MEMBERS),
         "task",
         &[
             ("kind: task\nname: review\nprompt: ./review.md\n", &[]),
@@ -456,6 +462,7 @@ fn a_task_file_is_judged_as_a_closed_task() {
 #[test]
 fn a_group_file_is_judged_as_a_closed_group() {
     assert_kind_problems(
+        &Installed::new(ALL_MEMBERS),
         "group",
         &[
             ("kind: group\nname: checks\nfail_fast: false\ntasks: [{ name: lint, shell: just lint }]\n", &[]),
@@ -471,6 +478,7 @@ fn a_group_file_is_judged_as_a_closed_group() {
 #[test]
 fn a_group_catalog_file_types_each_entry_as_a_group() {
     assert_kind_problems(
+        &Installed::new(ALL_MEMBERS),
         "group-catalog",
         &[
             ("kind: group-catalog\nowner: docs\ngroups:\n  - name: checks\n    tasks: [{ name: lint, shell: x }]\n", &[]),

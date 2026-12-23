@@ -85,6 +85,7 @@ pub(crate) enum ExpressionFailurePolicy {
 }
 
 /// Controls how `interpolate_text` scans for `{{ }}` expressions.
+#[derive(Clone, Copy)]
 pub(crate) enum ScanMode {
     /// Skip expressions inside fenced and indented code blocks.
     ///
@@ -298,9 +299,33 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
     scan_mode: ScanMode,
     policy: ExpressionFailurePolicy,
     warning_stage: &'static str,
+    before_eval: BeforeEval<'_>,
+    site: Option<&dyn SiteHook>,
+    select: SpanSelection<'_>,
+) -> Result<InterpolationRewrite, LocatedInterpolationError> {
+    interpolate_text_deferring(input, data, evaluator, scan_mode, policy, warning_stage, before_eval, site, select, None)
+}
+
+/// Told the reason each time a dry run leaves a value as written because
+/// producing it needs an effect (see
+/// [`ExpressionError::unavailable_reason`]). The span is still recorded on
+/// the evaluator's passive session as before.
+pub(crate) type OnUnavailable<'s> = Option<&'s dyn Fn(&crate::markdown::compose::passive::DeferralReason)>;
+
+/// [`interpolate_text_selected`], telling `on_unavailable` about each span a
+/// dry run leaves as written.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn interpolate_text_deferring<L: EvaluationLookup>(
+    input: &str,
+    data: Option<&DataRanges>,
+    evaluator: &Evaluator<L>,
+    scan_mode: ScanMode,
+    policy: ExpressionFailurePolicy,
+    warning_stage: &'static str,
     mut before_eval: BeforeEval<'_>,
     site: Option<&dyn SiteHook>,
     select: SpanSelection<'_>,
+    on_unavailable: OnUnavailable<'_>,
 ) -> Result<InterpolationRewrite, LocatedInterpolationError> {
     let strict = policy == ExpressionFailurePolicy::Strict;
     // Fast path (F14): a `{{ … }}` expression and a `{{{ … }}}` literal both
@@ -394,7 +419,7 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                     warnings.append(&mut ctx_warnings);
                     show_new_warnings(&mut before_eval, &warnings, &mut shown)?;
                     let mark = evaluator.missing_root_mark();
-                    let evaluated = evaluator.eval(&expr);
+                    let (evaluated, bound) = evaluator.eval_bound(&expr);
                     evaluator.locate_missing_roots(mark, Some(loc.start..loc.end));
                     // Reversed with the rest below, so they end in authored order.
                     let mut members = evaluator.member_warnings(&loc.expression, &(loc.start..loc.end));
@@ -402,6 +427,9 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                     warnings.append(&mut members);
                     match evaluated {
                         EvalResult::Value(replacement) => {
+                            // A reindented value is no longer the text its
+                            // evaluation produced, so it carries no file.
+                            let bound = bound.filter(|_| !replacement.contains('\n'));
                             // Inherit line indentation for multiline replacements
                             let replacement = if replacement.contains('\n') {
                                 let line_start =
@@ -419,13 +447,19 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                                 replacement
                             };
                             charge(site, loc.start, replacement.len(), Some(loc.start..loc.end))?;
-                            edits.push(TextEdit::data(loc.start..loc.end, replacement.len()));
+                            edits.push(match bound {
+                                Some(value) => TextEdit::bound(loc.start..loc.end, replacement.len(), value),
+                                None => TextEdit::data(loc.start..loc.end, replacement.len()),
+                            });
                             output.replace_range(loc.start..loc.end, &replacement);
                             count += 1;
                         }
                         // A dry run could not produce this value without an
                         // effect: the span stays as written.
                         EvalResult::Error { error, .. } if error.unavailable_reason().is_some() => {
+                            if let (Some(on_unavailable), Some(reason)) = (on_unavailable, error.unavailable_reason()) {
+                                on_unavailable(reason);
+                            }
                             if let (Some(session), Some(reason)) = (evaluator.passive_session(), error.unavailable_reason()) {
                                 session.record(crate::markdown::compose::passive::Deferral {
                                     construct: crate::markdown::compose::passive::DeferredConstruct::Interpolation,
@@ -443,12 +477,14 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                             ));
                         }
                         EvalResult::Error { error, original } => {
-                            warnings.push(ComposeWarning::expression_failure(
+                            let warning = ComposeWarning::expression_failure(
                                 warning_stage,
                                 format!("failed to evaluate '{}': {}", original, error),
                                 ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE,
                                 origin,
-                            ));
+                            );
+                            crate::markdown::compose::report_diagnostics::document_events::defer_expression(&warning, &error, &loc.expression);
+                            warnings.push(warning);
                         }
                     }
                 }
@@ -459,12 +495,14 @@ pub(crate) fn interpolate_text_selected<L: EvaluationLookup>(
                     ));
                 }
                 Err(e) => {
-                    warnings.push(ComposeWarning::expression_failure(
+                    let warning = ComposeWarning::expression_failure(
                         warning_stage,
                         format!("failed to parse '{}': {}", loc.expression, e),
                         ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE,
                         origin,
-                    ));
+                    );
+                    crate::markdown::compose::report_diagnostics::document_events::defer_expression(&warning, &ExpressionError::from(e), &loc.expression);
+                    warnings.push(warning);
                 }
             }
         }
@@ -549,6 +587,9 @@ pub(crate) struct WholeValueTrace {
     pub span: std::ops::Range<usize>,
     /// The source of a direct `load_data` result ([`trace`](crate::markdown::compose::expression::trace)).
     pub load: Option<std::sync::Arc<crate::markdown::compose::expression::trace::LoadOrigin>>,
+    /// The files bound to the value, which a whole-value expression copies
+    /// from what it read ([`evaluate_with_bindings`](crate::markdown::compose::expression::evaluate_with_bindings)).
+    pub files: crate::markdown::compose::FileValueBindings,
 }
 
 /// [`interpolate_value_guarded`], also returning the trace of a whole-value
@@ -560,8 +601,22 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
     evaluator: &Evaluator<L>,
     policy: ExpressionFailurePolicy,
     warning_stage: &'static str,
+    before_eval: BeforeEval<'_>,
+    select: SpanSelection<'_>,
+) -> Result<(Value, usize, Vec<ComposeWarning>, Option<WholeValueTrace>), LocatedInterpolationError> {
+    interpolate_value_deferring(input, evaluator, policy, warning_stage, before_eval, select, None)
+}
+
+/// [`interpolate_value_traced`], telling `on_unavailable` about each value a
+/// dry run leaves as written.
+pub(crate) fn interpolate_value_deferring<L: EvaluationLookup>(
+    input: &str,
+    evaluator: &Evaluator<L>,
+    policy: ExpressionFailurePolicy,
+    warning_stage: &'static str,
     mut before_eval: BeforeEval<'_>,
     select: SpanSelection<'_>,
+    on_unavailable: OnUnavailable<'_>,
 ) -> Result<(Value, usize, Vec<ComposeWarning>, Option<WholeValueTrace>), LocatedInterpolationError> {
     if is_whole_value_literal(input) {
         let result = interpolate_text_located(input, evaluator, ScanMode::Plain, policy, warning_stage)?;
@@ -582,13 +637,17 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
         let mut warnings = evaluator.collect_context_warnings(&expr, warning_stage);
         let mut shown = 0;
         show_new_warnings(&mut before_eval, &warnings, &mut shown)?;
-        let (value, load) = crate::markdown::compose::expression::trace::traced(|| evaluator.eval_json(&expr));
+        let (value, load) =
+            crate::markdown::compose::expression::trace::traced(|| evaluator.eval_json_with_bindings(&expr));
         warnings.extend(evaluator.member_warnings(&loc.expression, &(loc.start..loc.end)));
-        let value = match value {
-            Ok(value) => value,
+        let (value, files) = match value {
+            Ok(value) => value.into_parts(),
             // A dry run could not produce this value without an effect: the
             // value stays as written.
             Err(cause) if cause.unavailable_reason().is_some() => {
+                if let (Some(on_unavailable), Some(reason)) = (on_unavailable, cause.unavailable_reason()) {
+                    on_unavailable(reason);
+                }
                 if let (Some(session), Some(reason)) = (evaluator.passive_session(), cause.unavailable_reason()) {
                     session.record(crate::markdown::compose::passive::Deferral {
                         construct: crate::markdown::compose::passive::DeferredConstruct::Interpolation,
@@ -603,10 +662,20 @@ pub(crate) fn interpolate_value_traced<L: EvaluationLookup>(
             Err(cause) => return Err(located(interpolation_error(&loc.expression, cause)).after(warnings)),
         };
         show_new_warnings(&mut before_eval, &warnings, &mut shown).map_err(|failure| failure.after(warnings.clone()))?;
-        return Ok((value, 1, warnings, Some(WholeValueTrace { span: loc.start..loc.end, load })));
+        return Ok((value, 1, warnings, Some(WholeValueTrace { span: loc.start..loc.end, load, files })));
     }
-    let result =
-        interpolate_text_selected(input, None, evaluator, ScanMode::Plain, policy, warning_stage, before_eval, None, select)?;
+    let result = interpolate_text_deferring(
+        input,
+        None,
+        evaluator,
+        ScanMode::Plain,
+        policy,
+        warning_stage,
+        before_eval,
+        None,
+        select,
+        on_unavailable,
+    )?;
     Ok((Value::String(result.output), result.replacements, result.warnings, None))
 }
 
@@ -642,6 +711,54 @@ mod tests {
             .with_context(ComposeContext::fixed_for_testing())
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn lenient_document_events_keep_typed_verdicts_until_authored_placement() {
+        use std::sync::Arc;
+        use crate::markdown::compose::context::effective_state::ResolvingLookup;
+        use crate::markdown::compose::expression::ResolutionContext;
+        use crate::markdown::compose::report_diagnostics::{error_diagnostics, warning_diagnostic};
+        use crate::user_events::EventSeverity;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let state = make_state(json!({}));
+        let lookup = ResolvingLookup::new(&state, ResolutionContext::new(biscuit_file::FileResolutionContext::new(dir.path().to_path_buf())));
+        let evaluator = Evaluator::new(&lookup);
+        for (input, code) in [
+            ("{{ frontmatter('https://example.com/doc.md') }}", "transclude/not-approved/non-interactive"),
+            ("{{ true * 2 }}", "expression/invalid-type"),
+            ("{{ min(1) }}", "expression/arguments/missing"),
+            ("{{ > invalid }}", "expression/malformed"),
+        ] {
+            let mut result = interpolate_text(input, &evaluator, ScanMode::Plain, ExpressionFailurePolicy::Lenient, "interpolation").unwrap();
+            assert_eq!(result.output, input);
+            assert_eq!(result.warnings.len(), 1);
+            let warning = result.warnings.pop().unwrap();
+            assert!(warning.event.occurrence().is_none(), "a seed cannot finish before placement");
+            let at = warning.event.pending_facts().expect("typed producer seed").at;
+            let span = crate::markdown::AuthoredSpan::locate(input, 0..input.len()).unwrap();
+            let warning = warning.at_authored(Some(dir.path().join("doc.md")), &span);
+            let record = warning_diagnostic(&warning);
+            let event = record.user_event().unwrap();
+            assert_eq!(event.facts().classification.as_str(), code, "{input}");
+            assert_eq!(event.facts().at, at);
+            assert_eq!(event.severity(), EventSeverity::Warn);
+            assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 1);
+            assert!(!event.message().contains("could not be prepared"), "{input}: {:#}", event.facts().detail());
+            assert!(Arc::ptr_eq(&event, &warning.user_event().unwrap()));
+            let error = MarkdownError::BlockedDiagnostics { blocking: vec![warning.clone()], earlier: vec![] };
+            let denied = error_diagnostics(&error);
+            assert_eq!(denied.len(), 1);
+            assert!(Arc::ptr_eq(&event, &denied[0].user_event().unwrap()));
+            let lifecycle = crate::lifecycle::LifecycleErrorInfo::from_error_or_action_with(&crate::lifecycle::md_host::MdDiagnostics, "compose", &error);
+            assert!(Arc::ptr_eq(&event, &lifecycle.user_event().unwrap()));
+            let published = serde_json::to_value(&record).unwrap();
+            assert_eq!(published, serde_json::to_value(event.as_ref()).unwrap());
+            for retired in ["source", "span", "iteration_path", "expected_type", "actual_type"] {
+                assert!(published.get(retired).is_none(), "{input}: {retired}");
+            }
+        }
     }
 
     #[test]
@@ -711,7 +828,7 @@ mod tests {
     /// at its input range, in input order.
     #[test]
     fn replacements_report_one_data_edit_each() {
-        use crate::markdown::compose::body_origin::{EditOrigin, TextEdit};
+        use crate::markdown::compose::body_origin::TextEdit;
         let state = make_state(json!({"name": "Alice"}));
         let evaluator = Evaluator::new(&state);
         let result = interpolate_text(
@@ -726,8 +843,8 @@ mod tests {
         assert_eq!(
             result.edits,
             vec![
-                TextEdit { range: 2..12, replacement_len: 5, origin: EditOrigin::Data },
-                TextEdit { range: 15..26, replacement_len: 9, origin: EditOrigin::Data },
+                TextEdit::data(2..12, 5),
+                TextEdit::data(15..26, 9),
             ]
         );
     }
@@ -1382,6 +1499,7 @@ mod tests {
                 MemberSiteKey::leaf("/t".to_string(), start),
                 0,
                 MemberCandidate {
+                    detail: None,
                     expression: "a.b".into(),
                     order: 2,
                     warning: ComposeWarning::new("interpolation", "member b"),

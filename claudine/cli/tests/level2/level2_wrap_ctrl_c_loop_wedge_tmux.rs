@@ -23,9 +23,9 @@
 //!
 //! The genuinely blocking lifecycle side effects (TTS, sound effect) are now
 //! timeout-bounded, so they cannot hang indefinitely — they would mask the
-//! force-exit behind their own budget. A `--yolo`-approved `::shell` directive
-//! is the controllable, *unbounded* synchronous wedge that runs during each
-//! iteration's prep (between iterations 1 and 2 here), outside any wait loop —
+//! force-exit behind their own budget. A `::shell` directive, pre-approved by
+//! an exact rule saved in the fixture home, is the controllable, *unbounded*
+//! synchronous wedge that runs during each iteration's prep (between iterations 1 and 2 here), outside any wait loop —
 //! the same class of blocking call the fix is meant to escape. The wedge
 //! script also `trap`s `INT`/`TERM` so the first Ctrl+C delivered to the
 //! foreground process group cannot resolve the hang by killing the child:
@@ -145,6 +145,9 @@ fn double_ctrl_c_force_exits(deadline: Duration) -> (bool, String) {
         ),
     )
     .unwrap();
+    // The pane is a TTY, so an unapproved `::shell` would prompt instead of
+    // wedging.
+    common::write_shell_permissions(workspace.path(), &format!("exact /bin/sh {}\n", wedge_sh.display()));
 
     let session = format!("biscuit_l2_loopwedge_{}_{}", std::process::id(), seq);
     // POSIX shell, not `$SHELL`: a custom login prompt would never match
@@ -167,8 +170,6 @@ fn double_ctrl_c_force_exits(deadline: Duration) -> (bool, String) {
             augmented_path(&path_dir).to_string_lossy().into_owned(),
         ),
         ("OPENCODE_MODEL", "test-model".to_string()),
-        // Auto-approve the `::shell` wedge without an interactive handler.
-        ("CLAUDINE_YOLO", "true".to_string()),
     ];
     let env_prefix: String = env_pairs
         .iter()

@@ -653,3 +653,270 @@ fn min_and_max_meanings_start_each_type_on_its_own_row() {
         }
     }
 }
+
+/// The `ctx` namespace's category headings, in its `categories:` order
+/// (`darkmatter/registration/ctx.yaml`).
+const CTX_CATEGORIES: [&str; 11] = [
+    "Invocation",
+    "Document",
+    "Date and Time",
+    "Repository",
+    "File Changes",
+    "Languages",
+    "Documents",
+    "Operating System",
+    "Hardware",
+    "Network",
+    "Agent",
+];
+
+/// The in-process category grouping: each category name with its member names,
+/// in group then declaration order.
+fn ctx_groups_in_process() -> Vec<(String, Vec<String>)> {
+    darkmatter::markdown::compose::context::context_variable_groups()
+        .iter()
+        .map(|group| {
+            let members = group.members.iter().map(|member| member.name.to_string()).collect();
+            (group.category.name.clone(), members)
+        })
+        .collect()
+}
+
+fn run_schema_about(args: &[&str]) -> String {
+    let process = CliProcessFixture::new();
+    let output = process
+        .command()
+        .args(["schema", "about"])
+        .args(args)
+        .output()
+        .expect("run md schema about");
+    assert!(
+        output.status.success(),
+        "md schema about {args:?} should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    strip_ansi_codes(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// How one formatted output spells the context catalog's parts.
+#[derive(Clone, Copy)]
+enum CatalogForm {
+    Terminal,
+    Markdown,
+    Html,
+}
+
+impl CatalogForm {
+    /// The text between the `Context Variables` and `Expression Functions`
+    /// section headings.
+    fn section(self, text: &str) -> &str {
+        let (start, end) = match self {
+            Self::Terminal => ("\n Context Variables\n", "\n Expression Functions\n"),
+            Self::Markdown => ("\n## Context Variables\n", "\n## Expression Functions\n"),
+            Self::Html => ("id=\"context-variables\"", "id=\"expression-functions\""),
+        };
+        let begin = text.find(start).unwrap_or_else(|| panic!("no context section:\n{text}"));
+        let finish = text[begin..].find(end).map(|offset| begin + offset).expect("expression section follows");
+        &text[begin + start.len()..finish]
+    }
+
+    /// The category name a line heads, if it is a category heading.
+    fn heading(self, line: &str) -> Option<&str> {
+        match self {
+            Self::Terminal => CTX_CATEGORIES.iter().copied().find(|name| line == format!(" {name}")),
+            Self::Markdown => line.strip_prefix("### "),
+            Self::Html => line
+                .find("<h3")
+                .and_then(|at| line[at..].split_once('>'))
+                .and_then(|(_, rest)| rest.split_once("</h3>"))
+                .map(|(name, _)| name),
+        }
+    }
+
+    /// The `ctx` member a line lists, if it is a member item.
+    fn member(self, line: &str) -> Option<String> {
+        let rest = match self {
+            Self::Terminal => line.strip_prefix(" - ctx.")?.split_once(" — ")?.0,
+            Self::Markdown => return Some(line.strip_prefix("- **ctx.")?.split_once("**")?.0.replace("\\_", "_")),
+            Self::Html => line.split_once("<strong>ctx.")?.1.split_once("</strong>")?.0,
+        };
+        Some(rest.to_string())
+    }
+
+    /// The section as category headings, each over its members. A nested list
+    /// item, a subsection line before a group's first member, or (in HTML)
+    /// more than one list per group fails here.
+    fn groups(self, text: &str) -> Vec<(String, Vec<String>)> {
+        let section = self.section(text);
+        // HTML may put a whole list on one line; start each heading and item
+        // on its own.
+        let lines: Vec<String> = match self {
+            Self::Html => section.replace("<h3", "\n<h3").replace("<li", "\n<li").lines().map(str::to_string).collect(),
+            _ => section.lines().map(str::to_string).collect(),
+        };
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for line in lines.iter().filter(|line| !line.trim().is_empty()) {
+            if let Some(name) = self.heading(line) {
+                groups.push((name.to_string(), Vec::new()));
+            } else if let Some(member) = self.member(line) {
+                let (_, members) = groups.last_mut().unwrap_or_else(|| panic!("{member} precedes every heading"));
+                members.push(member);
+            } else {
+                // The section description precedes the first heading, a
+                // member's description can run onto further lines (`ctx.hash`'s
+                // raw `<frontmatter>` does), and HTML carries list markup
+                // between items; none of these is a nested list item.
+                let continues_member = groups.last().is_some_and(|(_, members)| !members.is_empty());
+                assert!(
+                    matches!(self, Self::Html) || groups.is_empty() || continues_member,
+                    "unexpected catalog line: {line:?}"
+                );
+                assert!(!line.trim_start().starts_with("- "), "a group's list must be flat: {line:?}");
+            }
+        }
+        if matches!(self, Self::Html) {
+            assert_eq!(section.matches("<ul").count(), groups.len(), "one flat list per group:\n{section}");
+        }
+        groups
+    }
+}
+
+fn assert_context_catalog_grouped(form: CatalogForm, text: &str) {
+    let groups = form.groups(text);
+    let headings: Vec<&str> = groups.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(headings, CTX_CATEGORIES, "one heading per category, in `categories:` order");
+    assert_eq!(groups, ctx_groups_in_process(), "each heading lists its group's members, flat, in order");
+
+    let members = |category: &str| -> &[String] {
+        &groups.iter().find(|(name, _)| name == category).expect("category rendered").1
+    };
+    let file_changes = members("File Changes");
+    assert_eq!(&file_changes[..3], ["dirty_files", "merge_conflicts", "dirty_source_code_files"]);
+    assert_eq!(file_changes.last().map(String::as_str), Some("current_package_area_has_dirty_files"));
+    assert_eq!(members("Invocation"), ["cwd"]);
+    assert_eq!(members("Repository").first().map(String::as_str), Some("repo"));
+    assert_eq!(members("Repository").last().map(String::as_str), Some("used_by"));
+    assert_eq!(members("Agent"), ["agent", "model"]);
+}
+
+macro_rules! verbose_context_catalog_is_grouped {
+    ($($name:ident: $output:literal, $form:expr;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                let text = run_schema_about(&["-v", "--output", $output]);
+                assert_context_catalog_grouped($form, &text);
+            }
+        )+
+    };
+}
+
+verbose_context_catalog_is_grouped! {
+    verbose_terminal_context_catalog_is_grouped_by_category: "terminal", CatalogForm::Terminal;
+    verbose_markdown_context_catalog_is_grouped_by_category: "markdown", CatalogForm::Markdown;
+    verbose_html_context_catalog_is_grouped_by_category: "html", CatalogForm::Html;
+}
+
+macro_rules! quiet_formatted_output_omits_context {
+    ($($name:ident: $output:literal;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                let text = run_schema_about(&["--output", $output]);
+                assert!(text.contains("Type System"), "{text}");
+                for absent in ["Context Variables", "ctx.cwd", "File Changes"] {
+                    assert!(!text.contains(absent), "`{absent}` needs --verbose:\n{text}");
+                }
+            }
+        )+
+    };
+}
+
+quiet_formatted_output_omits_context! {
+    quiet_terminal_schema_about_omits_context: "terminal";
+    quiet_plain_schema_about_omits_context: "plain";
+    quiet_markdown_schema_about_omits_context: "markdown";
+    quiet_markdown_plus_schema_about_omits_context: "markdown-plus";
+    quiet_html_schema_about_omits_context: "html";
+}
+
+/// A data output parsed into JSON terms.
+fn parse_data_output(format: &str, text: &str) -> serde_json::Value {
+    match format {
+        "json" => serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}")),
+        "json5" => biscuit_file::Json5::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}")).value().clone(),
+        "yaml" => serde_yaml_ng::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}")),
+        "toml" => {
+            let parsed: toml::Value = toml::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"));
+            serde_json::to_value(parsed).expect("TOML maps to JSON")
+        }
+        other => panic!("not a data output: {other}"),
+    }
+}
+
+fn assert_context_section_in_group_order(format: &str, verbose: bool) {
+    let mut args = vec!["--output", format];
+    if verbose {
+        args.insert(0, "-v");
+    }
+    let value = parse_data_output(format, &run_schema_about(&args));
+    let section = value["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .find(|section| section["id"] == "context_variables")
+        .unwrap_or_else(|| panic!("{format} (verbose: {verbose}) carries the context section: {value:#}"));
+    let entries = section["entries"].as_array().expect("entries");
+
+    let expected: Vec<(String, String)> = ctx_groups_in_process()
+        .into_iter()
+        .flat_map(|(category, members)| members.into_iter().map(move |name| (format!("ctx.{name}"), category.clone())))
+        .collect();
+    let names: Vec<&str> = entries.iter().map(|entry| entry["name"].as_str().expect("name")).collect();
+    let expected_names: Vec<&str> = expected.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, expected_names, "{format}: entries follow group, then member, order");
+
+    for (entry, (name, category)) in entries.iter().zip(&expected) {
+        let keys: Vec<&str> = entry.as_object().expect("entry object").keys().map(String::as_str).collect();
+        for key in &keys {
+            assert!(
+                ["name", "description", "example", "constraints", "details"].contains(key),
+                "{format}: {name} has unexpected key `{key}`"
+            );
+        }
+        for key in ["name", "description", "constraints", "details"] {
+            assert!(keys.contains(&key), "{format}: {name} lacks `{key}`");
+        }
+        let details: Vec<(&str, &str)> = entry["details"]
+            .as_array()
+            .expect("details")
+            .iter()
+            .map(|detail| (detail["name"].as_str().unwrap(), detail["value"].as_str().unwrap()))
+            .collect();
+        let detail_names: Vec<&str> = details.iter().map(|(detail, _)| *detail).collect();
+        assert_eq!(detail_names, ["type", "category", "required"], "{format}: {name}");
+        assert_eq!(details[1].1, category, "{format}: {name}");
+    }
+}
+
+macro_rules! data_output_carries_grouped_context {
+    ($($name:ident: $format:literal, $verbose:literal;)+) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_context_section_in_group_order($format, $verbose);
+            }
+        )+
+    };
+}
+
+data_output_carries_grouped_context! {
+    json_schema_about_context_in_group_order: "json", false;
+    json_verbose_schema_about_context_in_group_order: "json", true;
+    json5_schema_about_context_in_group_order: "json5", false;
+    json5_verbose_schema_about_context_in_group_order: "json5", true;
+    yaml_schema_about_context_in_group_order: "yaml", false;
+    yaml_verbose_schema_about_context_in_group_order: "yaml", true;
+    toml_schema_about_context_in_group_order: "toml", false;
+    toml_verbose_schema_about_context_in_group_order: "toml", true;
+}

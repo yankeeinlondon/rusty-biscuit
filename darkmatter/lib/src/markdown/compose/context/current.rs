@@ -387,9 +387,9 @@ impl CurrentAuthority {
             .into_iter()
             .map(|diagnostic| match diagnostic {
                 ContextMergeDiagnostic::PartialRuntimeCapture { area, detail } => {
-                    ComposeWarning::new(STAGE, format!("Partial runtime capture for {area}: {detail}"))
+                    ComposeWarning::routine_notice(STAGE, format!("Partial runtime capture for {area}: {detail}"))
                 }
-                other => ComposeWarning::new(STAGE, format!("{other:?}")),
+                other => ComposeWarning::routine_notice(STAGE, format!("{other:?}")),
             })
             .collect()
     }
@@ -868,7 +868,14 @@ mod tests {
 
         assert!(!authority.has_provider());
         assert_eq!(scope.resolve("current.branch", &context()).unwrap().unwrap(), None);
-        assert_eq!(authority.take_warnings().len(), 1);
+        let warnings = authority.take_warnings();
+        assert_eq!(warnings.len(), 1);
+        let warning = &warnings[0];
+        assert!(warning.message.contains("Partial runtime capture for current"));
+        let diagnostic = crate::markdown::compose::report_diagnostics::warning_diagnostic(warning);
+        assert!(diagnostic.event.occurrence().is_none());
+        assert_eq!(diagnostic.severity, crate::findings::Severity::Warning);
+        assert!(crate::markdown::compose::policy::BlockingPolicy::default().deny_all().blocks_warning(warning));
     }
 
     #[test]

@@ -5,8 +5,8 @@ description: |-
 
     `on-failure` chooses what follows: `ask` hands the diagnosis to the interactive `_pr/triage.md`, `fix` goes straight to `_pr/fix.md`, and `stop` ends the flow with the diagnosis.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: file(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: file(required; eager) -> the report file shared by every stage of the PR flow
     on-failure: enum(ask, fix, stop) -> what happens once the diagnosis is complete
     committed: boolean -> whether `commit.md` already ran in this invocation (a proxy chain can visit it only once)
 on-failure: ask
@@ -57,11 +57,11 @@ success:
               report: "{{ report }}"
               committed: "{{ committed }}"
 failure:
-    - when: "err.category == 'timeout'"
+    - when: "err.type == 'session' && err.subtype == 'timed-out'"
       then:
           - warn: "the diagnosing agent was stopped by a timeout ({{err.code}}); resuming its session"
           - resume: "You were stopped by a timeout. Continue the diagnosis from where you left off. If a step cannot finish in the time left, record what you established, lower `confidence` accordingly, and complete the report."
-    - message: "❌  diagnosing the blocked push of `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}}); the push log is at `{{log}}`"
+    - message: "❌  diagnosing the blocked push of `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}}); the push log is at `{{log}}`"
     - say: "Diagnosing the blocked push failed."
 ---
 

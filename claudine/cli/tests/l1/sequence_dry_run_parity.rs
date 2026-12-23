@@ -1,7 +1,7 @@
 //! A dry run reports the refusal the real run would stop at, with the same
 //! code, and invents none: each case runs the same file once for real
-//! (`--yolo`, stdin closed, no provider on `PATH`) and once as
-//! `--dry-run --json`.
+//! (`--yolo`, stdin closed, no provider on `PATH`, the marker `echo`
+//! approved by a shell rule) and once as `--dry-run --json`.
 //!
 //! The real run's `err.code` is read from its `finalize` record. Shell tasks
 //! only `echo` a marker, which the real run's stdout must not show: a refused
@@ -32,6 +32,7 @@ struct Pair {
 
 fn pair(root: &str, files: &[(&str, &str)]) -> Pair {
     let fixture = CliProcessFixture::named("sequence-dry-run-parity");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo task-ran\n");
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -54,14 +55,14 @@ fn pair(root: &str, files: &[(&str, &str)]) -> Pair {
         .unwrap()
         .iter()
         .map(|diagnostic| {
-            let file = diagnostic["source"]["file"].as_str().map(|file| {
+            let file = diagnostic["location"]["file"].as_str().map(|file| {
                 std::path::Path::new(file).file_name().unwrap().to_string_lossy().into_owned()
             });
             (
                 diagnostic["code"].as_str().unwrap().to_string(),
                 diagnostic["severity"].as_str().unwrap().to_string(),
                 file,
-                diagnostic["source"]["line"].as_u64(),
+                diagnostic["location"]["line"].as_u64(),
             )
         })
         .collect();
@@ -95,10 +96,10 @@ fn assert_refused(pair: &Pair, code: &str) {
 fn a_prompt_without_sequence_is_the_real_runs_refusal() {
     let pair = pair("prompt.md", &[("prompt.md", &format!("---\n{FINALIZE}---\nSummarize the change.\n"))]);
     assert_eq!(pair.real.code, Some(1), "{}", pair.real.stderr);
-    assert!(pair.real.stderr.contains("does not define a `sequence` property"), "{}", pair.real.stderr);
+    assert!(pair.real.stderr.contains("has no `sequence` property"), "{}", pair.real.stderr);
     assert_eq!(pair.real.err_code, None, "missing sequence is refused before lifecycle entry");
     assert_eq!(pair.dry_code, Some(2), "{:?}", pair.dry);
-    assert_eq!(errors(&pair), [("composition.sequence_undefined".to_string(), Some("prompt.md".to_string()), None)]);
+    assert_eq!(errors(&pair), [("sequence/missing".to_string(), Some("prompt.md".to_string()), None)]);
     assert_eq!(not_checked(&pair), 1, "{:?}", pair.dry);
 }
 
@@ -107,10 +108,10 @@ fn a_prompt_without_sequence_is_the_real_runs_refusal() {
 fn a_yaml_file_without_sequence_is_the_real_runs_refusal() {
     let pair = pair("data.yaml", &[("data.yaml", &format!("title: notes\n{FINALIZE}"))]);
     assert_eq!(pair.real.code, Some(1), "{}", pair.real.stderr);
-    assert!(pair.real.stderr.contains("does not define a `sequence` property"), "{}", pair.real.stderr);
+    assert!(pair.real.stderr.contains("has no `sequence` property"), "{}", pair.real.stderr);
     assert_eq!(pair.real.err_code, None, "missing sequence is refused before lifecycle entry");
     assert_eq!(pair.dry_code, Some(2), "{:?}", pair.dry);
-    assert_eq!(errors(&pair), [("composition.sequence_undefined".to_string(), Some("data.yaml".to_string()), None)]);
+    assert_eq!(errors(&pair), [("sequence/missing".to_string(), Some("data.yaml".to_string()), None)]);
 }
 
 /// An empty list is a sequence of no steps: both runs succeed.
@@ -130,8 +131,8 @@ fn a_roots_own_schema_failure_is_the_real_runs_refusal() {
         "kind: sequence\n$schema: {{ count: 'number(required)' }}\ncount: abc\n{FINALIZE}sequence:\n  - name: hello\n    shell: echo task-ran\n"
     );
     let pair = pair("seq.yaml", &[("seq.yaml", &root)]);
-    assert_refused(&pair, "composition.schema_validation");
-    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("seq.yaml".to_string()), Some(3))]);
+    assert_refused(&pair, "parameters/invalid-type");
+    assert_eq!(errors(&pair), [("parameters/invalid-type".to_string(), Some("seq.yaml".to_string()), Some(3))]);
 }
 
 /// A referenced sequence document whose own values fail its `$schema`
@@ -142,8 +143,8 @@ fn a_nested_owners_schema_failure_is_the_real_runs_refusal() {
     let child = "kind: sequence\n$schema: { count: 'number(required)' }\ncount: abc\nsequence:\n  - name: inner\n    shell: echo task-ran\n";
     let root = format!("kind: sequence\n{FINALIZE}sequence:\n  - name: nested\n    sequence: ./child.yaml\n");
     let pair = pair("seq.yaml", &[("seq.yaml", &root), ("child.yaml", child)]);
-    assert_refused(&pair, "composition.schema_validation");
-    assert_eq!(errors(&pair), [("composition.schema_validation".to_string(), Some("child.yaml".to_string()), Some(3))]);
+    assert_refused(&pair, "parameters/invalid-type");
+    assert_eq!(errors(&pair), [("parameters/invalid-type".to_string(), Some("child.yaml".to_string()), Some(3))]);
 }
 
 /// A prompt task under a failed owner still has its provider checked (the
@@ -159,9 +160,9 @@ fn a_failed_owners_prompt_task_is_not_previewed() {
     assert_eq!(pair.real.code, Some(1), "stderr:\n{}", pair.real.stderr);
     assert!(!pair.real.stdout.contains("Quantity"), "{}", pair.real.stdout);
     let codes: Vec<String> = errors(&pair).into_iter().map(|(code, ..)| code).collect();
-    assert_eq!(codes, ["composition.schema_validation", "composition.provider_not_installed"], "{:?}", pair.dry);
+    assert_eq!(codes, ["parameters/invalid-type", "agent/not-installed"], "{:?}", pair.dry);
     assert!(
-        pair.dry.iter().all(|(code, ..)| code != "composition.missing_properties"),
+        pair.dry.iter().all(|(code, ..)| code != "parameters/missing"),
         "inputs are not judged: {:?}", pair.dry
     );
 }

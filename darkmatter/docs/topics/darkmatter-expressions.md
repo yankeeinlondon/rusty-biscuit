@@ -111,12 +111,12 @@ The principles worth carrying around:
   `::map`/`::filter` scope is a document property; when nothing
   supplies it, it evaluates to `null` and renders empty. When no frontmatter
   key, caller input, or schema property declares its root, composition adds
-  the advisory `dm.expression.undeclared_property` once, unless the expression
+  the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` once, unless the expression
   handles the absence (`x || "d"`, `x ? … : …`, `is_null(x)`). See
   [Interpolation § Missing Variables](../inline/interpolation.md#missing-variables).
   A **member** that a value's known object type does not declare
   (`server.nmae` when `server` is `{ name: string }`) is also `null`, with its
-  own advisory, `dm.expression.undeclared_member`; see
+  own advisory, `interpolate/undefined-untyped` or `condition/undefined-untyped`; see
   [Misspelled members](#misspelled-members).
 
 Full detail lives under [Parsing](./schemas/parsing/index.md):
@@ -188,7 +188,7 @@ flowchart TD
     L -- yes --> LV["the nearest binding's value<br/>(possibly null)"]
     L -- no --> D{"document property<br/>present?"}
     D -- yes --> DV["the property's value"]
-    D -- no --> DN["null<br/>(advisory dm.expression.undeclared_property)"]
+    D -- no --> DN["null<br/>(advisory interpolate/undefined-untyped)"]
 ```
 
 The diagram classifies the **root** only. Each member selected after the root
@@ -199,7 +199,7 @@ A missing document property is a valid lookup, not an error, so an optional
 input needs no `||` fallback to be legal: `{{ plan ? 'plan: ' + plan : '' }}`
 renders empty when `plan` is unset. Use a fallback only to choose a default
 (`{{ title || 'Untitled' }}`). Compose reports an unhandled read of a property
-nothing declares as the advisory `dm.expression.undeclared_property`; it is a
+nothing declares as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`; it is a
 warning and stops composition only when `--deny` selects it.
 
 An expression is evaluated once, where it is written. Whatever it returns is
@@ -217,18 +217,37 @@ or caller binds a concrete non-null value. A property with a non-null literal
 default into a missing or `null` value, so `log: file(default(log.md))`
 makes `::file {{log}}` safe. (A default written as a `{{ }}` template does not
 count.) Otherwise use `required`, provide a concrete binding, or guard the
-directive:
+directive. A guard can be the directive's own `when=` or an enclosing
+`::block`:
 
 ```md
+::file "{{ log }}" when="log && file_exists(log)"
+
 ::block when="file_exists(log)"
 ::file {{log}}
 ::end-block
 ```
 
-For a whole-value `::file`, `::code`, or `::url` target, evaluation to `null`
-or `""` skips the directive with a compose warning. The guard above is applied
-before body interpolation, so it removes the directive and suppresses that
-warning. DMLS warns on statically nullable unguarded targets without executing
+For a whole-value `::file`, `::code`, or `::url` target, the single
+`{{ … }}` expression is the whole target, quoted or not. When it evaluates to
+`null` or `""`, the directive is skipped with one `transclude/missing`
+warning (`detail.reason` is `absent_target`, and `detail.failure` is
+`null_target` or `empty_target`). A target that
+mixes an expression with text, such as `"{{ dir }}/log.md"`, is a path
+template instead: a `null` `dir` gives `/log.md`, which is resolved like any
+path. The result of the expression is data, so a value that contains quotes,
+spaces, or `when=` cannot add an option or a directive.
+
+Every guard on the directive is decided before its target: each enclosing
+`::block`, `::map`, or `::filter` condition, a collection's item selection,
+and then the directive's own `when=`. A guard that does not hold removes the
+directive before its target is evaluated, so a `null` value or a missing file
+behind it produces no warning, even under `--deny all`. Both forms above
+therefore compose silently when `log` is unset or names no file. See
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the full order and the warning a constant-false guard gives.
+
+DMLS warns on statically nullable unguarded targets without executing
 the expression; unsupported expression or schema shapes remain unknown rather
 than being guessed nullable or safe. Any enclosing `when` that proves the
 target's property present on its true side counts as its guard (`log`,
@@ -238,7 +257,10 @@ same rules that excuse a missing shell placeholder (see
 [Guarded values](../inline/preflight-checks.md#guarded-values)); `!log`,
 `log || other`, `log != ''`, and a guard on a member such as `log.path` do
 not. A missing `log` is `null`, and `null != ''` is true, so `log != ''` lets
-a missing value through.
+a missing value through. The editor's check reads only enclosing regions, so
+it can still warn on a target guarded by its own `when=` that composition
+skips silently; wrap the directive in a `::block` with the same condition if
+you want the editor quiet as well.
 
 ## Operator Precedence
 
@@ -573,7 +595,7 @@ access returns `null` and never errors.
 When a value's type is known, Darkmatter checks each member you select from
 it. A name the type does not declare is almost always a typo, so composition
 and the editor (DMLS) report it as the advisory
-`dm.expression.undeclared_member`:
+`interpolate/undefined-untyped` or `condition/undefined-untyped`:
 
 ```markdown
 ---
@@ -593,7 +615,7 @@ span renders empty, exactly as it did before the check existed. The message
 says the **known type** does not declare the member; it does not promise the
 lookup always fails, because data supplied at run time can differ from its
 declared type. Under the default policy the warning never stops composition;
-`md compose --deny dm.expression.undeclared_member` (or `--deny all`) makes it
+`md compose --deny condition/undefined-untyped --deny interpolate/undefined-untyped` (or `--deny all`) makes it
 block (see [Policy](../cli/policy.md#diagnostics---deny)).
 
 The same check covers every value with a known type, not only frontmatter:
@@ -662,7 +684,7 @@ Every way of selecting a constant member is checked the same way:
 | `hosts[0].nmae`, `load_data("h.yaml", "{ name: string }[]")[0].nmae` | `nmae`: an index on an array keeps its element type |
 | `server.nmae.length` | `nmae` only: after an undeclared step the type is unknown, so later names are not reported |
 | `server[key].nmae` | nothing for `server[key]` (a computed key is not checked); `key` itself is an ordinary read |
-| `sever.name` | only the root advisory `dm.expression.undeclared_property` for `sever` |
+| `sever.name` | only the root advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` for `sever` |
 
 #### Handled absence
 
@@ -773,7 +795,7 @@ A member read before a failure is still reported with the failure. That holds
 when the failure is in the same expression, a later expression in the same
 text, a later frontmatter key, or a later stage. Here `nmae` is read before the
 data file turns out to be missing, so the failed composition carries one
-`dm.expression.undeclared_member` warning beside its error:
+`interpolate/undefined-untyped` or `condition/undefined-untyped` warning beside its error:
 
 ```markdown
 ::file ./notes.md when="[server.nmae, load_data('absent.yaml', 'string[]')]"
@@ -810,7 +832,7 @@ unresolved schema as soon as you type, before any resolved schema exists. A
 property whose whole type is still waiting on a slot is unknown and stays
 silent. Composition always resolves the schema before it evaluates any
 expression, so it checks members against the resolved schema; a composition
-that cannot resolve its schema fails with `dm.schema.slot_pending` before any
+that cannot resolve its schema fails with `internal/bug` before any
 member warning exists.
 
 ## Namespaces
@@ -849,7 +871,7 @@ There is no nesting: `current.ctx.x` and
 `current.env.x` name no member and fail as unknown paths.
 
 A dotted read of a member the document's host does not have fails when it is
-evaluated, reported under the code `dm.expression.unknown_current_member`
+evaluated, reported under the code `expression/unknown`
 wherever it is read, a `::map`/`::filter` callback included
 (`md compose --output json` shows it in `diagnostics`), and DMLS marks the
 same error on the member name as you type:
@@ -915,7 +937,7 @@ old expression still parses but reads the document.
 
 Rewrite `current_env.` to `env.` to read the document's captured environment.
 An old `current_env.X` with no `current_env` property renders empty and is
-reported as the advisory `dm.expression.undeclared_property`.
+reported as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`.
 
 ### The `fm` namespace
 
@@ -999,7 +1021,7 @@ value. Nothing rewrites documents automatically, because a property named
 
 Rewrite `doc.` to `fm.` where it meant the frontmatter, and `doc.doc` to `doc`
 (or `fm.doc`). An old `doc.x` with no `doc` property renders empty and is
-reported as the advisory `dm.expression.undeclared_property`.
+reported as the advisory `interpolate/undefined-untyped` or `condition/undefined-untyped`.
 
 ### The `local` namespace
 
@@ -1226,9 +1248,9 @@ recovered; everything else propagates:
 | --- | --- |
 | a data source names a file that does not exist | a malformed file reference, or an `as` type that is not valid |
 | an ordinary local read fails (the file cannot be read) | an imported contract that is missing or invalid: the schema `as` imports is not the data source |
-| an allowed remote read fails in transport: an HTTP error status such as `500`, a refused connection, a body that is not valid UTF-8 | `dm.data.unsupported_format`, `dm.data.invalid_options`, `dm.data.not_a_container`, `dm.data.row_shape_conflict`, `dm.data.this_import_rejected` |
-| `dm.data.malformed`: the file cannot be parsed, or its CSV/TSV header names cannot key rows | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
-| `dm.data.contract_mismatch`: the data does not fit `as` | policy refusals: a denied remote host (even when a cached copy exists), a redirect to a denied host, a warning made blocking by `--deny`, and schema slot refusals (approval required, denied, forbidden binding or function) |
+| an allowed remote read fails in transport: an HTTP error status such as `500`, a refused connection, a body that is not valid UTF-8 | `data/unsupported`, `data/invalid-option`, `data/invalid-option`, `data/ambiguous`, `data/not-allowed` |
+| `data/malformed`: the file cannot be parsed, or its CSV/TSV header names cannot key rows | parse errors, unknown functions, invalid callbacks, and calls the [call check](../inline/call-check.md) rejects |
+| `data/invalid-type`: the data does not fit `as` | policy refusals: a denied remote host (even when a cached copy exists), a redirect to a denied host, a warning made blocking by `--deny`, and schema slot refusals (approval required, denied, forbidden binding or function) |
 | | iteration and nested-composition limits, missing request context, unavailable host bindings |
 | | arithmetic failures, provider failures (such as `pr_list` with no remote), path-boundary refusals, glob failures, and a failure inside a nested composition such as `as_markdown` |
 
@@ -1240,14 +1262,14 @@ kind of failure that is not on the left is not recovered.
 A value that a call returns successfully but that does not fit the type its
 frontmatter property declares is judged later, by frontmatter validation, so
 `try` around the call never sees that failure. Give the call an `as` to make
-the shape a recoverable `dm.data.contract_mismatch`; see
+the shape a recoverable `data/invalid-type`; see
 [Typing data with the destination schema](./loading-data.md#typing-data-with-the-destination-schema).
 
 A request that is invalid for the format it asks for fails the same way
 when the file is missing: an extension that names no readable format
-(`dm.data.unsupported_format`), options that cannot apply to the format
-(`dm.data.invalid_options`), and a contract that cannot describe CSV or TSV
-rows (`dm.data.row_shape_conflict`). So
+(`data/unsupported`), options that cannot apply to the format
+(`data/invalid-option`), and a contract that cannot describe CSV or TSV
+rows (`data/ambiguous`). So
 `try(load_data("optional.xyz", "string[]"), [])` is still an error. Name the
 format to make a missing file an ordinary miss; see
 [Loading Data](./loading-data.md#files-that-may-be-missing).
@@ -1520,12 +1542,12 @@ Function names are **case-insensitive**: `has_key`, `HasKey`, and `haskey` all
 resolve to the same function.
 
 The authored source for this table is the function catalog
-[`schemas/partials/functions.yaml`](../../schemas/partials/functions.yaml),
+[`registration/partials/functions.yaml`](darkmatter/registration/partials/functions.yaml),
 read through `expression_function_catalog()`. Categories appear in the order of
 the catalog's `categories:` list and functions alphabetically within each
 category, one row per overload. The `Example` column shows every example: inline
 ones as `call ⇒ result` (a display-only one marked with its reason) and
-file-form ones from `schemas/partials/function-examples/`. Do not edit the
+file-form ones from `registration/partials/function-examples/`. Do not edit the
 generated table directly; run `just darkmatter regen-expr-doc` from the
 repository root to refresh it after changing the catalog.
 
@@ -1539,7 +1561,7 @@ to the catalog's, so the variable and the return of `recent_commits(count)` stay
 the same `string[]`:
 
 ```yaml
-# darkmatter/schemas/partials/context-variables.yaml
+# darkmatter/registration/partials/context-variables.yaml
 kind: schema
 types:
     recent-commits: "string[] -> …"
@@ -1677,6 +1699,10 @@ types:
 | Agentic CLIs | `has_agentic_cli(agent)` | Returns true when the named agentic CLI is installed on PATH, from the request's captured agent observation. Names are the Claudine provider roster slugs and their aliases; null is false. | `has_agentic_cli("claude")` ⇒ `true` (display only: result depends on the host PATH) |
 | Repository | `package(where)` | Returns the name of the package containing the path, from the captured repository observation. Returns empty text outside the repository, outside a monorepo, or when no package contains the path. | `package("darkmatter/lib/src/lib.rs")` ⇒ `"darkmatter"` (display only: result depends on the captured repository) |
 | Repository | `package_area(where)` | Returns the name of the package area containing the path, from the captured repository observation. Returns empty text outside the repository, outside a monorepo, or when no area contains the path. | `package_area("darkmatter/lib/src/lib.rs")` ⇒ `"darkmatter"` (display only: result depends on the captured repository) |
+| Blast Radius | `blast_radius([options])` | Compares the working tree of the document's Git checkout with a base and returns the version 1 blast-radius report. `base` is `default` (the point the branch left the default branch; the default), `head`, `upstream`, or a local ref or commit; `depth` (default 2) is how many reference steps are followed from each changed declaration; `document_roots` replaces the directories scanned for documents (`[]` scans none), an explicit relative root resolving beside the document. Runs only during composition: a dry run, validation, or the editor defers it, and a schema slot may not call it. | `blast_radius({base: "head", document_roots: []})` ⇒ `{version: 1, base: {requested: "head", commit: "0123456789abcdef0123456789abcdef01234567"}, changes: [], brackets: [], documents: [], coverage: [], diagnostics: []}` (display only: result depends on the working tree and history of the checkout) |
+| Blast Radius | `find_symbol(query)` | Returns the first declaration `get_symbols(query)` would return, or null when nothing matches. | `find_symbol("UserEvent")` ⇒ `{name: "UserEvent", qualified_name: "UserEvent", kind: "struct", path: "darkmatter/lib/src/user_events/event.rs", span: {line: 12, column: 1, end_line: 40, end_column: 2}}` (display only: result depends on the sources of the checkout) |
+| Blast Radius | `get_public_symbols()` | Returns the exported, non-test declarations of the document's package, else its package area, each spelled as the shortest name suffix a `blast-radius` entry resolves to it alone: functions first, then structs and classes, then enums, then the rest, each group in spelling order, at most 5,000 names. Outside a package or area the list is empty. The names are suggestions, not a current inventory: a command may answer from an index verified within the last hour, and the editor answers from the last index made, so the list is empty there until the scope is first indexed. | `get_public_symbols()` ⇒ `["attach", "UserEvent"]` (display only: result depends on the sources of the checkout) |
+| Blast Radius | `get_symbols(query)` | Returns the current declarations whose qualified names match a case-sensitive glob, ordered by qualified name, path, kind, and span. A name alone searches the document's package, else its package area, and outside both matches nothing; `path-glob#name-glob` searches the files the path glob selects in the checkout instead. The query may also be written `{name: "<glob>"}`. No match is `[]`. | `get_symbols("*Event")` ⇒ `[{name: "UserEvent", qualified_name: "UserEvent", kind: "struct", path: "darkmatter/lib/src/user_events/event.rs", span: {line: 12, column: 1, end_line: 40, end_column: 2}}]` (display only: result depends on the sources of the checkout) |
 | Network | `ipv4([filter])` | Returns the host's IPv4 addresses, excluding loopback and link-local, from the request's captured network observation. A valid CIDR filter selects addresses inside that network (and can include loopback or link-local); any other filter is a substring match over the default set. | `ipv4("192.168.0.0/16")` ⇒ `["192.168.10.5"]` (display only: result depends on the host interfaces) |
 | Network | `ipv6([filter])` | Returns the host's IPv6 addresses, excluding loopback and link-local; scoped addresses keep their %scope suffix. Filters behave as in ipv4. | `ipv6("::1/128")` ⇒ `["::1"]` (display only: result depends on the host interfaces) |
 | Network | `ping(address, [timeout])` | Sends one ICMP echo to an IP address and returns true when it replies within `timeout` milliseconds (default 100, at most 60000). Returns null with a warning when the address is not granted through --allow host=HOST, false when there is no reply, and an error when the host cannot send ICMP. | `ping("192.168.1.1", 250)` ⇒ `true` (display only: result depends on the network and the ICMP grant) |
@@ -1736,6 +1762,53 @@ whether a local path exists; they operate on the resolved path shape.
 - `absolute` and `relative` are local-only path transforms; they never perform
   remote egress.
 
+#### File values in expressions
+
+A property whose schema selects a local `file` carries two things: the
+**spelling** you see, which is the file's repository-relative path in the
+launch checkout (`sub/mod.md`), and the **identity** of the file that was
+selected. The spelling rules are in
+[Schema-selected `file` value materialization](darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization).
+Which one an expression uses depends on what it does with the value:
+
+| Use | What it gets | Example with `spec` spelled `sub/mod.md` |
+|---|---|---|
+| Prose, effective frontmatter, lifecycle messages, comparisons, string and path-shape functions (`dirname`, `basename`, `join`, `+`, …) | the spelling | `{{ spec }}` ⇒ `sub/mod.md`; `contains(ctx.dirty_files, spec)` compares `sub/mod.md` |
+| The file operand of `absolute`, `relative`, `file_exists`, `frontmatter`, `try_frontmatter`, `markdown_title`, `markdown_body_empty`, `validate_schema`, `load_data`, `link`, and `code_link` | the identity | `absolute(spec)` ⇒ `/work/repo/sub/mod.md` |
+
+The identity matters when the document reading the value has a same-named
+neighbor. A caller in `/work/repo` composes `docs/receiver.md` with
+`spec=sub/mod.md`, and `docs/sub/mod.md` also exists. Looked up again from
+`docs/`, the text `sub/mod.md` would select the neighbor; the bound value
+does not:
+
+| Expression in `docs/receiver.md` | Result |
+|---|---|
+| `{{ spec }}` | `sub/mod.md` |
+| `{{ absolute(spec) }}` | `/work/repo/sub/mod.md` |
+| `{{ frontmatter(spec, 'title') }}` | the title of `/work/repo/sub/mod.md` |
+| `{{ absolute('sub/mod.md') }}` | `/work/repo/docs/sub/mod.md`: a plain string follows ordinary lookup |
+
+Each function keeps its usual return value and errors. For a caller's lazy
+value whose file does not exist yet, `file_exists(spec)` is `false` even when
+the neighbor exists, because the bound file is the one asked about.
+
+The identity travels with a **copy** of the value: a nested member or list
+item, a lifecycle `set`, and a whole-value `with:` expression all carry it.
+Text that an operation **builds** is new text and has no identity:
+`dirname(spec) + '/plan.md'` is `sub/plan.md`, and a later read resolves it
+by ordinary lookup from the document that wrote it, which may select
+`docs/sub/plan.md`. To build a path beside the bound file, start from its
+absolute path:
+
+```yaml
+initialize:
+    - ensure_file: "{{ dirname(absolute(spec)) + '/implementation-log.md' }}"
+```
+
+Overwriting a value with a plain string, even one with the same text, drops
+its identity.
+
 #### Building Paths That Stay Anchored
 
 `absolute(file)` builds a path; it does not prove the file exists. With the
@@ -1764,8 +1837,8 @@ review: "{{ dirname(absolute(spec)) + '/review-1.md' }}"
 ---
 ```
 
-With `spec` = `/r/claudine/features/x/spec.md` and the document in
-`/r/prompts`, `review` is `/r/claudine/features/x/review-1.md` whether or not
+With `spec` bound to `/r/claudine/features/x/spec.md` (spelled
+`claudine/features/x/spec.md`) and the document in `/r/prompts`, `review` is `/r/claudine/features/x/review-1.md` whether or not
 that file exists yet, and `increment_file_index(review)` is
 `/r/claudine/features/x/review-2.md`. A relative input keeps the relative
 display form: `dirname("sub/x.md")` is `sub`.
@@ -1822,9 +1895,9 @@ is not a well-formed reference can only return `false`:
 {{ file_exists(path) }}         ← no warning, even with `path: string`
 ```
 
-Composition reports a `dm.expression.always_false_call` warning for it, with
+Composition reports a `expression/arguments/invalid-value` warning for it, with
 the file and line. The document still composes under the default policy;
-`--deny all` or `--deny dm.expression.always_false_call` makes the warning
+`--deny all` or `--deny expression/arguments/invalid-value` makes the warning
 blocking. DMLS shows the same warning at the literal. Only an authored literal
 is judged; a variable of type `string` never is. Finding it reads no file and
 runs no function.
@@ -2528,7 +2601,7 @@ for a direct `evaluate`.
 ```rust
 use darkmatter::markdown::compose::subtree::{InjectedGlobal, SubtreeCompose};
 
-let rendered = SubtreeCompose::new(&json!("{{ err.msg }}: {{ missing }}"), &document)
+let rendered = SubtreeCompose::new(&json!("{{ err.message }}: {{ missing }}"), &document)
     .with_global("err", InjectedGlobal::eager(json!({ "msg": "boom" })))
     .compose()?;
 assert_eq!(rendered, json!("boom: ")); // an absent property renders empty
@@ -2723,7 +2796,7 @@ function's declared overloads, and only then enters the handler.
 To add a function:
 
 1. Add its `function(...)` type to the catalog
-   [`schemas/partials/functions.yaml`](../../schemas/partials/functions.yaml):
+   [`registration/partials/functions.yaml`](darkmatter/registration/partials/functions.yaml):
    parameters, return type, `category(...)` (one listed in `categories:`),
    description, and examples. Overloads are a list of `function(...)` types.
 2. In the owning domain module, implement the handler and add one runtime binding

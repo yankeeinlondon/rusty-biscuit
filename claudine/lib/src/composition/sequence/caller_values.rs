@@ -1,12 +1,21 @@
-//! Values that cross a sequence call, with their file-resolution origins.
+//! A sequence scope as the sender of a call: its snapshot, its isolation, and
+//! the layers [`build_child_inputs`] makes of them.
+//!
+//! [`build_child_inputs`]: crate::composition::build_child_inputs
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
 use biscuit_file::FileResolutionContext;
-use darkmatter::markdown::compose::{CallerInputRecord, CallerInputRecords, OverrideOrigin};
+use darkmatter::markdown::compose::{CallerInputRecord, CallerInputRecords};
 use serde_json::{Map, Value};
 
-use crate::composition::{CallerInputLayers, LayeredOverrides};
+use crate::composition::{CallInputs, CallSender, CallerInputLayers, DocumentInputSnapshot, InvocationInputLayers};
+
+/// The step view's generated binding. It is the plan's, carried to a child
+/// through its own execution scope, and never part of the sender's document
+/// state.
+const STEP_BINDING: &str = "seq";
 
 pub(super) fn defaults_at(value: Option<&Value>, origin: &FileResolutionContext) -> CallerInputRecords {
     value.and_then(Value::as_object).into_iter().flatten()
@@ -15,97 +24,121 @@ pub(super) fn defaults_at(value: Option<&Value>, origin: &FileResolutionContext)
         .collect()
 }
 
-pub(super) fn isolated_keys(
-    caller: &std::path::Path,
-    callee: Option<&crate::composition::ResolvedCompositionSource>,
-    context: &FileResolutionContext,
-) -> BTreeSet<String> {
-    let mut keys = super::source::caller_isolated_keys(caller, &context.for_source(caller)).as_ref().clone();
-    if let Some(callee) = callee {
-        keys.extend(crate::composition::schema::document_isolated_keys(
-            &callee.markdown, &callee.resolved_path, &context.for_source(&callee.resolved_path),
-        ).iter().cloned());
-    }
-    keys
-}
-
-/// An inline or selected sequence has no installed document schema. Its
-/// inline declaration can still isolate values at that container's edges.
+/// What an inline or selected sequence isolates as a sender. It has no
+/// installed document schema, so Darkmatter's baseline, Claudine's registered
+/// sequence controls, and its own inline declaration decide.
 pub(super) fn inline_isolation(
     check: Option<&super::declarations::PreparedSequenceSchema>,
-) -> std::sync::Arc<BTreeSet<String>> {
-    let mut keys = std::sync::Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys());
+) -> Arc<BTreeSet<String>> {
+    static CONTROLS: OnceLock<Arc<BTreeSet<String>>> = OnceLock::new();
+    let mut keys = Arc::clone(CONTROLS.get_or_init(|| {
+        let mut keys = darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys().as_ref().clone();
+        keys.extend(darkmatter::markdown::schemas::isolated_keys_in_json(
+            &crate::composition::schema::shipped::formal_sequence_kind().json_schema,
+        ));
+        Arc::new(keys)
+    }));
     if let Some(check) = check {
-        std::sync::Arc::make_mut(&mut keys).extend(check.isolated_keys().cloned());
+        Arc::make_mut(&mut keys).extend(check.isolated_keys().cloned());
     }
     keys
 }
 
-/// The defined channel overlays the callee's authored state. Defaults reach
-/// preparation separately so a callee's authored value can still win.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn called_layers<'a>(
-    inherited: impl Iterator<Item = (&'a String, &'a Value)>,
-    explicit: &Map<String, Value>,
-    isolated: &BTreeSet<String>,
-    origin: &FileResolutionContext,
-    caller_origin: &FileResolutionContext,
-    parent: Option<&CallerInputLayers>,
-    defaults: CallerInputRecords,
-    defined: &BTreeSet<String>,
-    owner_defaults: Option<&Value>,
-) -> CallerInputLayers {
-    let mut layers = CallerInputLayers::new(origin.clone());
-    let parent_overrides = parent.map(CallerInputLayers::layered_overrides);
-    let owner_defaults = owner_defaults.and_then(Value::as_object);
-    let mut overrides = LayeredOverrides::default();
-    for (key, value) in inherited {
-        if isolated.contains(key) || value.is_null() || super::reserved::ROOT_OVERLAY_KEYS.contains(&key.as_str())
-            || super::reserved::is_declaration_write(key)
-        {
-            continue;
-        }
-        let parent_record = parent.and_then(|parent| parent.caller_input_records.get(key)).filter(|record| !record.raw().is_null());
-        let is_fallback = parent.is_some_and(|parent| parent.data_defaults.contains_key(key))
-            || owner_defaults.and_then(|values| values.get(key)).is_some_and(|value| !value.is_null());
-        // Preparation can coerce a default before the next call reads it.
-        if parent_record.is_none() && !defined.contains(key) && is_fallback {
-            continue;
-        }
-        let record = parent_record.filter(|record| {
-            parent_overrides.as_ref().and_then(|parent| parent.values().get(key)) == Some(value)
-                || record.raw() == value
-        });
-        let context = record.map_or(caller_origin, CallerInputRecord::origin);
-        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), context.clone()));
-        let supplier = parent.and_then(|parent| parent.value_suppliers.get(key).cloned()).or_else(|| {
-            parent_overrides.as_ref().and_then(|parent| {
-                parent.values().get(key).map(|raw| parent.supplier_for(key, raw))
-            })
-        });
-        if let Some(supplier) = supplier {
-            overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier);
-        } else {
-            overrides.insert(OverrideOrigin::Data, key.clone(), value.clone());
-        }
+/// The sequence scope making a call.
+pub(super) struct Sender<'a> {
+    /// The keys every schema governing the scope isolates.
+    pub isolation: &'a Arc<BTreeSet<String>>,
+    /// The file context of the document the scope's own values are written in.
+    pub context: &'a FileResolutionContext,
+    /// The layers the scope itself was handed.
+    pub received: Option<&'a CallerInputLayers>,
+    /// The frontmatter the scope's own document wrote; `None` for a scope
+    /// with no document of its own.
+    pub authored: Option<&'a Map<String, Value>>,
+}
+
+impl Sender<'_> {
+    /// The scope's snapshot over `values`, its live state at the call.
+    pub(super) fn snapshot<'v>(&self, values: impl Iterator<Item = (&'v String, &'v Value)>) -> DocumentInputSnapshot {
+        let values: Map<String, Value> = values
+            .filter(|(key, _)| key.as_str() != STEP_BINDING)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        DocumentInputSnapshot::of_state(values, self.context.clone(), self.received, self.authored).with_isolation(Arc::clone(self.isolation))
     }
-    // A runtime write can change fm.model without displacing a pinned model.
-    if !isolated.contains("model") && let Some(parent) = parent {
-        let pinned = match parent.caller_input_records.get("model") {
-            Some(model) => model.is_explicit().then(|| model.clone()),
-            None => parent_overrides.as_ref().and_then(|overrides| overrides.values().get("model"))
-                .filter(|_| !parent.data_override_keys.contains("model"))
-                .map(|model| CallerInputRecord::new(model.clone(), parent.file_resolution_context.clone()).explicit()),
-        };
-        if let Some(model) = pinned {
-            layers.caller_input_records.insert("model".into(), model);
-        }
+
+    /// [`Self::snapshot`] over `state`, keeping the files its values are
+    /// bound to, so a value the scope selected reaches the callee as that
+    /// file rather than as text to look up again.
+    pub(super) fn bound_snapshot(&self, state: &darkmatter::markdown::compose::SharedFrontmatter) -> DocumentInputSnapshot {
+        self.snapshot(state.iter()).with_file_values(state.bindings().clone())
     }
-    overrides.extend(&LayeredOverrides::task_with(explicit));
-    for (key, value) in explicit {
-        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), origin.clone()).explicit());
+
+    /// The scope as the sender of the `proxy` and `prep` calls its own
+    /// lifecycle makes, holding `state`: its state at the event, with the
+    /// files its values are bound to.
+    pub(super) fn call_sender(&self, state: &darkmatter::markdown::compose::SharedFrontmatter) -> CallSender {
+        CallSender::new(self.bound_snapshot(state), self.invocation())
     }
-    layers.data_defaults = defaults.into_iter().filter(|(key, _)| !isolated.contains(key)).collect();
-    layers.set_layered_overrides(overrides);
-    layers
+
+    /// The invocation's own inputs, as the layers the scope was handed
+    /// carry them.
+    pub(super) fn invocation(&self) -> InvocationInputLayers {
+        self.received.map_or_else(|| InvocationInputLayers::new(self.context.clone()), InvocationInputLayers::from_layers)
+    }
+
+    /// The layers the document a task of this scope calls receives: `with`
+    /// and `call_defaults` are the task's own, written in `call`.
+    pub(super) fn call(
+        &self,
+        snapshot: &DocumentInputSnapshot,
+        with: &Map<String, Value>,
+        with_files: &darkmatter::markdown::compose::FileValueBindings,
+        call_defaults: &CallerInputRecords,
+        call: &FileResolutionContext,
+    ) -> CallerInputLayers {
+        self.build(snapshot, CallInputs::task(Some(with), call).with_defaults(call_defaults).with_file_values(with_files))
+    }
+
+    fn build(&self, snapshot: &DocumentInputSnapshot, call: CallInputs<'_>) -> CallerInputLayers {
+        let invocation = self.received.map_or_else(|| InvocationInputLayers::new(call.context().clone()), InvocationInputLayers::from_layers);
+        crate::composition::build_child_inputs(snapshot, call, &invocation)
+    }
+}
+
+/// The layers a root's whole `sequence:` reference hands the document it
+/// names. It is a call like a task's, with no `with:` of its own, so moving
+/// an inline list into the file it references changes nothing about what the
+/// list reads.
+///
+/// The referrer's state is its prepared values when `prepared` and `options`
+/// carries a captured context, else its authored values under its own
+/// inputs: what [`owner_values`](super::document::owner_values) reads for
+/// the referenced document itself.
+///
+/// ## Errors
+///
+/// The referrer's preparation errors.
+pub(super) fn whole_reference_layers(
+    referrer: &crate::composition::ResolvedCompositionSource,
+    options: &super::SequenceSourceOptions<'_>,
+    prepared: bool,
+) -> Result<CallerInputLayers, crate::composition::CompositionError> {
+    let context = options.file_resolution_context();
+    let received = options.caller_layers();
+    let authored: Map<String, Value> = referrer.markdown.frontmatter().as_map().iter()
+        .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
+        .collect();
+    let prepared = match prepared {
+        true => super::document::prepared_owner_values(options, None, || Ok(std::borrow::Cow::Borrowed(referrer)))?,
+        false => None,
+    };
+    let (values, files) = match prepared {
+        Some(prepared) => (prepared.values, prepared.file_values),
+        None => (received.map_or_else(|| authored.clone(), |layers| layers.folded_values(Some(&authored))), Default::default()),
+    };
+    let isolation = Arc::new(super::source::caller_isolated_keys(&referrer.resolved_path, context));
+    let sender = Sender { isolation: &isolation, context, received, authored: Some(&authored) };
+    let snapshot = sender.snapshot(values.iter()).with_file_values(files);
+    Ok(sender.call(&snapshot, &Map::new(), &Default::default(), &CallerInputRecords::default(), context))
 }

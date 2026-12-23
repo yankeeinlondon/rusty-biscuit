@@ -79,8 +79,8 @@ pub enum EditError {
     #[error("`{editor}` is a terminal editor, and a {context} has no interactive terminal; set `gui: true` to use a GUI editor")]
     NoInteractiveSurface { editor: String, context: &'static str },
     /// A terminal editor needs a terminal the host does not have.
-    #[error("`{editor}` is a terminal editor and needs an interactive terminal, but {reason}")]
-    NoInteractiveTerminal { editor: String, reason: &'static str },
+    #[error("`{editor}` is a terminal editor and needs an interactive terminal, but {}", reason.text())]
+    NoInteractiveTerminal { editor: String, reason: TerminalShortfall },
     /// A GUI editor needs a display session.
     #[error("`{editor}` opens a window, and no display session is available")]
     NoDisplaySession { editor: String },
@@ -117,6 +117,45 @@ pub enum EditError {
     /// cancelled while it was open ([`EditorError::Cancelled`]).
     #[error(transparent)]
     Editor(#[from] EditorError),
+}
+
+/// Which part of an interactive terminal the host lacks for a terminal editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalShortfall {
+    /// stdin carries the prompt or document, so it cannot be lent.
+    StdinReserved,
+    #[allow(missing_docs)]
+    StdinNotTerminal,
+    #[allow(missing_docs)]
+    StdoutNotTerminal,
+    /// The editor's output goes to stderr, which is not a terminal.
+    StderrNotTerminal,
+    #[allow(missing_docs)]
+    NotForeground,
+}
+
+impl TerminalShortfall {
+    /// The native wording, used by `Display`.
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::StdinReserved => "stdin carries the prompt or document",
+            Self::StdinNotTerminal => "stdin is not a terminal",
+            Self::StdoutNotTerminal => "stdout is not a terminal",
+            Self::StderrNotTerminal => "stderr, where the editor's output goes, is not a terminal",
+            Self::NotForeground => "the process is not in the terminal's foreground",
+        }
+    }
+
+    /// The snake_case token a user event carries.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::StdinReserved => "stdin_reserved",
+            Self::StdinNotTerminal => "stdin_not_terminal",
+            Self::StdoutNotTerminal => "stdout_not_terminal",
+            Self::StderrNotTerminal => "stderr_not_terminal",
+            Self::NotForeground => "not_foreground",
+        }
+    }
 }
 
 impl EditError {
@@ -251,15 +290,15 @@ impl ProcessEditorService {
         }
         let markdown = self.facts.output == EditorOutput::MarkdownDocument;
         let missing = if self.facts.stdin_reserved {
-            Some("stdin carries the prompt or document")
+            Some(TerminalShortfall::StdinReserved)
         } else if !self.probe.stdin_tty {
-            Some("stdin is not a terminal")
+            Some(TerminalShortfall::StdinNotTerminal)
         } else if !self.probe.stdout_tty {
-            Some("stdout is not a terminal")
+            Some(TerminalShortfall::StdoutNotTerminal)
         } else if markdown && !self.probe.stderr_tty {
-            Some("stderr, where the editor's output goes, is not a terminal")
+            Some(TerminalShortfall::StderrNotTerminal)
         } else if !self.probe.foreground {
-            Some("the process is not in the terminal's foreground")
+            Some(TerminalShortfall::NotForeground)
         } else {
             None
         };
@@ -277,11 +316,33 @@ impl ProcessEditorService {
 
 fn creation_error(error: EffectError) -> EditError {
     match error {
-        EffectError::Io { path, source } => EditError::Io {
+        EffectError::Write { path, source } => EditError::Io {
             operation: "create",
             path,
             source,
         },
         other => EditError::Containment(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_exclusive_create_preserves_its_parent_and_write_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("occupied");
+        std::fs::write(&parent, "keep").unwrap();
+        let error = create_new_guarded(dir.path(), &parent.join("child")).map_err(creation_error).unwrap_err();
+        let EditError::Io { operation, path, .. } = &error else { panic!("{error:?}") };
+        assert_eq!(*operation, "create");
+        assert_eq!(path, &parent);
+        let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
+        assert_eq!(event.facts().detail()["operation"], "create");
+        assert_eq!(event.facts().detail()["path"], biscuit_file::to_forward_slash_string(&parent));
+        assert_eq!(event.facts().detail()["reason"], "edit_io");
+        assert_eq!(std::fs::read_to_string(parent).unwrap(), "keep");
     }
 }

@@ -11,39 +11,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::{ExpressionError, RemoteReadKind};
 use crate::markdown::compose::remote_fetch::{RemoteFetchFailure, RemoteFetchRuntime};
 
-/// Caller-owned identity retained after a schema-selected file value is projected.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CallerFileProvenance {
-    pub property: String,
-    pub reference: String,
-    pub origin: biscuit_file::FileResolutionContext,
-    pub candidate: PathBuf,
-    pub candidate_provenance: biscuit_file::RootProvenance,
-}
-
-/// The caller file values a composition projected, keyed by the occurrence
-/// (`/spec`, `/inputs/0`) of the property that holds each one, with the
-/// caller's spelling and the context that spelled it.
-///
-/// A composition reports them ([`ComposeReport::caller_file_origins`]) so a
-/// host that evaluates expressions over the composed values outside the
-/// pipeline (a sequence list's `template:`) can attribute a file-reference
-/// failure of such a value to its caller
-/// ([`ResolutionContext::with_caller_file_origins`]). They change no
-/// resolution: the projected value is already the caller's file.
-///
-/// [`ComposeReport::caller_file_origins`]: crate::markdown::compose::ComposeReport::caller_file_origins
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CallerFileOrigins(pub(crate) HashMap<String, CallerFileProvenance>);
-
-impl CallerFileOrigins {
-    /// Whether no caller file value was projected.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 type ProviderQueryResult = Result<Value, ExpressionError>;
 type ProviderQuerySlot = Arc<OnceLock<ProviderQueryResult>>;
 
@@ -127,13 +94,24 @@ pub struct ResolutionContext {
     pub(crate) host_globals: Option<super::HostGlobals>,
     /// Collection callbacks share the enclosing request or standalone context's allowance.
     pub(crate) iteration: super::iteration::IterationBudget,
-    /// Projected property/array occurrences mapped back to their immutable caller records.
-    pub(crate) caller_file_provenance: HashMap<String, CallerFileProvenance>,
-    /// Caller record selected from the source expression for the active filesystem call.
-    pub(crate) active_caller_file_provenance: Option<CallerFileProvenance>,
+    /// The files bound to the document's frontmatter, keyed from its root. A
+    /// lookup with no bindings of its own answers a property read from these
+    /// ([`EvaluationLookup::file_bindings`](super::EvaluationLookup::file_bindings)).
+    pub(crate) file_values: crate::markdown::compose::FileValueBindings,
+    /// The file bound to the operand of the filesystem call being dispatched.
+    pub(crate) active_file_value: Option<crate::markdown::compose::FileValue>,
     /// The read gate of a schema slot's evaluation; `None` everywhere else,
     /// which leaves every read as it is (see [`super::read_gate`]).
     pub(crate) slot_gate: Option<Arc<dyn super::read_gate::ReadGate>>,
+    /// The validated document's scope, which a schema slot's symbol queries
+    /// search instead of the defining schema file's; `None` everywhere else,
+    /// where the evaluating document's own scope applies.
+    pub(crate) document_scope: Option<Arc<super::functions::blast_radius::DocumentScope>>,
+    /// How the symbol queries read the symbol index: analyzing what is
+    /// missing by default; from stored rows alone at a published generation
+    /// in an editor's slot resolution (an editor observation always reads
+    /// stored rows alone).
+    pub(crate) symbol_reading: crate::blast_radius::SymbolReading,
     /// An editor observation's guarded reads; `None` everywhere else, which
     /// leaves every read as it is (see [`super::editor_reads`]).
     pub(crate) editor: Option<Arc<super::editor_reads::EditorReads>>,
@@ -184,9 +162,11 @@ impl ResolutionContext {
             file_resolution_context: context,
             host_globals: None,
             iteration: super::iteration::IterationBudget::new(Default::default()),
-            caller_file_provenance: HashMap::new(),
-            active_caller_file_provenance: None,
+            file_values: Default::default(),
+            active_file_value: None,
             slot_gate: None,
+            document_scope: None,
+            symbol_reading: crate::blast_radius::SymbolReading::default(),
             editor: None,
             passive: None,
             lists: Default::default(),
@@ -205,11 +185,15 @@ impl ResolutionContext {
         self
     }
 
-    /// Attributes a file read of a composed caller file value to its caller
-    /// ([`CallerFileOrigins`]), replacing any origins the context held.
+    /// Binds the files a composition selected for its frontmatter
+    /// ([`ComposeReport::file_values`]), replacing any the context held, so an
+    /// expression a host evaluates over the composed values reads a bound
+    /// property's file rather than looking its text up again.
+    ///
+    /// [`ComposeReport::file_values`]: crate::markdown::compose::ComposeReport::file_values
     #[must_use]
-    pub fn with_caller_file_origins(mut self, origins: &CallerFileOrigins) -> Self {
-        self.caller_file_provenance = origins.0.clone();
+    pub fn with_file_values(mut self, bindings: &crate::markdown::compose::FileValueBindings) -> Self {
+        self.file_values = bindings.clone();
         self
     }
 
@@ -473,9 +457,12 @@ impl ResolutionContext {
             return remote_fetch.cached_provider_query(key, query);
         }
         let slot = {
-            let mut queries = self.provider_queries.lock().map_err(|_| ExpressionError::Other {
-                function: function.to_string(),
-                message: "provider query cache lock was poisoned".to_string(),
+            let mut queries = self.provider_queries.lock().map_err(|_| {
+                ExpressionError::failed(
+                    function,
+                    "provider query cache lock was poisoned",
+                    super::FunctionFault::new(super::FunctionRule::InternalDefect).with("defect", "lock_poisoned"),
+                )
             })?;
             queries.entry(key).or_default().clone()
         };
@@ -524,7 +511,7 @@ impl ResolutionContext {
     ///   or the fetch failed.
     pub(crate) fn fetch_remote_text(&self, raw: &str) -> Result<Option<String>, RemoteTextError> {
         let invalid = |e: url::ParseError| {
-            RemoteTextError::Failed(RemoteFetchFailure::new(RemoteReadKind::InvalidReference, format!("invalid URL {raw:?}: {e}")))
+            RemoteTextError::Failed(RemoteFetchFailure::new(RemoteReadKind::InvalidReference, super::RemoteCause::InvalidUrl, format!("invalid URL {raw:?}: {e}")))
         };
         // An editor observation answers only from a fresh cache entry and
         // never registers or starts a fetch.
@@ -550,6 +537,7 @@ impl ResolutionContext {
             // runtime's own failure, never the source's.
             Ok(None) => Err(RemoteTextError::Failed(RemoteFetchFailure::new(
                 RemoteReadKind::Infrastructure,
+                super::RemoteCause::NotRegistered,
                 format!("remote URL {raw:?} could not be fetched"),
             ))),
             // An invalid configuration keeps its own located message.
@@ -689,7 +677,7 @@ fn resolve_document_file_ref_first_candidate(
     ) -> Result<Vec<biscuit_file::ResolutionCandidate>, FileReferenceError>,
 ) -> Result<PathBuf, FileReferenceError> {
     let ctx = document_file_context(cwd, request_context);
-    if let Some(path) = file_ref.resolve_in_context(&ctx)? {
+    if let Some(path) = simplified_schema::file_context::resolve_observed(file_ref, &ctx)? {
         return Ok(path);
     }
     // Clean miss: the path shape is the first candidate the shared plan would

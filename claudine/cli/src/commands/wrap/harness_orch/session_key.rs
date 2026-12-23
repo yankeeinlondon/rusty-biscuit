@@ -5,10 +5,12 @@
 //! if that refresh changes any property the provider fixed when it opened the
 //! session, the old session and the new plan disagree. This module reads the
 //! resolved launch state the harness is about to execute — the effective child
-//! environment ([`AttemptLaunch::env`], already carrying the R6 target-launch
-//! `env_overrides` overlay) plus the canonical argv and the invocation's mode
-//! flags — into a [`SessionCompatibilityKey`] the loop stores with the live
-//! session and re-derives on the resume attempt to compare.
+//! environment ([`super::resolve_launch_env`], already carrying the R6
+//! target-launch `env_overrides` overlay, and the same map the launch is
+//! spawned with) plus the canonical argv and the invocation's mode flags —
+//! into a [`SessionCompatibilityKey`] the loop stores with the live session and
+//! re-derives on the resume attempt to compare, before the resume's argv is
+//! assembled.
 //!
 //! ## Which facets are authoritative
 //!
@@ -21,20 +23,19 @@
 //!   disk, so each of these facets moves when the refreshed frontmatter or body
 //!   moves it, which is what makes the AC15 refusal reachable rather than latent.
 //! - **Environment-derived** (`model`, and the environment MCP signals): read
-//!   from [`AttemptLaunch::env`], the exact child environment the provider is
-//!   spawned with — the effective value *after* the rebuild overlays its
-//!   `AGENT`/`MODEL`/`YOLO` env.
+//!   from the exact child environment the provider is spawned with — the
+//!   effective value *after* the rebuild overlays its `AGENT`/`MODEL`/`YOLO`
+//!   env.
 //! - **Argv-derived** (`system_prompt`, the argv MCP flags): read from the
 //!   invocation's *canonical* argv — the pre-resume-normalization argv, the same
 //!   for the session-opening attempt and the resume attempt. It is deliberately
-//!   NOT [`AttemptLaunch::args`]: the resume path re-points argv at the provider's
-//!   resume entrypoint, appends the forwarded provider tail once, and carries
-//!   through only a small allowlist of Claudine's own flags
-//!   (`resume::assemble_resume_args`), intentionally dropping the system-prompt
-//!   and MCP flags because the live session already holds them. Comparing the
-//!   resume's stripped argv against the opener's full argv would flag every such
-//!   resume as incompatible — a false refusal. The canonical argv keeps the
-//!   comparison apples-to-apples. The forwarded tail is invocation-fixed and
+//!   NOT the launched argv: the resume path re-points argv at the provider's
+//!   resume entrypoint, appends the forwarded provider tail once, and repeats
+//!   only the injected options the profile's `ResumeSettings` replays
+//!   (`resume::assemble_resume_args`), leaving out settings the live session
+//!   retains. Comparing the resume's argv against the opener's full argv would
+//!   flag every such resume as incompatible — a false refusal. The canonical
+//!   argv keeps the comparison apples-to-apples. The forwarded tail is invocation-fixed and
 //!   present in both canonical argvs, so it can never make a resume look
 //!   incompatible. A consequence worth knowing: the
 //!   argv is invocation-fixed and the system prompt was already *composed* into
@@ -58,8 +59,8 @@
 //!   the target provider's own plan after a move. The facet folds the whole
 //!   plan: the reason set, the provider-owned environment patch (the selector
 //!   and any state it pins), the provider-visible root, and the excluded
-//!   resource set. It is read from the plan rather than from
-//!   [`AttemptLaunch::env`] because the exclusions and the reason set never
+//!   resource set. It is read from the plan rather than from the child
+//!   environment because the exclusions and the reason set never
 //!   reach the environment, and they decide which configuration and resources
 //!   the provider sees.
 //! - **Provider-contributed** ([`SessionCompatibilityKey::extra`]): not yet
@@ -76,7 +77,6 @@ use claudine::provider::Provider;
 use claudine::provider_overlay::OverlayPlan;
 
 use super::super::profile::WrapperProfile;
-use super::AttemptLaunch;
 
 /// Inline system-prompt delivery flags: the value following each is the prompt
 /// content itself, delivered to the provider verbatim, and is hashed as the
@@ -97,10 +97,10 @@ const SYSTEM_PROMPT_FILE_FLAGS: &[&str] = &[
 /// run with.
 ///
 /// `canonical_args` is the invocation's pre-resume-normalization argv (the same
-/// for the session-opening and resume attempts); `launch` is the resolved bundle
-/// [`super::build_harness_launch`] produced, whose [`AttemptLaunch::env`] is the
-/// exact effective child environment. See the module docs for why the argv
-/// facets read `canonical_args` rather than [`AttemptLaunch::args`].
+/// for the session-opening and resume attempts); `child_env` is the effective
+/// child environment [`super::resolve_launch_env`] produced, which the launch
+/// is spawned with. See the module docs for why the argv facets read
+/// `canonical_args` rather than the launched argv.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn session_compat_key(
     provider: Provider,
@@ -113,11 +113,10 @@ pub(crate) fn session_compat_key(
     structured_codex: bool,
     canonical_args: &[String],
     document_mcp_tags: &[String],
-    launch: &AttemptLaunch,
+    child_env: &HashMap<OsString, OsString>,
     write_posture: Option<&str>,
     overlay: Option<&OverlayPlan>,
 ) -> SessionCompatibilityKey {
-    let child_env = &launch.env;
     SessionCompatibilityKey {
         provider: provider.as_slug().to_string(),
         model: child_env_value(child_env, "MODEL"),

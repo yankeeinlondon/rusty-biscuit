@@ -82,10 +82,13 @@ full preparation. Its null rules mirror the full admission (a null
 refused), and `tests/l1/member_envelope.rs::the_closed_key_sets_are_the_definitions_keys`
 pins `MemberKind::keys` to the definition files; edit both together.
 A namespace file's whole check is `resolve::prepare_namespace_document`
-(admission + `resolve_namespace_payload` + one-object), shared by
-registration (`namespaces::prepare_one`) and the `namespace-schema` kind
-check (`yaml_documents/semantic.rs`), which is why `md schema validate` and
-DMLS skip resolving it as a schema target.
+(admission + `resolve_namespace_payload` + one-object +
+`check_declared_types`, unused `types` included), run by the
+`namespace-schema` kind check (`yaml_documents/semantic.rs`), which is why
+`md schema validate` and DMLS skip resolving it as a schema target.
+Registration (`namespaces::prepare_one`) runs the same steps apart:
+`resolve_namespace_document` (all but the last), then
+`registration::declared_types`, which an embedded load defers.
 
 Null carriers are absent: a null `description`/`categories`/`types` is
 omitted (except in a callable catalog, which refuses it; see below), a tagged `$schema: null` beside a usable `types` table is a
@@ -150,6 +153,8 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   (Darkmatter: `current` only); whole-YAML loading
   reaches the same refusal through the `namespace-schema` kind check
   (`prepare_namespace_document`, see above).
+  `prepare_embedded_namespace_document` is the same preparation for
+  compiled-in text, and lowers the whole `types` table as well.
   `resolve.rs::resolve_namespace_payload` resolves `$schema` beside the
   private `types` through the trigger-payload path (`InlineOwner::Trigger`),
   so the file owns its inline types and no other file reaches them. Naming a
@@ -161,6 +166,38 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   (`darkmatter/lib/src/config/registration/namespaces.rs`), not this crate's.
   Tests: `kind_envelopes.rs` (`namespace_schema_*`,
   `files::a_namespace_file_is_refused_*`).
+- **Namespace categories.** An optional `categories:` list
+  (`NamespaceSchemaDocument::categories: Option<Vec<NamespaceCategory>>`,
+  authored order, each with its line/column) restricts the `category(...)`
+  names the namespace carries; omitted or `null` checks nothing. List shape
+  is judged on the *written* YAML before soft conversion
+  (`member_envelope::written_category_list`, surfaced by
+  `yaml_documents::namespace_category_list_problem`): nonempty, strings only
+  (`- 5` refused, `- "5"` is `5`), so direct validation and host-bundle
+  registration agree. Entry grammar (blank name, blank `->` description,
+  duplicate trimmed name) maps `CatalogFault`s to
+  `NamespaceCategoryReason` in `simplified/standalone.rs::namespace_reason`.
+  Membership is `resolve/namespace_categories.rs`: `stamping` records each
+  `CategoryAnnotation`'s writer (first stamp wins) while the namespace is
+  resolved, then `verdict` walks local `types` (used or not) and the
+  effective `$schema` (members, patterns, list/tuple children, union arms,
+  reached definitions, recursive ones once); exact, case-sensitive; first
+  violation wins; no file is reopened to locate it.
+  `visit_category_annotations` is the same walk for a host re-checking a
+  stored catalog. Invariants: an unreached library declaration adds no
+  requirement; a local member replacing an inherited one drops its
+  annotation; `extend: true` is checked against its own list only; the
+  annotation never asserts on values. Failure is
+  `SchemaError::NamespaceCategory(Box<NamespaceCategoryError { reason, site,
+  related }>)`; `Undeclared` puts `site` at the annotation in the file that
+  wrote it (a library, when inherited) and `related` at the namespace's
+  `categories` (`CategorySite::related_note()`). The kind check
+  (`yaml_documents/semantic.rs::category_finding`) places the problem at
+  whichever site the validated file holds and attaches
+  `ValidationEvidence::NamespaceCategory`. Darkmatter maps reasons to
+  `schema/unknown` (`undeclared_category`), `schema/conflict`
+  (`duplicate_category`), `schema/malformed` (`blank_category_name`,
+  `blank_category_description`). Tests: `tests/l1/namespace_categories.rs`.
 - **Labels.** A trigger's or `types`-only library's `name` is a kebab-case
   display label (`schema-trigger.yaml`/`schema.yaml` pattern; the envelope
   parsers refuse `null`). `triggers/discovery.rs` judges uniqueness per
@@ -184,7 +221,9 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   magic, variable, absolute, and recursive references are refused
   (`BundleRefusal`, `SchemaError::BundleBoundary`); built-in `ShippedSources`
   names stay allowed. It is independent of `slots::TemplateReads` (a template's
-  returned import must pass both). Hosts: Darkmatter's registration loader
+  returned import must pass both), except that an embedded (virtual-root)
+  bundle's listed members never reach the gate (`bundle::is_virtual_member`
+  in `slots/reads.rs::ReadGate::{admit, observe}`). Hosts: Darkmatter's registration loader
   (`config/registration/{bundle,namespaces}.rs`) and Claudine's embedded
   inventory. User docs:
   [Path-based imports inside a bundle](../../../simplified-schema/docs/topics/language/schema-documents.md#path-based-imports-inside-a-bundle),

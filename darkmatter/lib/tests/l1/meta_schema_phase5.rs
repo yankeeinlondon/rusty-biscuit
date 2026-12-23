@@ -36,7 +36,7 @@ fn shipped_baseline() -> darkmatter::markdown::schemas::EffectiveSchema {
 #[test]
 fn shipped_base_schema_declares_schema_semantics_and_precise_raw_json_wording() {
     let source = fs::read_to_string(
-        biscuit_test_harness::manifest_dir!().join("../schemas/partials/fm.yaml"),
+        biscuit_test_harness::manifest_dir!().join("../registration/partials/fm.yaml"),
     )
     .expect("real shipped base-schema artifact");
     let declaration = source

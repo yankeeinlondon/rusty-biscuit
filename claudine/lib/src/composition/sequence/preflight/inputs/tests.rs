@@ -307,10 +307,12 @@ mod counted {
     }
 }
 
-/// A whole root reference keeps its own template. A called sequence's
-/// template reads the caller's defined value before its own authored value.
+/// A called sequence's template reads its own authored value before the
+/// caller's, and the caller's where it leaves the key unset, alike through a
+/// root's whole reference and a nested one. A task's `with:` forces the
+/// caller's value, and an invocation setter outranks both.
 #[test]
-fn a_called_templates_prompt_reads_the_callers_values() {
+fn a_called_templates_prompt_reads_its_own_value_then_the_callers() {
     let dir = TempDir::new().unwrap();
     let leaked = write(dir.path(), "elsewhere/leaked.md", "---\ntitle: l\n---\nLeaked.\n");
     let fallback = write(dir.path(), "fallback.md", "---\ntitle: f\n---\nFallback.\n");
@@ -325,15 +327,22 @@ fn a_called_templates_prompt_reads_the_callers_values() {
         let inventory = discover(root, dir.path(), setters).unwrap();
         inventory.prompts.iter().map(|prompt| prompt.path.file_name().unwrap().to_owned()).collect()
     };
-    for (roster, expected) in [("roster.yaml", "fallback.md"), ("own.yaml", "own.md")] {
-        let referrer = format!("prompt_path: {}\n", leaked.display());
+    let referrer = format!("prompt_path: {}\n", leaked.display());
+    for (roster, expected) in [("roster.yaml", "leaked.md"), ("own.yaml", "own.md")] {
         let root = write(dir.path(), "root.md", &format!("---\nsequence: \"{roster}\"\n{referrer}---\n"));
         assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from(expected)], "root reference to {roster}");
         let nested = write(dir.path(), "nested.yaml", &format!("kind: sequence\nsequence:\n  - name: child\n    sequence: \"{roster}\"\n{referrer}"));
-        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from("leaked.md")], "nested reference to {roster}");
+        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from(expected)], "nested reference to {roster}");
     }
-    let root = write(dir.path(), "root.md", &format!("---\nsequence: roster.yaml\nprompt_path: {}\n---\n", leaked.display()));
-    assert_eq!(prompts(&root, json!({"prompt_path": own.display().to_string()})), vec![std::ffi::OsString::from("own.md")], "a setter selects it");
+    let root = write(dir.path(), "root.md", "---\nsequence: roster.yaml\n---\n");
+    assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from("fallback.md")], "neither document defines it");
+    let forced = write(dir.path(), "forced.yaml", &format!(
+        "kind: sequence\nsequence:\n  - name: child\n    sequence: own.yaml\n    with:\n      prompt_path: \"{{{{ prompt_path }}}}\"\n{referrer}",
+    ));
+    assert_eq!(prompts(&forced, json!({})), vec![std::ffi::OsString::from("leaked.md")], "`with:` forces the caller's value");
+    let root = write(dir.path(), "root.md", &format!("---\nsequence: own.yaml\nprompt_path: {}\n---\n", leaked.display()));
+    let fallback_setter = dir.path().join("fallback.md").display().to_string();
+    assert_eq!(prompts(&root, json!({"prompt_path": fallback_setter})), vec![std::ffi::OsString::from("fallback.md")], "a setter outranks both");
 }
 
 /// Under `leaving_verdicts`, an owner whose own preparation fails for a
@@ -374,10 +383,11 @@ fn discover_invoked(path: &Path, caller_dir: &Path, setters: Value) -> Result<Se
 }
 
 /// A referenced owner's authored `file(eager)` value resolves from its own
-/// document's folder, never the caller's, and keeps its authored text; a
-/// setter for the same input is converted from the caller's folder.
+/// document's folder, never the caller's; a setter for the same input is
+/// converted from the caller's folder. Without a launch checkout, both
+/// spellings are absolute.
 #[test]
-fn a_referenced_owners_authored_file_value_keeps_its_text_and_a_setter_its_origin() {
+fn a_referenced_owners_authored_file_value_and_a_setter_keep_their_origins() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "nested/child.yaml", "kind: sequence\n$schema:\n  spec: file(required;eager)\nspec: work/spec.md\nsequence: []\n");
     let root = write(dir.path(), "root/root.yaml", "kind: sequence\nsequence:\n  - name: nested\n    sequence: ../nested/child.yaml\n");
@@ -386,7 +396,12 @@ fn a_referenced_owners_authored_file_value_keeps_its_text_and_a_setter_its_origi
 
     let inventory = discover_invoked(&root, &caller, json!({})).unwrap();
     assert!(inventory.missing_error().is_none());
-    assert_eq!(inventory.owners[1].values.values["spec"], json!("work/spec.md"), "the authored text is kept");
+    let authored = Path::new(inventory.owners[1].values.values["spec"].as_str().unwrap()).to_path_buf();
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(&authored).unwrap(),
+        biscuit_file::canonicalize_simplified(&dir.path().join("nested/work/spec.md")).unwrap(),
+        "the authored value is selected beside its document"
+    );
 
     write(&caller, "elsewhere/spec.md", "# supplied by the caller\n");
     let inventory = discover_invoked(&root, &caller, json!({ "spec": "elsewhere/spec.md" })).unwrap();
@@ -491,4 +506,32 @@ fn a_documents_relative_references_resolve_beside_it_through_a_root_reference() 
     let (_, graph) = discover_and_build(&root, dir.path());
     assert_eq!(graph.steps.iter().map(|step| step.name.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "d"], "the root keeps the child's rows, in order");
     assert!(graph.steps.iter().enumerate().all(|(index, step)| step.task.as_ref().is_some_and(|task| task.identity == TaskIdentity::root(index))));
+}
+
+/// A container's own `required` inputs keep the up-front contract whatever
+/// its prompts' launch timing: omitted, the container is refused before any
+/// task; supplied, it passes. The same list behaves identically written inline
+/// (YAML or Markdown root) or in a file the root references.
+#[test]
+fn prompt_launch_container_inputs_are_required_inline_and_referenced() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "p.md", "---\ntitle: p\n---\nP.\n");
+    let list = "sequence:\n  - name: one\n    prompt: ./p.md\n";
+    let owner = format!("$schema:\n  target: string(required)\n{list}");
+    write(dir.path(), "steps.yaml", &format!("kind: sequence\n{owner}"));
+    let roots = [
+        write(dir.path(), "inline.yaml", &format!("kind: sequence\n{owner}")),
+        write(dir.path(), "inline.md", &format!("---\n{owner}---\n")),
+        write(dir.path(), "referenced.yaml", "kind: sequence\nsequence: steps.yaml\n"),
+    ];
+
+    for root in &roots {
+        let omitted = discover(root, dir.path(), json!({})).unwrap();
+        let missing: Vec<String> = omitted.owners.iter().flat_map(missing_names).collect();
+        assert_eq!(missing, ["target"], "{}", root.display());
+        assert!(omitted.missing_error().is_some(), "{}", root.display());
+
+        let supplied = discover(root, dir.path(), json!({ "target": "main" })).unwrap();
+        assert!(supplied.missing_error().is_none(), "{}: {:?}", root.display(), supplied.missing_entries());
+    }
 }

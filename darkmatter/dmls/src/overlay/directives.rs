@@ -230,7 +230,10 @@ pub fn interpolate_option_at(directive: &ParsedDirective, offset: usize) -> Opti
 /// A value holding a `{{ … }}` expression (found by the scanner body
 /// interpolation uses) is not judged: composition evaluates it before the
 /// option is parsed, and only its result can be validated.
-pub fn invalid_interpolate_options(source: &str, directive: &ParsedDirective) -> Vec<(SourceSpan, String)> {
+///
+/// Each refusal carries the value as written, or `None` when the option has
+/// no value.
+pub fn invalid_interpolate_options(source: &str, directive: &ParsedDirective) -> Vec<(SourceSpan, String, Option<String>)> {
     if !accepts_interpolate(directive.kind) {
         return Vec::new();
     }
@@ -243,6 +246,7 @@ pub fn invalid_interpolate_options(source: &str, directive: &ParsedDirective) ->
                 return Some((
                     option.key.span.clone(),
                     "'interpolate=' requires a value: true or false".to_string(),
+                    None,
                 ));
             };
             if !ExpressionFinder::find_all_plain(&value.value).is_empty() {
@@ -252,7 +256,7 @@ pub fn invalid_interpolate_options(source: &str, directive: &ParsedDirective) ->
             let was_quoted = raw.starts_with(['\'', '"']);
             parse_interpolate_value(&value.value, was_quoted)
                 .err()
-                .map(|reason| (value.span.clone(), reason))
+                .map(|reason| (value.span.clone(), reason, Some(value.value.clone())))
         })
         .collect()
 }

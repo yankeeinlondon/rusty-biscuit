@@ -12,7 +12,10 @@ use std::sync::Arc;
 use crate::host_fixtures::*;
 use crate::host_registration_locations::declaration_of;
 use darkmatter::config::registration::bundle::{VerifiedSnapshot, load_snapshot};
-use darkmatter::config::registration::{HOST_REGISTRATION_CODE, load_embedded, md_owned_names};
+use darkmatter::config::registration::{
+    HOST_REGISTRATION_CODE, LoadedRegistrations, RegisteredHostProfile, RegisteredHosts, load_embedded, load_embedded_deferred,
+    md_owned_names,
+};
 use simplified_schema::triggers::TriggerSource;
 
 /// The manifest bytes and the member bytes by bundle path of `bundle`.
@@ -385,4 +388,159 @@ fn an_embedded_target_refused_for_its_role_is_located_at_the_declaration_that_na
             assert!(refusal.message.contains(reason), "{target}: {}", refusal.message);
         }
     }
+}
+
+/// A list kind and a plain kind, for the deferred loader's cases.
+const CREW: &str = "\
+kind: yaml-schema
+$schema:
+    kind: literal(crew; required)
+    members: \"(string | { name: string(required) })[](required)\"
+list-rendering:
+    rows-property: members
+    execution-keys: [prompt]
+    reserved-keys: [run_id]
+    execution-only-keys: [run_id]
+    reserved-template-keys: [prompt]
+";
+const PART: &str = "kind: yaml-schema\n$schema:\n    kind: literal(part; required)\n    size: number\n";
+
+fn with_kinds() -> Bundle {
+    Bundle::acme().with_format(4).with_file("schemas/crew.yaml", CREW).with_file("schemas/part.yaml", PART)
+}
+
+/// What a profile's YAML kinds expose, in order.
+fn kinds_of(profile: &RegisteredHostProfile) -> Vec<(String, Vec<String>, serde_json::Value, String)> {
+    profile
+        .yaml_kinds()
+        .iter()
+        .map(|kind| {
+            let definition = kind.definition();
+            (kind.source().path.clone(), definition.kinds().to_vec(), definition.resolved().json_schema.clone(), kind.sameness().to_string())
+        })
+        .collect()
+}
+
+fn hosts_of(profile: RegisteredHostProfile) -> RegisteredHosts {
+    RegisteredHosts::new(Arc::new(LoadedRegistrations { profiles: vec![Arc::new(profile)], diagnostics: Vec::new(), watches: Vec::new() }))
+}
+
+/// A deferred load is the eager load in everything it prepares at once, and
+/// its YAML kinds, asked for later, are the eager load's: each definition,
+/// each list kind, and the request's index over them.
+#[test]
+fn a_deferred_load_is_the_eager_load_once_its_yaml_kinds_are_asked_for() {
+    let eager = load_embedded(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None).expect("loads");
+    let deferred = load_embedded_deferred(embedded(&with_kinds()).unwrap(), md_owned_names(), &|_| None).expect("loads");
+    let triggers = |profile: &RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {
+        profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), Arc::clone(&trigger.payload.json_schema))).collect()
+    };
+    assert_eq!(triggers(&deferred), triggers(&eager));
+    assert_eq!(deferred.libraries(), eager.libraries());
+    assert_eq!(deferred.catalog_hash(), eager.catalog_hash());
+    assert_eq!(deferred.revision(), eager.revision());
+    assert_eq!(deferred.lifecycle_path(), eager.lifecycle_path());
+    assert_eq!(deferred.candidates(), eager.candidates());
+
+    assert_eq!(kinds_of(&deferred), kinds_of(&eager));
+    assert_eq!(kinds_of(&eager).iter().map(|kind| kind.0.as_str()).collect::<Vec<_>>(), ["schemas/crew.yaml", "schemas/part.yaml"]);
+    assert_eq!(deferred.list_kinds(), eager.list_kinds());
+    assert_eq!(eager.list_kinds().iter().map(|list| list.kind.as_str()).collect::<Vec<_>>(), ["crew"]);
+    assert!(eager.deferred_refusals().is_empty());
+    assert!(deferred.deferred_refusals().is_empty(), "{:#?}", deferred.deferred_refusals());
+
+    let (deferred, eager) = (hosts_of(deferred), hosts_of(eager));
+    assert_eq!(deferred.list_kind_names(), eager.list_kind_names());
+    for kind in ["crew", "part", "absent"] {
+        assert_eq!(format!("{:?}", deferred.yaml_kinds().claim(kind)), format!("{:?}", eager.yaml_kinds().claim(kind)), "{kind}");
+    }
+    let source = eager.yaml_kinds().claim("crew").map(|_| eager.loaded().profiles[0].list_kinds()[0].source.clone()).expect("crew is claimed");
+    assert_eq!(deferred.list_kind(&source), eager.list_kind(&source));
+    assert!(eager.list_kind(&source).is_some());
+}
+
+/// Whatever the eager load refuses a bundle for, the deferred load refuses
+/// it for too: at once, or in `deferred_refusals` for a YAML kind that does
+/// not prepare, a list kind its `$schema` does not support, and a declared
+/// type that does not resolve, in every member kind.
+#[test]
+fn a_deferred_load_reports_every_refusal_of_the_eager_load() {
+    const UNLISTED: &str = "    review-entry: Options@./options.yaml\n";
+    let no_rows = CREW.replacen("rows-property: members", "rows-property: absent", 1);
+    let options = "kind: schema\ntypes:\n    Options: string\n";
+    // (case, member, text, whether the refusal waits for `deferred_refusals`)
+    let cases = [
+        ("unused library", "schemas/library.yaml", format!("{LIBRARY}{UNLISTED}"), true),
+        ("unused trigger", "schemas/gadget.yaml", format!("{GADGET_TRIGGER}types:\n{UNLISTED}"), true),
+        ("unused yaml kind", "schemas/part.yaml", format!("{PART}types:\n{UNLISTED}"), true),
+        ("unused namespace", "schemas/run.yaml", format!("{RUN_NAMESPACE}types:\n{UNLISTED}"), true),
+        ("used yaml kind", "schemas/part.yaml", format!("{PART}{UNLISTED}"), true),
+        ("list kind without its rows", "schemas/crew.yaml", no_rows, true),
+        ("used trigger", "schemas/gadget.yaml", GADGET_TRIGGER.replacen("$schema:\n", &format!("$schema:\n{UNLISTED}"), 1), false),
+        ("used namespace", "schemas/run.yaml", format!("{RUN_NAMESPACE}{UNLISTED}"), false),
+    ];
+    for (case, path, text, waits) in cases {
+        let mut bundle = with_kinds().with_member(path, &text).with_member("schemas/options.yaml", options);
+        if path == "schemas/run.yaml" {
+            bundle = bundle.with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_for("acme", &[(path, &text)]));
+        }
+        let eager = load_embedded(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None).expect_err("refused");
+        let deferred = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None);
+        assert_eq!(deferred.is_ok(), waits, "{case}: {:#?}", deferred.as_ref().err());
+        let refusals = match &deferred {
+            Ok(profile) => profile.deferred_refusals().to_vec(),
+            Err(refusals) => refusals.clone(),
+        };
+        assert_eq!(refusals, eager, "{case}");
+        assert!(!refusals.is_empty(), "{case}");
+    }
+}
+
+/// A host that vouched for a bundle whose YAML kind does not prepare is
+/// stopped at the first lookup, never served a profile without the kind.
+#[test]
+#[should_panic(expected = "a YAML kind does not prepare")]
+fn a_deferred_yaml_kind_that_does_not_prepare_stops_its_first_lookup() {
+    let bundle = with_kinds().with_member("schemas/part.yaml", &format!("{PART}    broken: Options@./options.yaml\n"));
+    let profile = load_embedded_deferred(embedded(&bundle).expect("verifies"), md_owned_names(), &|_| None).expect("the load defers the kind");
+    let _ = profile.yaml_kinds();
+}
+
+/// An embedded bundle admits a namespace's `categories:` list and refuses
+/// an undeclared category a bundled library wrote as an installed one does:
+/// in the library's virtual file, at the annotation, with the importing
+/// namespace's list as the related site and the typed `schema/unknown`
+/// event.
+#[test]
+fn an_embedded_namespace_category_is_checked_as_an_installed_one_is() {
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    count: number(category(Pass))\n    widget: widget@./library.yaml\n";
+    let hashed = |library: &str| catalog_hash_of(&[("schemas/library.yaml", library), ("schemas/run.yaml", run)]);
+    let bundle = |library: &str| {
+        Bundle::acme()
+            .with_member("schemas/library.yaml", library)
+            .with_member("schemas/run.yaml", run)
+            .with_member("schemas/globals.lifecycle.json", &lifecycle_artifact_declaring("acme", &["run"], &hashed(library)))
+    };
+    let profile = load_embedded(embedded(&bundle(LIBRARY)).expect("verifies"), md_owned_names(), &|_| None).expect("the control loads");
+    assert!(profile.globals().global("run").is_some_and(|run| run.member("widget").is_some()));
+
+    let library = LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let refusals = load_embedded(embedded(&bundle(&library)).expect("verifies"), md_owned_names(), &|_| None).expect_err("refused");
+    let [refusal] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };
+    assert_eq!(
+        (refusal.file.as_path(), refusal.line, refusal.column, refusal.member.as_deref()),
+        (Path::new("<acme>/schemas/library.yaml"), Some(4), Some(23), Some("files[2]")),
+        "{refusal:#?}"
+    );
+    let [related] = refusal.related.as_slice() else { panic!("the importing list: {refusal:#?}") };
+    assert_eq!((related.file.as_path(), related.line, related.column), (Path::new("<acme>/schemas/run.yaml"), Some(4), Some(5)));
+    let occurrence = refusal.event.occurrence().expect("a typed event");
+    let detail = occurrence.facts().detail();
+    assert_eq!(occurrence.facts().classification.as_str(), "schema/unknown", "{detail:#}");
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str(), detail["namespace_file"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.widget.size"), Some("<acme>/schemas/run.yaml")),
+        "{detail:#}"
+    );
+    assert_eq!(occurrence.facts().related.len(), 1, "{:#?}", occurrence.facts());
 }

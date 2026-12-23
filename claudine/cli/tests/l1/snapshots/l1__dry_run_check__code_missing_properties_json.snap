@@ -7,20 +7,29 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.missing_properties",
+      "code": "parameters/missing",
+      "type": "parameters",
+      "subtype": "missing",
       "severity": "error",
-      "message": "`topic` (string) is required and has no value; a non-interactive run fails here",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+        "line": 4,
+        "column": 3
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass `topic=<value>` after the file, or give it a default"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "missing_input",
+        "property": "topic",
+        "expected_type": "string",
+        "certain": true
+      },
+      "title": "Missing Parameter: topic",
+      "message": "`topic` (string) is required and has no value. A non-interactive run fails here. Pass `topic=<value>` after the file, or give it a default."
     }
   ],
   "summary": {

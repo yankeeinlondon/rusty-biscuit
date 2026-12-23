@@ -14,7 +14,7 @@
 use crate::common;
 
 use common::CliProcessFixture;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CHILD: &str = "# Child\n\n[gone](./child-gone.md)\n";
 const ROOT: &str = "# Root\n\n[gone](./gone.md)\n\n::file child.md\n\n![image](./image.png)\n[mail](mailto:a@example.com)\n";
@@ -43,43 +43,106 @@ fn observe(name: &str, args: &[&str]) -> String {
         })
         .collect();
     let output = fixture.command_builder().plain_terminal(80, 40).build().args(&resolved).output().unwrap();
-    let text = format!(
+    let spellings = workspace_spellings(fixture.workspace_path());
+    format!(
         "exit: {}\n--- stdout\n{}--- stderr\n{}",
         output.status.code().map_or_else(|| "signal".to_string(), |code| code.to_string()),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    normalize(&text, fixture.workspace_path())
+        normalize(&String::from_utf8_lossy(&output.stdout), &spellings),
+        normalize(&String::from_utf8_lossy(&output.stderr), &spellings),
+    )
 }
 
-/// `text` with every spelling of the fixture workspace written `<WS>`.
-fn normalize(text: &str, workspace: &Path) -> String {
+/// Public event clocks vary per observation; native reference data is retained.
+fn normalize(text: &str, spellings: &[PathBuf]) -> String {
+    if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
+        normalize_json(&mut value, spellings);
+        let mut normalized = serde_json::to_string_pretty(&value).unwrap();
+        if text.ends_with('\n') { normalized.push('\n'); }
+        return normalized;
+    }
+    normalize_text(text, spellings)
+}
+
+fn normalize_json(value: &mut serde_json::Value, spellings: &[PathBuf]) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.contains_key("subtype") && object.contains_key("title") && object.contains_key("message") {
+                let at = object.get_mut("at").expect("a classified event has an observation time");
+                let parsed = chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+                assert_eq!(parsed.offset().local_minus_utc(), 0);
+                *at = "<at>".into();
+            }
+            for (key, value) in object {
+                if key == "id"
+                    && let Some(id) = value.as_str()
+                    && id.len() > 16 && id.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit)
+                    && id[16..].starts_with(':')
+                {
+                    *value = format!("<HASH>{}", &id[16..]).into();
+                }
+                normalize_json(value, spellings);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for value in values { normalize_json(value, spellings); }
+        }
+        serde_json::Value::String(text) => *text = normalize_text(text, spellings),
+        _ => {}
+    }
+}
+
+/// The workspace as given and canonicalized, in the order `normalize_text`
+/// must replace them.
+fn workspace_spellings(workspace: &Path) -> Vec<PathBuf> {
     let mut spellings = vec![workspace.to_path_buf()];
     if let Ok(canonical) = biscuit_file::canonicalize_simplified(workspace) {
         spellings.push(canonical);
     }
+    longest_first(spellings)
+}
+
+/// One spelling can contain another (macOS's `/var/...` inside
+/// `/private/var/...`); replacing the shorter first would leave
+/// `/private<WS>`.
+fn longest_first(mut spellings: Vec<PathBuf>) -> Vec<PathBuf> {
+    spellings.sort_by(|a, b| b.as_os_str().len().cmp(&a.as_os_str().len()).then_with(|| a.cmp(b)));
+    spellings.dedup();
+    spellings
+}
+
+/// Fixture-qualified paths become portable without changing Markdown escapes.
+/// `spellings` come from `workspace_spellings`, longest first.
+fn normalize_text(text: &str, spellings: &[PathBuf]) -> String {
     let mut normalized = text.to_string();
+    let escape_counts: std::collections::BTreeSet<_> = text.split(|character| character != '\\')
+        .map(str::len).filter(|count| *count > 0).collect();
     for spelling in spellings {
-        let forward = biscuit_file::to_forward_slash_string(&spelling);
-        if let Ok(uri) = url::Url::from_file_path(&spelling) {
+        let forward = biscuit_file::to_forward_slash_string(spelling);
+        if let Ok(uri) = url::Url::from_file_path(spelling) {
             normalized = normalized.replace(uri.as_str(), "file://<WS>");
         }
         normalized = normalized.replace(&spelling.display().to_string(), "<WS>").replace(&forward, "<WS>");
-        // JSON escapes a Windows path's separators, twice for a path a
-        // message quotes with `{:?}`.
+        // Markdown can add an odd number of escapes to Debug-quoted paths.
         let display = spelling.display().to_string();
-        normalized = normalized.replace(&display.replace('\\', "\\\\\\\\"), "<WS>");
-        normalized = normalized.replace(&display.replace('\\', "\\\\"), "<WS>");
+        for count in &escape_counts {
+            normalized = normalized.replace(&display.replace('\\', &"\\".repeat(*count)), "<WS>");
+        }
     }
-    // No fixture output holds a backslash of its own, so any left is a
-    // Windows separator (JSON-escaped, once or twice, or not) inside a
-    // workspace path. A JSON quote escape (`\"`) is kept.
-    let normalized = normalized
-        .replace("\\\\\\\\", "/")
-        .replace("\\\\", "/")
-        .replace("\\\"", "\u{0}")
-        .replace('\\', "/")
-        .replace('\u{0}', "\\\"");
+    let mut portable = String::with_capacity(normalized.len());
+    let mut rest = normalized.as_str();
+    while let Some(at) = rest.find("<WS>") {
+        portable.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let suffix = &rest["<WS>".len()..];
+        let end = "<WS>".len() + suffix.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+            .unwrap_or(suffix.len());
+        let mut path = rest[..end].to_string();
+        while path.contains("\\\\") { path = path.replace("\\\\", "\\"); }
+        portable.push_str(&path.replace('\\', "/"));
+        rest = &rest[end..];
+    }
+    portable.push_str(rest);
+    let normalized = portable;
     // A reference id starts with a hash of its document's path.
     const ID: &str = "\"id\": \"";
     let mut out = String::with_capacity(normalized.len());
@@ -98,6 +161,37 @@ fn normalize(text: &str, workspace: &Path) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[test]
+fn quoted_windows_fixture_paths_normalize_each_escape_layer_without_touching_other_text() {
+    let workspace = Path::new(r"C:\Users\ken\AppData\Local\Temp\validate_refs_missing_input_json-18012-1796402178009615600-0-Z377Ce");
+    for count in [1, 2, 3, 4, 8, 16] {
+        let separator = "\\".repeat(count);
+        let prefix = workspace.display().to_string().replace('\\', &separator);
+        let message = format!("Failed to load file: \"{prefix}{separator}cwd{separator}docs{separator}missing.md\"; keep \\_literal\\* and C:\\outside\\file.md");
+        assert_eq!(normalize_text(&message, &workspace_spellings(workspace)), "Failed to load file: \"<WS>/cwd/docs/missing.md\"; keep \\_literal\\* and C:\\outside\\file.md", "{count} backslashes per separator");
+    }
+}
+
+#[test]
+fn a_canonical_spelling_that_contains_the_workspace_normalizes_without_its_prefix() {
+    let workspace = std::env::temp_dir().join("dm-alias-probe").join("ws");
+    let canonical = Path::new("/private").join(workspace.strip_prefix("/").unwrap_or(&workspace));
+    let child = |root: &Path| root.join("cwd").join("docs").join("child.md");
+    let uri = |root: &Path| url::Url::from_file_path(child(root)).map(String::from).unwrap_or_default();
+    let text = format!(
+        "{} {} {} {}",
+        child(&workspace).display(),
+        child(&canonical).display(),
+        uri(&workspace),
+        uri(&canonical),
+    );
+    for spellings in [vec![workspace.clone(), canonical.clone()], vec![canonical.clone(), workspace.clone()]] {
+        let normalized = normalize_text(&text, &longest_first(spellings));
+        assert!(!normalized.contains("/private"), "{normalized}");
+        assert_eq!(normalized.matches("<WS>/cwd/docs/child.md").count(), 4, "{normalized}");
+    }
 }
 
 fn assert_baseline(actual: &str, expected: &str, file: &str) {

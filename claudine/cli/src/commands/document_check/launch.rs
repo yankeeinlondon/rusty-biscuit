@@ -251,7 +251,9 @@ impl Check {
     /// obscuring a valid default for an unrelated property.
     fn check_authored_controls(&mut self, task: &PromptTask<'_>, launch: &mut LaunchValues) {
         let path = &task.prompt.resolved_path;
-        if self.rewrites_unknown_keys(task) {
+        // The prompt's own `initialize` runs after the launch controls are
+        // loaded, so only a rewrite declared before the task's turn counts.
+        if self.turn_session(task).rewrites_unknown_keys(path) {
             // The fallback values already carry the same rewrite evidence
             // as the preview and must wait for the reread.
             return;
@@ -274,7 +276,7 @@ impl Check {
         };
         let value_keys: Vec<_> = LAUNCH_KEYS.into_iter().chain(GUARD_KEYS).collect();
         let Ok(controls) = composition::authored_launch_controls(
-            task.prompt, &options, task.mode, &value_keys, |key| self.runtime_late_reason(task, &session, key).is_none(),
+            task.prompt, &options, composition::SchemaUse::Prompt, &value_keys, |key| self.runtime_late_reason(task, &session, key).is_none(),
         ) else {
             self.not_checked(task.subject, "launch controls", "the launch schema could not be prepared", None);
             launch.defer_unavailable_defaults();
@@ -382,7 +384,7 @@ impl Check {
     /// reader rejecting a whole setting identifies only its authored key.
     fn push_launch_error<E>(&mut self, task: &PromptTask<'_>, error: &E, at: Option<(Option<&str>, &str)>, hint: &str)
     where
-        E: claudine::diagnostics::Diagnostic + std::fmt::Display,
+        E: claudine::diagnostics::Diagnostic + std::error::Error + 'static,
     {
         let path = &task.prompt.resolved_path;
         // The run's message leads with the document's path, which the row's
@@ -411,6 +413,18 @@ impl Check {
         {
             finding = finding.with_note(format!("`{key}` was supplied by the caller"));
         }
+        if let Some(occurrence) = claudine::diagnostics::user_events::selected(error) {
+            // The supplier travels as the typed `via` its template words.
+            let caller = at.is_some_and(|(_, key)| self.setters.contains_key(key))
+                && occurrence.facts().detail().get("via").is_none()
+                && darkmatter::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "via");
+            finding.event = if caller {
+                occurrence.with_detail_fields(serde_json::json!({"via": "caller"}).as_object().expect("typed supplier").clone())
+            } else {
+                occurrence
+            }.into();
+        }
+        darkmatter::user_events::document::refresh(&mut finding);
         self.push_row(task.subject, finding);
     }
 

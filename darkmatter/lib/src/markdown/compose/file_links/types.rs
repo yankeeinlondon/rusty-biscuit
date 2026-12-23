@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::markdown::compose::directive_failure::DirectiveFailure;
 use crate::markdown::compose::parse_utils::CursorError;
 use crate::markdown::compose::transclusion::at_line;
 use crate::markdown::types::AuthoredSpan;
@@ -115,7 +116,15 @@ pub struct FileLinksResult {
 pub enum FileLinksError {
     /// Failed to parse a `::file-links` directive line.
     #[error("Failed to parse file-links directive{}: {message}", at_line(*.line))]
-    ParseDirective { line: usize, message: String, document: Option<PathBuf>, authored: Option<AuthoredSpan> },
+    ParseDirective {
+        line: usize,
+        message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: DirectiveFailure,
+        document: Option<PathBuf>,
+        authored: Option<AuthoredSpan>,
+    },
 
     /// A `--depth` value is not a non-negative integer.
     #[error("Failed to parse file-links directive{}: '--depth' expects a non-negative integer, got '{value}'", at_line(*.line))]
@@ -274,6 +283,7 @@ impl From<CursorError> for FileLinksError {
         FileLinksError::ParseDirective {
             line: e.line,
             message: e.message,
+            failure: e.failure,
             document: None,
             authored: None,
         }

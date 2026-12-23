@@ -7,18 +7,18 @@
 //! environment proves on its own is still reported.
 //!
 //! - an interactive session with a timeout from any of those sources is
-//!   `composition.interactive_timeout_conflict`;
+//!   `session/conflict`;
 //! - a session made interactive by a schema default or an interpolation
-//!   needs no model (`composition.model_required` only when it is not);
+//!   needs no model (`agent/missing` only when it is not);
 //! - a timeout the launch refuses is refused where it is written: by
-//!   Claudine's schema (`composition.schema_validation`: wrong type, empty)
-//!   or by the harness's duration parser (`composition.lifecycle_invalid`:
-//!   an invalid duration, `null`, zero, a warning not below its timeout);
+//!   Claudine's schema (`parameters/invalid-type`: wrong type)
+//!   or by the harness's duration parser (`parameters/invalid-value`:
+//!   an empty or invalid duration, zero, a warning not below its timeout);
 //! - every other Claudine control (`mode`, `exit_expressions`,
 //!   `guard_settings`, `description`, a lifecycle action's operand) is
 //!   judged by the launch's schema verdict where it is written, and
 //!   `exit_expressions` by the runaway guards' own reader
-//!   (`config.invalid`: no pattern, an unknown `scope` agent, a regex that
+//!   (`config/invalid-value` or `config/malformed`: no pattern, an unknown `scope` agent, a regex that
 //!   does not compile); one the document's own `initialize` rewrites is not
 //!   checked.
 //!
@@ -31,17 +31,18 @@
 use std::fs;
 use std::path::PathBuf;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::CliProcessFixture;
 
-const TIMEOUT: &str = "composition.interactive_timeout_conflict";
-const INLINE_UNSUPPORTED: &str = "composition.inline_interactive_unsupported";
-const MODEL: &str = "composition.model_required";
-const SCHEMA: &str = "composition.schema_validation";
-const DURATION: &str = "composition.lifecycle_invalid";
-const GUARD: &str = "config.invalid";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
+const TIMEOUT: &str = "session/conflict";
+const INLINE_UNSUPPORTED: &str = "agent/unsupported";
+const MODEL: &str = "agent/missing";
+const SCHEMA: &str = "parameters/invalid-value";
+const SCHEMA_TYPE: &str = "parameters/invalid-type";
+const DURATION: &str = "parameters/invalid-value";
+const GUARD: &str = "config/invalid-value";
+const EVALUATION: &str = "expression/arguments/invalid-value";
 
 /// What the real run does with an unchecked verdict.
 enum Live {
@@ -57,6 +58,7 @@ enum Expect {
     /// [`Expect::Refused`], the error located at `line` of the prompt.
     RefusedAt(&'static str, usize),
     /// Each refusal is present exactly once, with its location where known.
+    /// Newline-separated phrases each occur in the live refusal.
     Independent(&'static [(&'static str, Option<usize>)], Option<&'static str>),
     /// A failed owner records its refusal and relates the unchecked preview to it.
     Owner(&'static str, usize),
@@ -75,8 +77,7 @@ fn staged(name: &str, files: &[(&str, &str)]) -> CliProcessFixture {
         ("opencode", biscuit_test_harness::bin_exe!("claudine-fake-goose")),
         ("codex", biscuit_test_harness::bin_exe!("claudine-fake-codex")),
     ] {
-        fs::copy(fake, fixture.bin_dir().join(format!("{provider}{}", std::env::consts::EXE_SUFFIX)))
-            .expect("the fake providers are built with `test-fixtures`");
+        fixture.install_fixture_executable(&fake, provider);
     }
     for (path, text) in files {
         fs::write(fixture.cwd().join(path), text).unwrap();
@@ -111,7 +112,7 @@ fn command(fixture: &CliProcessFixture, env: &[(&str, &str)]) -> assert_cmd::Com
     command
 }
 
-fn cell(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)], expect: Expect) {
+fn cell(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)], expect: Expect) -> Value {
     let dry = staged(&format!("{name}-dry"), files);
     let output = command(&dry, env).args(args).args(["--dry-run", "--json"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -137,13 +138,13 @@ fn cell(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)],
         Expect::Refused(code) => refused(code),
         Expect::RefusedAt(code, line) => {
             refused(code);
-            let source = &errors[0]["source"];
+            let source = &errors[0]["location"];
             assert_eq!(source["line"], line, "{envelope:#}");
             assert!(source["file"].as_str().is_some_and(|file| file.ends_with(".md")), "{envelope:#}");
         }
         Expect::Independent(expected, live_message) => {
             let mut actual: Vec<_> = errors.iter().map(|row| {
-                (row["code"].as_str().unwrap(), row["source"]["line"].as_u64().map(|line| line as usize))
+                (row["code"].as_str().unwrap(), row["location"]["line"].as_u64().map(|line| line as usize))
             }).collect();
             actual.sort_unstable();
             let mut expected = expected.to_vec();
@@ -151,24 +152,24 @@ fn cell(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)],
             assert_eq!((output.status.code(), actual), (Some(2), expected), "{envelope:#}");
             assert_eq!((live.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
             if let Some(message) = live_message {
-                assert!(stderr.contains(message), "{stderr}");
+                for fragment in message.lines() { assert!(stderr.contains(fragment), "{stderr}"); }
             }
         }
         Expect::Owner(file, line) => {
             refused(SCHEMA);
             let failure = errors[0];
-            assert!(failure["message"].as_str().is_some_and(|message| message.contains("/mode")), "{envelope:#}");
-            assert!(failure["source"]["file"].as_str().is_some_and(|source| source.ends_with(file)), "{envelope:#}");
-            assert_eq!(failure["source"]["line"], line, "{envelope:#}");
+            assert_eq!(failure["detail"]["property"], "/mode", "{envelope:#}");
+            assert!(failure["location"]["file"].as_str().is_some_and(|source| source.ends_with(file)), "{envelope:#}");
+            assert_eq!(failure["location"]["line"], line, "{envelope:#}");
             assert!(rows.iter().any(|row| {
                 row["code"] == "dm.check.not_checked"
                     && row["message"].as_str().is_some_and(|message| message.contains("preview") || message.contains("composition"))
-                    && row["related"][0]["source"] == failure["source"]
+                    && ["file", "line", "column"].into_iter().all(|coordinate| row["related"][0]["source"][coordinate] == failure["location"][coordinate])
             }), "{envelope:#}");
         }
         Expect::PendingControl(key, line) => {
             refused(EVALUATION);
-            assert_eq!(errors[0]["source"]["line"], line, "{envelope:#}");
+            assert_eq!(errors[0]["location"]["line"], line, "{envelope:#}");
             assert!(not_checked.iter().any(|message| message.starts_with(&format!("not checked: launch control `{key}`"))), "{envelope:#}");
         }
         Expect::NotChecked(check, then) => {
@@ -189,6 +190,7 @@ fn cell(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)],
             assert_eq!(launches(&real), 1, "{stderr}");
         }
     }
+    envelope
 }
 
 macro_rules! rows {
@@ -264,7 +266,7 @@ mod independent_timeouts {
     rows! {
         invalid_warning_does_not_hide_a_valid_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         invalid_warning_without_a_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\nstep_timeout_warn: banana\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::RefusedAt(DURATION, 4);
@@ -273,49 +275,58 @@ mod independent_timeouts {
             ["compose", "doc.md"], [], Expect::RefusedAt(TIMEOUT, 4);
         inline_warning_beside_an_interpolated_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\nduration: 25s\ntimeout: '{{ duration }}'\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(5)), (DURATION, Some(6))], Some("interactive session given a timeout"));
+            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot apply to an interactive session"));
         inline_warning_beside_a_step_timeout:
             doc!("---\nagent: codex\ninteractive: true\nstep_timeout: 25s\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         warning_does_not_hide_a_root_body_timeout:
             doc!("---\nagent: codex\nsequence: [{name: body}]\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["sequence", "doc.md", "--interactive"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["sequence", "doc.md", "--interactive"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         warning_does_not_hide_a_referenced_body_timeout:
             task!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["sequence", "seq.yaml"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         referenced_inline_warning_leaves_both_launch_refusals:
             task!("---\nagent: goose\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["sequence", "seq.yaml"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("Goose cannot run an interactive inline composition"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(agent/unsupported)\ncannot run Goose interactively"));
         valid_step_timeout_survives_invalid_wall_clock:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: banana\nstep_timeout: 25s\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (TIMEOUT, Some(5))], Some("interactive session given a timeout"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (TIMEOUT, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         invalid_hard_timeouts_leave_no_conflict:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: banana\nstep_timeout: apple\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (DURATION, Some(5))], None);
         a_hard_relation_and_a_warning_syntax_failure_have_separate_locations:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout: 30s\ntimeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5)), (DURATION, Some(6))], Some("interactive session given a timeout"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot apply to an interactive session"));
         a_warning_relation_leaves_the_hard_timeout_conflict:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\ntimeout_warn: 25s\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("interactive session given a timeout"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         a_schema_refusal_leaves_independent_harness_checks:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout: false\ntimeout_warn: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (SCHEMA, Some(5)), (DURATION, Some(6)), (DURATION, Some(7))], None);
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (SCHEMA_TYPE, Some(5)), (DURATION, Some(6)), (DURATION, Some(7))], None);
         a_rewritten_hard_timeout_cannot_prove_a_conflict:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\ninitialize:\n  - delete_frontmatter: [doc.md, timeout]\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::RefusedAt(DURATION, 5);
-        a_flag_timeout_keeps_precedence_beside_malformed_warning:
-            doc!("---\nagent: codex\ninteractive: true\ntimeout: 30s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md", "--timeout", "25s"], ["CLAUDINE_TIMEOUT" => "40s"],
-            Expect::Independent(&[(TIMEOUT, None), (DURATION, Some(5))], Some("the command line (`--timeout 25s`)"));
-        an_environment_timeout_survives_the_warning:
-            doc!("---\nagent: codex\ninteractive: true\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], ["CLAUDINE_TIMEOUT" => "25s"],
-            Expect::Independent(&[(TIMEOUT, None), (DURATION, Some(4))], Some("the environment variable `CLAUDINE_TIMEOUT`"));
+
+
         a_disabled_environment_timeout_does_not_prove_a_conflict:
             doc!("---\nagent: codex\ninteractive: true\nstep_timeout_warn: banana\n---\nB.\n"),
             ["compose", "doc.md"], ["CLAUDINE_TIMEOUT" => "0s"], Expect::RefusedAt(DURATION, 4);
     }
+    #[test]
+    fn a_flag_timeout_keeps_precedence_beside_malformed_warning() {
+        let report = cell("a_flag_timeout_keeps_precedence_beside_malformed_warning", doc!("---\nagent: codex\ninteractive: true\ntimeout: 30s\nstep_timeout_warn: banana\n---\nB.\n"), &["compose", "doc.md", "--timeout", "25s"], &[("CLAUDINE_TIMEOUT", "40s")],
+            Expect::Independent(&[(TIMEOUT, None), (DURATION, Some(5))], Some("the command line (`--timeout 25s`)")));
+        let conflict = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == TIMEOUT).unwrap();
+        assert_eq!(conflict["detail"]["timeout_origin"], json!({"supplier":"the command line (`--timeout 25s`)"}), "{report:#}");
+    }
+    #[test]
+    fn an_environment_timeout_survives_the_warning() {
+        let report = cell("an_environment_timeout_survives_the_warning", doc!("---\nagent: codex\ninteractive: true\nstep_timeout_warn: banana\n---\nB.\n"), &["compose", "doc.md"], &[("CLAUDINE_TIMEOUT", "25s")],
+            Expect::Independent(&[(TIMEOUT, None), (DURATION, Some(4))], Some("the environment variable `CLAUDINE_TIMEOUT`")));
+        let conflict = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == TIMEOUT).unwrap();
+        assert_eq!(conflict["detail"]["timeout_origin"], json!({"supplier":"the environment variable `CLAUDINE_TIMEOUT`"}), "{report:#}");
+    }
+
 }
 
 /// R7-F3.2: a timeout the document's own `initialize` deletes or adds.
@@ -461,17 +472,17 @@ mod durations {
                 #[test]
                 fn invalid_literal() { at("invalid", &doc("banana"), Expect::RefusedAt(DURATION, 3)); }
                 #[test]
-                fn null() { at("null", &doc("null"), Expect::RefusedAt(DURATION, 3)); }
+                fn null() { at("null", &doc("null"), Expect::RefusedAt(SCHEMA_TYPE, 3)); }
                 #[test]
-                fn bare_null() { at("bare", &doc(""), Expect::RefusedAt(DURATION, 3)); }
+                fn bare_null() { at("bare", &doc(""), Expect::RefusedAt(SCHEMA_TYPE, 3)); }
                 #[test]
                 fn empty_string() { at("empty", &doc("\"\""), Expect::RefusedAt(SCHEMA, 3)); }
                 #[test]
-                fn wrong_type() { at("number", &doc("5"), Expect::RefusedAt(SCHEMA, 3)); }
+                fn wrong_type() { at("number", &doc("5"), Expect::RefusedAt(SCHEMA_TYPE, 3)); }
                 #[test]
                 fn zero() { at("zero", &doc("0s"), Expect::RefusedAt(DURATION, 3)); }
                 #[test]
-                fn expression_of_the_wrong_type() { at("expr-number", &doc("\"{{ 1 + 1 }}\""), Expect::RefusedAt(SCHEMA, 3)); }
+                fn expression_of_the_wrong_type() { at("expr-number", &doc("\"{{ 1 + 1 }}\""), Expect::RefusedAt(SCHEMA_TYPE, 3)); }
                 #[test]
                 fn expression_of_an_invalid_duration() {
                     at("expr-invalid", &format!("---\nagent: goose\nvalue: banana\n{KEY}: \"{{{{ value }}}}\"\n---\nB.\n"), Expect::RefusedAt(DURATION, 4));
@@ -536,7 +547,7 @@ mod earlier_values {
                 ("seq.yaml", "kind: sequence\ninteractive: true\nsequence:\n  - name: child\n    prompt: child.md\n"),
                 ("child.md", "---\nagent: goose\ninteractive: false\n---\nDo it.\n"),
             ],
-            ["sequence", "seq.yaml"], [], Expect::Refused("composition.failed");
+            ["sequence", "seq.yaml"], [], Expect::Refused("sequence/not-allowed");
     }
 }
 
@@ -550,7 +561,7 @@ mod controls {
             doc!("---\nagent: goose\nexit_expressions: 5\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 3);
         an_exit_expression_beside_a_number:
             doc!("---\nagent: goose\nexit_expressions:\n  - pattern: done\n  - 5\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 5);
+            ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA_TYPE, 5);
         literal_mode:
             doc!("---\nagent: goose\nmode: true\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 3);
         interpolated_mode:
@@ -562,9 +573,9 @@ mod controls {
             doc!("---\nagent: goose\nguard_settings:\n  volume:\n    max_lines: -1\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 5);
         description_as_a_list:
-            doc!("---\nagent: goose\ndescription: [a]\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 3);
+            doc!("---\nagent: goose\ndescription: [a]\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA_TYPE, 3);
         lifecycle_operand:
-            doc!("---\nagent: goose\nstart:\n  - length:\n      - true\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA, 5);
+            doc!("---\nagent: goose\nstart:\n  - length:\n      - true\n---\nB.\n"), ["compose", "doc.md"], [], Expect::RefusedAt(SCHEMA_TYPE, 5);
         valid_controls_launch:
             doc!("---\nagent: goose\nmode: append\ndescription: d\nexit_expressions:\n  - pattern: done\n    scope: goose\nguard_settings:\n  volume:\n    max_lines: 10\nstart:\n  - set: { a: 1 }\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Clean;
@@ -615,10 +626,10 @@ mod failed_preview {
         assert_eq!(errors.len(), 3, "{envelope:#}");
         for (key, line) in [("/mode", 4), ("/yolo", 3)] {
             let matching: Vec<_> = errors.iter()
-                .filter(|row| row["message"].as_str().is_some_and(|message| message.contains(key)))
+                .filter(|row| row["detail"]["property"] == key)
                 .collect();
             assert_eq!(matching.len(), 1, "{envelope:#}");
-            assert_eq!(matching[0]["source"]["line"], line, "{envelope:#}");
+            assert_eq!(matching[0]["location"]["line"], line, "{envelope:#}");
         }
         assert_eq!(errors.iter().filter(|row| row["code"] == EVALUATION).count(), 1, "{envelope:#}");
     }
@@ -637,7 +648,7 @@ mod failed_preview {
         for (code, line) in [(SCHEMA, 3), (EVALUATION, 5)] {
             let rows: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter()
                 .filter(|row| row["code"] == code)
-                .map(|row| (&row["trail"][0]["label"], &row["source"]["line"]))
+                .map(|row| (&row["trail"][0]["label"], &row["location"]["line"]))
                 .collect();
             assert_eq!(rows, [(&Value::from("first"), &Value::from(line)), (&Value::from("second"), &Value::from(line))], "{envelope:#}");
         }
@@ -683,7 +694,7 @@ mod failed_preview {
             ["sequence", "seq.yaml"], [], Expect::Independent(&[(SCHEMA, Some(5)), (EVALUATION, Some(5))], Some("/mode"));
         known_independent_controls:
             doc!("---\nagent: goose\nmode: true\nstep_timeout_warn: true\n---\n{{ 3 / 0 }}\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (SCHEMA, Some(4)), (EVALUATION, Some(6))], Some("/mode"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(SCHEMA, Some(3)), (SCHEMA_TYPE, Some(4)), (EVALUATION, Some(6))], Some("/mode"));
         pending_control:
             doc!("---\nagent: goose\nmode: '{{ outcome }}'\noutcome: append\n---\n{{ 3 / 0 }}\n"),
             ["compose", "doc.md"], [], Expect::PendingControl("mode", 6);
@@ -736,7 +747,7 @@ mod defaults_after_preview_failure {
     const INTERACTIVE: &str = "$schema:\n  interactive: boolean(default(true))\n";
     const BAD: &str = "{{ 2 / 0 }}";
     const GOOD: &str = "Do it.";
-    const TAIL: &str = "composition.provider_tail_mismatch";
+    const TAIL: &str = "agent/unsupported";
 
     fn document(agent: &str, settings: &str, inline: bool, prompt: &str) -> String {
         if inline {
@@ -833,7 +844,7 @@ mod defaults_after_preview_failure {
         defaulted_guard_good: "goose", "$schema:\n  exit_expressions: 'unknown(default([{\"patterns\":[]}]))'\n",
             false, GOOD, direct, [], [GUARD];
         defaulted_guard_settings: "goose", "$schema:\n  guard_settings: 'unknown(default({\"posture\":\"strict\"}))'\n",
-            false, BAD, direct, [], [EVALUATION, GUARD];
+            false, BAD, direct, [], [EVALUATION, "config/malformed"];
         // Claude keeps the implicit argument eligible through ownership.
         // The resolved Codex provider checks the selected command path.
         direct_interactive_tail_bad: "[codex, claude]", INTERACTIVE, false, BAD, direct, ["--output-last-message"], [EVALUATION];
@@ -881,7 +892,7 @@ mod defaults_after_preview_failure {
     #[test]
     fn unresolved_schema_leaves_the_model_requirement_unchecked() {
         let prompt = document("opencode", "$schema: ./missing.yaml\n", false, BAD);
-        let report = dry("unresolved-session", doc!(&prompt), &["compose", "doc.md"], &["composition.schema_load"]);
+        let report = dry("unresolved-session", doc!(&prompt), &["compose", "doc.md"], &["schema/missing-file"]);
         unchecked(&report, "model requirement");
     }
 
@@ -889,7 +900,7 @@ mod defaults_after_preview_failure {
     fn unresolved_schema_leaves_an_entrypoint_dependent_tail_unchecked() {
         let prompt = document("[codex, claude]", "$schema: ./missing.yaml\n", false, BAD);
         let report = dry("unresolved-tail", doc!(&prompt), &["compose", "doc.md", "--output-last-message"],
-            &["composition.schema_load"]);
+            &["schema/missing-file"]);
         unchecked(&report, "provider arguments");
     }
 
@@ -897,7 +908,7 @@ mod defaults_after_preview_failure {
     fn a_flag_and_a_literal_timeout_stand_beside_an_unavailable_schema() {
         let prompt = document("codex", "$schema: ./missing.yaml\ntimeout: 5m\n", false, BAD);
         dry("unresolved-duration-flag", doc!(&prompt), &["compose", "doc.md", "--interactive"],
-            &["composition.schema_load", TIMEOUT]);
+            &["schema/missing-file", TIMEOUT]);
     }
 
     #[test]
@@ -911,16 +922,16 @@ mod defaults_after_preview_failure {
 
     #[test]
     fn a_missing_required_mode_leaves_model_eligibility_unchecked() {
-        let prompt = document("opencode", "$schema:\n  interactive: boolean(required)\n", false, BAD);
+        let prompt = document("opencode", "$schema:\n  interactive: boolean(required; eager)\n", false, BAD);
         let report = dry("required-session", doc!(&prompt), &["compose", "doc.md"],
-            &["composition.missing_properties", EVALUATION]);
+            &["parameters/missing", EVALUATION]);
         unchecked(&report, "model requirement");
     }
 
     #[test]
     fn a_malformed_interactive_hint_does_not_choose_non_interactive_mode() {
         let prompt = document("opencode", "interactive: 5\n", false, BAD);
-        let report = dry("malformed-session", task!(prompt.as_str()), &["sequence", "seq.yaml"], &[SCHEMA, EVALUATION]);
+        let report = dry("malformed-session", task!(prompt.as_str()), &["sequence", "seq.yaml"], &[SCHEMA_TYPE, EVALUATION]);
         unchecked(&report, "model requirement");
     }
 
@@ -948,7 +959,7 @@ mod guards {
             ["compose", "doc.md"], [], Expect::RefusedAt(GUARD, 3);
         invalid_regex:
             doc!("---\nagent: goose\nexit_expressions:\n  - pattern: \"(\"\n    kind: regex\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::RefusedAt(GUARD, 3);
+            ["compose", "doc.md"], [], Expect::RefusedAt("config/malformed", 3);
         interpolated_unknown_scope_agent:
             doc!("---\nagent: goose\nwho: bogus\nexit_expressions:\n  - pattern: done\n    scope: \"{{ who }}\"\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::RefusedAt(GUARD, 4);
@@ -976,8 +987,8 @@ mod raw_hints {
     /// check and a task's barrier judge the schema before any hint is read,
     /// so a literal the schema refuses is that verdict at its key; a
     /// template the check leaves for composition is the hint's own refusal,
-    /// read from the raw text (`got string`) by `compose` and from the
-    /// composed value (`got number`) by a task. `dry` is the dry run's one
+    /// read from the raw text (`it is string`) by `compose` and from the
+    /// composed value (`it is number`) by a task. `dry` is the dry run's one
     /// error code, located at `line` when given; `live` is the real run's
     /// code (`compose` writes its diagnostic snapshot); both name `says`.
     fn paired(name: &str, files: &[(&str, &str)], args: &[&str], dry: &str, line: Option<usize>, live: Option<&str>, says: &str) {
@@ -989,9 +1000,14 @@ mod raw_hints {
             envelope["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] == "error").collect();
         let codes: Vec<&str> = errors.iter().filter_map(|row| row["code"].as_str()).collect();
         assert_eq!((output.status.code(), codes.as_slice()), (Some(2), &[dry][..]), "{envelope:#}");
-        assert!(flat(errors[0]["message"].as_str().unwrap()).contains(says), "{envelope:#}");
+        if let Some((property, reason)) = says.strip_prefix('/').and_then(|says| says.split_once(": ")) {
+            assert_eq!(errors[0]["detail"]["property"], format!("/{property}"), "{envelope:#}");
+            assert!(errors[0]["message"].as_str().unwrap().contains(reason), "{envelope:#}");
+        } else {
+            assert!(errors[0]["message"].as_str().unwrap().contains(says), "{envelope:#}");
+        }
         if let Some(line) = line {
-            assert_eq!(errors[0]["source"]["line"], line, "{envelope:#}");
+            assert_eq!(errors[0]["location"]["line"], line, "{envelope:#}");
         }
 
         let real = staged(&format!("{name}-real"), files);
@@ -999,7 +1015,12 @@ mod raw_hints {
         let run = command(&real, &[]).args(args).env("CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT", &snapshot).output().unwrap();
         let stderr = flat(&String::from_utf8_lossy(&run.stderr));
         assert_eq!((run.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
-        assert!(stderr.contains(says), "`{says}`:\n{stderr}");
+        if let Some((property, message)) = says.strip_prefix('/').and_then(|says| says.split_once(": ")) {
+            assert!(stderr.contains(&format!("property: /{property}")), "`{property}`:\n{stderr}");
+            assert!(stderr.contains(message), "`{message}`:\n{stderr}");
+        } else {
+            assert!(stderr.contains(says), "`{says}`:\n{stderr}");
+        }
         if let Some(live) = live {
             let selected: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
             assert_eq!(selected["code"], live, "{stderr}");
@@ -1015,64 +1036,66 @@ mod raw_hints {
         )*};
     }
 
-    const FAILED: &str = "composition.failed";
+    const FAILED: &str = "parameters/invalid-type";
+    const NATIVE_FAILED: &str = "composition.failed";
+    const NATIVE_SCHEMA: &str = "composition.schema_validation";
 
     pairs! {
         a_literal_yolo_of_the_wrong_type_is_the_schema_verdict:
             doc!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["compose", "doc.md"],
-            SCHEMA, Some(3), Some(SCHEMA), "/yolo: 5 is not of type \"boolean\"";
+            SCHEMA_TYPE, Some(3), Some(NATIVE_SCHEMA), "/yolo: 5 is not of type \"boolean\"";
         a_literal_interactive_of_the_wrong_type_is_the_schema_verdict:
             doc!("---\nagent: goose\ninteractive: 5\n---\nB.\n"), ["compose", "doc.md"],
-            SCHEMA, Some(3), Some(SCHEMA), "/interactive: 5 is not of type \"boolean\"";
+            SCHEMA_TYPE, Some(3), Some(NATIVE_SCHEMA), "/interactive: 5 is not of type \"boolean\"";
         a_literal_model_of_the_wrong_type_is_the_schema_verdict:
             doc!("---\nagent: goose\nmodel: 5\n---\nB.\n"), ["compose", "doc.md"],
-            SCHEMA, Some(3), Some(SCHEMA), "/model: 5 is not valid";
+            SCHEMA, Some(3), Some(NATIVE_SCHEMA), "/model: 5 is not valid";
         a_literal_agent_of_the_wrong_type_is_the_schema_verdict:
             doc!("---\nagent: 5\n---\nB.\n"), ["compose", "doc.md"],
-            SCHEMA, Some(2), Some(SCHEMA), "/agent: 5 is not valid";
+            SCHEMA, Some(2), Some(NATIVE_SCHEMA), "/agent: 5 is not valid";
         an_inline_literal_yolo_of_the_wrong_type_is_the_schema_verdict:
             doc!("---\nagent: goose\nprompt: Hi.\nyolo: 5\n---\n"), ["inline-compose", "doc.md"],
-            SCHEMA, Some(4), Some(SCHEMA), "/yolo: 5 is not of type \"boolean\"";
+            SCHEMA_TYPE, Some(4), Some(NATIVE_SCHEMA), "/yolo: 5 is not of type \"boolean\"";
         a_templated_yolo_is_one_row_for_the_raw_text:
             doc!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(FAILED), "`yolo` must be a boolean (true/false), got string";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is string";
         a_templated_interactive_is_one_row_for_the_raw_text:
             doc!("---\nagent: goose\nn: 5\ninteractive: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(FAILED), "`interactive` must be a boolean (true/false), got string";
+            FAILED, None, Some(NATIVE_FAILED), "`interactive` must be boolean, but it is string";
         a_templated_agent_is_one_row_for_its_selection:
             doc!("---\nn: 5\nagent: \"{{ n }}\"\n---\nB.\n"), ["compose", "doc.md"],
-            "composition.provider_unknown", None, None, "{{ n }}";
+            "agent/unknown", None, None, "{{ n }}";
         // Controls: the launch check does not judge first beside a setter,
         // whose verdict waits for the composition, or in a document that
         // authors `initialize`, whose staged boot judges the reread.
         a_literal_yolo_beside_a_setter_is_the_hint:
             doc!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["compose", "doc.md", "other=1"],
-            FAILED, None, Some(FAILED), "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is number";
         a_literal_yolo_in_a_document_with_initialize_is_the_hint:
             doc!("---\nagent: goose\nyolo: 5\ninitialize:\n  - say: hi\n---\nB.\n"), ["compose", "doc.md"],
-            FAILED, None, Some(FAILED), "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, Some(NATIVE_FAILED), "`yolo` must be boolean, but it is number";
         a_tasks_literal_yolo_is_its_barriers_schema_verdict:
             task!("---\nagent: goose\nyolo: 5\n---\nB.\n"), ["sequence", "seq.yaml"],
-            SCHEMA, Some(3), None, "/yolo: 5 is not of type \"boolean\"";
+            SCHEMA_TYPE, Some(3), None, "/yolo: 5 is not of type \"boolean\"";
         a_tasks_yolo_from_with_is_its_barriers_schema_verdict:
             &[("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n    with: { yolo: 5 }\n"),
               ("child.md", "---\nagent: goose\nyolo: true\n---\nB.\n")],
-            ["sequence", "seq.yaml"], SCHEMA, None, None, "/yolo: 5 is not of type \"boolean\"";
+            ["sequence", "seq.yaml"], SCHEMA_TYPE, None, None, "/yolo: 5 is not of type \"boolean\"";
         a_tasks_templated_yolo_is_one_row_for_the_composed_value:
             task!("---\nagent: goose\nn: 5\nyolo: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
-            FAILED, None, None, "`yolo` must be a boolean (true/false), got number";
+            FAILED, None, None, "`yolo` must be boolean, but it is number";
         a_tasks_templated_model_is_one_row_for_its_selection:
             task!("---\nagent: goose\nn: 5\nmodel: \"{{ n }}\"\n---\nB.\n"), ["sequence", "seq.yaml"],
-            FAILED, None, None, "`model` must be a string or a list of strings, got number";
+            FAILED, None, None, "`model` must be string | string";
     }
 
     rows! {
         an_interactive_hint_of_the_wrong_type_beside_a_setter:
             doc!("---\nagent: goose\ninteractive: 5\n---\nB.\n"), ["compose", "doc.md", "interactive=false"], [],
-            Expect::Refused("composition.failed");
+            Expect::Refused(FAILED);
         an_inline_interactive_hint_of_the_wrong_type_beside_a_setter:
             doc!("---\nagent: goose\nprompt: Hi.\ninteractive: 5\n---\n"), ["inline-compose", "doc.md", "interactive=false"], [],
-            Expect::Refused("composition.failed");
+            Expect::Refused(FAILED);
         a_valid_interactive_hint_beside_a_setter_launches:
             doc!("---\nagent: goose\ninteractive: true\n---\nB.\n"), ["compose", "doc.md", "interactive=false"], [], Expect::Clean;
     }
@@ -1120,19 +1143,20 @@ mod configuration_guards {
         let ((dry, errors), (live, launched, stderr)) = judged(name, repository, user);
         let codes: Vec<&str> = errors.iter().filter_map(|row| row["code"].as_str()).collect();
         assert_eq!((dry, codes.as_slice()), (Some(2), &[GUARD][..]), "{errors:#?}");
-        assert!(errors[0]["message"].as_str().unwrap().contains(says), "{errors:#?}");
+        assert_eq!(errors[0]["detail"]["reason"], "config_validation", "{errors:#?}");
+        assert_eq!(errors[0]["detail"]["rule"], says, "{errors:#?}");
         assert_eq!((live, launched), (Some(1), 0), "{stderr}");
         assert!(stderr.contains(GUARD), "{stderr}");
     }
 
     #[test]
     fn a_repository_rule_with_no_pattern() {
-        refused("repo-empty", Some("exit_expressions:\n  - patterns: []\n"), None, "empty `patterns` list");
+        refused("repo-empty", Some("exit_expressions:\n  - patterns: []\n"), None, "exit_patterns_empty");
     }
 
     #[test]
     fn a_repository_rule_scoped_to_an_unknown_agent() {
-        refused("repo-scope", Some("exit_expressions:\n  - pattern: done\n    scope: nosuch\n"), None, "unknown agent `nosuch`");
+        refused("repo-scope", Some("exit_expressions:\n  - pattern: done\n    scope: nosuch\n"), None, "exit_scope_unknown_agent");
     }
 
     #[test]
@@ -1141,7 +1165,7 @@ mod configuration_guards {
             "user-replaced",
             Some("exit_expressions:\n  - pattern: done\n"),
             Some("exit_expressions:\n  - patterns: []\n"),
-            "empty `patterns` list",
+            "exit_patterns_empty",
         );
     }
 

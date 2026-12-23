@@ -19,7 +19,16 @@ struct Run {
 /// Run `claudine sequence --goose --yolo seq.yaml <setters>` with `files`
 /// written into the fixture.
 fn run(files: &[(&str, &str)], setters: &[&str]) -> Run {
+    run_approving(files, setters, None)
+}
+
+/// [`run`] with `shell_rules` saved as the user's shell approvals, which
+/// `--yolo` does not grant.
+fn run_approving(files: &[(&str, &str)], setters: &[&str], shell_rules: Option<&str>) -> Run {
     let fixture = CliProcessFixture::named("task-guards");
+    if let Some(rules) = shell_rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -232,7 +241,7 @@ sequence:
 #[cfg(unix)]
 #[test]
 fn a_caller_setter_is_read_by_shell_tasks_and_step_data() {
-    let run = run(&[("seq.yaml", CALLER_VALUES)], &["caller=bob"]);
+    let run = run_approving(&[("seq.yaml", CALLER_VALUES)], &["caller=bob"], Some("prefix echo\n"));
     assert!(run.output.status.success(), "status {:?}; stderr:\n{}", run.output.status, run.stderr);
     let trace: Vec<String> = run.trace.iter().map(|line| line.replace(" |", "|")).collect();
     assert_eq!(trace, ["first bob|second bob hello|third bob hello"], "stderr:\n{}", run.stderr);
@@ -265,12 +274,13 @@ sequence:
   - name: first
     shell: "echo first {{ n }} >> shell.log"
 "#;
-    let run = run(&[("seq.yaml", seq)], &[]);
+    // Only the first pass's bytes are approved.
+    let run = run_approving(&[("seq.yaml", seq)], &[], Some("exact echo first 1 >> shell.log\n"));
     assert!(!run.output.status.success(), "the changed command must be refused; stderr:\n{}", run.stderr);
     let log = fs::read_to_string(run.fixture.cwd().join("shell.log")).unwrap();
     assert_eq!(log.lines().map(str::trim).collect::<Vec<_>>(), ["first 1"], "stderr:\n{}", run.stderr);
     let flat: String = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("(changed: n)"), "stderr:\n{}", run.stderr);
+    assert!(flat.replace("┃ ", "").contains("These values changed since the approval: - `n`"), "stderr:\n{}", run.stderr);
 }
 
 /// A guard on a looping container decides whether the container runs at all
@@ -305,9 +315,9 @@ sequence:
 fn a_misspelled_current_member_in_a_guard_has_its_own_code() {
     let seq = r#"kind: sequence
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "(err.code == 'expression/unknown')"
     then:
-      - append_line: [trace.log, "{{ err.code }} {{ err.detail.path }}"]
+      - append_line: [trace.log, "{{ err.code }} {{ err.detail.name }}"]
 sequence:
   - name: guarded
     when: "current.claudine_pidd > 0"
@@ -317,15 +327,15 @@ sequence:
     assert!(!run.output.status.success(), "a raising guard fails the run; stderr:\n{}", run.stderr);
     assert_eq!(
         run.trace,
-        ["composition.unknown_current_member current.claudine_pidd"],
+        ["expression/unknown current.claudine_pidd"],
         "stderr:\n{}",
         run.stderr
     );
-    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stderr = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         stderr.contains(
-            "`current.claudine_pidd` is not a member of the reserved `current` root: `current` holds the `ctx` \
-             variables by name, plus any members the selected host adds"
+            "`current.claudine_pidd` is not a member of the reserved `current` root, so it can never resolve. \
+             `current` holds the `ctx` variables by name, plus any members the selected host adds"
         ),
         "stderr:\n{}",
         run.stderr

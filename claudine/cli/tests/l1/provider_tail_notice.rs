@@ -555,7 +555,7 @@ fn composition_refuses_a_non_utf8_tail_token_without_launching() {
         // after an authored `--`.
         let position = if explicit { 3 } else { 2 };
         assert!(
-            stderr.contains(&format!("argument {position} after the composition file")),
+            stderr.contains(&format!("Argument {position} after the composition file")),
             "explicit={explicit} stderr:\n{stderr}"
         );
         assert!(stderr.contains("not valid UTF-8"), "stderr:\n{stderr}");

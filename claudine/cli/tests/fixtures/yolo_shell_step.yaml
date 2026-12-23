@@ -1,0 +1,5 @@
+kind: sequence
+yolo: true
+sequence:
+    - name: version
+      shell: "git --version"

@@ -1,0 +1,157 @@
+{
+  "budget_s": 600,
+  "control_phases_ms": {
+    "analysis": 1232.3,
+    "declaration_publication": 2892.2,
+    "edge_resolution_with_model": 230062.5,
+    "link_publication": 1713.8,
+    "model": 1128.6,
+    "public_routes": 1339.7
+  },
+  "control_phases_ms_seeds": {
+    "all": 176262,
+    "local": 129071
+  },
+  "control_refresh_ms": 238392.8,
+  "edit": {
+    "callable": "bench_compose_schema_transclusion",
+    "from": "1",
+    "line": 99,
+    "relative": "benches/compose_schema_transclusion.rs",
+    "to": "2"
+  },
+  "equivalence": {
+    "incoming_to_edited_file": {
+      "file_only": 25,
+      "full": 25
+    },
+    "normalized_graphs_equal": true,
+    "ownerless": {
+      "control": 57606,
+      "file_only": 57606,
+      "full": 57606
+    },
+    "per_kind_equal": {
+      "call": true,
+      "extends": true,
+      "implements": true,
+      "usage": true
+    }
+  },
+  "file_only": {
+    "coverage": {
+      "config_limits": 0,
+      "inaccessible": [],
+      "limited_files": [],
+      "name_only_sites": 496
+    },
+    "inconclusive": false,
+    "links": 435208,
+    "outgoing_links": 36,
+    "outgoing_sites_by_kind": {
+      "call": [
+        4,
+        4
+      ],
+      "extends": [
+        0,
+        0
+      ],
+      "implements": [
+        0,
+        0
+      ],
+      "usage": [
+        32,
+        5
+      ]
+    },
+    "phases_ms": {
+      "analysis": 1242.3,
+      "capture": 659.5,
+      "edge_resolution_with_model": 12658.1,
+      "guard": 0.1,
+      "model": 1148.3,
+      "publication": 1863.6
+    },
+    "rows_written": {
+      "capture_files": 0,
+      "facts": 0,
+      "file_versions": 0,
+      "instances": 0,
+      "public_names": 0,
+      "route_steps": 136667,
+      "sites": 435208,
+      "suggestions": 0,
+      "transactions": 107
+    },
+    "total_ms": 17571.899999999998,
+    "work": {
+      "base_source_reads": 1178,
+      "definition_captures": 3534,
+      "inventory_source_reads": 0,
+      "occurrence_resolutions": 1179,
+      "package_occurrence_loads": 1,
+      "package_search_seeds": 47203,
+      "parser_constructions": 3534
+    }
+  },
+  "full": {
+    "coverage": {
+      "config_limits": 0,
+      "inaccessible": [],
+      "limited_files": [],
+      "name_only_sites": 5979170
+    },
+    "links": 435208,
+    "phases_ms": {
+      "analysis": 1177.6,
+      "capture": 580.8,
+      "edge_resolution_with_model": 229306.9,
+      "model": 1185.8,
+      "publication": 2089.7
+    },
+    "rows_written": {
+      "capture_files": 0,
+      "facts": 0,
+      "file_versions": 0,
+      "instances": 0,
+      "public_names": 0,
+      "route_steps": 136667,
+      "sites": 435208,
+      "suggestions": 0,
+      "transactions": 107
+    },
+    "sites_by_kind": {
+      "call": [
+        60537,
+        28149
+      ],
+      "extends": [
+        0,
+        0
+      ],
+      "implements": [
+        208,
+        255
+      ],
+      "usage": [
+        374463,
+        108263
+      ]
+    },
+    "total_ms": 234340.8,
+    "work": {
+      "base_source_reads": 1178,
+      "definition_captures": 4711,
+      "inventory_source_reads": 0,
+      "occurrence_resolutions": 2356,
+      "package_occurrence_loads": 1178,
+      "package_search_seeds": 176262,
+      "parser_constructions": 4711
+    }
+  },
+  "guard": null,
+  "paired_clock_ms": 238913.6,
+  "total_ms": 492629.8
+}

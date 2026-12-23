@@ -287,11 +287,17 @@ pub(crate) struct ReadGate {
 
 impl ReadGate {
     /// Asks the host to admit `path`; a refusal is recorded (the first one
-    /// sticks) and returned as [`SchemaError::SlotReadRefused`].
+    /// sticks) and returned as [`SchemaError::SlotReadRefused`]. A listed
+    /// member of the embedded bundle in force is admitted without asking.
     pub(crate) fn admit(&self, path: &Path, kind: SchemaReadKind) -> Result<(), SchemaError> {
         if let Some((slot, refusal)) = recorded_refusal() {
             // Nothing more is read once a read was refused.
             return Err(SchemaError::SlotReadRefused { slot: Box::new(slot), refusal });
+        }
+        // An embedded bundle's listed member is served from its verified
+        // bytes: its virtual path names no host file a host could grant.
+        if crate::resolve::bundle::is_virtual_member(path) {
+            return Ok(());
         }
         let asked = (SlotKey::of(&self.slot), path.to_path_buf(), kind);
         if ADMITTED.with_borrow(|admitted| admitted.contains(&asked)) {
@@ -307,8 +313,12 @@ impl ReadGate {
         Ok(())
     }
 
-    /// Reports one read or probe to the host.
+    /// Reports one read or probe to the host, except one of a listed member
+    /// of the embedded bundle in force.
     pub(crate) fn observe(&self, path: &Path, kind: SchemaReadKind, bytes: Option<&[u8]>, exists: bool) {
+        if crate::resolve::bundle::is_virtual_member(path) {
+            return;
+        }
         self.reads.observe(&self.slot, &SchemaReadOutcome { path, kind, bytes, exists });
     }
 

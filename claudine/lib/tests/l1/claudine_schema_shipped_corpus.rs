@@ -375,6 +375,47 @@ fn frozen_cli_shipped_implement_route_implement_plan() {
     });
 }
 
+/// The three eager inputs the caller supplies at launch; the stored
+/// document leaves all three unset.
+const PR_DIRTY_PROBLEMS: &[(&str, &str)] = &[
+    ("", "\"uncommitted\" is a required property"),
+    ("", "\"base\" is a required property"),
+    ("", "\"report\" is a required property"),
+];
+
+#[test]
+fn frozen_cli_pr_dirty_dirty() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/dirty.md"),
+        selects: CLAUDINE,
+        schema: Invalid(PR_DIRTY_PROBLEMS),
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_pr_dirty_push() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/_pr/push.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_pr_dirty_commit() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/pr_dirty/commit.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
 #[test]
 fn frozen_cli_clarify() {
     assert_shipped(&Shipped {

@@ -1,13 +1,15 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
 task run (sequence[0])
-  ⚠ The target is resolved at execution time and no upstream value supplies an
-    agent.
-      hint: Supply an agent in the caller or target document.
+  ■ Warning: Agent Selection Is Missing (agent/missing)          [TIME]
+  ┃ The task's target is resolved only when it runs, and nothing upstream
+  ┃ supplies `sequence[0]`. Supply an agent in the caller or in the task's
+  ┃ target document.
+
   ℹ not checked: task (reads `{{ seq.outputs[0] }}`, which is not known until
     the document runs)
 

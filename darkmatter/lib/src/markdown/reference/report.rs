@@ -73,6 +73,22 @@ impl ValidationReportView {
         self
     }
 
+    /// Chooses which record each issue's terminal entry shows: `md compose`
+    /// shows its own published record ([`ReferenceRecords::Compose`]); the
+    /// standalone commands keep their default.
+    #[must_use]
+    pub fn with_records(mut self, records: crate::findings::ReferenceRecords) -> Self {
+        self.presentation = self.presentation.with_records(records);
+        self
+    }
+
+    /// Show the captured occurrence time on classified entries.
+    #[must_use]
+    pub fn with_timestamps(mut self, enabled: bool) -> Self {
+        self.presentation = self.presentation.with_timestamps(enabled);
+        self
+    }
+
     /// Adds every reference and non-blocking warning before the summary, and
     /// `references` to the data form.
     #[must_use]

@@ -1,0 +1,146 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task build (sequence[1])
+  ■ Error: Sequence Target Is Missing: ./missing-step.md (sequence/missing-file)
+    [TIME]
+  ┃ The `prompt:` reference `./missing-step.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
+  ┃
+  ┃ seq.yaml:6:13
+  ┃       prompt: ./plan.md
+  ┃     - name: build
+  ┃ ▶     prompt: ./missing-step.md
+  ┃               ^
+  ┃
+  ┃ prompt: ./missing-step.md
+  ┃ resolved to missing-step.md (relative to seq.yaml)
+  ┃ failure: no-match
+
+  ℹ not checked: provider, inputs (the prompt file could not be read)
+
+plan uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 1 of 2 tasks.
+
+
+dry preview:
+Write a plan.
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/seq.yaml",
+        "line": 6,
+        "column": 13
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "build",
+          "property": "sequence[1].prompt"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "missing_document",
+        "reference": "./missing-step.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "base": "[ROOT]/cwd",
+        "resolved": "[ROOT]/cwd/missing-step.md",
+        "certain": false
+      },
+      "title": "Sequence Target Is Missing: ./missing-step.md",
+      "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the prompt file could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference.",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 6,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "build",
+          "property": "sequence[1]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the prompt file could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference.",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 6,
+            "column": 13,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "build",
+          "property": "sequence[1]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": [
+    {
+      "task": "plan",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

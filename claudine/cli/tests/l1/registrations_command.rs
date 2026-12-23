@@ -328,7 +328,8 @@ fn registrations_publish_failure_exits_nonzero_with_the_cause_on_stderr() {
 
     assert!(!success, "an obstructed publish exits nonzero");
     assert!(stdout.is_empty(), "nothing on stdout:\n{stdout}");
-    assert!(stderr.contains("not a directory"), "stderr reports the cause:\n{stderr}");
+    // A long temp path moves the terminal's wrap point into the cause.
+    assert!(stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("not a directory"), "stderr reports the cause:\n{stderr}");
     assert_eq!(std::fs::read_to_string(&obstruction).unwrap(), "an obstruction");
 }
 

@@ -98,8 +98,8 @@ fn every_proxy_route_uses_the_shared_resolver_and_typed_error() {
     for route in attempt_routes {
         let src = read_cli_source(route);
         assert!(
-            src.contains("EvaluatedProxyRequest::new"),
-            "{route} no longer produces the typed request consumed by the coordinator"
+            src.contains(".proxy_request("),
+            "{route} no longer captures the typed request consumed by the coordinator"
         );
         assert!(
             !src.contains("resolve_proxy_target"),
@@ -109,8 +109,15 @@ fn every_proxy_route_uses_the_shared_resolver_and_typed_error() {
 
     let commit = read_source("src/composition/coordinator/commit.rs");
     assert!(
-        commit.contains("resolve_proxy_target(&target, &source_path, request_context)"),
+        commit.contains("resolve_call_target(&target, request.target_file(), &source_path, request_context)"),
         "the coordinator commit no longer owns the shared existence-checking resolver"
+    );
+    // A target with no selected file still resolves through the shared
+    // resolver; a selected one opens the entry its directive selected.
+    let control = read_source("src/composition/lifecycle/control.rs");
+    assert!(
+        control.contains("None => resolve_proxy_target(target, source_path, request_context)"),
+        "a text-only proxy target no longer resolves through the shared resolver"
     );
     assert!(
         commit.contains("ProxyCommitError::Resolution"),

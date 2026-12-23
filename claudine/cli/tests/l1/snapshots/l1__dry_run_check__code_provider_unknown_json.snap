@@ -7,18 +7,32 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_unknown",
+      "code": "agent/unknown",
+      "type": "agent",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "`nosuch` (doc.md agent) is not a known provider; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "use one of: claude, codex, gemini, goose, kimi, opencode, qwen, kilo, pi, antigravity",
-      "notes": [
-        "1. doc.md agent  `nosuch`: not a known provider"
-      ]
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "single_invalid",
+        "value": "nosuch",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "doc.md agent",
+            "state": "unusable",
+            "value": "nosuch",
+            "why": "unknown_provider"
+          }
+        ],
+        "certain": false
+      },
+      "title": "Unknown Agent: nosuch",
+      "message": "`nosuch` is not a provider Claudine knows.\n\nCheck the spelling against the provider names Claudine accepts, such as `claude` or `codex`.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not a known provider (nosuch)\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

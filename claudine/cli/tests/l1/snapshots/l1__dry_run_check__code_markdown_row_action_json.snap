@@ -25,35 +25,38 @@ expression: envelope
       ]
     },
     {
-      "code": "composition.markdown_row_action",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "Markdown sequence declares a `shell` action on row 2 (test)",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/review.md",
         "line": 6,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      "trail": [
+        {
+          "frame": "task",
+          "label": "test",
+          "property": "sequence[1].shell"
+        }
+      ],
+      "related": [],
       "detail": {
+        "reason": "markdown_row_action",
         "document": "/work/review.md",
         "source": "/work/review.md",
         "property": "shell",
         "row": 2,
-        "name": "test"
+        "name": "test",
+        "certain": true
       },
-      "hint": "Move the action to a YAML sequence task and use a prompt task to call this Markdown document.",
-      "trail": [
-        {
-          "kind": "host",
-          "host": "task",
-          "label": "test",
-          "property": "sequence[1].shell"
-        }
-      ]
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "Row 2 (test) of this Markdown sequence declares the `shell` action.\n\nMarkdown sequence rows supply state fields only. Move the action to a YAML sequence task, and call this Markdown document from a prompt task."
     },
     {
       "code": "dm.check.not_checked",
@@ -66,7 +69,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Markdown sequence declares a `shell` action on row 2 (test)",
+          "message": "Row 2 (test) of this Markdown sequence declares the `shell` action.",
           "source": {
             "file": "/work/review.md",
             "line": 6,

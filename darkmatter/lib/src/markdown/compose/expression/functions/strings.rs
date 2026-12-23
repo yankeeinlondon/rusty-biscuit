@@ -2,6 +2,7 @@
 //! Every text parameter declares `| null`; a transform passes null through
 //! and a predicate answers `false`.
 
+use crate::markdown::compose::expression::fault::FunctionFailure;
 use serde_json::Value;
 
 use super::{FunctionBinding, remove_date_substrings, scalar_string};
@@ -30,39 +31,39 @@ pub(super) const BINDINGS: &[FunctionBinding] = &[
 ];
 
 /// A case-sensitive test of the two bound texts; null in either is `false`.
-fn text_predicate(call: &BoundCall<'_>, test: fn(&str, &str) -> bool) -> Result<Value, String> {
+fn text_predicate(call: &BoundCall<'_>, test: fn(&str, &str) -> bool) -> Result<Value, FunctionFailure> {
     let args = call.args();
     Ok(Value::Bool(args.text(0).zip(args.text(1)).is_some_and(|(text, find)| test(text, find))))
 }
 
-fn starts_with(call: &BoundCall<'_>) -> Result<Value, String> {
+fn starts_with(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     text_predicate(call, |text, find| text.starts_with(find))
 }
 
-fn ends_with(call: &BoundCall<'_>) -> Result<Value, String> {
+fn ends_with(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     text_predicate(call, |text, find| text.ends_with(find))
 }
 
 /// Applies `transform` to the one bound text; null passes through.
-fn transform(call: &BoundCall<'_>, transform: impl FnOnce(&str) -> String) -> Result<Value, String> {
+fn transform(call: &BoundCall<'_>, transform: impl FnOnce(&str) -> String) -> Result<Value, FunctionFailure> {
     Ok(call.args().text(0).map_or(Value::Null, |text| Value::String(transform(text))))
 }
 
-fn lower(call: &BoundCall<'_>) -> Result<Value, String> {
+fn lower(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, str::to_lowercase)
 }
 
-fn upper(call: &BoundCall<'_>) -> Result<Value, String> {
+fn upper(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, str::to_uppercase)
 }
 
 /// `trim(text: string | null): string | null`: the text without leading and
 /// trailing whitespace; null stays null.
-pub(super) fn trim_fn(call: &BoundCall<'_>) -> Result<Value, String> {
+pub(super) fn trim_fn(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, |text| text.trim().to_string())
 }
 
-fn capitalize(call: &BoundCall<'_>) -> Result<Value, String> {
+fn capitalize(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, capitalized)
 }
 
@@ -118,22 +119,22 @@ fn capitalized(word: &str) -> String {
     }
 }
 
-fn kebab_case(call: &BoundCall<'_>) -> Result<Value, String> {
+fn kebab_case(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, |text| split_words(text).join("-"))
 }
 
 /// A list row's ID token (`crate::markdown::lists::dasherize`), so a
 /// template default such as `file: "{{ dasherize(name) }}.md"` agrees with
 /// the `id` a unique row name is given.
-fn dasherize(call: &BoundCall<'_>) -> Result<Value, String> {
+fn dasherize(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, crate::markdown::lists::dasherize)
 }
 
-fn snake_case(call: &BoundCall<'_>) -> Result<Value, String> {
+fn snake_case(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, |text| split_words(text).join("_"))
 }
 
-fn camel_case(call: &BoundCall<'_>) -> Result<Value, String> {
+fn camel_case(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, to_camel_case)
 }
 
@@ -147,17 +148,17 @@ pub(crate) fn to_camel_case(text: &str) -> String {
     out
 }
 
-fn pascal_case(call: &BoundCall<'_>) -> Result<Value, String> {
+fn pascal_case(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, |text| split_words(text).iter().map(|word| capitalized(word)).collect())
 }
 
-fn title_case(call: &BoundCall<'_>) -> Result<Value, String> {
+fn title_case(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, |text| split_words(text).iter().map(|word| capitalized(word)).collect::<Vec<_>>().join(" "))
 }
 
 /// `without_date(string)`: removes strict `YYYY-MM-DD` substrings that parse
 /// as real calendar dates.
-fn without_date(call: &BoundCall<'_>) -> Result<Value, String> {
+fn without_date(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     transform(call, remove_date_substrings)
 }
 
@@ -174,7 +175,7 @@ enum Side {
 /// spelling a number) stays a number when the joined text is itself an
 /// admissible number spelling; every other result is text. Null in either
 /// operand passes through.
-fn ensure_affix(call: &BoundCall<'_>, side: Side) -> Result<Value, String> {
+fn ensure_affix(call: &BoundCall<'_>, side: Side) -> Result<Value, FunctionFailure> {
     let args = call.args();
     let (Some(var), Some(affix)) = (args.get(0), args.get(1)) else {
         return Ok(Value::Null);
@@ -204,11 +205,11 @@ fn ensure_affix(call: &BoundCall<'_>, side: Side) -> Result<Value, String> {
     Ok(Value::String(joined))
 }
 
-fn ensure_leading(call: &BoundCall<'_>) -> Result<Value, String> {
+fn ensure_leading(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     ensure_affix(call, Side::Leading)
 }
 
-fn ensure_trailing(call: &BoundCall<'_>) -> Result<Value, String> {
+fn ensure_trailing(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     ensure_affix(call, Side::Trailing)
 }
 
@@ -222,7 +223,7 @@ fn replace_parts<'a>(call: &'a BoundCall<'_>) -> Option<(&'a str, &'a str, &'a s
 /// an empty `find` is a no-op that returns `x` unchanged, deliberately
 /// rejecting `str::replace`'s boundary-insertion behavior; null in any
 /// position passes through.
-fn replace_with(call: &BoundCall<'_>, apply: fn(&str, &str, &str) -> String) -> Result<Value, String> {
+fn replace_with(call: &BoundCall<'_>, apply: fn(&str, &str, &str) -> String) -> Result<Value, FunctionFailure> {
     Ok(match replace_parts(call) {
         Some((x, "", _)) => Value::String(x.to_string()),
         Some((x, find, replacement)) => Value::String(apply(x, find, replacement)),
@@ -231,19 +232,19 @@ fn replace_with(call: &BoundCall<'_>, apply: fn(&str, &str, &str) -> String) -> 
 }
 
 /// `replace(x, find, replacement)`: every non-overlapping occurrence.
-fn replace(call: &BoundCall<'_>) -> Result<Value, String> {
+fn replace(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     replace_with(call, |x, find, replacement| x.replace(find, replacement))
 }
 
 /// `replace_first(x, find, replacement)`: only the leftmost occurrence.
-fn replace_first(call: &BoundCall<'_>) -> Result<Value, String> {
+fn replace_first(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     replace_with(call, |x, find, replacement| x.replacen(find, replacement, 1))
 }
 
 /// `replace_last(x, find, replacement)`: only the rightmost occurrence.
 /// `str::rfind` returns the match's start on a UTF-8 char boundary, so
 /// slicing at it is safe.
-fn replace_last(call: &BoundCall<'_>) -> Result<Value, String> {
+fn replace_last(call: &BoundCall<'_>) -> Result<Value, FunctionFailure> {
     replace_with(call, |x, find, replacement| match x.rfind(find) {
         Some(position) => format!("{}{replacement}{}", &x[..position], &x[position + find.len()..]),
         None => x.to_string(),

@@ -2,7 +2,7 @@
 # event-specific dictionary-bundle types. Hand-maintained; see claudine/docs/topics/schemas.md.
 #
 # Darkmatter owns the shape of every lifecycle verb
-# (darkmatter/schemas/partials/lifecycle.yaml); this file selects the verbs
+# (darkmatter/registration/partials/lifecycle.yaml); this file selects the verbs
 # Claudine provides and names each shape through the reserved `darkmatter:`
 # namespace rather than copying it. Claudine provides every verb it parses,
 # so its categories and bundles hold exactly Darkmatter's neutral ones and
@@ -185,6 +185,9 @@ types:
         basename_without_index:
             - basename_without_index-short@darkmatter:lifecycle
             - basename_without_index-long@darkmatter:lifecycle
+        blast_radius:
+            - blast_radius-short@darkmatter:lifecycle
+            - blast_radius-long@darkmatter:lifecycle
         branch_exists_on_remote:
             - branch_exists_on_remote-short@darkmatter:lifecycle
             - branch_exists_on_remote-long@darkmatter:lifecycle
@@ -257,12 +260,21 @@ types:
         find_last_index:
             - find_last_index-short@darkmatter:lifecycle
             - find_last_index-long@darkmatter:lifecycle
+        find_symbol:
+            - find_symbol-short@darkmatter:lifecycle
+            - find_symbol-long@darkmatter:lifecycle
         first:
             - first-short@darkmatter:lifecycle
             - first-long@darkmatter:lifecycle
         frontmatter:
             - frontmatter-short@darkmatter:lifecycle
             - frontmatter-long@darkmatter:lifecycle
+        get_public_symbols:
+            - get_public_symbols-short@darkmatter:lifecycle
+            - get_public_symbols-long@darkmatter:lifecycle
+        get_symbols:
+            - get_symbols-short@darkmatter:lifecycle
+            - get_symbols-long@darkmatter:lifecycle
         has_agentic_cli:
             - has_agentic_cli-short@darkmatter:lifecycle
             - has_agentic_cli-long@darkmatter:lifecycle
@@ -556,6 +568,7 @@ types:
         as_unordered_list: as_unordered_list-short@darkmatter:lifecycle
         basename: basename-short@darkmatter:lifecycle
         basename_without_index: basename_without_index-short@darkmatter:lifecycle
+        blast_radius: blast_radius-short@darkmatter:lifecycle
         branch_exists_on_remote: branch_exists_on_remote-short@darkmatter:lifecycle
         camel_case: camel_case-short@darkmatter:lifecycle
         can_execute: can_execute-short@darkmatter:lifecycle
@@ -580,8 +593,11 @@ types:
         find_files: find_files-short@darkmatter:lifecycle
         find_first_index: find_first_index-short@darkmatter:lifecycle
         find_last_index: find_last_index-short@darkmatter:lifecycle
+        find_symbol: find_symbol-short@darkmatter:lifecycle
         first: first-short@darkmatter:lifecycle
         frontmatter: frontmatter-short@darkmatter:lifecycle
+        get_public_symbols: get_public_symbols-short@darkmatter:lifecycle
+        get_symbols: get_symbols-short@darkmatter:lifecycle
         has_agentic_cli: has_agentic_cli-short@darkmatter:lifecycle
         has_alias: has_alias-short@darkmatter:lifecycle
         has_binary: has_binary-short@darkmatter:lifecycle
@@ -712,6 +728,7 @@ types:
         as_unordered_list: as_unordered_list-short@darkmatter:lifecycle
         basename: basename-short@darkmatter:lifecycle
         basename_without_index: basename_without_index-short@darkmatter:lifecycle
+        blast_radius: blast_radius-short@darkmatter:lifecycle
         branch_exists_on_remote: branch_exists_on_remote-short@darkmatter:lifecycle
         camel_case: camel_case-short@darkmatter:lifecycle
         can_execute: can_execute-short@darkmatter:lifecycle
@@ -736,8 +753,11 @@ types:
         find_files: find_files-short@darkmatter:lifecycle
         find_first_index: find_first_index-short@darkmatter:lifecycle
         find_last_index: find_last_index-short@darkmatter:lifecycle
+        find_symbol: find_symbol-short@darkmatter:lifecycle
         first: first-short@darkmatter:lifecycle
         frontmatter: frontmatter-short@darkmatter:lifecycle
+        get_public_symbols: get_public_symbols-short@darkmatter:lifecycle
+        get_symbols: get_symbols-short@darkmatter:lifecycle
         has_agentic_cli: has_agentic_cli-short@darkmatter:lifecycle
         has_alias: has_alias-short@darkmatter:lifecycle
         has_binary: has_binary-short@darkmatter:lifecycle
@@ -872,6 +892,7 @@ types:
         as_unordered_list: as_unordered_list-short@darkmatter:lifecycle
         basename: basename-short@darkmatter:lifecycle
         basename_without_index: basename_without_index-short@darkmatter:lifecycle
+        blast_radius: blast_radius-short@darkmatter:lifecycle
         branch_exists_on_remote: branch_exists_on_remote-short@darkmatter:lifecycle
         camel_case: camel_case-short@darkmatter:lifecycle
         can_execute: can_execute-short@darkmatter:lifecycle
@@ -896,8 +917,11 @@ types:
         find_files: find_files-short@darkmatter:lifecycle
         find_first_index: find_first_index-short@darkmatter:lifecycle
         find_last_index: find_last_index-short@darkmatter:lifecycle
+        find_symbol: find_symbol-short@darkmatter:lifecycle
         first: first-short@darkmatter:lifecycle
         frontmatter: frontmatter-short@darkmatter:lifecycle
+        get_public_symbols: get_public_symbols-short@darkmatter:lifecycle
+        get_symbols: get_symbols-short@darkmatter:lifecycle
         has_agentic_cli: has_agentic_cli-short@darkmatter:lifecycle
         has_alias: has_alias-short@darkmatter:lifecycle
         has_binary: has_binary-short@darkmatter:lifecycle

@@ -788,3 +788,272 @@ fn a_namespace_refused_in_its_own_file_still_takes_part_in_duplicate_checks() {
         assert_eq!(roots.len(), 2, "{local}: {found:#?}");
     }
 }
+
+// ── namespace categories ────────────────────────────────────────────────────
+
+/// The `run` namespace with a `categories:` list.
+const CATEGORIZED_RUN: &str = "\
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass -> Iteration counters.
+    - Spare
+$schema:
+    count: \"number(category(Pass)) -> The pass.\"
+";
+
+/// An event location as `(file, line, column)`.
+type EventSite = (String, Option<usize>, Option<usize>);
+
+/// The typed `schema/*` event a category refusal carries, checked against
+/// the template it selects: its code, detail, location, and related sites
+/// as `(file, line, column)`.
+fn category_event(diagnostic: &RegistrationDiagnostic, code: &str, reason: &str) -> (serde_json::Value, EventSite, Vec<EventSite>) {
+    attached_category_event(&diagnostic.event, code, reason)
+}
+
+/// [`category_event`] of any registration refusal's attachment.
+fn attached_category_event(
+    attachment: &darkmatter::user_events::catalog::EventAttachment,
+    code: &str,
+    reason: &str,
+) -> (serde_json::Value, EventSite, Vec<EventSite>) {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    let occurrence = attachment.occurrence().unwrap_or_else(|| panic!("a classified event: {attachment:#?}"));
+    let facts = occurrence.facts();
+    let detail = facts.detail().clone();
+    assert_eq!((facts.classification.as_str(), detail["reason"].as_str()), (code, Some(reason)), "{detail:#}");
+    check_occurrence("darkmatter.schema_error", occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
+    let event = occurrence.finished();
+    assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+    let site = |location: &darkmatter::user_events::EventLocation| {
+        (location.file.clone(), location.line.map(std::num::NonZeroUsize::get), location.column.map(std::num::NonZeroUsize::get))
+    };
+    let location = site(facts.location.as_ref().expect("a located event"));
+    (detail, location, facts.related.iter().map(|related| site(&related.location)).collect())
+}
+
+fn portable(path: &std::path::Path) -> String {
+    biscuit_file::to_forward_slash_string(path)
+}
+
+#[test]
+fn a_namespace_with_categories_loads_like_one_without() {
+    let (_fixture, loaded) = load(&with_run(CATEGORIZED_RUN));
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    let global = loaded.profiles[0].globals().global("run").expect("the `run` global");
+    assert!(global.member("count").is_some(), "{:?}", global.definition());
+    // The list is kept as authored, its positions in `run.yaml`.
+    let categories: Vec<_> = global
+        .categories()
+        .expect("the list is stored")
+        .iter()
+        .map(|category| (category.name.as_str(), category.description.as_deref(), category.line, category.column))
+        .collect();
+    assert_eq!(categories, [("Pass", Some("Iteration counters."), 4, 7), ("Spare", None, 5, 7)]);
+
+    // Write, read, write, read: the host record keeps the list.
+    use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord, GlobalRequirement};
+    let value = serde_json::to_value(GlobalCatalogRecord::of("acme", loaded.profiles[0].globals())).unwrap();
+    assert_eq!(value["globals"][0]["categories"][0]["description"], "Iteration counters.");
+    let read = |value: &serde_json::Value| {
+        GlobalCatalog::from_host_record(serde_json::from_value(value.clone()).unwrap(), &[GlobalRequirement::shape("run")])
+    };
+    let catalog = read(&value).expect("accepted");
+    assert_eq!(catalog.global("run").and_then(|run| run.categories()), global.categories());
+    assert_eq!(serde_json::to_value(GlobalCatalogRecord::of("acme", &catalog)).unwrap(), value);
+    // A stored list that no longer names the member's annotation is refused.
+    let mut unnamed = value.clone();
+    unnamed["globals"][0]["categories"][0]["name"] = serde_json::json!("Other");
+    let error = read(&unnamed).expect_err("`count` is annotated `Pass`");
+    assert_eq!(error.pointer, "/globals/0/categories", "{error:?}");
+}
+
+/// A repeated entry is refused at the second entry, linked to the first, in
+/// the host diagnostic and in its typed event alike.
+#[test]
+fn a_duplicate_category_is_refused_at_the_repeat_and_linked_to_the_first() {
+    let text = CATEGORIZED_RUN.replace("    - Spare\n", "    - \" Pass \"\n");
+    let (fixture, loaded) = load(&with_run(&text));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(5), Some(7)), "{diagnostic:#?}");
+    let [related] = diagnostic.related.as_slice() else { panic!("the first entry: {diagnostic:#?}") };
+    assert_eq!((related.file.clone(), related.line, related.column), (fixture.path("host/schemas/run.yaml"), Some(4), Some(7)));
+
+    let (detail, location, related) = category_event(diagnostic, "schema/conflict", "duplicate_category");
+    assert_eq!((detail["name"].as_str(), detail["property"].as_str()), (Some("Pass"), Some("categories[1]")), "{detail:#}");
+    let run = portable(&fixture.path("host/schemas/run.yaml"));
+    assert_eq!(location, (run.clone(), Some(5), Some(7)));
+    assert_eq!(related, [(run, Some(4), Some(7))]);
+}
+
+/// An undeclared annotation a bundled library wrote is refused in that
+/// library (the member that wrote it), with the importing namespace's list
+/// as the related site; nothing is published.
+#[test]
+fn an_inherited_undeclared_category_is_refused_in_the_library_that_wrote_it() {
+    let library = &LIBRARY.replace("\"number -> The widget's size.\"", "\"number(category(pass)) -> The widget's size.\"");
+    let run = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    widget: widget@./library.yaml\n";
+    let bundle = Bundle::acme()
+        .with_member("schemas/library.yaml", library)
+        .with_member("schemas/run.yaml", run)
+        .with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &catalog_hash_of(&[("schemas/library.yaml", library), ("schemas/run.yaml", run)])));
+    let (fixture, loaded) = load(&bundle);
+    let diagnostic = refused(&loaded);
+    let library_path = fixture.path("host/schemas/library.yaml");
+    assert_eq!((&diagnostic.file, diagnostic.member.as_deref()), (&library_path, Some("files[2]")), "{diagnostic:#?}");
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(4), Some(23)), "at the annotation: {diagnostic:#?}");
+    assert!(diagnostic.message.contains("imported by `files[3]`"), "{}", diagnostic.message);
+    let [related] = diagnostic.related.as_slice() else { panic!("the importing list: {diagnostic:#?}") };
+    assert_eq!((related.file.clone(), related.line, related.column), (fixture.path("host/schemas/run.yaml"), Some(4), Some(5)));
+
+    let (detail, location, related) = category_event(diagnostic, "schema/unknown", "undeclared_category");
+    assert_eq!(
+        (detail["category"].as_str(), detail["property"].as_str()),
+        (Some("pass"), Some("types.widget.size")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{detail:#}");
+    assert_eq!(location, (portable(&library_path), Some(4), Some(23)));
+    assert_eq!(related, [(portable(&fixture.path("host/schemas/run.yaml")), Some(4), Some(5))]);
+}
+
+/// The shipped partial that annotates `ctx.cwd` `category(Invocation)`, by
+/// its repository-relative virtual path, and where that annotation is:
+/// `(line, character column)`, counted here from the partial's own text.
+fn shipped_cwd_annotation() -> (&'static str, usize, usize) {
+    let text = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = text.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + text[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line = text[..start].matches('\n').count() + 1;
+    ("darkmatter/registration/partials/context-variables.yaml", line, text[line_start..start].chars().count() + 1)
+}
+
+/// A namespace listing only `Pass` that imports the shipped `context` type,
+/// whose members are annotated with Darkmatter's own categories: `run`, or
+/// an extension of `current`. Its `categories:` value is at line 3 (4 for
+/// the extension), column 13.
+fn shipped_import(extension: bool) -> String {
+    let (namespace, member) = if extension { ("current\nextend: true", "acme_snapshot") } else { ("run", "snapshot") };
+    format!("kind: namespace-schema\nnamespace: {namespace}\ncategories: [Pass]\n$schema:\n    {member}: context@darkmatter:context-variables\n")
+}
+
+/// The refusal of an annotation a shipped partial wrote, for each way a
+/// host registers a namespace importing it (installed or compiled in, its
+/// own global or an extension of `current`): placed at the annotation by
+/// the partial's virtual path, line, and character column, related to the
+/// importing namespace's list, and publishing no profile.
+#[test]
+fn an_undeclared_category_inherited_from_a_shipped_type_is_refused_at_the_shipped_annotation() {
+    use darkmatter::config::registration::{load_embedded, md_owned_names};
+    use darkmatter::config::registration::bundle::VerifiedSnapshot;
+    let (shipped, line, column) = shipped_cwd_annotation();
+    for (extension, embedded) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("extension: {extension}, embedded: {embedded}");
+        let text = shipped_import(extension);
+        let (path, list_line) = if extension { ("schemas/current.yaml", 4) } else { ("schemas/run.yaml", 3) };
+        let bundle = if extension { Bundle::acme().with_file(path, &text) } else { with_run(&text) };
+        // The one refusal's file, position, related sites, and event, and
+        // the importing namespace's file.
+        let (file, at, related, event, namespace_file) = if embedded {
+            let members: std::collections::BTreeMap<String, std::sync::Arc<[u8]>> =
+                bundle.members.iter().map(|(path, text)| (path.clone(), std::sync::Arc::from(text.as_bytes()))).collect();
+            let snapshot = VerifiedSnapshot::from_embedded("acme", MANIFEST_NAME, bundle.manifest().as_bytes(), &members)
+                .unwrap_or_else(|refusal| panic!("{case}: verifies: {refusal:#?}"));
+            let refusals = load_embedded(snapshot, md_owned_names(), &|_| None).expect_err(&case);
+            let [refusal] = refusals.as_slice() else { panic!("{case}: one refusal: {refusals:#?}") };
+            let related: Vec<_> = refusal.related.iter().map(|site| (portable(&site.file), site.line, site.column)).collect();
+            let namespace_file = std::path::Path::new("<acme>").join(path);
+            (refusal.file.clone(), (refusal.line, refusal.column), related, refusal.event.clone(), namespace_file)
+        } else {
+            let (fixture, loaded) = load(&bundle);
+            let refusal = refused(&loaded);
+            let related: Vec<_> = refusal.related.iter().map(|site| (portable(&site.file), site.line, site.column)).collect();
+            (refusal.file.clone(), (refusal.line, refusal.column), related, refusal.event.clone(), fixture.path(&format!("host/{path}")))
+        };
+        assert_eq!((portable(&file), at), (shipped.to_string(), (Some(line), Some(column))), "{case}");
+        assert_eq!(related, [(portable(&namespace_file), Some(list_line), Some(13))], "{case}");
+
+        let (detail, location, related) = attached_category_event(&event, "schema/unknown", "undeclared_category");
+        assert_eq!(
+            (detail["category"].as_str(), detail["property"].as_str()),
+            (Some("Invocation"), Some("types.context.cwd")),
+            "{case}: {detail:#}"
+        );
+        assert_eq!(location, (shipped.to_string(), Some(line), Some(column)), "{case}");
+        assert_eq!(related, [(portable(&namespace_file), Some(list_line), Some(13))], "{case}");
+    }
+}
+
+/// A namespace refused for an undeclared category was read, so it still
+/// declares its name in the host's duplicate check.
+#[test]
+fn a_namespace_refused_for_a_category_still_takes_part_in_duplicate_checks() {
+    let undeclared = CATEGORIZED_RUN.replace("category(Pass)", "category(Missing)");
+    let fixture = Fixture::new();
+    fixture.install_bundle("host", &Bundle::acme().with_file("schemas/again.yaml", &undeclared));
+    let loaded = fixture.load();
+    assert!(loaded.profiles.is_empty());
+    let duplicates = loaded.diagnostics.iter().filter(|diagnostic| diagnostic.message.contains("namespace `run` is also declared by")).count();
+    assert_eq!(duplicates, 2, "{:#?}", loaded.diagnostics);
+    let category = loaded
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.file == fixture.path("host/schemas/again.yaml") && diagnostic.related.is_empty() && diagnostic.line == Some(7))
+        .unwrap_or_else(|| panic!("the annotation's own refusal: {:#?}", loaded.diagnostics));
+    category_event(category, "schema/unknown", "undeclared_category");
+}
+
+/// An extension of `current` is checked against its own list alone: a name
+/// it lists is accepted, a name it does not list is refused at the
+/// annotation, before the host's own extension checks.
+#[test]
+fn a_current_extension_checks_its_members_against_its_own_list() {
+    let extension = "kind: namespace-schema\nnamespace: current\nextend: true\ncategories:\n    - Acme\n$schema:\n    acme_pid: number(category(Acme))\n";
+    // Nothing imports the library, so only the two namespace files are hashed.
+    let hash = catalog_hash_of(&[("schemas/current.yaml", extension), ("schemas/run.yaml", RUN_NAMESPACE)]);
+    let bundle = Bundle::acme()
+        .with_file("schemas/current.yaml", extension)
+        .with_member(LIFECYCLE, &lifecycle_artifact_declaring("acme", &["run"], &hash));
+    let (_fixture, loaded) = load(&bundle);
+    assert!(loaded.diagnostics.is_empty(), "{:#?}", loaded.diagnostics);
+    assert!(loaded.profiles[0].globals().current_member("acme_pid").is_some());
+    // The extension keeps its own list through the host record.
+    {
+        use darkmatter::markdown::schemas::catalog::{GlobalCatalog, GlobalCatalogRecord, GlobalRequirement};
+        let globals = loaded.profiles[0].globals();
+        let listed = |catalog: &GlobalCatalog| {
+            catalog.current_extension().and_then(|extension| extension.categories()).map(|list| list.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(listed(globals), Some(vec!["Acme".to_string()]));
+        let mut value = serde_json::to_value(GlobalCatalogRecord::of("acme", globals)).unwrap();
+        let again = GlobalCatalog::from_host_record(serde_json::from_value(value.clone()).unwrap(), &[GlobalRequirement::shape("run")]).expect("accepted");
+        assert_eq!(listed(&again), listed(globals));
+        value["current_extension"]["categories"] = serde_json::json!([]);
+        let error = GlobalCatalog::from_host_record(serde_json::from_value(value).unwrap(), &[GlobalRequirement::shape("run")]).expect_err("an empty list");
+        assert_eq!(error.pointer, "/current_extension/categories", "{error:?}");
+    }
+
+    let refusals = extension_refusals(&extension.replace("category(Acme)", "category(Git)"));
+    let [(line, column, message)] = refusals.as_slice() else { panic!("one refusal: {refusals:#?}") };
+    assert_eq!((*line, *column), (7, 22), "{message}");
+    assert!(message.contains("category `Git`"), "{message}");
+}
+
+/// The reserved-root checks are the host's own, whatever the categories:
+/// `ctx` can be neither declared nor extended.
+#[test]
+fn a_categorized_ctx_is_still_refused_as_a_reserved_root() {
+    let declared = "kind: namespace-schema\nnamespace: ctx\ncategories:\n    - Git\n$schema:\n    branch: string(category(Git))\n";
+    // The artifact is never read: the namespace is refused first.
+    let (fixture, loaded) = load(&Bundle::acme().with_member("schemas/run.yaml", declared));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert_eq!((diagnostic.line, diagnostic.column), (Some(2), Some(12)), "{diagnostic:#?}");
+    assert!(diagnostic.message.contains("namespace `ctx` cannot be declared"), "{}", diagnostic.message);
+
+    let extended = declared.replace("namespace: ctx\n", "namespace: ctx\nextend: true\n");
+    let (fixture, loaded) = load(&Bundle::acme().with_member("schemas/run.yaml", &extended));
+    let diagnostic = refused_in_run(&fixture, &loaded);
+    assert!(diagnostic.message.contains("`ctx` cannot be extended"), "{}", diagnostic.message);
+}

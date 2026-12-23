@@ -1,6 +1,6 @@
 ---
 $schema:
-    spec: file(required; match(**/*spec*.md)) -> the specification file defining the target functionality
+    spec: file(required; match(**/*spec*.md); eager) -> the specification file defining the target functionality
     design: file(match(**/*design*.md)) -> optionally, a design file which compliments the spec file with more details on the technical design
     review: file -> the review file who's findings/suggestions we will implementing; the latest review beside the spec
     iteration: number(required;default(1)) -> what _iteration_ of the review/implement cycle that we are on
@@ -9,11 +9,11 @@ description: |-
     Implements the findings in a review which was conducted to determine the drift between
     what was actually implemented versus the specification that was being targetted in that
     implementation.
-review: "{{ file_exists(dirname(spec) + '/review-1.md') ? find_last_index(dirname(spec) + '/review-1.md') : null }}"
+review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
 iteration: "{{ review ? file_index(review) : 1 }}"
 # is the review "production ready"?
 ready: "{{ review && file_exists(review) ? frontmatter(review, 'ready') : null }}"
-design: "{{ file_exists(dirname(review) + '/design.md') ? dirname(review) + '/design.md' : null }}"
+design: "{{ file_exists(dirname(absolute(review)) + '/design.md') ? dirname(absolute(review)) + '/design.md' : null }}"
 yolo: true
 feature-or-fix: "{{ contains(spec, 'fixes') ? 'fix' : 'feature' }}"
 
@@ -41,8 +41,17 @@ success:
       then:
           - warn: "review #{{ file_index(review) }} repair of `{{ parent_dir(review) }}` ended with incomplete findings; see the finding ledger in {{review}}"
 failure:
-    message: "💥 implementation of the review #{{iteration}} suggestions from **{{ parent_dir(review) }}** failed to complete ({{err.msg}})!"
-    effect: sad-trombone
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ the repair of review #{{ file_index(review) }} of `{{ parent_dir(review) }}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - message: "💥 implementation of the review #{{iteration}} suggestions from **{{ parent_dir(review) }}** failed to complete ({{err.message}})!"
+      effect: sad-trombone
 ---
 ::file "../_no_formatting.md"
 
@@ -139,8 +148,14 @@ Create a `### Finding Ledger` in the `## Repair` section before editing code:
 
 - Retain review IDs. For legacy reviews without IDs, use the review filename plus
   finding title and assign numbered child rows locally. Include one parent row
-  per finding and child rows for every required instance and consumer. Add rows
-  as the sweep discovers more work; never replace the inventory with a summary.
+  per finding and child rows for every required instance and consumer. Never
+  replace the inventory with a summary.
+- The inventory is complete only after the sweep of every finding's class
+  (see "Fix the class, not the instance" below) has added its rows. Then write
+  one line under the ledger, `> **inventory complete:** N rows`, and only then
+  change code. A site discovered after that line still gets a row, and its
+  description starts with `Found late:` so that work the sweep missed stays
+  visible. Splitting an existing row into parts is not a late find.
 - Reconcile frontmatter and body so nothing disappears. Include blocking issues
   buried in recommendations; mark explicitly nonblocking follow-ups separately.
 - Record blockers and whether they have been removed by an accepted decision or
@@ -174,15 +189,26 @@ reads a missing field as an empty list; the fix corrects that parser and notes
 that a sibling parser does the same "for the reviewer"; the next review's only
 finding is that sibling. Each such deferral costs a full review/fix cycle.
 
-For every finding, before any code changes:
+Sweep first, for **every** finding, before any code change to **any** finding.
+The sweep only reads; its result is the complete ledger, which says how much
+work this cycle holds before any of it starts:
 
 - name the defect class in the finding's parent ledger row, in one sentence that does not mention the
   file the review named (for example: "a load-bearing field's absent, null,
   wrong-type, and invalid-element shapes are coerced to a permissive default")
 - grep for every sibling site: every parser, reader, detector, or projection
   that handles the same kind of input or makes the same kind of decision,
-  within the code this spec added or changed and the call sites that reach it
-- fix every instance you find in this cycle and add a test case for each,
+  within the code this spec added or changed and the call sites that reach it,
+  and add a `pending` ledger row for each
+- where a class can be found mechanically (a field name, a type, a call
+  pattern), prefer a scan whose output lists every site over reading for them,
+  and record the command or test and its count in the parent row. When the
+  class is large, turn that scan into a guard test with a named pending list
+  as the first repair: the list is then the inventory, and it shrinks to empty
+
+Then repair:
+
+- fix every instance in the ledger in this cycle and add a test case for each,
   whether or not the review named it
 - trace changed identity, scope, category, arity, or other decision evidence
   through collection, filtering, summaries, candidate selection, lookup stopping
@@ -280,12 +306,18 @@ It does not bound it to the sentence in the review.
 
 Now your task is to:
 
-1. Act as an orchestrator and iterate over each suggestion (serially)
-2. For each suggestion call a subagent to:
+1. Act as an orchestrator. First complete the inventory: for each finding
+   whose class has not been swept yet, call a subagent that only reads, names
+   the defect class, and returns every sibling site (see "Fix the class, not
+   the instance" above). These subagents change nothing, so they may run
+   concurrently. Add their rows and write the `inventory complete` line. In a
+   ledger continued from an earlier attempt, sweep only the findings that
+   still have open rows.
+2. Then iterate over each suggestion (serially). For each one call a subagent to:
     - work from its parent finding and every child ledger row, including the
       recurrence list; return a disposition and evidence for each row,
-    - name the defect class and sweep every sibling site (see "Fix the class, not the instance" above),
-    - implement the suggestion at every site the sweep found,
+    - implement the suggestion at every site in its ledger rows, and return
+      any further site it meets as a `Found late:` row,
     - add and/or update tests to provide full test coverage for the suggestion,
     - run focused regression checks for the repair,
     - tell the subagent to use the 'rust', 'rust-testing', and '{{ctx.area}}' agent skills
@@ -300,8 +332,8 @@ Now your task is to:
    insufficient. Run `just test` and `just lint` in each affected package area
    after the final change, plus the verification tiers required by the behavior.
    Account for unrelated failures explicitly; never claim checks passed when
-   they did not. A slow test counts as a failure (see "A Slow Test Is a
-   Failing Test"). Continue with remaining findings after a blocked repair.
+   they did not. Handle a slow test as "Slow Tests: Two Attempts, Then
+   Report" describes: it gets two attempts, and is then reported, not chased. Continue with remaining findings after a blocked repair.
 
 4. Close the `## Repair` section with `### Outcome`. Keep it short; the ledger
    already holds the detail, and Git holds the changed files:
@@ -322,7 +354,7 @@ Now your task is to:
 
     - if host load prevents a legitimate required performance measurement,
       record the deferral, set `deferred-perf-measurement` to `true` on the
-      review, and create or append to `{{ dirname(spec) + '/deferred-performance.md' }}`
+      review, and create or append to `{{ dirname(absolute(spec)) + '/deferred-performance.md' }}`
       with the measurement details, finding ID, and review file ({{review}})
 
 5. Write completion metadata to the review's frontmatter ({{review}}) before

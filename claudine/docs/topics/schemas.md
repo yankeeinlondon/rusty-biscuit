@@ -124,6 +124,7 @@ claudine/registration/                 (authored, in the repository)
 ├── sequence-document.yaml             trigger
 ├── task-document.yaml, group-document.yaml, group-catalog-document.yaml
 │                                      triggers
+├── blast-radius.yaml                  additive trigger
 ├── formal-sequence-file.yaml          yaml-schema
 ├── task-file.yaml, group-file.yaml, group-catalog-file.yaml
 │                                      yaml-schema
@@ -139,7 +140,7 @@ these four:
 
 | `kind` | What it does | Files |
 |---|---|---|
-| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`) | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml` |
+| `schema-trigger` | selects a Markdown document by its frontmatter (`match:`) and types it (`$schema`); with `registration-mode: additive`, only types its keys, under whatever host the document belongs to | `composition.yaml`, `sequence-document.yaml`, `task-document.yaml`; additive: `blast-radius.yaml` |
 | `yaml-schema` | defines a YAML document kind | `formal-sequence-file.yaml`, `task-file.yaml` |
 | `namespace-schema` | declares one expression global that Claudine provides, or, with `extend: true`, adds members to a Darkmatter global | `group.yaml`, `loop.yaml`, `seq.yaml`; `current.yaml` extends `current` |
 | `schema` with a non-empty `types` and no `$schema` | supplies reusable named types, reached only through imports | the other eight |
@@ -161,9 +162,10 @@ imports always use the path.
 | [`formal-sequence-file.yaml`](../../registration/formal-sequence-file.yaml) | a `kind: sequence` YAML file run directly (see [Sequence declarations](#sequence-declarations)) |
 | [`task-file.yaml`](claudine/registration/task-file.yaml), [`group-file.yaml`](claudine/registration/group-file.yaml), [`group-catalog-file.yaml`](claudine/registration/group-catalog-file.yaml) | a `kind: task`, `kind: group`, or `kind: group-catalog` YAML file a sequence references: a task file is a closed `leg`, a group file a closed `group`, and a catalog's `groups:` entries are groups beneath an open root |
 | [`task-document.yaml`](claudine/registration/task-document.yaml), [`group-document.yaml`](claudine/registration/group-document.yaml), [`group-catalog-document.yaml`](claudine/registration/group-catalog-document.yaml) | the same declarations applied to Markdown frontmatter by `kind:`. A task's `prompt:` or `sequence:` belongs to the task schema |
+| [`blast-radius.yaml`](claudine/registration/blast-radius.yaml) | the `blast-radius` list (see [The `blast-radius` list](#the-blast-radius-list)); additive, so it never makes a document Claudine's |
 | [`shared.yaml`](../../registration/shared.yaml) | `common-attributes`: every control a Claudine Markdown document shares (provider and model, run controls, the lifecycle events, linking keys, managed metadata); declares Darkmatter's `composed` and `failed` as errors naming `start` and `blocked` |
 | [`document.yaml`](../../registration/document.yaml) | the document metadata types `prompt`, `sections`, `hash`, and `last_updated` |
-| [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack types (`stack`, `initialize-stack`, `cancelled-stack`) and the `loop:` block type |
+| [`lifecycle-events.yaml`](../../registration/lifecycle-events.yaml) | the stack root types (`stack`, `initialize-stack`, `cancelled-stack`), their branch types, the `call-action` they admit, and the `loop:` block type |
 | [`action.yaml`](../../registration/action.yaml) | the four action types and the dictionary-bundle types, each verb's shape referenced from Darkmatter |
 | [`sequence.yaml`](../../registration/sequence.yaml) | the sequence step and container types (`steps`, `step`, `task-fields`, the open step `task`, the closed group `leg`, and `group`), with the retired keys declared `removed(…)` |
 | [`linking.yaml`](../../registration/linking.yaml) | the eleven optional linking keys of a linked skill, command, or agent |
@@ -202,6 +204,38 @@ The namespace files `group.yaml`, `loop.yaml`, `seq.yaml`, and `current.yaml`
 describe the host rather than adding document properties. The bundle does not need
 Darkmatter's schema files beside it (see
 [Verb shapes are Darkmatter's](#verb-shapes-are-darkmatters)).
+
+### The `blast-radius` list
+
+Any Markdown document can name the code it describes in a `blast-radius`
+list, so `claudine blast-radius` lists the document when that code changes
+and checks every entry on every run (see [Blast Radius](./blast-radius.md)). The list is typed by `blast-radius.yaml`, an additive trigger: it
+applies to an `md` skill, a Claudine prompt, or any other document, and
+writing it never makes a document Claudine's.
+
+```yaml
+---
+name: review-records
+blast-radius:
+    - claudine/lib/src/composition/**          # a path or glob
+    - darkmatter/lib/src/user_events/record.rs#UserEvent  # a declaration in one file
+    - UserEvent                                # a name in this document's package
+---
+```
+
+- Each entry is a string. Its suggestions come from
+  `get_public_symbols()`, the public declarations of the document's package;
+  when there are none the entry is an ordinary string, and any string is
+  accepted either way. In the editor the suggestions are the document's
+  own package's names, read from what Tree Hugger's cache already holds;
+  while the package is still being indexed the list is empty, and it fills
+  in once indexing finishes and follows each source file you save (see
+  [Schema Slots](darkmatter/docs/topics/schemas/schema-slots.md#in-the-editor)).
+- `blast-radius: null` is the same as leaving it out; any other value that
+  is not a list of strings is refused at `/blast-radius`.
+- The key is `isolated`: a child document never inherits its parent's list.
+- A document's own `$schema`, a repository trigger, or a host's identifying
+  trigger that declares `blast-radius` replaces this type.
 
 ### When the schemas apply
 
@@ -242,7 +276,7 @@ too, and it requires `sequence`:
 | `sequence: "42"` | applies | valid: quoted text is a file reference |
 | `sequence: null`, or no `sequence` | — | no sequence trigger |
 | `kind: sequence` with no `sequence` | applies | invalid: `sequence` is required |
-| `fail_fast: true` beside `sequence:` | applies | invalid: `dm.schema.removed_key` on the root naming `fail_fast`, hint `set fail_fast on a group object` |
+| `fail_fast: true` beside `sequence:` | applies | invalid: `parameters/removed` on the root naming `fail_fast` (`detail.reason: removed_key`), with the replacement `set fail_fast on a group object` in `detail.replacement` |
 | `fail_fast: null` beside `sequence:` | applies | invalid, the same: a removed key is refused whatever its value |
 
 Only `sequence-document.yaml` declares `sequence`. A non-null `sequence` also
@@ -410,7 +444,7 @@ Darkmatter owns the lifecycle grammar (see
 it also owns the schema shape of every lifecycle verb, including verbs only
 Claudine runs, such as `say`, `retry`, `proxy`, and `break`. Those shapes live
 in Darkmatter's partial
-[`lifecycle.yaml`](../../../darkmatter/schemas/partials/lifecycle.yaml), as
+[`lifecycle.yaml`](darkmatter/registration/partials/lifecycle.yaml), as
 `<verb>-short` and `<verb>-long` types. Claudine's `action.yaml` and
 `lifecycle-events.yaml` choose which verbs each action type and event admits, and
 name each shape instead of copying it:
@@ -427,16 +461,16 @@ communicate:
 compiled into Darkmatter, never from disk. It therefore resolves the same way
 whether the referring file is in the monorepo checkout, embedded in the
 `claudine` binary, or published under `~/.claudine/registrations/darkmatter/` without Darkmatter's files, where a relative path to
-`darkmatter/schemas/` would not exist. An unknown stem is a schema error
+`darkmatter/registration/` would not exist. An unknown stem is a schema error
 naming the reference.
 
 #### Who owns what
 
 | Piece | Owner | Where |
 |---|---|---|
-| every verb's short and long shape | Darkmatter | `darkmatter/schemas/partials/lifecycle.yaml` |
-| expression-function signatures | Darkmatter | `darkmatter/schemas/partials/functions.yaml` |
-| side-effect parameter types | Darkmatter | `darkmatter/schemas/partials/mutations.yaml` |
+| every verb's short and long shape | Darkmatter | `darkmatter/registration/partials/lifecycle.yaml` |
+| expression-function signatures | Darkmatter | `darkmatter/registration/partials/functions.yaml` |
+| side-effect parameter types | Darkmatter | `darkmatter/registration/partials/mutations.yaml` |
 | the generated verb types, projected from those two catalogs | Darkmatter | the generated regions of `lifecycle.yaml`, written by `darkmatter::lifecycle::schema_projection` |
 | which verbs each event and action type admits | Claudine | `claudine/registration/action.yaml` and `claudine/registration/lifecycle-events.yaml` |
 
@@ -531,7 +565,7 @@ finalize:
     ensure_file: { file: notes.md }             # a whole event, one long form
     no_error: true
 loop:
-    until: "{{ true }}"
+    until: "true"
     ensure_file: { file: review.txt }           # the loop's one loose verb
 ```
 
@@ -558,7 +592,7 @@ success:
     - info: "pushed"
       say: { text: "pushed" }           # invalid: a long form inside a bundle
 loop:
-    until: "{{ true }}"
+    until: "true"
     ensure_file: { file: review.txt }
     info: "reviewed"                    # invalid: a long form beside another loose verb
 ```
@@ -574,6 +608,35 @@ failure:
     - warn: "giving up"
     - stop
 ```
+
+An action can also be written as one **call**: a list item anywhere a list
+item is allowed, or the whole value of a stack root (an event, a loop's
+`gate:`, and a sequence's or group's events). A `then`/`else` body cannot
+be a call; write it as a list item there. The schema admits any text at
+these places and hands it to the lifecycle parser's own check, so a
+malformed call, an unknown verb, a verb the event's types do not offer, a
+wrong operand count, or a literal operand of the wrong type is reported at
+the scalar, once:
+
+```yaml
+initialize: info('starting')            # a whole event, one call
+finalize:
+    - info('done')                      # a call as a list item
+    - stop
+success:
+    - when: "fm.ready"
+      then: ["info('Ready')"]           # valid: a call inside a body list
+    - when: "fm.ready"
+      then: info('Ready')               # invalid: a body is a list or a dictionary
+failure: "info('failed'"                # invalid: not a valid expression
+loop:
+    max: 3
+    until: "true"
+    gate: info('again')                 # a whole gate, one call
+```
+
+A guarded action is still a mapping (`- { when: "fm.x", info: "hi" }`); a
+call is never a key.
 
 A conditional item is `when` with `then` and an optional `else`. It cannot
 carry sibling verbs:
@@ -602,15 +665,15 @@ success:
 ### How deep the schema checks
 
 Every stack family is recursive: a conditional's `then` and `else` take the
-same stack type as the event that holds it, so the schema types every action
-at every depth, in both branches. Each event keeps its own restrictions all
-the way down:
+family's branch type, which is the root type without the call, so the
+schema types every action at every depth, in both branches. Each event
+keeps its own restrictions all the way down:
 
-| Stack | Family | Restriction at every depth |
-|---|---|---|
-| `start`, `blocked`, `success`, `failure`, `finalize`, and the loop's `gate:` | `stack` | none beyond the action types |
-| `initialize` | `initialize-stack` | no `shell` |
-| `cancelled` | `cancelled-stack` | `stop` is the only flow directive |
+| Stack | Root type | Branch type | Restriction at every depth |
+|---|---|---|---|
+| `start`, `blocked`, `success`, `failure`, `finalize`, and the loop's `gate:` | `stack` | `branch-stack` | none beyond the action types |
+| `initialize` | `initialize-stack` | `initialize-branch-stack` | no `shell` |
+| `cancelled` | `cancelled-stack` | `cancelled-branch-stack` | `stop` is the only flow directive |
 
 ```yaml
 initialize:
@@ -713,7 +776,7 @@ else, as the task parser reads a leg.
 A **sequence step is open**: a key Claudine does not reserve, such as `params`
 or `owner`, is authored step data, never a schema error. Because a typo would
 also be kept as data, a step key close to a single declared field gets a
-`dm.schema.near_miss_key` **warning** in the CLI and editor when the
+`parameters/unknown` **warning** in the CLI and editor when the
 selected task accepts the corrected key. For example, `wth` on a prompt
 step can become `with`.
 An inline list's `template:` participates in that decision. A template
@@ -728,7 +791,7 @@ The step still runs with its authored data. Claudine reports step-level
 Schema key advice uses the task's authored executable and form. Claudine
 checks `prompt:` again after resolving its target. A prompt that calls a
 child sequence refuses explicit `operation` and `flow` with
-`composition.task_option_invalid`. See
+`sequence/not-allowed`. See
 [Task options by executable](flow-control/sequences.md#task-options-by-executable).
 
 A whole-file reference gives the same key advice as an inline list. For
@@ -856,15 +919,26 @@ alone.
 
 ### Keys a child never inherits (`isolated`)
 
-A child keeps the keys marked `isolated` by the schemas governing its
-call. Darkmatter uses the parent's annotations for transclusion. For
-sequence calls, Claudine combines the caller's and callee's annotations
-with Darkmatter's baseline. An explicit sequence `with:` can supply an
-isolated property.
+A key marked `isolated` stays with the document that holds it. The
+**sender** decides: a key is withheld from a called document when any schema
+governing the sender marks it, whether Darkmatter's baseline, a registration
+file below, or the sender's own `$schema`. The same rule holds for
+transclusion, sequence calls, `proxy`, and `prep`. Isolation filters both the
+inherited state and the inherited `default-values` entries.
+
+The receiving document's schema does not filter what it receives. A child
+that declares `rank: number(isolated)` and leaves `rank` unset still reads
+its caller's `rank`; its marker stops `rank` at the calls the child makes
+itself. To keep a value from crossing a call, mark it isolated in the
+sender. An explicit value still gets through: a sequence task's or
+lifecycle directive's `with:`, a Darkmatter inclusion's `set.NAME=…`, or an
+invocation setter can supply an isolated property. See
+[Flow Control Reference — Isolation is the sender's decision](flow-control/flow-control-reference.md#isolation-is-the-senders-decision)
+for worked examples.
 
 | Registration file | Isolated properties it supplies |
 | --- | --- |
-| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `yolo`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
+| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
 | `document.yaml` | `prompt`, `sections`, and `last_updated`. The shared schema marks the imported `hash` at its use site. |
 | `linking.yaml` | `name`, `license`, `metadata`, `user-invocable`, `disable-model-invocation`, and `max_turns`. The shared schema marks the imported `allowed-tools`, `tools`, `skills`, `compatibility`, and `argument-hint` at their use sites. |
 | `composition.yaml` | The shared properties and the imported `prompt` and `sections` properties. |
@@ -872,9 +946,9 @@ isolated property.
 | `sequence-document.yaml` | `sequence`, `template`, `$state`, `kind`, `replace`, `tags`, and `draft`, alongside the matched composition schemas. |
 | `formal-sequence-file.yaml` | The shared properties plus `kind`, `replace`, `tags`, `draft`, `template`, `$schema`, `$state`, and `sequence`. |
 
-The shipped schemas leave `agent` and `model` inheritable. A document
-can mark either one isolated through its own schema when its selection
-must stay local. For example, the child of this prompt inherits
+The shipped schemas leave `agent`, `model`, and `yolo` inheritable. A
+document can mark any of them isolated through its own schema when its
+selection must stay local, so none of the documents it calls inherits it. For example, the child of this prompt inherits
 `area` and `agent`. The title and turn limit stay with the prompt.
 
 ```markdown
@@ -896,7 +970,9 @@ for the rule and its exceptions.
 
 The shared attributes (`common-attributes`) also declare `default-values`,
 an isolated mapping of fallback values: a key it names is used only where
-nothing higher sets that key. The formal `kind: sequence` file extends the
+nothing higher sets that key. The declaration itself never passes on, but
+its entries travel to called documents as fallbacks, below every defined
+value, unless the sender isolates the key. The formal `kind: sequence` file extends the
 same shared attributes, so a YAML sequence root accepts and types the same
 controls (`agent`, `model`, `default-values`, the lifecycle events, …) a
 Markdown document does.
@@ -1367,9 +1443,9 @@ code's detail:
 
 ```yaml
 failure:
-    - when: "err.code == 'composition.unknown_current_member'"
+    - when: "err.code == 'expression/unknown'"
       then:
-          - append_line: [events.log, "{{ err.detail.path }}"]    # `err.detail.pathh` is flagged
+          - append_line: [events.log, "{{ err.detail.name }}"]    # `err.detail.namme` is flagged
     - when: "err.code == 'composition.unknown_current_membr'"     # flagged: no such code
       then: [stop]
 ```
@@ -1379,9 +1455,9 @@ from the repository root after changing a namespace file, the event
 registry, the sound-effect catalog, or a diagnostic code or its detail. The generator writes the new artifact
 only after loading it as a reader would, against the namespace files'
 current hash, so a candidate built over other namespace bytes replaces
-nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a stale
-or missing one as `dm.lifecycle.incomplete_analysis`, analyzing the document
-as the `md` host's until it is regenerated. The format and the editor's
+nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a registration failure when the artifact is missing or stale
+and analyzes the document with the `md` host while the registration is
+unavailable. The format and the editor's
 behavior are described in Darkmatter's
 [Host Lifecycle Artifacts](../../../darkmatter/docs/topics/lifecycle/host-artifact.md).
 
@@ -1437,8 +1513,8 @@ reads `false`, from the lifecycle parser. A few
 properties are declared only so the editor
 can describe them:
 
-- `operation` and `yolo` are set by a flag, never read from a document.
-  The sequence task that runs a composition document can also supply its
+- `operation` is set by a flag, never read from a document. The sequence
+  task that runs a composition document can also supply its
   [operation](flow-control/sequences.md#operations).
 - `seq`, `group`, and `loop` are lexical runtime roots, separate from the
   document's schema instance. Older injected names such as `state` and
@@ -1670,7 +1746,24 @@ CLI skips that one trigger, applies the valid ones as usual, and prints one
 warning for it before the provider starts:
 
 ```text
-warning: [schema_validation] ignoring invalid schema trigger /home/me/schemas/memory.yaml: invalid schema-trigger: found unknown keys: title, notes
+■ Warning: Malformed Schema (schema/malformed)
+┃ This schema-trigger file holds keys the trigger grammar does not declare:
+┃
+┃ - `title`
+┃ - `notes`
+┃
+┃ Only these keys may be written there:
+┃
+┃ - `kind`
+┃ - `name`
+┃ - `description`
+┃ - `match`
+┃ - `$schema`
+┃ - `types`
+┃
+┃ Remove each unknown key, or correct its spelling.
+┃
+┃ /home/me/schemas/memory.yaml
 ```
 
 - **One warning per trigger per invocation.** Claudine loads a document's
@@ -1798,7 +1891,7 @@ catalog; the authored file never contains it:
 | `rows-property` | `sequence` |
 | `execution-keys` | every executable and task option except `name`: `compose`, `inline-compose`, `prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`, `with`, `default-values`, `timeout`, `operation`, `flow`, `when`, `loop`, the seven lifecycle events (`initialize`, `start`, `success`, `failure`, `blocked`, `cancelled`, `finalize`), `$schema`, `$state`, and `template`. These are the keys the task parser takes as the task: a rendered row keeps them, and `$state` never sees them |
 | `reserved-keys` | the generated step fields (`id`, `sequence_id`, `is_first`, `is_last`, `index`, `count`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`): no row or template may write them |
-| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `dm.list.state` and `err.detail.reason` `execution_only` |
+| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `list/invalid-type`, `list/invalid-value` and `err.detail.reason` `execution_only` |
 | `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
 
 Format 4 also publishes a `markdown-sequence-states` descriptor in the
@@ -1962,7 +2055,7 @@ failure path.
 **The publisher owns the published files.** Do not edit them. `md` and DMLS
 check every file against the digest the manifest records, so an edited,
 missing, or half-written file makes them refuse Claudine's whole
-registration with a `dm.host.registration` warning that names the file;
+registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning that names the file;
 they never use some files of one publish and some of another. Until it is
 fixed, Claudine documents get no Claudine schemas in `md` or the editor.
 `claudine` runs are unaffected, because they use the compiled-in copy.
@@ -2046,12 +2139,12 @@ parser still enforces the execution rules.
 - [CLI Schema Detection](../../../darkmatter/docs/topics/schemas/definition.md#cli-md-schema-detect)
 - [DMLS Support for Schemas](../../../darkmatter/docs/topics/schemas/dmls-schema-support.md)
 - Schemas
-    - Darkmatter ([all global namespaces](^darkmatter/schemas/darkmatter.yaml))
-        - [Frontmatter Base Schema (`fm` namespace)](^darkmatter/schemas/partials/fm.yaml)
-            - [Style Schema (for the `style` property in `fm` namespace)](^darkmatter/schemas/partials/style.yaml)
-        - [Context Variables Schema (`ctx` and `current` namespaces)](^darkmatter/schemas/partials/context-variables.yaml)
-        - [Error Schema (`err` namespace)](^darkmatter/schemas/partials/error.yaml)
-        - [Timing Schema (`timing` namespace)](^darkmatter/schemas/partials/timing.yaml)
+    - Darkmatter (its built-in globals, in `darkmatter/registration/`)
+        - [Frontmatter Base Schema (`fm` namespace)](^darkmatter/registration/partials/fm.yaml)
+            - [Style Schema (for the `style` property in `fm` namespace)](^darkmatter/registration/partials/style.yaml)
+        - [Context Variables Schema (`ctx` and `current` namespaces)](^darkmatter/registration/partials/context-variables.yaml)
+        - [Error Schema (`err` namespace)](^darkmatter/registration/partials/error.yaml)
+        - [Timing Schema (`timing` namespace)](^darkmatter/registration/partials/timing.yaml)
     - Claudine ([overview of the registration folder](#the-registration-folder))
         - [Composition trigger](../../registration/composition.yaml)
         - [Inline-compose trigger](../../registration/inline-composition.yaml)

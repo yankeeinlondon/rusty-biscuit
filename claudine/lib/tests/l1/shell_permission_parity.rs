@@ -5,7 +5,7 @@
 //! approval (`Markdown::compose_preflight_approvals`, what `md compose`
 //! runs) and through Claudine's (`resolve_shell_approvals` over
 //! `CapturedPermissions` of the same request's snapshot), with no handler or
-//! with one that approves everything (`--yolo`), and requires the same
+//! with one that approves everything it is asked, and requires the same
 //! decision: pre-approved, approval required, refused by the built-in
 //! blacklist, or a configuration error. The fixtures write `permissions` into
 //! a temporary home's `~/.darkmatter.yaml` and, for the commit rule, a
@@ -41,7 +41,7 @@ enum Decision {
     ConfigError,
 }
 
-/// Approves everything it is asked about, like `--yolo`.
+/// Approves everything it is asked about, as a user allowing every prompt would.
 struct ApproveAll;
 
 impl ShellApprovalHandler for ApproveAll {

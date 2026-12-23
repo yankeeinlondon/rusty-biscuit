@@ -519,6 +519,57 @@ fn probed_paths_omits_recursive_search_roots() {
     assert!(detailed.matched_path().is_some());
     assert!(!detailed.candidates().is_empty());
     assert_eq!(detailed.probed_paths().count(), 0, "search roots are not file probes");
+    assert!(detailed.search_roots().any(|root| root == repo), "the repository was searched");
+}
+
+#[test]
+fn search_roots_are_the_folders_the_search_walks() {
+    let tmp = TempDir::new().unwrap();
+    let repo = canonical(tmp.path());
+    git_init(&repo);
+    let pkg = repo.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    let ctx = ctx_with_repo(&pkg, &repo);
+    let roots = |reference: &str| FileReference::new(reference).unwrap().resolve_detailed(&ctx).search_roots().collect::<Vec<_>>();
+
+    assert_eq!(roots("%../x.md"), vec![repo.clone()], "the hop moves the search");
+    assert_eq!(roots("%./x.md"), vec![pkg.clone()]);
+    assert_eq!(roots("%../../x.md"), Vec::<std::path::PathBuf>::new(), "never outside the repository");
+    let absolute = format!("%{}", pkg.join("x.md").to_str().unwrap());
+    assert_eq!(roots(&absolute), vec![pkg], "an absolute reference searches its own folder");
+}
+
+/// A link that leads outside the repository refuses the search until it is
+/// replaced, so the folder is still reported.
+#[cfg(unix)]
+#[test]
+fn a_refused_search_reports_its_roots() {
+    let tmp = TempDir::new().unwrap();
+    let base = canonical(tmp.path());
+    let repo = base.join("repo");
+    let outside = base.join("outside");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    git_init(&repo);
+    fs::write(outside.join("x.md"), b"x").unwrap();
+    std::os::unix::fs::symlink(outside.join("x.md"), repo.join("x.md")).unwrap();
+
+    let detailed = FileReference::new("%&x.md").unwrap().resolve_detailed(&ctx_with_repo(&repo, &repo));
+
+    assert!(matches!(detailed.outcome(), DetailedOutcome::Failed(failure) if *failure != ResolutionFailure::NoMatch), "{detailed:?}");
+    assert!(detailed.search_roots().any(|root| root == repo));
+}
+
+#[test]
+fn search_roots_is_empty_for_a_reference_that_searches_no_folder() {
+    let tmp = TempDir::new().unwrap();
+    let repo = canonical(tmp.path());
+    git_init(&repo);
+
+    let detailed = FileReference::new("missing.md").unwrap().resolve_detailed(&ctx_with_repo(&repo, &repo));
+
+    assert!(detailed.probed_paths().count() > 0);
+    assert_eq!(detailed.search_roots().count(), 0);
 }
 
 /// `resolve_detailed_admitted` asks about each candidate immediately before

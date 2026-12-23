@@ -6563,7 +6563,8 @@
             }
           ],
           "description": "Absolute launch directory captured when the composition request began, or null when ambient capture failed.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Invocation"
         },
         "self": {
           "anyOf": [
@@ -6575,7 +6576,8 @@
             }
           ],
           "description": "Absolute canonical native path of the root document, or null for URL and in-memory roots.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Document"
         },
         "last_updated": {
           "anyOf": [
@@ -6588,7 +6590,8 @@
             }
           ],
           "description": "Filesystem modification time of the root document, or null when unavailable or for URL and in-memory roots.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Document"
         },
         "hash": {
           "anyOf": [
@@ -6599,141 +6602,167 @@
               "type": "string"
             }
           ],
-          "description": "The root document's '<frontmatter>-<body>' xxHash of its source as loaded, matching `md hash`, or null for URL and in-memory roots.",
-          "x-darkmatter-generated": true
+          "description": "The root document's `<frontmatter>-<body>` xxHash of its source as loaded, matching `md hash`, or null for URL and in-memory roots.",
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Document"
         },
         "id": {
           "type": "string",
           "description": "xxHash identifying this execution of the root document: its source, ctx.timestamp_ms, host name, repository name, and a per-execution random nonce.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Document"
         },
         "sid": {
           "type": "string",
           "description": "Full hexadecimal BLAKE3 digest of the same inputs as ctx.id. A cryptographic digest, not a secret.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Document"
         },
         "now": {
           "type": "string",
           "format": "darkmatter-datetime",
           "description": "Local date and time in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "now_utc": {
           "type": "string",
           "format": "darkmatter-datetime",
           "description": "UTC date and time in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "today": {
           "type": "string",
           "format": "date",
           "description": "Local date in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "today_utc": {
           "type": "string",
           "format": "date",
           "description": "UTC date in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "yesterday": {
           "type": "string",
           "format": "date",
           "description": "Local date for yesterday in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "yesterday_utc": {
           "type": "string",
           "format": "date",
           "description": "UTC date for yesterday in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "tomorrow": {
           "type": "string",
           "format": "date",
           "description": "Local date for tomorrow in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "tomorrow_utc": {
           "type": "string",
           "format": "date",
           "description": "UTC date for tomorrow in ISO-8601 format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day": {
           "type": "string",
           "description": "Full day of week name, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day_utc": {
           "type": "string",
           "description": "Full day of week name, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day_abbr": {
           "type": "string",
           "description": "Abbreviated day of week name, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day_abbr_utc": {
           "type": "string",
           "description": "Abbreviated day of week name, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "year": {
           "type": "string",
           "description": "Current year, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "year_utc": {
           "type": "string",
           "description": "Current year, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "month": {
           "type": "string",
           "description": "Current month as a zero-padded number, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "month_name": {
           "type": "string",
           "description": "Current month name, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "month_name_abbr": {
           "type": "string",
           "description": "Abbreviated current month name, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day_of_month": {
           "type": "string",
           "description": "Current day of month.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "day_of_month_suffixed": {
           "type": "string",
           "description": "Current day of month with ordinal suffix.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "time": {
           "type": "string",
           "description": "Local time in 12-hour format with AM/PM.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "time_military": {
           "type": "string",
           "description": "Local time in 24-hour format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "time_utc": {
           "type": "string",
           "description": "UTC time in 12-hour format with AM/PM.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "time_military_utc": {
           "type": "string",
           "description": "UTC time in 24-hour format.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "timezone": {
           "anyOf": [
@@ -6745,12 +6774,14 @@
             }
           ],
           "description": "Local timezone abbreviation, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "timezone_offset": {
           "type": "string",
           "description": "Local UTC offset.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "timezone_iana": {
           "anyOf": [
@@ -6762,88 +6793,103 @@
             }
           ],
           "description": "Local IANA timezone name, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "start_of_week_sun": {
           "type": "string",
           "format": "date",
           "description": "Start of the current Sunday-based week, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "end_of_week_sun": {
           "type": "string",
           "format": "date",
           "description": "End of the current Sunday-based week, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "start_of_week_mon": {
           "type": "string",
           "format": "date",
           "description": "Start of the current Monday-based week, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "end_of_week_mon": {
           "type": "string",
           "format": "date",
           "description": "End of the current Monday-based week, local time.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "start_of_week_sun_utc": {
           "type": "string",
           "format": "date",
           "description": "Start of the current Sunday-based week, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "end_of_week_sun_utc": {
           "type": "string",
           "format": "date",
           "description": "End of the current Sunday-based week, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "start_of_week_mon_utc": {
           "type": "string",
           "format": "date",
           "description": "Start of the current Monday-based week, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "end_of_week_mon_utc": {
           "type": "string",
           "format": "date",
           "description": "End of the current Monday-based week, UTC.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "season": {
           "type": "string",
           "description": "Current meteorological season.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "timestamp": {
           "type": "integer",
           "x-darkmatter-integer": true,
           "description": "Current Unix timestamp in seconds.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "timestamp_ms": {
           "type": "integer",
           "x-darkmatter-integer": true,
           "description": "Current Unix timestamp in milliseconds.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "utc": {
           "type": "string",
           "format": "darkmatter-datetime",
           "description": "Alias for now_utc.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "dow": {
           "type": "string",
           "description": "Alias for day.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "dow_abbr": {
           "type": "string",
           "description": "Alias for day_abbr.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Date and Time"
         },
         "repo": {
           "anyOf": [
@@ -6855,7 +6901,8 @@
             }
           ],
           "description": "Repository name from the preferred remote URL, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "repo_root": {
           "anyOf": [
@@ -6867,7 +6914,8 @@
             }
           ],
           "description": "Absolute repository root path, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "branch": {
           "anyOf": [
@@ -6879,7 +6927,8 @@
             }
           ],
           "description": "Current local Git branch name, or null outside a repository or at detached HEAD.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "worktree": {
           "anyOf": [
@@ -6891,7 +6940,8 @@
             }
           ],
           "description": "Current linked Git worktree name, or null in the main worktree or outside a repository.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "recent_commits": {
           "type": "array",
@@ -6899,12 +6949,14 @@
             "type": "string"
           },
           "description": "Recent commits of the captured repository, newest first. Each element is one commit rendered exactly as `sniff repo recent-commits --plain` renders it (a multi-line block). `ctx.recent_commits` holds the last 10, captured at the start of execution; `recent_commits(count)` returns the newest `count`, evaluated at call time. Empty outside a repository.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "is_monorepo": {
           "type": "boolean",
           "description": "Whether the current repository is a monorepo.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "package_root": {
           "anyOf": [
@@ -6916,7 +6968,8 @@
             }
           ],
           "description": "Absolute current package root path, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "package_area_root": {
           "anyOf": [
@@ -6928,7 +6981,8 @@
             }
           ],
           "description": "Absolute current package area root path, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "packages": {
           "anyOf": [
@@ -6943,7 +6997,8 @@
             }
           ],
           "description": "Package names, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "package_areas": {
           "anyOf": [
@@ -6958,7 +7013,8 @@
             }
           ],
           "description": "Package area names, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "current_package": {
           "anyOf": [
@@ -6970,7 +7026,8 @@
             }
           ],
           "description": "Current package name, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "current_package_area": {
           "anyOf": [
@@ -6982,22 +7039,26 @@
             }
           ],
           "description": "Current package area, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "area": {
           "type": "string",
           "description": "Scoped area name.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "area_description": {
           "type": "string",
           "description": "Human-readable scoped area description.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "area_root": {
           "type": "string",
           "description": "Absolute scoped area root path.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "current_packages": {
           "type": "array",
@@ -7005,7 +7066,8 @@
             "type": "string"
           },
           "description": "Packages under the current directory.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "depends_on": {
           "type": "array",
@@ -7013,7 +7075,8 @@
             "type": "object"
           },
           "description": "Workspace-internal package dependencies. Each item is an object with a `package` (string) field and a `dependencies` (string[]) field listing the packages it depends on.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "used_by": {
           "type": "array",
@@ -7021,15 +7084,17 @@
             "type": "object"
           },
           "description": "Workspace-internal package reverse dependencies. Each item is an object with a `package` (string) field and a `users` (string[]) field listing the packages that depend on it.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Repository"
         },
         "dirty_files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Dirty file paths.",
-          "x-darkmatter-generated": true
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of files with uncommitted changes; compare a resolved `file` value with `contains(ctx.dirty_files, spec)`.",
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "merge_conflicts": {
           "type": "array",
@@ -7037,31 +7102,35 @@
             "type": "string"
           },
           "description": "Repository-relative paths currently in an unresolved Git index state.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "dirty_source_code_files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Dirty source-code file paths.",
-          "x-darkmatter-generated": true
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of dirty source-code files.",
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "staged_files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Staged file paths.",
-          "x-darkmatter-generated": true
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of staged files.",
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "untracked_files": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Untracked file paths.",
-          "x-darkmatter-generated": true
+          "description": "Repository-relative paths (`/` separators, as Git reports them) of untracked files.",
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "dirty_packages": {
           "type": "array",
@@ -7069,7 +7138,8 @@
             "type": "string"
           },
           "description": "Dirty package names.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "dirty_package_areas": {
           "type": "array",
@@ -7077,7 +7147,8 @@
             "type": "string"
           },
           "description": "Dirty package area names.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "staged_packages": {
           "type": "array",
@@ -7085,7 +7156,8 @@
             "type": "string"
           },
           "description": "Staged package names.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "staged_package_areas": {
           "type": "array",
@@ -7093,27 +7165,32 @@
             "type": "string"
           },
           "description": "Staged package area names.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "current_package_has_staged_files": {
           "type": "boolean",
           "description": "Whether the current package has staged files.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "current_package_area_has_staged_files": {
           "type": "boolean",
           "description": "Whether the current package area has staged files.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "current_package_has_dirty_files": {
           "type": "boolean",
           "description": "Whether the current package has dirty files.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "current_package_area_has_dirty_files": {
           "type": "boolean",
           "description": "Whether the current package area has dirty files.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "File Changes"
         },
         "programming_languages_in_repo": {
           "anyOf": [
@@ -7128,7 +7205,8 @@
             }
           ],
           "description": "Programming languages in the repository, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Languages"
         },
         "programming_language": {
           "anyOf": [
@@ -7140,7 +7218,8 @@
             }
           ],
           "description": "Context-sensitive primary programming language, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Languages"
         },
         "package_manager": {
           "anyOf": [
@@ -7152,7 +7231,8 @@
             }
           ],
           "description": "Context-sensitive package manager, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Languages"
         },
         "docs_readme": {
           "type": "array",
@@ -7160,7 +7240,8 @@
             "type": "string"
           },
           "description": "README paths, scope-filtered.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Documents"
         },
         "docs_blast_radius": {
           "type": "array",
@@ -7168,7 +7249,8 @@
             "type": "string"
           },
           "description": "Docs with blast_radius frontmatter, scope-filtered.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Documents"
         },
         "docs_drift": {
           "type": "array",
@@ -7176,7 +7258,8 @@
             "type": "string"
           },
           "description": "Docs at risk of drift from source changes.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Documents"
         },
         "docs_skill": {
           "anyOf": [
@@ -7188,7 +7271,8 @@
             }
           ],
           "description": "Repo-relative path to the best matching skill file, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Documents"
         },
         "os": {
           "anyOf": [
@@ -7200,7 +7284,8 @@
             }
           ],
           "description": "Operating system name, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Operating System"
         },
         "hostname": {
           "anyOf": [
@@ -7212,12 +7297,14 @@
             }
           ],
           "description": "Host name reported by the operating system, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Operating System"
         },
         "os_distro": {
           "type": "string",
           "description": "Linux distribution name, empty on macOS and Windows.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Operating System"
         },
         "os_package_manager": {
           "anyOf": [
@@ -7229,12 +7316,14 @@
             }
           ],
           "description": "Primary system package manager, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Operating System"
         },
         "os_version": {
           "type": "string",
           "description": "Operating system version.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Operating System"
         },
         "memory_total": {
           "anyOf": [
@@ -7246,7 +7335,8 @@
             }
           ],
           "description": "Total system memory in bytes, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "memory_used": {
           "anyOf": [
@@ -7258,7 +7348,8 @@
             }
           ],
           "description": "Percentage of memory currently used, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "memory_avail": {
           "anyOf": [
@@ -7270,7 +7361,8 @@
             }
           ],
           "description": "Available system memory in bytes, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "cpu_cores": {
           "anyOf": [
@@ -7283,7 +7375,8 @@
             }
           ],
           "description": "Number of logical CPU cores, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "cpu_arch": {
           "anyOf": [
@@ -7295,7 +7388,8 @@
             }
           ],
           "description": "CPU architecture, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "gpu": {
           "anyOf": [
@@ -7307,12 +7401,14 @@
             }
           ],
           "description": "GPU device names, or null when unavailable.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Hardware"
         },
         "tailnet": {
           "type": "boolean",
           "description": "Whether any host interface has an address in the CGNAT range 100.64.0.0/10 (Tailscale). Other VPNs and CGNAT ISPs using that range also report true.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Network"
         },
         "gateway": {
           "anyOf": [
@@ -7324,7 +7420,8 @@
             }
           ],
           "description": "Primary IPv4 gateway address, or null without a default route or when the default route has no gateway address.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Network"
         },
         "gateway_v6": {
           "anyOf": [
@@ -7336,17 +7433,20 @@
             }
           ],
           "description": "Primary IPv6 gateway address, with a %scope suffix for link-local gateways, or null without a default route or when the default route has no gateway address.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Network"
         },
         "agent": {
           "type": "string",
           "description": "The agentic CLI provider being used in the current session.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Agent"
         },
         "model": {
           "type": "string",
           "description": "Active model identifier. A composing host can set its resolved model on `ComposeContext`. Otherwise the value comes from the trimmed `MODEL` environment variable, with `default` as the fallback.",
-          "x-darkmatter-generated": true
+          "x-darkmatter-generated": true,
+          "x-darkmatter-category": "Agent"
         }
       }
     },
@@ -7978,7 +8078,7 @@
         }
       },
       "patternProperties": {
-        "^(?!(?:set|edit|when|no_error)$)(?:append_frontmatter|append_jsonl|append_line|decrement_frontmatter|delete_frontmatter|ensure_dir|ensure_file|http_post|increment_frontmatter|merge_frontmatter|prepend_frontmatter|set_frontmatter|abs|absolute|and|as_csv|as_json|as_json5|as_line_separated|as_markdown|as_ordered_list|as_space_separated|as_tsv|as_unordered_list|basename|basename_without_index|branch_exists_on_remote|camel_case|can_execute|capitalize|cicd|cicd_list|code_link|contains|dasherize|date|date_delta|decrement_file_index|dir_leading|dirname|ends_with|ensure_leading|ensure_trailing|ext|file_exists|file_index|file_trailing|find_files|find_first_index|find_last_index|first|frontmatter|has_agentic_cli|has_alias|has_binary|has_builtin_function|has_command|has_key|has_local_skill|has_skill|has_user_function|increment_file_index|ipv4|ipv6|is_array|is_date|is_date_time|is_date_time_utc|is_date_utc|is_empty|is_file_type|is_indexed_file|is_integer|is_negative|is_null|is_number|is_object|is_positive|is_string|is_this_month|is_this_month_utc|is_this_year|is_this_year_utc|is_today|is_today_utc|is_tomorrow|is_tomorrow_utc|is_yesterday|is_yesterday_utc|join|kebab_case|keys|last|length|link|load_data|lower|markdown_body_empty|markdown_title|max|min|newer_than|number|older_than|or|package|package_area|parent_dir|pascal_case|ping|ping_under|pr|pr_list|predict_conflicts|recent_commits|relative|remote_vendor|replace|replace_first|replace_last|round|snake_case|starts_with|terminal|title_case|trim|try_frontmatter|upper|validate_schema|values|without_date)$": {
+        "^(?!(?:set|edit|when|no_error)$)(?:append_frontmatter|append_jsonl|append_line|decrement_frontmatter|delete_frontmatter|ensure_dir|ensure_file|http_post|increment_frontmatter|merge_frontmatter|prepend_frontmatter|set_frontmatter|abs|absolute|and|as_csv|as_json|as_json5|as_line_separated|as_markdown|as_ordered_list|as_space_separated|as_tsv|as_unordered_list|basename|basename_without_index|blast_radius|branch_exists_on_remote|camel_case|can_execute|capitalize|cicd|cicd_list|code_link|contains|dasherize|date|date_delta|decrement_file_index|dir_leading|dirname|ends_with|ensure_leading|ensure_trailing|ext|file_exists|file_index|file_trailing|find_files|find_first_index|find_last_index|find_symbol|first|frontmatter|get_public_symbols|get_symbols|has_agentic_cli|has_alias|has_binary|has_builtin_function|has_command|has_key|has_local_skill|has_skill|has_user_function|increment_file_index|ipv4|ipv6|is_array|is_date|is_date_time|is_date_time_utc|is_date_utc|is_empty|is_file_type|is_indexed_file|is_integer|is_negative|is_null|is_number|is_object|is_positive|is_string|is_this_month|is_this_month_utc|is_this_year|is_this_year_utc|is_today|is_today_utc|is_tomorrow|is_tomorrow_utc|is_yesterday|is_yesterday_utc|join|kebab_case|keys|last|length|link|load_data|lower|markdown_body_empty|markdown_title|max|min|newer_than|number|older_than|or|package|package_area|parent_dir|pascal_case|ping|ping_under|pr|pr_list|predict_conflicts|recent_commits|relative|remote_vendor|replace|replace_first|replace_last|round|snake_case|starts_with|terminal|title_case|trim|try_frontmatter|upper|validate_schema|values|without_date)$": {
           "description": "a Darkmatter side effect or expression function; the parser checks its arguments"
         }
       },
@@ -8320,7 +8420,7 @@
       "additionalProperties": false,
       "properties": {},
       "patternProperties": {
-        "^(?!(?:stdout|stderr|info|warn|success|message|stop|skip|error|shell|set|edit|append_frontmatter|append_jsonl|append_line|decrement_frontmatter|delete_frontmatter|ensure_dir|ensure_file|http_post|increment_frontmatter|merge_frontmatter|prepend_frontmatter|set_frontmatter|abs|absolute|and|as_csv|as_json|as_json5|as_line_separated|as_markdown|as_ordered_list|as_space_separated|as_tsv|as_unordered_list|basename|basename_without_index|branch_exists_on_remote|camel_case|can_execute|capitalize|cicd|cicd_list|code_link|contains|dasherize|date|date_delta|decrement_file_index|dir_leading|dirname|ends_with|ensure_leading|ensure_trailing|ext|file_exists|file_index|file_trailing|find_files|find_first_index|find_last_index|first|frontmatter|has_agentic_cli|has_alias|has_binary|has_builtin_function|has_command|has_key|has_local_skill|has_skill|has_user_function|increment_file_index|ipv4|ipv6|is_array|is_date|is_date_time|is_date_time_utc|is_date_utc|is_empty|is_file_type|is_indexed_file|is_integer|is_negative|is_null|is_number|is_object|is_positive|is_string|is_this_month|is_this_month_utc|is_this_year|is_this_year_utc|is_today|is_today_utc|is_tomorrow|is_tomorrow_utc|is_yesterday|is_yesterday_utc|join|kebab_case|keys|last|length|link|load_data|lower|markdown_body_empty|markdown_title|max|min|newer_than|number|older_than|or|package|package_area|parent_dir|pascal_case|ping|ping_under|pr|pr_list|predict_conflicts|recent_commits|relative|remote_vendor|replace|replace_first|replace_last|round|snake_case|starts_with|terminal|title_case|trim|try|try_frontmatter|upper|validate_schema|values|without_date|when|then|else|no_error)$)": {
+        "^(?!(?:stdout|stderr|info|warn|success|message|stop|skip|error|shell|set|edit|append_frontmatter|append_jsonl|append_line|decrement_frontmatter|delete_frontmatter|ensure_dir|ensure_file|http_post|increment_frontmatter|merge_frontmatter|prepend_frontmatter|set_frontmatter|abs|absolute|and|as_csv|as_json|as_json5|as_line_separated|as_markdown|as_ordered_list|as_space_separated|as_tsv|as_unordered_list|basename|basename_without_index|blast_radius|branch_exists_on_remote|camel_case|can_execute|capitalize|cicd|cicd_list|code_link|contains|dasherize|date|date_delta|decrement_file_index|dir_leading|dirname|ends_with|ensure_leading|ensure_trailing|ext|file_exists|file_index|file_trailing|find_files|find_first_index|find_last_index|find_symbol|first|frontmatter|get_public_symbols|get_symbols|has_agentic_cli|has_alias|has_binary|has_builtin_function|has_command|has_key|has_local_skill|has_skill|has_user_function|increment_file_index|ipv4|ipv6|is_array|is_date|is_date_time|is_date_time_utc|is_date_utc|is_empty|is_file_type|is_indexed_file|is_integer|is_negative|is_null|is_number|is_object|is_positive|is_string|is_this_month|is_this_month_utc|is_this_year|is_this_year_utc|is_today|is_today_utc|is_tomorrow|is_tomorrow_utc|is_yesterday|is_yesterday_utc|join|kebab_case|keys|last|length|link|load_data|lower|markdown_body_empty|markdown_title|max|min|newer_than|number|older_than|or|package|package_area|parent_dir|pascal_case|ping|ping_under|pr|pr_list|predict_conflicts|recent_commits|relative|remote_vendor|replace|replace_first|replace_last|round|snake_case|starts_with|terminal|title_case|trim|try|try_frontmatter|upper|validate_schema|values|without_date|when|then|else|no_error)$)": {
           "description": "an action md does not provide; md compose ignores it with a warning"
         }
       },
@@ -8356,12 +8456,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -8468,12 +8570,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -8580,12 +8684,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -8601,6 +8707,11 @@
         },
         {
           "$ref": "#/$defs/md-initialize-bundle"
+        },
+        {
+          "type": "string",
+          "x-darkmatter-no-coerce": true,
+          "description": "one action written as a call, such as info('done'); the lifecycle parser checks it"
         }
       ]
     },
@@ -9020,12 +9131,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -9138,12 +9251,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -9256,12 +9371,14 @@
                   "error",
                   "and",
                   "or",
+                  "blast_radius",
                   "branch_exists_on_remote",
+                  "get_public_symbols",
                   "ipv4",
                   "ipv6",
                   "remote_vendor"
                 ],
-                "description": "a zero-argument verb written as a bare list item"
+                "description": "a zero-argument verb written as a bare list item, or one action written as a call"
               },
               {
                 "$ref": "#/$defs/md-unknown-action"
@@ -9280,6 +9397,11 @@
         },
         {
           "$ref": "#/$defs/md-bundle"
+        },
+        {
+          "type": "string",
+          "x-darkmatter-no-coerce": true,
+          "description": "one action written as a call, such as info('done'); the lifecycle parser checks it"
         }
       ]
     }

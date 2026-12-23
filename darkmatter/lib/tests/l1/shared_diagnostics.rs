@@ -70,6 +70,7 @@ fn a_category_3_call_composes_with_a_located_warning() {
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        contract_violation: None,
         detail: None,
         schema_default: None,
         related: Vec::new(),
@@ -77,6 +78,8 @@ fn a_category_3_call_composes_with_a_located_warning() {
         notes: Vec::new(),
         trail: darkmatter::findings::Trail::default(),
         identity: Default::default(),
+        display: Default::default(),
+        event: Default::default(),
     };
     assert_eq!(found, [&expected(position_of(content, "label, 9", 0)), &expected(position_of(content, "label, 5", 0))]);
     let warning = report.warnings.iter().find(|warning| warning.diagnostic.is_some()).unwrap();

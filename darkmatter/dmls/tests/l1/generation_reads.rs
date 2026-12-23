@@ -234,7 +234,7 @@ fn a_registered_hosts_views_advance_together_on_a_publish() {
     let mut fixture = watching_session(&workspace);
     let text = "---\nwidget:\n  size: 1\n---\n\nBody\n";
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "notes/widget.md", text);
-    assert!(with_code(&diagnostics, "dm.schema.type_mismatch").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "parameters/invalid-type").is_empty(), "{diagnostics:#?}");
     let widget = request(&mut fixture, "textDocument/hover", &document, document.text.find("widget:").unwrap())["contents"]["value"]
         .as_str()
         .unwrap_or_default()
@@ -356,13 +356,18 @@ fn trigger_registry_keeps_a_recursive_imports_selection_for_both_views() {
     let workspace = LspWorkspace::new();
     let schemas = workspace.path().join("schemas");
     let closer = schemas.join("lib/types.yaml");
-    closer_match_at_first_open(&schemas.join("lib/deep/types.yaml"), &closer);
+    let nested = schemas.join("lib/deep/types.yaml");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, BOX_TYPES).unwrap();
     std::fs::write(
         schemas.join("box.trigger.yaml"),
         "kind: schema-trigger\nmatch:\n  prompt: string(required)\n$schema:\n  solo: \"box@%types.yaml\"\n",
     )
     .unwrap();
     let mut fixture = watching_session(&workspace);
+    // After startup, whose own registry searched already: the document's
+    // registry searches again.
+    closer_match_at_first_open(&nested, &closer);
 
     let text = "---\nprompt: x\nsolo:\n  width: 1\n---\n\nBody\n";
     let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", text);
@@ -714,7 +719,7 @@ fn a_yaml_import_describes_its_library_when_files_are_stable() {
 }
 
 fn with_code<'a>(diagnostics: &'a [Value], code: &str) -> Vec<&'a Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == code).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 /// R4-F1.4: a suggestion on an import is judged against the library the
@@ -731,7 +736,7 @@ fn suggestion(text: &str, markdown: bool, stable: bool) {
         open_yaml(&mut fixture, &workspace, "shapes.yaml", text).1
     };
     assert_created(&workspace, "types.yaml", stable);
-    assert!(with_code(&diagnostics, "dm.schema.invalid_suggestion").is_empty(), "`xy` fits the selected type: {diagnostics:#?}");
+    assert!(with_code(&diagnostics, "schema/malformed").is_empty(), "`xy` fits the selected type: {diagnostics:#?}");
 
     fixture.shutdown();
 }
@@ -813,8 +818,10 @@ fn a_reported_closer_match_moves_validation_and_the_reference_facts_together() {
     assert_reference_uses(&mut fixture, &document, &diagnostics, &selected);
 
     let closer = workspace.path().join("service.schema.yaml");
+    let contexts = dmls::context::context_build_count();
     changed(&mut fixture, &closer);
     let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
     assert!(instance_paths(&diagnostics).contains(&"/width"), "the closer Boolean schema now judges: {diagnostics:#?}");
     let at = document.text.find("%service.schema.yaml").expect("the reference") + 2;
     assert!(hover_at(&mut fixture, &document, at).contains("The Boolean service."));
@@ -837,12 +844,468 @@ fn a_reported_closer_match_moves_a_yaml_contract_and_its_reference_facts_togethe
     assert_reference_uses(&mut fixture, &document, &diagnostics, &selected);
 
     let closer = workspace.path().join("service.schema.yaml");
+    let contexts = dmls::context::context_build_count();
     changed(&mut fixture, &closer);
     let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
     assert!(instance_paths(&diagnostics).contains(&"/width"), "the closer Boolean schema now judges: {diagnostics:#?}");
     let at = document.text.find("%service.schema.yaml").expect("the reference") + 2;
     assert!(hover_at(&mut fixture, &document, at).contains("The Boolean service."));
     assert!(names(&definition_paths(&mut fixture, &document, at), &closer));
 
     fixture.shutdown();
+}
+
+/// Deletes the file validation selected, reports it, and asserts the
+/// document falls back to `selected` with no context rebuilt.
+fn assert_deletion_falls_back(
+    fixture: &mut LspFixture<'_>,
+    document: &Document,
+    diagnostics: &[Value],
+    closer: &Path,
+    selected: &Path,
+) {
+    assert!(instance_paths(diagnostics).contains(&"/width"), "the closer Boolean schema judges: {diagnostics:#?}");
+    let contexts = dmls::context::context_build_count();
+    std::fs::remove_file(closer).unwrap();
+    let uri = url::Url::from_file_path(closer).unwrap().to_string();
+    fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri, "type": 3 }] }));
+    let diagnostics = fixture.wait_for_diagnostics(&document.uri);
+    assert_reference_uses(fixture, document, &diagnostics, selected);
+    assert_eq!(dmls::context::context_build_count(), contexts, "a schema shapes no context");
+}
+
+/// Both files from the start: the selected one is at the workspace root.
+fn both_services(workspace: &LspWorkspace) -> (PathBuf, PathBuf) {
+    let selected = nested_with_closer(workspace, "service.schema.yaml", NUMERIC_SERVICE, BOOLEAN_SERVICE, true);
+    let closer = workspace.path().join("service.schema.yaml");
+    std::fs::write(&closer, BOOLEAN_SERVICE).unwrap();
+    (closer, selected)
+}
+
+#[test]
+fn a_deleted_winning_match_moves_validation_and_the_reference_facts_back() {
+    let workspace = LspWorkspace::new();
+    let (closer, selected) = both_services(&workspace);
+    let mut fixture = watching_session(&workspace);
+    let text = format!("---\n{SCALAR_REFERENCE}---\n\nBody\n");
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", &text);
+    assert_deletion_falls_back(&mut fixture, &document, &diagnostics, &closer, &selected);
+    fixture.shutdown();
+}
+
+#[test]
+fn a_deleted_winning_match_moves_a_yaml_contract_and_its_reference_facts_back() {
+    let workspace = LspWorkspace::new();
+    let (closer, selected) = both_services(&workspace);
+    let mut fixture = watching_session(&workspace);
+    let (document, diagnostics) = open_yaml(&mut fixture, &workspace, "data.yaml", SCALAR_REFERENCE);
+    assert_deletion_falls_back(&mut fixture, &document, &diagnostics, &closer, &selected);
+    fixture.shutdown();
+}
+
+// A recursive search's result is selected again after any report that could
+// move it: a nearer file, or a folder holding one. Every fixture selects
+// `deep/types.yaml` below a library folder until `types.yaml` appears in the
+// library folder itself.
+
+/// What selects `box@%types.yaml`.
+#[derive(Clone, Copy, PartialEq)]
+enum Selector {
+    MarkdownInline,
+    YamlInline,
+    YamlReferenced,
+    Standalone,
+    Trigger,
+    Kind,
+}
+
+/// An open document whose `box` a recursive search selected.
+struct Selected<'w> {
+    fixture: LspFixture<'w>,
+    document: Document,
+    selector: Selector,
+    deep: PathBuf,
+    nearer: PathBuf,
+}
+
+impl<'w> Selected<'w> {
+    /// Opens a document that selects through `selector`, with [`BOX_TYPES`]
+    /// in `deep/` below the `library` folder.
+    fn open(workspace: &'w LspWorkspace, selector: Selector, library: &str) -> Self {
+        Self::open_in(workspace, selector, library, watching_session)
+    }
+
+    /// [`Self::open`] in the session `start` begins.
+    fn open_in(
+        workspace: &'w LspWorkspace,
+        selector: Selector,
+        library: &str,
+        start: impl FnOnce(&'w LspWorkspace) -> LspFixture<'w>,
+    ) -> Self {
+        let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+        let base = if matches!(selector, Selector::Trigger | Selector::Kind) { root.join("schemas") } else { root.clone() };
+        let nearer = base.join(library).join("types.yaml");
+        let deep = base.join(library).join("deep/types.yaml");
+        std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        std::fs::write(&deep, BOX_TYPES).unwrap();
+        let import = "$schema:\n  solo: \"box@%types.yaml\"\n";
+        let schema = match selector {
+            Selector::YamlReferenced => Some(("schema.yaml", format!("kind: schema\n{import}"))),
+            Selector::Trigger => {
+                Some(("box.trigger.yaml", format!("kind: schema-trigger\nmatch:\n  prompt: string(required)\n{import}")))
+            }
+            Selector::Kind => Some(("boxes.yaml", format!("kind: yaml-schema\n{import}  kind: literal(boxes; required)\n"))),
+            _ => None,
+        };
+        if let Some((name, text)) = schema {
+            std::fs::write(base.join(name), text).unwrap();
+        }
+        let mut fixture = start(workspace);
+        let data = "solo:\n  width: 1\n";
+        let (document, diagnostics) = match selector {
+            Selector::MarkdownInline => open_text(&mut fixture, workspace, "doc.md", &format!("---\n{import}{data}---\n\nBody\n")),
+            Selector::YamlInline => open_yaml(&mut fixture, workspace, "data.yaml", &format!("{import}{data}")),
+            Selector::YamlReferenced => open_yaml(&mut fixture, workspace, "data.yaml", &format!("$schema: ./schema.yaml\n{data}")),
+            Selector::Standalone => open_yaml(&mut fixture, workspace, "shapes.yaml", STANDALONE_PROPERTY),
+            Selector::Trigger => open_text(&mut fixture, workspace, "doc.md", &format!("---\nprompt: x\n{data}---\n\nBody\n")),
+            Selector::Kind => open_yaml(&mut fixture, workspace, "data.yaml", &format!("kind: boxes\n{data}")),
+        };
+        let mut selected = Self { fixture, document, selector, deep, nearer };
+        selected.assert_first(&diagnostics);
+        selected
+    }
+
+    fn add_nearer(&self) {
+        std::fs::write(&self.nearer, BOX_SAVED).unwrap();
+    }
+
+    /// Reports `path` with `kind` (1 created, 2 changed, 3 deleted) and
+    /// waits for what that causes.
+    fn report(&mut self, path: &Path, kind: u8) -> Vec<Value> {
+        self.report_all(&[path], kind)
+    }
+
+    fn report_all(&mut self, paths: &[&Path], kind: u8) -> Vec<Value> {
+        self.fixture.discard_diagnostics();
+        let changes: Vec<Value> =
+            paths.iter().map(|path| json!({ "uri": url::Url::from_file_path(path).unwrap().as_str(), "type": kind })).collect();
+        self.fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        self.settle()
+    }
+
+    /// Saves `path` in the editor and waits for what that causes.
+    fn save(&mut self, path: &Path) -> Vec<Value> {
+        self.fixture.discard_diagnostics();
+        let uri = url::Url::from_file_path(path).unwrap().to_string();
+        self.fixture.notify("textDocument/didSave", json!({ "textDocument": { "uri": uri } }));
+        self.settle()
+    }
+
+    /// The diagnostics published since they were last discarded.
+    fn settle(&mut self) -> Vec<Value> {
+        self.fixture.flush_server_with("textDocument/documentSymbol", json!({ "textDocument": { "uri": self.document.uri } }));
+        self.fixture.take_latest_diagnostics_ending(&self.document.uri).unwrap_or_else(|| vec![json!("nothing was published")])
+    }
+
+    fn assert_first(&mut self, diagnostics: &[Value]) {
+        if self.selector == Selector::Standalone {
+            self.assert_definition(&self.deep.clone());
+        } else {
+            assert_views(&mut self.fixture, &self.document, diagnostics, true);
+        }
+    }
+
+    /// Asserts everything the editor shows comes from the nearer file.
+    fn assert_moved(&mut self, diagnostics: &[Value]) {
+        if self.selector == Selector::Standalone {
+            self.assert_definition(&self.nearer.clone());
+        } else {
+            assert_views(&mut self.fixture, &self.document, diagnostics, false);
+        }
+    }
+
+    fn assert_definition(&mut self, expected: &Path) {
+        let at = self.document.text.find("box@%types.yaml").expect("the reference") + 1;
+        let definition = definition_paths(&mut self.fixture, &self.document, at);
+        assert!(names(&definition, expected), "{definition:?} names {}", expected.display());
+    }
+}
+
+fn a_reported_nearer_file_is_selected(selector: Selector) {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open(&workspace, selector, "lib");
+    selected.add_nearer();
+    let diagnostics = selected.report(&selected.nearer.clone(), 1);
+    selected.assert_moved(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+/// Reports the folder `up` levels above the `library` folder that gains the
+/// nearer file.
+fn a_reported_folders_nearer_file_is_selected(selector: Selector, library: &str, up: usize) {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open(&workspace, selector, library);
+    selected.add_nearer();
+    let folder = selected.nearer.ancestors().nth(1 + up).unwrap().to_path_buf();
+    let diagnostics = selected.report(&folder, 2);
+    selected.assert_moved(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+/// The folder holding the selected file is deleted, and only the folder is
+/// reported.
+fn a_reported_deleted_folder_is_searched_again(selector: Selector) {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open(&workspace, selector, "lib");
+    let folder = selected.deep.parent().unwrap().to_path_buf();
+    let other = folder.with_file_name("other").join("types.yaml");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, BOX_SAVED).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    selected.nearer = other;
+    let diagnostics = selected.report(&folder, 3);
+    selected.assert_moved(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+macro_rules! recursive_selection {
+    ($($name:ident: $selector:ident),* $(,)?) => {$(
+        mod $name {
+            use super::{Selector::$selector as SELECTOR, *};
+
+            #[test]
+            fn a_reported_nearer_file() {
+                a_reported_nearer_file_is_selected(SELECTOR);
+            }
+
+            #[test]
+            fn a_reported_folder() {
+                a_reported_folders_nearer_file_is_selected(SELECTOR, "lib", 0);
+            }
+
+            #[test]
+            fn a_reported_folder_far_below_the_search() {
+                a_reported_folders_nearer_file_is_selected(SELECTOR, "a/b/lib", 0);
+            }
+
+            #[test]
+            fn a_reported_folder_above_the_search() {
+                a_reported_folders_nearer_file_is_selected(SELECTOR, "lib", 2);
+            }
+
+            #[test]
+            fn a_deleted_folder() {
+                a_reported_deleted_folder_is_searched_again(SELECTOR);
+            }
+        }
+    )*};
+}
+
+recursive_selection! {
+    markdown_inline: MarkdownInline,
+    yaml_inline: YamlInline,
+    yaml_referenced: YamlReferenced,
+    standalone: Standalone,
+    trigger: Trigger,
+    kind: Kind,
+}
+
+/// Starts a client whose one workspace folder is a subfolder of
+/// `workspace`, so a document beside it has no trigger registry whose
+/// reload would select its schemas again.
+fn outside_session<'w>(workspace: &'w LspWorkspace, client: &str, watches: Value) -> LspFixture<'w> {
+    let folder = workspace.path().join("folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut params = initialize_params(&folder);
+    params["clientInfo"]["name"] = json!(client);
+    params["capabilities"]["workspace"] = watches;
+    let mut fixture = LspFixture::start(workspace);
+    fixture.initialize(params);
+    fixture
+}
+
+/// A client that watches files, but not outside its workspace folder: each
+/// save re-checks what it cannot report.
+fn unwatched_outside_session(workspace: &LspWorkspace) -> LspFixture<'_> {
+    outside_session(workspace, "Outside", json!({ "didChangeWatchedFiles": { "dynamicRegistration": true } }))
+}
+
+/// A client with no file watcher: each save rescans.
+fn rescanning_outside_session(workspace: &LspWorkspace) -> LspFixture<'_> {
+    outside_session(workspace, "Neovim", json!({}))
+}
+
+/// A client whose watches cover every schema folder: a save is taken for
+/// the saved file alone.
+fn watched_outside_session(workspace: &LspWorkspace) -> LspFixture<'_> {
+    let watches = json!({ "didChangeWatchedFiles": { "dynamicRegistration": true, "relativePatternSupport": true } });
+    outside_session(workspace, "Outside", watches)
+}
+
+/// A report that also carries another repository's Git metadata still
+/// reaches what a search selected.
+fn a_nearer_file_reported_with_git_metadata_is_selected(selector: Selector) {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open_in(&workspace, selector, "lib", watched_outside_session);
+    selected.add_nearer();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let git = elsewhere.path().join(".git/index");
+    let diagnostics = selected.report_all(&[&git, &selected.nearer.clone()], 2);
+    selected.assert_moved(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+/// Nothing reports the nearer file; an unrelated document is saved.
+fn an_unrelated_save_searches_again(selector: Selector, start: for<'w> fn(&'w LspWorkspace) -> LspFixture<'w>) {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open_in(&workspace, selector, "lib", start);
+    selected.add_nearer();
+    let other = workspace.path().join("other.md");
+    std::fs::write(&other, "# Other\n").unwrap();
+    let diagnostics = selected.save(&other);
+    selected.assert_moved(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+macro_rules! selection_without_its_own_report {
+    ($($name:ident: $selector:ident),* $(,)?) => {
+        mod reported_with_git_metadata {
+            use super::*;
+            $(#[test] fn $name() { a_nearer_file_reported_with_git_metadata_is_selected(Selector::$selector); })*
+        }
+        mod saved_without_folder_watches {
+            use super::*;
+            $(#[test] fn $name() { an_unrelated_save_searches_again(Selector::$selector, unwatched_outside_session); })*
+        }
+        mod saved_without_watches {
+            use super::*;
+            $(#[test] fn $name() { an_unrelated_save_searches_again(Selector::$selector, rescanning_outside_session); })*
+        }
+    };
+}
+
+selection_without_its_own_report! {
+    markdown_inline: MarkdownInline,
+    yaml_inline: YamlInline,
+    standalone: Standalone,
+}
+
+/// The client is asked to watch the folders a document's search walked.
+#[test]
+fn a_searched_folder_is_watched_at_any_depth() {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open_in(&workspace, Selector::MarkdownInline, "lib", watched_outside_session);
+    selected.fixture.flush_server();
+    let watched = selected.fixture.buffered_server_requests().iter().any(|request| {
+        let watchers = &request.params["registrations"][0]["registerOptions"]["watchers"];
+        watchers.as_array().into_iter().flatten().any(|watcher| watcher["globPattern"]["pattern"] == json!("**/*.[jJ][sS][oO][nN]"))
+    });
+    assert!(watched, "{:#?}", selected.fixture.buffered_server_requests());
+    selected.fixture.shutdown();
+}
+
+/// A search reads the disk, so an unsaved buffer never changes its result.
+#[test]
+fn an_unsaved_nearer_buffer_is_not_selected() {
+    let workspace = LspWorkspace::new();
+    let mut selected = Selected::open(&workspace, Selector::MarkdownInline, "lib");
+    selected.fixture.discard_diagnostics();
+    let uri = url::Url::from_file_path(&selected.nearer).unwrap().to_string();
+    selected.fixture.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": BOX_SAVED } }),
+    );
+    let diagnostics = selected.settle();
+    selected.assert_first(&diagnostics);
+    selected.fixture.shutdown();
+}
+
+/// A `$schema` reference links to its file while the schema as a whole does
+/// not assemble, and a nearer file moves that too.
+#[test]
+fn a_reported_nearer_file_moves_a_reference_of_a_schema_that_does_not_assemble() {
+    let workspace = LspWorkspace::new();
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    let (deep, nearer) = (root.join("lib/deep/box.yaml"), root.join("lib/box.yaml"));
+    std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    let schema = "kind: schema\n$schema:\n  width: number\n";
+    std::fs::write(&deep, schema).unwrap();
+    let mut fixture = watching_session(&workspace);
+    let text = "---\n$schema:\n  - ./absent.yaml\n  - \"%box.yaml\"\n---\n\nBody\n";
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", text);
+    assert!(!diagnostics.is_empty(), "the schema does not assemble");
+    assert!(names(&link_paths(&mut fixture, &document), &deep));
+
+    std::fs::write(&nearer, schema).unwrap();
+    let mut selected = Selected { fixture, document, selector: Selector::MarkdownInline, deep, nearer };
+    selected.report(&selected.nearer.clone(), 1);
+    let links = link_paths(&mut selected.fixture, &selected.document);
+    assert!(names(&links, &selected.nearer), "{links:?}");
+    selected.fixture.shutdown();
+}
+
+/// A nearer JSON Schema is a nearer schema file, reported or only saved.
+fn a_nearer_json_schema_is_selected(start: for<'w> fn(&'w LspWorkspace) -> LspFixture<'w>, tell: fn(&mut Selected<'_>) -> Vec<Value>) {
+    let json_schema = |width: &str| {
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "width": { "type": width } }
+        })
+        .to_string()
+    };
+    let workspace = LspWorkspace::new();
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    let (deep, nearer) = (root.join("lib/deep/box.schema.json"), root.join("lib/box.schema.json"));
+    std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    std::fs::write(&deep, json_schema("number")).unwrap();
+    let mut fixture = start(&workspace);
+    let text = "---\n$schema: \"%box.schema.json\"\nwidth: 1\n---\n\nBody\n";
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", text);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+
+    std::fs::write(&nearer, json_schema("boolean")).unwrap();
+    let mut selected = Selected { fixture, document, selector: Selector::MarkdownInline, deep, nearer };
+    let diagnostics = tell(&mut selected);
+    assert_eq!(instance_paths(&diagnostics), ["/width"], "{diagnostics:#?}");
+    selected.fixture.shutdown();
+}
+
+#[test]
+fn a_reported_nearer_json_schema_is_selected() {
+    a_nearer_json_schema_is_selected(watching_session, |selected| selected.report(&selected.nearer.clone(), 1));
+}
+
+#[test]
+fn a_saved_nearer_json_schema_is_selected() {
+    a_nearer_json_schema_is_selected(watched_outside_session, |selected| selected.save(&selected.nearer.clone()));
+}
+
+/// A recursive link or inclusion is judged again when only the folder that
+/// gained its target is reported.
+fn a_reported_folder_clears_a_missing_target(reference: &str) {
+    let workspace = LspWorkspace::new();
+    let root = biscuit_file::canonicalize_simplified(workspace.path()).unwrap();
+    let folder = root.join("lib/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut fixture = watching_session(&workspace);
+    let (document, diagnostics) = open_text(&mut fixture, &workspace, "doc.md", reference);
+    assert!(!diagnostics.is_empty(), "the target is missing");
+
+    std::fs::write(folder.join("target.md"), "# Target\n").unwrap();
+    let mut selected = Selected { fixture, document, selector: Selector::MarkdownInline, deep: folder.clone(), nearer: folder.clone() };
+    let diagnostics = selected.report(&folder, 2);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    selected.fixture.shutdown();
+}
+
+#[test]
+fn a_reported_folder_clears_a_missing_link_target() {
+    a_reported_folder_clears_a_missing_target("# Doc\n\n[x](%target.md)\n");
+}
+
+#[test]
+fn a_reported_folder_clears_a_missing_inclusion_target() {
+    a_reported_folder_clears_a_missing_target("# Doc\n\n::file %target.md\n");
 }

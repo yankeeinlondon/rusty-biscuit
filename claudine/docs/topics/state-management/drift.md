@@ -28,7 +28,7 @@ no separate list of function rows in the CLI to update.
 | Report content | Where its descriptions come from |
 |---|---|
 | Context variables | The embedded base schema's `ctx` definitions, with presentation groups supplied in Rust. |
-| Expression functions | The function catalog `darkmatter/schemas/partials/functions.yaml`. |
+| Expression functions | The function catalog `darkmatter/registration/partials/functions.yaml`. |
 | Expression language rules | Rust descriptor catalogs for operators, truthiness, access rules, and parse modes. |
 | Side effects | The `EFFECT_DESCRIPTORS` catalog in Rust. |
 
@@ -169,7 +169,7 @@ omissions cannot be found by the current two-table comparison.
 | Concern | Location |
 |---|---|
 | Shared descriptors and example verification modes | [Catalog framework](../../../../darkmatter/lib/src/catalog/mod.rs) |
-| Context schema | [Context variables schema](../../../../darkmatter/schemas/partials/context-variables.yaml) |
+| Context schema | [Context variables schema](darkmatter/registration/partials/context-variables.yaml) |
 | Context descriptors and checks | [Context catalog](../../../../darkmatter/lib/src/markdown/compose/context/catalog.rs) |
 | Runtime context values | [Capture modules](../../../../darkmatter/lib/src/markdown/compose/context/capture/) |
 | Expression descriptions and checks | [Expression catalog](../../../../darkmatter/lib/src/markdown/compose/expression/catalog/) |

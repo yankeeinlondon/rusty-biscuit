@@ -56,7 +56,7 @@ pub(crate) fn session_detail(conn: &Connection, id: &str) -> Result<SessionDetai
             )
         })
         .map_err(|_| {
-            ClaudineError::ConfigValidation(format!("no session found matching `{id}`"))
+            ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).value(id).text(format!("no session found matching `{id}`")))
         })?;
 
     // Load session summary by constructing a filter-less query scoped to this session_key.

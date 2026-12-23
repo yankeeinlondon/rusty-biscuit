@@ -132,9 +132,16 @@ impl FindingKey {
     /// through different path spellings. Match local aliases in the key
     /// while preserving the paths and inclusion sites the report displays.
     pub(crate) fn for_reference(
-        mut document: ComposeSource, slot: Slot, mut enclosing: Vec<EnclosingSlot>,
+        document: ComposeSource, slot: Slot, enclosing: Vec<EnclosingSlot>,
         code: &str, reference: Option<String>,
     ) -> Self {
+        Self::new(document, slot, enclosing, Cause::Reference { code: code.to_string(), reference }).with_local_aliases_resolved()
+    }
+
+    /// This key with its local absolute paths canonicalized, so it equals
+    /// the key [`for_reference`](Self::for_reference) gives the same
+    /// occurrence reached through a symbolic link.
+    pub(crate) fn with_local_aliases_resolved(mut self) -> Self {
         fn canonicalize(source: &mut ComposeSource) {
             let ComposeSource::File(path) = source else { return; };
             #[cfg(windows)]
@@ -153,11 +160,11 @@ impl FindingKey {
             }
         }
 
-        canonicalize(&mut document);
-        for step in &mut enclosing {
+        canonicalize(&mut self.occurrence.document);
+        for step in &mut self.occurrence.enclosing {
             canonicalize(&mut step.file);
         }
-        Self::new(document, slot, enclosing, Cause::Reference { code: code.to_string(), reference })
+        self
     }
 
     /// A key for a record no producer identified, from what it renders: its

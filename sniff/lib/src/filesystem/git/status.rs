@@ -67,8 +67,10 @@ pub(crate) use walk_probe::count_under as status_walk_count;
 /// Build one status-walk platform with sniff's shared walk settings.
 ///
 /// Every status consumer walks the same contract: untracked files are emitted
-/// as individual paths, rename tracking is disabled in both directions (a
-/// rename surfaces as a delete+add pair), and rewrite tracking is off. The
+/// as individual paths and, unless `rewrites` is given, rename tracking is
+/// disabled in both directions (a rename surfaces as a delete+add pair). Only
+/// the repository-report observation passes `rewrites`
+/// ([`collect_path_status_with_renames_at`]). The
 /// walk probe and status-walk counter are recorded here, exactly once per
 /// observation.
 ///
@@ -77,6 +79,7 @@ pub(crate) use walk_probe::count_under as status_walk_count;
 fn status_platform(
     repo: &gix::Repository,
     head_tree: Option<gix::ObjectId>,
+    rewrites: Option<gix::diff::Rewrites>,
 ) -> Result<gix::status::Platform<'_, gix::progress::Discard>> {
     #[cfg(test)]
     walk_probe::record(repo);
@@ -85,8 +88,11 @@ fn status_platform(
         .status(gix::progress::Discard)
         .map_err(|e| crate::SniffError::git("status", e))?
         .untracked_files(gix::status::UntrackedFiles::Files)
-        .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
-        .index_worktree_rewrites(None);
+        .tree_index_track_renames(match rewrites {
+            Some(rewrites) => gix::status::tree_index::TrackRenames::Given(rewrites),
+            None => gix::status::tree_index::TrackRenames::Disabled,
+        })
+        .index_worktree_rewrites(rewrites);
     Ok(match head_tree {
         Some(tree) => platform.head_tree(tree),
         None => platform,
@@ -95,9 +101,13 @@ fn status_platform(
 
 /// Index decoding occurs during iterator initialization, before worker startup.
 /// Contain that decoder without adding another status walk or index preflight.
-fn status_iter(repo: &gix::Repository, head_tree: Option<gix::ObjectId>) -> Result<gix::status::Iter> {
+fn status_iter(
+    repo: &gix::Repository,
+    head_tree: Option<gix::ObjectId>,
+    rewrites: Option<gix::diff::Rewrites>,
+) -> Result<gix::status::Iter> {
     super::open::guard_index_read(|| {
-        status_platform(repo, head_tree)?
+        status_platform(repo, head_tree, rewrites)?
             .into_iter(Vec::<gix::bstr::BString>::new())
             .map_err(|error| crate::SniffError::git("status index", error))
     })
@@ -147,7 +157,7 @@ fn classify_status_paths(
 ) -> Result<()> {
     use gix::bstr::ByteSlice;
 
-    let iter = status_iter(repo, head_tree)?;
+    let iter = status_iter(repo, head_tree, None)?;
 
     for item in iter {
         let item = item.map_err(|e| crate::SniffError::git("status", e))?;
@@ -247,6 +257,115 @@ pub(crate) fn collect_path_status_at(
         }
     })?;
     Ok(status)
+}
+
+/// What a rename-tracking status walk saw besides the [`PathStatus`]
+/// buckets: each rename edge per comparison, and the paths each comparison
+/// added or removed (rename sides included), which decide whether a path
+/// exists on the current side.
+#[derive(Default)]
+pub(crate) struct StatusRenames {
+    /// `HEAD` tree to index.
+    pub(crate) staged: Vec<super::discovery::RawRename>,
+    /// Index to working tree; every destination is an untracked file.
+    pub(crate) unstaged: Vec<super::discovery::RawRename>,
+    pub(crate) staged_added: HashSet<gix::bstr::BString>,
+    pub(crate) staged_deleted: HashSet<gix::bstr::BString>,
+    pub(crate) unstaged_deleted: HashSet<gix::bstr::BString>,
+}
+
+/// [`collect_path_status_at`] with rename tracking on both comparisons.
+///
+/// The buckets hold exactly the paths the rename-free walk would report: a
+/// rename contributes its source and its destination to the bucket each
+/// would have landed in as a delete/add pair. Copies in `rewrites` are
+/// ignored.
+pub(crate) fn collect_path_status_with_renames_at(
+    repo: &gix::Repository,
+    head_tree: Option<gix::ObjectId>,
+    rewrites: gix::diff::Rewrites,
+) -> Result<(PathStatus, StatusRenames)> {
+    use gix::status::index_worktree::{Item as WorktreeItem, RewriteSource};
+
+    let mut status = PathStatus {
+        staged: HashSet::new(),
+        unstaged: HashSet::new(),
+        untracked: HashSet::new(),
+        conflicted: HashSet::new(),
+    };
+    let mut renames = StatusRenames::default();
+    for item in status_iter(repo, head_tree, Some(rewrites))? {
+        let item = item.map_err(|e| crate::SniffError::git("status", e))?;
+        match item {
+            gix::status::Item::TreeIndex(change) => match change {
+                gix::diff::index::Change::Rewrite {
+                    source_location,
+                    source_id,
+                    location,
+                    id,
+                    copy: false,
+                    ..
+                } => {
+                    let (source, destination) = (source_location.into_owned(), location.into_owned());
+                    status.staged.insert(source.clone());
+                    status.staged.insert(destination.clone());
+                    renames.staged_deleted.insert(source.clone());
+                    renames.staged_added.insert(destination.clone());
+                    renames.staged.push((source, destination, source_id == id));
+                }
+                change => {
+                    let path = change.location().to_owned();
+                    match &change {
+                        gix::diff::index::Change::Addition { .. } => {
+                            renames.staged_added.insert(path.clone());
+                        }
+                        gix::diff::index::Change::Deletion { .. } => {
+                            renames.staged_deleted.insert(path.clone());
+                        }
+                        _ => {}
+                    }
+                    status.staged.insert(path);
+                }
+            },
+            gix::status::Item::IndexWorktree(item) => match item {
+                WorktreeItem::Modification { status: entry, rela_path, .. } => {
+                    match classify_worktree_status(entry) {
+                        Some(StatusPathKind::Conflicted) => {
+                            status.conflicted.insert(rela_path);
+                        }
+                        Some(StatusPathKind::Unstaged(kind)) => {
+                            if matches!(kind, UnstagedKind::Deleted) {
+                                renames.unstaged_deleted.insert(rela_path.clone());
+                            }
+                            status.unstaged.insert(rela_path);
+                        }
+                        _ => {}
+                    }
+                }
+                WorktreeItem::DirectoryContents { entry, .. } => {
+                    if matches!(entry.status, gix::dir::entry::Status::Untracked) {
+                        status.untracked.insert(entry.rela_path);
+                    }
+                }
+                WorktreeItem::Rewrite {
+                    source: RewriteSource::RewriteFromIndex { source_rela_path, source_entry, .. },
+                    dirwalk_entry,
+                    dirwalk_entry_id,
+                    copy: false,
+                    ..
+                } => {
+                    let exact = source_entry.id == dirwalk_entry_id;
+                    let destination = dirwalk_entry.rela_path;
+                    status.unstaged.insert(source_rela_path.clone());
+                    status.untracked.insert(destination.clone());
+                    renames.unstaged_deleted.insert(source_rela_path.clone());
+                    renames.unstaged.push((source_rela_path, destination, exact));
+                }
+                WorktreeItem::Rewrite { .. } => {}
+            },
+        }
+    }
+    Ok((status, renames))
 }
 
 /// Per-file line stats accumulated from a diff.
@@ -1073,7 +1192,7 @@ pub(crate) fn get_repo_status_counts(repo: &gix::Repository) -> crate::Result<(b
 /// untracked-inclusive dirty definition, unlike gix's tracked-only
 /// [`gix::Repository::is_dirty`] (which disables the directory walk).
 pub(crate) fn is_repo_dirty(repo: &gix::Repository) -> Result<bool> {
-    let iter = status_iter(repo, None)?;
+    let iter = status_iter(repo, None, None)?;
 
     for item in iter {
         match item.map_err(|e| crate::SniffError::git("status", e))? {
@@ -1104,7 +1223,7 @@ pub(crate) fn get_repo_status_counts_detailed(
     let mut unstaged = 0usize;
     let mut untracked = 0usize;
 
-    let iter = status_iter(repo, None)?;
+    let iter = status_iter(repo, None, None)?;
 
     for item in iter {
         let item = item.map_err(|e| crate::SniffError::git("status", e))?;

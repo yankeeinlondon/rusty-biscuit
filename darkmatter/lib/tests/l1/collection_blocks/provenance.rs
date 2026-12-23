@@ -449,8 +449,9 @@ fn the_shared_record_carries_typed_frames_and_the_authored_span() {
         let span = record.span.clone().expect("the callback's authored span");
         assert!(span.start > 0 && span.start < span.end, "{span:?}");
         let json = serde_json::to_value(&record).unwrap();
-        assert_eq!(json["iteration_path"], serde_json::json!([{ "collection": "data", "position": 1 }]), "{kind:?}");
-        assert_eq!(json["span"]["start"], span.start, "{kind:?}");
+        assert!(json["trail"].as_array().unwrap().iter().any(|frame| frame == &serde_json::json!({ "frame": "iteration", "collection": "data", "label": 1 })), "{kind:?}: {json:#}");
+        assert!(json.get("span").is_none(), "byte spans stay internal: {json:#}");
+        assert!(json["location"]["line"].as_u64().is_some(), "{kind:?}: {json:#}");
     }
 }
 

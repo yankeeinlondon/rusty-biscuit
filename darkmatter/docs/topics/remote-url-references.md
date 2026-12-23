@@ -57,7 +57,7 @@ any request is issued, in one of two ways:
 Under `network: ask`, a host the run did not name needs approval, which a
 composition never asks for: `::file`, `::code`, and a read-side function
 fail with an approval-required error that names the setting
-(`dm.transclusion.remote_needs_approval`, or the expression kind
+(`transclude/not-approved`, or the expression kind
 `remote_needs_approval`), and no request is sent. A dry run (Claudine's
 `--dry-run`) sends no request either and reports the read as not checked.
 
@@ -75,7 +75,7 @@ A schema slot that reads a URL takes the same decision: under `network:
 allow` its read needs no approval, under `ask` a host the run did not name
 asks (or, where nothing can ask, is an approval-required error), and under
 `deny` only the run's hosts are read and any other URL is refused
-(`dm.schema.slot_network_denied`) without asking.
+(`schema/not-approved/rejected`) without asking.
 
 `network: allow` changes consent, not the transport rules. Only `http` and
 `https` are fetched, a redirect is never followed (every redirect fails the

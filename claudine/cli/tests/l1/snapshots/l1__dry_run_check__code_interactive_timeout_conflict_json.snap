@@ -7,15 +7,40 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.interactive_timeout_conflict",
+      "code": "session/conflict",
+      "type": "session",
+      "subtype": "conflict",
       "severity": "error",
-      "message": "interactive mode (from frontmatter) cannot be used with --timeout",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "drop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`)"
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 3,
+          "column": 1,
+          "note": "interactive: from `interactive`"
+        }
+      ],
+      "detail": {
+        "reason": "interactive_timeout_conflict",
+        "interactive_source": "frontmatter",
+        "option": "--timeout",
+        "interactive_origin": {
+          "file": "/work/doc.md",
+          "key": "interactive",
+          "line": 3,
+          "column": 1
+        },
+        "timeout_origin": {
+          "supplier": "the command line (`--timeout 30s`)"
+        },
+        "certain": true
+      },
+      "title": "Conflicting Session Settings",
+      "message": "`--timeout` cannot apply to an interactive session, which never ends on a timer.\n\nDrop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`).\n\nThe timeout was supplied by the command line (\\`--timeout 30s\\`)."
     }
   ],
   "summary": {

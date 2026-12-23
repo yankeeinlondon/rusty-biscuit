@@ -85,6 +85,32 @@ ignored elsewhere.
 | `x-darkmatter-schema` | `schema`, `schema(mapping; property(...))` | The value is a valid `$schema` declaration that satisfies the payload's options. Parse-only; referenced files are not read. See [Declaration-option payloads](#declaration-option-payloads). |
 | `x-darkmatter-match` | `file(match(...))` on a file property of a [root-union](./language/unions.md#root-level-unions) arm | An existing file named by the value matches the arm's globs, so a file outside them rules the arm out. On an ordinary property `match(...)` only suggests and is not emitted. Needs a file context. |
 | `x-darkmatter-match-property` | beside `x-darkmatter-match`, inside an arm's copy of a recursive definition | Names the top-level property the copy types (`null` below a pattern key). It carries data for `x-darkmatter-match` and checks nothing itself. |
+| `x-darkmatter-error-record` | `$constraints: { error-record: classified }` or `error-record: public` on a block-form object | The object is an error record a host accepts. The host supplies the check (`ValidatorCache::with_record_check`); a validator without one reads the keyword as an annotation. |
+
+When one of these keywords refuses a value, the problem says why in two
+forms. `ValidationProblem::message` is an English sentence for display.
+`ValidationProblem::evidence` is `ValidationEvidence::Keyword(KeywordFault)`,
+the same reason as data, for a caller that words or matches it itself:
+
+| `KeywordFault` | Raised by | Carries |
+| --- | --- | --- |
+| `IntegerMagnitude` | `x-darkmatter-integer` | nothing |
+| `UrlScheme` | `x-darkmatter-url-scheme` | `allowed`: the schemes, lowercase |
+| `MatchArm` | `x-darkmatter-match` | `groups`: each group's patterns |
+| `Declaration(DeclarationFault)` | `x-darkmatter-type-definition`, `x-darkmatter-schema` | `Grammar` (the grammar's `GrammarFault`), or the option broken: `Form`, `NotRequired`, `NotContainer`, `NotMapping`, `MissingProperty` |
+| `ErrorRecord` | `x-darkmatter-error-record` | `contract`: `Classified` or `Public`. A report normally lists the record's own problems, each at its own path, in place of this one |
+
+```rust
+use simplified_schema::{KeywordFault, SimplifiedSchema, ValidationEvidence};
+
+let schema = SimplifiedSchema::try_from("$schema:\n  site: url(scheme(https))\n")?;
+let failure = schema.validate_strict(&serde_json::json!({"site": "ftp://example.com"})).unwrap_err();
+let evidence = failure.problems()[0].evidence.clone();
+assert_eq!(evidence, Some(ValidationEvidence::Keyword(KeywordFault::UrlScheme { allowed: vec!["https".into()] })));
+```
+
+A default that one of these keywords refuses carries the same reason as
+`SchemaError::InvalidDefault::fault`.
 
 An `x-darkmatter-match` value is one group of patterns (`["*.md", "!_*.md"]`)
 or several groups (`[["*.md"], ["guide*"]]`); a path must satisfy every
@@ -145,7 +171,7 @@ schema views, and completion read them; a host may read them too.
 | `x-darkmatter-generated` | `generated` | Marks a value the host supplies later; the property is left out of the static `required` list. |
 | `x-darkmatter-example` | `example(...)` | The resolved example objects, for documentation and editor hovers. |
 | `x-darkmatter-suggest` | `suggest(...)` | The interpreted suggestion candidates, in order. |
-| `x-darkmatter-category` | `category(Name)` | Documentation grouping. |
+| `x-darkmatter-category` | `category(Name)` | Documentation grouping. A namespace schema's `categories:` list checks the names when the schema loads ([Namespace categories](./language/schema-documents.md#namespace-categories)); values are never judged by it. |
 
 ## Related
 

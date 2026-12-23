@@ -1,5 +1,5 @@
 use claudine::mcp::defaults;
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 use serde_json::json;
 
 use crate::log;
@@ -8,7 +8,7 @@ use super::{DefaultArgs, current_repo_root};
 
 pub(super) fn run_default(args: DefaultArgs, json_output: bool) -> Result<()> {
     if args.repo {
-        let repo_root = current_repo_root()?.ok_or_else(|| eyre!("failed to resolve repo root"))?;
+        let repo_root = current_repo_root()?.ok_or(super::RepoScopeRequired { command: "mcp default", option: "--repo" })?;
         defaults::set_repo_defaults(&repo_root, args.ids.clone())?;
         if json_output {
             log::data(&serde_json::to_string_pretty(&json!({

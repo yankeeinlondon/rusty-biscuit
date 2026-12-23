@@ -1050,7 +1050,7 @@ fn a_list_before_the_array_suffix_on_a_single_named_type_is_rejected() {
     ] {
         let schema = format!("{local}p: \"{reference}\"\n");
         let err = resolve_inline(&root, &schema).expect_err(&schema);
-        let SchemaError::Convert { property, message } = &err else {
+        let SchemaError::Convert { property, message, .. } = &err else {
             panic!("expected Convert for {schema}, got {err:?}");
         };
         assert_eq!(property, "p", "{schema}");

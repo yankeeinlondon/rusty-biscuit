@@ -168,6 +168,7 @@ mod tests {
             ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let resolution = resolution_in(root.path(), &path);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,

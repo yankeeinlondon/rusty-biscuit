@@ -8,16 +8,16 @@ $schema:
     total-phases: number(required) -> the total number of phases the plan has
     plan: file(eager; required; match(**/*plan*.md)) -> the _plan file_ which is being implemented
     spec: file(eager; match(**/*spec*.md)) -> the _specification file_ which the plan was based on
-    pass-icon: string
     commit-message: string -> if you pass in a git commit message then it will be used as the git message instead of using AI to calcuate it
     log: file -> the implementation's log file
     stop-before-phase: number -> read from the plan; the first phase that must not start (a hold placed on the plan)
 yolo: true
+agent: claude
+model: opus
 commit-message: ""
-plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
+plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start-phase') || 1 : null }}"
 area: "{{ ctx.area ? '**area:** ' + ctx.area + ', ' : '' }}"
-pass-icon: "{{ loop.is_last ? '✅' : '🧑‍💻' }}"
 total-phases: |-
     {{
         file_exists(plan)
@@ -27,18 +27,18 @@ total-phases: |-
 spec: |-
     {{
         file_exists(plan)
-            ? file_exists(dirname(plan) + '/spec.md')
-                ? dirname(plan) + '/spec.md'
+            ? file_exists(dirname(absolute(plan)) + '/spec.md')
+                ? dirname(absolute(plan)) + '/spec.md'
                 :  null
             : null
     }}
 stop-before-phase: "{{ file_exists(plan) ? frontmatter(plan, 'stop-before-phase') : null }}"
 # The implementation's log file
-log: "{{ dirname(spec || plan) + '/implementation-log.md' }}"
+log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
 # `depends-on` entries are `{date}-{name}` directories beside the spec or under
 # its `_completed/` folder. The expression language has no list iteration, so
 # the first three are checked explicitly; a longer list only warns.
-dependency-dir: "{{ spec ? dirname(dirname(spec)) : null }}"
+dependency-dir: "{{ spec ? dirname(dirname(absolute(spec))) : null }}"
 dependencies: "{{ spec ? frontmatter(spec, 'depends-on') || [] : [] }}"
 dependency-0: "{{ length(dependencies) > 0 ? (file_exists(dependency-dir + '/' + dependencies[0] + '/spec.md') ? dependency-dir + '/' + dependencies[0] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[0] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[0] + '/spec.md' : null) : null }}"
 dependency-1: "{{ length(dependencies) > 1 ? (file_exists(dependency-dir + '/' + dependencies[1] + '/spec.md') ? dependency-dir + '/' + dependencies[1] + '/spec.md' : file_exists(dependency-dir + '/_completed/' + dependencies[1] + '/spec.md') ? dependency-dir + '/_completed/' + dependencies[1] + '/spec.md' : null) : null }}"
@@ -101,7 +101,7 @@ start:
                 {{file_exists(log) ? frontmatter(log, 'message-to-agent') : null}}
 success: 
     - success: "Completed the implementation of <b>phase <yellow>{{phase}}</yellow></b> of the {{link(plan)}} plan (_on **{{ctx.hostname}}** host)"
-    - message: "{{pass-icon}}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
+    - message: "{{ loop.is_last ? '✅' : '🧑‍💻' }}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
     - say: "Phase {{phase}} of the plan in the {{area}} {{ctx.area_description}}, was implemented successfully"
     # The agent writes the completion flags; this only surfaces a final
     # phase that exited without them, since marking them here could claim
@@ -143,9 +143,18 @@ success:
 blocked:
     message: "💥  phase **{{phase}}** (_of {{total-phases}}_) was **blocked** because it has shell commands which were not approved for execution!"
 failure:
-    say: "Phase {{phase}} of a plan in {{ctx.area || ctx.repo }}, ran into problems!"
-    message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.msg}}."
-    effect: sad-trombone
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ phase **{{phase}}** of the plan `{{parent_dir(plan)}}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - say: "Phase {{phase}} of a plan in {{ctx.area || ctx.repo }}, ran into problems!"
+      message: "❌️  phase **{{phase}}** (_of {{total-phases}}_) failed in the plan `{{parent_dir(plan)}}` [repo: {{ctx.repo}}, agent: {{ctx.agent}}/{{ctx.model}}, host: {{ctx.hostname}}]: {{err.message}}."
+      effect: sad-trombone
 loop:
     until: "phase >= total-phases"
     action: "increment(phase)"
@@ -249,7 +258,7 @@ pre-existing failure.
 You are done when:
 
 - all functionality defined in phase {{phase}} has been implemented
-- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and none is slow (see "A Slow Test Is a Failing Test")
+- all tests are passing (using `just test` in the {{ctx.current_package_area}} package area), and every slow test has had its two attempts and is reported (see "Slow Tests: Two Attempts, Then Report")
 - all tests meet the design requirements for testing (stated above)
 - all lints are passing (using `just lint` in the {{ctx.current_package_area}} package area)
 - all GFM tasks/todos in the plan have been completed (and have been marked as complete)

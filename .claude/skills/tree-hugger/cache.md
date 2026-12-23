@@ -17,11 +17,12 @@ file is the implementation map and the invariants.
 | `symbol_cache.rs` | `SymbolCache` (`open`, `configured`, `key`, `with_query_text`, `query`, `query_retaining`, `unavailable_reason`), `FingerprintInputs`, `CacheLookup`, `CacheMiss`, the analysis key, `sections_for`, `read_stored`/`decode_stored`/`assemble` (every read-side consistency check), `publish` (the 3-attempt merge loop) |
 | `database.rs` (public) | `configured_db_path`, `clear`/`Cleared`, `dump`/`CacheDump`/`DumpError`, `DATABASE_VARIABLE` (`TREE_HUGGER_DB`), `DATABASE_FILE_NAME` (`.tree-hugger.db`); what `hug cache` calls |
 | `sections.rs` | one analysis ↔ its sections: `implied_sections`, `encode_sections`, `decode_section`, `merge_records` (local slots), `projections` (name index rows) |
-| `storage/mod.rs` | `Frame` (postcard → zstd 3 → length + BLAKE3 of compressed bytes), `SECTION_WIRE_VERSION` (3), `MAX_SECTION_BYTES` (512 MiB), `Locator`, `LinkTable` (write: ID → locator), `Binding` (read: locator → stable key/ID at the reading path), `EncodeError`/`DecodeError` |
+| `storage/mod.rs` | `Frame` (postcard → zstd 3 → length + BLAKE3 of compressed bytes), `SECTION_WIRE_VERSION` (4), `MAX_SECTION_BYTES` (512 MiB), `Locator`, `LinkTable` (write: ID → locator), `Binding` (read: locator → stable key/ID at the reading path), `EncodeError`/`DecodeError` |
 | `storage/records.rs` | positional stored mirrors of `SymbolRecord` and its facets (without docs and metrics), `StoredRecordFacet<T>` (the Docs and Metrics sections: item and local entry lists, each with an `identities_digest` over kind, in-file qualified name and ordinal), `StoredRecordDocs` (`docs` plus `SymbolKindData::doc_slots` in order), `StoredValue` (tagged tree for JSON extension values), `StoredDiagnostics` |
 | `storage/evidence.rs` | `StoredImports` (imports, exports, re-export report, import inventory), `StoredReferenceEvidence` (occurrences with `path_start_byte`/`import_start_byte`, coverage) |
 | `storage/comparison.rs` | `StoredComparison` (positional `ComparisonFacts`, ranges as pairs, `COMPARISON_REVISION` checked on decode), `decode` (source-free checks), `validate` (ranges within the source; declarations of the covered kinds/read scopes match the records by kind, scope and locator, in order) |
-| `store/mod.rs` | `Store` (one per canonical path per process, via a `Weak` registry), `AnalysisKey`, `Coverage` + `CoverageOrder` + its strict `decode`, `SectionKind` (codes 1–8), `WriteBundle`/`WriteOutcome`, `ReadAnalysis`, `StoreError`, `probe`, `clear`, constants (`APPLICATION_ID` `0x48554731`, `LAYOUT_VERSION` 1, `BUSY_TIMEOUT` 250 ms, `BATCH_LIMIT` 64, idle/collection intervals), `PathKey`, scope/collection/name-lookup API |
+| `storage/input_reads.rs` | `StoredInputReads` (positional `InputReadFact`s, `INPUT_READS_REVISION` checked on decode; source-free checks: canonical anchor-relative path, directory reads only on root joins, embeds only beside the file or manifest, owner name before the read, source order); `assemble` adds span `is_region` checks and refuses a non-empty list outside Rust |
+| `store/mod.rs` | `Store` (one per canonical path per process, via a `Weak` registry), `AnalysisKey`, `Coverage` + `CoverageOrder` + its strict `decode`, `SectionKind` (codes 1–9), `WriteBundle`/`WriteOutcome`, `ReadAnalysis`, `StoreError`, `probe`, `clear`, constants (`APPLICATION_ID` `0x48554731`, `LAYOUT_VERSION` 1, `BUSY_TIMEOUT` 250 ms, `BATCH_LIMIT` 64, idle/collection intervals), `PathKey`, scope/collection/name-lookup API |
 | `store/schema.rs` | layout-1 DDL, projection triggers, identity check (`connect_verified`), initialization, WAL requirement, `classify` (SQLite error → `StoreError`) |
 | `store/reader.rs`, `store/writer.rs` | the reader thread (batched read transactions, owned row bytes) and the writer thread (batched `BEGIN IMMEDIATE`, one savepoint per job; publish/touch/scope/collect) |
 | `store/tests.rs` | store unit tests (identity refusals, generations, merge outcomes, projection markers, batches, busy timeout, clear/probe, collection) |
@@ -39,7 +40,7 @@ file is the implementation map and the invariants.
   `<crate>+rev.<EXTRACTOR_REVISION>`, grammar identity read from the
   `Language`, grammar ID, and the effective `locals`/`imports`/`references`
   text. Kinds and capabilities are not key inputs; they are the coverage.
-- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `62`) with any
+- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`, now `72`) with any
   change to extracted records; that is the only way a stored analysis of
   unchanged bytes stops matching. Old analyses are simply never addressed
   again (no migration, no refusal path to maintain).
@@ -67,8 +68,9 @@ file is the implementation map and the invariants.
   fact, `parsed_with_recovery`, for every coverage), Locals, Imports, Docs (code 7) always
   (computed-empty is a row with an empty list); Metrics (code 8) iff
   `Metrics`; Occurrences iff `Occurrences`; Diagnostics iff `Diagnostics`;
-  Comparison (code 6) iff `Comparison` (`encode_sections` refuses facts or
-  metrics without the capability and the reverse).
+  Comparison (code 6) iff `Comparison`; InputReads (code 9) iff
+  `InputReads` (`encode_sections` refuses facts or metrics without the
+  capability and the reverse).
   `decode_stored` refuses a section the coverage does not imply and a
   requested implied one that is missing; the reader returns only rows of the
   analysis's current `generation`. `sections_for` is the read set: Items;
@@ -81,7 +83,8 @@ file is the implementation map and the invariants.
   checked, only when the Locals were read). A new section kind needs a
   code, `implied_sections`, `sections_for`, encode/decode, `testing`
   naming and a dump arm.
-- **Read-side checks** (`assemble`): local slots; kinds; flags only under
+- **Read-side checks** (`assemble`): local slots; kinds; flags
+  (`is_test`, `is_runnable_test`, `is_deprecated`) only under
   their capability (metrics are structural: their section exists iff
   `Metrics` and holds one `Some` per record); Docs/Metrics entry counts,
   identity digests and doc-slot counts; when Imports were read, re-export
@@ -133,7 +136,7 @@ file is the implementation map and the invariants.
   `PROJECTION_REVISION`, generation, cardinality, BLAKE3 digest of a
   canonical row encoding). Triggers delete the marker on any row
   insert/update/delete, so the writer must insert the marker **after** the
-  rows; `lookup_*_names` answers `NameMatch::Unknown` for any missing,
+  rows; a lookup answers `NameMatch::Unknown` for any missing,
   stale or mismatched marker. `import_name` holds the *original* name of a
   renamed import (`package::references::imported_name`), so blast radius
   can follow aliases; changing what a projection holds means raising
@@ -158,6 +161,28 @@ file is the implementation map and the invariants.
   (`SymbolCache::indexed_name_matches`). Tests: `lib/tests/l1/cache_index_repair.rs`
   (5 projections × 5 damage states), `store/tests.rs`
   `a_repair_rebuilds_the_untrusted_projections_of_the_read_generation_only`.
+- **Reference-name lookup.** The package search sends one
+  `ReadJob::Lookup` per level: `SymbolCache::indexed_name_matches(sources,
+  names)` → `stored_name_matches` → `Store::lookup_reference_names`
+  (`LookupProjections::References` = `used_name` + `import_name`). `Store::lookup`
+  deduplicates keys and maps the answers back to input order (duplicates
+  repeat; a source whose `analysis_key` fails consumes no answer and is
+  `None`). In `reader::lookup`, inside `serve`'s one transaction, each
+  distinct key reads its generation once and must pass `marker_trusted` for
+  *every* requested projection, else `Unknown` (rows never matched). Trusted
+  keys are matched by `match_names` in `LOOKUP_KEY_BATCH` (128) ×
+  `LOOKUP_NAME_BATCH` (768) chunks, ≤ 896 binds, `SELECT analysis_key, name
+  FROM {table} INDEXED BY {table}_key WHERE analysis_key IN (…) AND +name IN
+  (…)` (`+name` keeps the name a row filter; `store/tests.rs` checks the plan
+  is key-constrained). `Known` is the sorted, distinct union across
+  projections. Empty `names` → trust only, no match statement; empty keys →
+  no job. A SQL error fails the whole request (`note_unavailable`, every
+  source `None`). The single-projection `lookup_used_names` /
+  `lookup_imported_names` / `lookup_declared_names` go through the same
+  reader code (`LookupProjections::One`) and serve only the store tests.
+  Counters: `name_lookup_keys_checked` (one per distinct key per request),
+  `name_match_queries` (one per executed match statement), both incremented
+  in `reader::lookup`.
 - **Database identity before change.** `connect_verified` checks
   `application_id` and `user_version` before WAL or any write; a foreign,
   unknown-layout, corrupt or locked file is a `StoreError` and stays
@@ -184,13 +209,34 @@ file is the implementation map and the invariants.
   `dump` uses `store::probe` (read-only connection, no create, no touch, no
   parse). Old JSON cache files under `<temp>/tree-hugger/cache/` are never
   read, changed or deleted.
-- **Planned, unwired**: `begin_scope`/`reconcile_scope` (path mappings in
-  `package`/`file`), `collect_if_due` (24 h claim, 1 h lease, 30-day idle
-  roots and unreferenced analyses), `lookup_declared_names` and `keys` are
-  exercised only by `store/tests.rs`
-  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_used_names` and
-  `lookup_imported_names` are wired: `SymbolCache::indexed_name_matches`
-  serves the package search. Docs mark collection **planned**.
+- **Scope inventories** (`cache/inventory.rs`, layout 1's `package`/`file`):
+  `SymbolCache::{begin_scope, publish_scope, stored_scope}` over a
+  `ScopeName { root, selector }`. `begin_scope` only reads the generation
+  (no row, no database created), so `package.last_used` means "last published
+  or confirmed unchanged". `writer.rs::publish_scope` is all-or-nothing in one
+  savepoint: `Superseded` (generation moved), `Unchanged` (same mapping, only
+  `last_used` moves), `Incomplete` (an unstored key), else replace and
+  generation + 1; generation 0 reads as unpublished. `reader.rs::read_scope`
+  takes mapping and `Items` sections in one read transaction;
+  `inventory.rs` decodes without source text through
+  `symbol_cache.rs::{decode_sections, checked_records}` (shared with
+  `decode_stored`), and a damaged or uncovered file is `UnusableFile`, never
+  an empty list. A selected scope's key is tag `2` + length-prefixed root key
+  + selector; `scope_root` decodes it, so collection can see a missing root.
+  Darkmatter's `blast_radius/symbols.rs` is the only publisher; `hug` has
+  none.
+- **Collection** (`collect_if_due`: 24 h claim, 1 h lease, 30-day idle roots
+  and unreferenced analyses) runs after a `Published` or `Unchanged`
+  publication, its errors ignored.
+- The single-projection lookups exist for `store/tests.rs`
+  (`#[cfg_attr(not(test), allow(dead_code))]`). `lookup_reference_names`
+  serves the package search through `SymbolCache::indexed_name_matches`.
+- **Only source facts are stored.** A record's `is_runnable_test` Boolean
+  (positional, next to `is_test` in `StoredVisibility`) is stored; the Rust
+  test marker kind, Cargo target placement, runtime test names, nextest
+  filters and reached-test paths are rebuilt per invocation from the
+  captured package (`rust/placement.rs`, `test_walk.rs`) and never enter a
+  section, so cold, warm and disabled runs give the same test lists.
 - Query text is injectable for tests (`SymbolCache::with_query_text`).
   Assert `CacheLookup::Hit` (not just equal output) in any warm-run test: an
   undecodable analysis still produces equal output.

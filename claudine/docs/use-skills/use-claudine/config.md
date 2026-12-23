@@ -40,6 +40,29 @@
   `steering` reads as `{ automatic: { enabled: true } }`.
 - **Empty values are errors**: an event list `[]`, a blank matcher `""`, or
   a blank TTS `provider`. Leave the key out instead.
+- **How a bad file is reported.** A configuration problem is `config/*`
+  (`config/invalid-value`, `config/malformed`, `config/malformed-path`,
+  `config/missing-file`), located at the problem. Match its
+  `detail.reason` token, never the message: `unknown_setting`,
+  `invalid_setting`, `syntax`, `yaml_parse`, `json5_parse`,
+  `config_not_found`, `mcp_server_not_found`, and so on, with typed facts such as `property`
+  (the JSON pointer) and a quoted `parser_message` or `validator_message`.
+  An `invalid_setting` record also names the broken rule in `detail.rule`
+  (`type_mismatch`, `constraint_violation`, `missing_required`,
+  `no_form_matches`, `exclusive_settings`, `requires_one_of`, `flat_entry`,
+  and so on) with its operands as facts: `actual_type`, the masked `value`,
+  and the limit that applies (`minimum`, `minimum_items`, `pattern`,
+  `missing_key`, `replacement`), or `name` and `other` for a pair of
+  settings.
+  A YAML file that does not parse is `config/malformed` with
+  `reason: yaml_syntax` and the YAML parser's own words in
+  `parser_message`.
+  A check made after the schema passes (an unknown active messenger
+  configuration, a command that is not on `PATH`, an exit-expression scope
+  naming an unknown agent, …) sends its own `detail.rule` token, such as
+  `messenger_active_unknown`, with `detail.name` and `detail.value`. In a
+  `--dry-run` report, `detail.real_run` says what
+  a real run would do (`refuses_permission` or `refuses_file`).
 
 `preferred_agent` (also spelled `favorite_agent`) seeds provider
 review. For headless selection, supply `agent` through frontmatter,
@@ -231,7 +254,7 @@ registration carries.
   `.darkmatter.yaml`.
 - **Don't edit the published files.** `md` and DMLS check each member (and
   any derived `.facts.json` companion) against the manifest's digest; one edited, missing, or half-written file makes them refuse the
-  whole registration with a `dm.host.registration` warning. `claudine doctor`
+  whole registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning. `claudine doctor`
   reports a missing file or companion (or an unsupported manifest format
   version) as an `error` and a modified file or companion as a `warn`;
   `claudine doctor --fix` restores them in place. `claudine` runs are

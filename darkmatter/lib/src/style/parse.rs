@@ -198,12 +198,21 @@ pub(crate) fn validate_markdown_rules(value: &Value) -> Result<(), StyleParseErr
         Ok(_) => Ok(()),
         Err(errors) => {
             let first = &errors[0];
+            let (rule, allowed) = match first.key.as_deref() {
+                None => ("rules_not_mapping", Vec::new()),
+                Some(key) => match crate::markdown::cleanup::rules::accepted_values(key) {
+                    Some(values) => ("rule_value", values.iter().map(|value| (*value).to_string()).collect()),
+                    None => ("unknown_rule", crate::markdown::cleanup::rules::RULE_NAMES.iter().map(|name| (*name).to_string()).collect()),
+                },
+            };
             Err(StyleParseError::InvalidRule {
                 path: match &first.key {
                     Some(key) => format!("style.markdown.{key}"),
                     None => "style.markdown".to_string(),
                 },
                 reason: first.message.clone(),
+                rule,
+                allowed,
             })
         }
     }
@@ -232,6 +241,7 @@ fn validate_horizontal_length(value: &Value, canonical_path: &str) -> Result<(),
                     path: format!("style.{}", canonical_path),
                     raw: n.to_string(),
                     reason: "integer length must fit in 0..=4294967295",
+                    rule: "integer_range",
                 })
             }
         }
@@ -247,6 +257,7 @@ fn validate_horizontal_length(value: &Value, canonical_path: &str) -> Result<(),
                 path: format!("style.{}", canonical_path),
                 raw: s.clone(),
                 reason: other.as_static_reason(),
+                rule: other.token(),
             }),
         },
         other => Err(StyleParseError::Structure {
@@ -272,6 +283,7 @@ fn validate_positive_page_width(value: &Value, canonical_path: &str) -> Result<(
                 other => other.to_string(),
             },
             reason: "max-width must be greater than zero",
+            rule: "zero_width",
         });
     }
     Ok(())
@@ -288,6 +300,7 @@ fn validate_theme_name(value: &Value, canonical_path: &str) -> Result<(), StyleP
                 "theme must be one of {}",
                 ThemePair::all().iter().map(|theme| theme.kebab_name()).collect::<Vec<_>>().join(", ")
             ),
+            allowed: ThemePair::all().iter().map(|theme| theme.kebab_name().to_string()).collect(),
         }),
         other => Err(StyleParseError::Structure {
             path: format!("style.{}", canonical_path),
@@ -305,6 +318,7 @@ fn validate_code_block_mode(value: &Value, canonical_path: &str) -> Result<(), S
             path: format!("style.{}", canonical_path),
             raw: s.clone(),
             reason: CODE_BLOCK_MODE_EXPECTED.to_string(),
+            allowed: ["inverse", "dark", "light", "same"].map(String::from).to_vec(),
         }),
         other => Err(StyleParseError::Structure {
             path: format!("style.{}", canonical_path),
@@ -367,6 +381,7 @@ fn validate_color(value: &Value, canonical_path: &str) -> Result<(), StyleParseE
                 path: format!("style.{}", canonical_path),
                 raw: s.clone(),
                 reason,
+                rule: color::rule_token(reason),
             }),
         },
         other => Err(StyleParseError::Structure {
@@ -643,7 +658,7 @@ mod tests {
             (json!({"markdown": []}), "style.markdown"),
         ] {
             match from_json_value(&value) {
-                Err(StyleParseError::InvalidRule { path: actual, reason }) => {
+                Err(StyleParseError::InvalidRule { path: actual, reason, .. }) => {
                     assert_eq!(actual, path, "{value}");
                     assert!(!reason.is_empty());
                 }
@@ -668,7 +683,7 @@ mod tests {
     fn invalid_length_returns_typed_variant() {
         let err = from_json_value(&json!({"page": {"margin-left": "2px"}})).unwrap_err();
         match err {
-            StyleParseError::InvalidLength { path, raw, reason } => {
+            StyleParseError::InvalidLength { path, raw, reason, .. } => {
                 assert_eq!(path, "style.page.margin-left");
                 assert_eq!(raw, "2px");
                 assert!(reason.contains("unsupported unit"), "got: {}", reason);
@@ -693,7 +708,7 @@ mod tests {
     fn invalid_color_returns_typed_variant() {
         let err = from_json_value(&json!({"page": {"color": "puce"}})).unwrap_err();
         match err {
-            StyleParseError::InvalidColor { path, raw, reason } => {
+            StyleParseError::InvalidColor { path, raw, reason, .. } => {
                 assert_eq!(path, "style.page.color");
                 assert_eq!(raw, "puce");
                 assert!(!reason.is_empty());

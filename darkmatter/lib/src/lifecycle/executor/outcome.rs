@@ -40,10 +40,17 @@ pub enum StackControl {
     Proxy {
         /// Evaluated target prompt reference (e.g. `@prompts/foo.md`).
         target: String,
+        /// The file the target expression copied whole (`proxy: "{{ spec }}"`),
+        /// whose selected entry the handoff opens; `None` for a target that is
+        /// only text, which resolves beside the calling document.
+        target_file: Option<crate::markdown::compose::FileValue>,
         /// The evaluated `with:` overlay, empty when `with:` was omitted or
         /// authored as `{}`. Values are resolved data, never templates: no
         /// `{{ … }}` span survives here into target-time evaluation.
         overlay: IndexMap<String, Value>,
+        /// The files [`overlay`](Self::Proxy::overlay)'s values copied whole,
+        /// keyed from the overlay's root (`[spec]` for `with: { spec: … }`).
+        overlay_files: crate::markdown::compose::FileValueBindings,
         /// Which authored action requested the handoff.
         location: ActionLocation,
     },
@@ -54,14 +61,16 @@ pub enum StackControl {
         max_attempts: u32,
         /// Backoff strategy (default [`RetryBackoff::Fixed`]).
         backoff: RetryBackoff,
-        /// Evaluated delay duration (default `"0s"`).
-        delay: String,
+        /// The validated base delay before backoff; zero when omitted.
+        delay: std::time::Duration,
         /// The evaluated `retry.with` overlay, empty when `with:` was omitted
         /// or authored as `{}`. Resolved data, never templates, evaluated by
         /// the same path as [`StackControl::Proxy`]'s overlay. It applies to the
         /// fresh read of this one transition only; the runtime never retains
         /// it for a later retry or resume.
         overlay: IndexMap<String, Value>,
+        /// The files the overlay's values copied whole, keyed from its root.
+        overlay_files: crate::markdown::compose::FileValueBindings,
     },
 
     /// Resume the agent session with a follow-up message.
@@ -70,6 +79,10 @@ pub enum StackControl {
         message: String,
         /// Additional attempts beyond the original (default `1`).
         max_attempts: u32,
+        /// The validated base delay before backoff; zero when omitted.
+        delay: std::time::Duration,
+        /// Backoff strategy (default [`RetryBackoff::Fixed`]).
+        backoff: RetryBackoff,
     },
 
     /// End the nearest enclosing loop after the interrupted pass's cleanup.
@@ -109,7 +122,7 @@ pub struct LifecycleEventOutcome {
     /// `no_error: true`) stopped the stack. Subject to the existing per-phase
     /// routing policy via [`Self::routes_to_failure`]. Carries the error
     /// snapshot so a routed-to `failure` event can expose
-    /// `err.kind`/`err.variant`/`err.msg`.
+    /// the finished `err` event.
     pub action_error: Option<LifecycleErrorInfo>,
 
     /// Set when a late-binding **expression-layer evaluation** raised — a

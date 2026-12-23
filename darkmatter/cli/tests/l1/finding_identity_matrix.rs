@@ -51,7 +51,7 @@ enum Route {
 const POLICIES: [&[&str]; 3] = [
     &[],
     &["--allow", "missing-transclusions"],
-    &["--allow", "missing-transclusions", "--deny", "dm.transclusion.failure"],
+    &["--allow", "missing-transclusions", "--deny", "transclude/cycle"],
 ];
 
 const LIFECYCLE: &str = "composed:\n  - stdout: done\n";
@@ -122,14 +122,14 @@ fn rows(name: &str, shape: Shape, fixed: &[&str], route: Route, policy: &[&str])
     let stderr = String::from_utf8_lossy(&output.stderr);
     let json = || -> Value { serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{route:?}: {stdout}\n{stderr}")) };
     Some(match route {
-        // The reference report's row, or the combined report's marked one.
+        // The reference report's entry, or the combined report's.
         Route::Human => stderr.lines()
-            .filter(|line| line.trim_start().trim_start_matches("✗ ").starts_with("file not found in"))
+            .filter(|line| line.trim_start().starts_with("■ Error: ") && ["(transclude/missing-file)", "(link/missing-file)", "(image/missing-file)"].iter().any(|code| line.ends_with(code)))
             .count(),
         Route::ValidateRefs => json()["issues"].as_array().unwrap().iter()
             .filter(|issue| issue["code"] == "MissingLocalTarget").count(),
         Route::Json | Route::Lifecycle => json()["diagnostics"].as_array().unwrap().iter()
-            .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
+            .filter(|row| row["code"].as_str().is_some_and(|code| matches!(code, "transclude/missing-file" | "link/missing-file" | "image/missing-file")))
             .count(),
     })
 }
@@ -166,8 +166,13 @@ macro_rules! matrix {
             }
 
             #[test]
-            fn lifecycle_and_human_reports() {
-                assert_matrix(stringify!($name), $construct, &[Route::Lifecycle, Route::Human]);
+            fn lifecycle_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Lifecycle]);
+            }
+
+            #[test]
+            fn human_reports() {
+                assert_matrix(stringify!($name), $construct, &[Route::Human]);
             }
         }
     )+};

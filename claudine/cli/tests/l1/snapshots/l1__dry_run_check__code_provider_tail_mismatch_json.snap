@@ -7,15 +7,26 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_tail_mismatch",
+      "code": "agent/unsupported",
+      "type": "agent",
+      "subtype": "unsupported",
       "severity": "error",
-      "message": "provider argument `-c` takes no further value for Claude (at its root command), but `x=y` was forwarded as its value because another candidate agent reads it as one. Name the provider (for example `--codex`), or pass provider arguments after `--`.",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass the provider arguments after `--` to forward them as written"
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "provider_tail_mismatch",
+        "provider": "claude",
+        "option": "-c",
+        "failure": "extra_value",
+        "argument": "-c x=y",
+        "certain": true
+      },
+      "title": "Agent Does Not Support This Request",
+      "message": "The forwarded argument `-c x=y`, supplied on the command line before `--`, does not fit claude: the switch takes no value, but one was forwarded with it. Pass the provider arguments after `--` to forward them as written."
     }
   ],
   "summary": {

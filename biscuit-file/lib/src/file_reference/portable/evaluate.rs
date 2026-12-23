@@ -1174,3 +1174,101 @@ fn lookup_finding(detailed: &DetailedResolution) -> Option<Finding> {
         DetailedOutcome::Failed(_) => Some(Finding::ResolutionFailed(resolution_problem(detailed))),
     }
 }
+
+/// Why [`reference_for_stored_file`] wrote no reference.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StoredReferenceError {
+    /// No candidate text selects the entry when read from the destination:
+    /// the path is not UTF-8, or every spelling reads as something else (a
+    /// directory literally named `{{X}}` reads as an environment expansion).
+    #[error("no reference read from the destination selects `{}` (selected by `{reference}`)", path.display())]
+    Unrepresentable {
+        /// The reference that selected the entry, as written.
+        reference: String,
+        /// The selected entry.
+        path: PathBuf,
+    },
+    /// The selection failed its saved containment check, or a lookup failed
+    /// for a reason other than absence.
+    #[error(transparent)]
+    Resolution(#[from] crate::FileReferenceError),
+}
+
+/// The text to store at a destination so that reading it back from there
+/// selects the same entry as `selected`.
+///
+/// For an entry inside the destination's repository the candidates are its
+/// repository-relative text (`sub/mod.md`), then the repository-root form
+/// (`&/sub/mod.md`); any other entry, or one neither form names, gets its
+/// faithful absolute text. A candidate is accepted only when, read as a
+/// [`FileReference`] from `destination`:
+///
+/// - `planned_missing == false`: normal lookup selects the entry;
+/// - `planned_missing == true`: normal lookup finds no file and
+///   [`FileReference::plan_local_target`] selects the entry.
+///
+/// Entries are compared by [`PathIdentity`] of their lexical paths, so a
+/// symbolic link keeps its own name. Unlike [`PortablePath`], no `@`, `^`,
+/// `./`, or environment-rooted spelling is tried.
+///
+/// ## Errors
+///
+/// [`StoredReferenceError::Resolution`] when `selected` fails
+/// [`SelectedLocalTarget::check_containment`](crate::SelectedLocalTarget::check_containment)
+/// or a lookup fails for another reason than absence;
+/// [`StoredReferenceError::Unrepresentable`] when no candidate verifies.
+pub fn reference_for_stored_file(
+    selected: &crate::SelectedLocalTarget,
+    destination: &FileResolutionContext,
+    planned_missing: bool,
+) -> Result<String, StoredReferenceError> {
+    selected.check_containment()?;
+    let identity = PathIdentity::new(selected.path());
+    let suffix = destination.repository_root().and_then(|root| {
+        let names = identity.strip_prefix(&PathIdentity::new(root))?;
+        if names.is_empty() {
+            return None;
+        }
+        crate::faithful_path_text(&names.iter().collect::<PathBuf>())
+    });
+    let candidates = suffix
+        .map(|text| vec![text.clone(), format!("&/{text}")])
+        .unwrap_or_default()
+        .into_iter()
+        .chain(crate::faithful_path_text(selected.path()));
+    for text in candidates {
+        if stored_candidate_selects(&text, &identity, destination, planned_missing)? {
+            return Ok(text);
+        }
+    }
+    Err(StoredReferenceError::Unrepresentable {
+        reference: selected.reference().to_owned(),
+        path: selected.path().to_path_buf(),
+    })
+}
+
+/// Whether `text`, read from `destination`, selects `identity` by the rule of
+/// [`reference_for_stored_file`]. A candidate that does not parse or resolves
+/// to a refusal is simply not a match.
+fn stored_candidate_selects(
+    text: &str,
+    identity: &PathIdentity,
+    destination: &FileResolutionContext,
+    planned_missing: bool,
+) -> Result<bool, crate::FileReferenceError> {
+    let Ok(reference) = FileReference::new(text) else {
+        return Ok(false);
+    };
+    let detailed = reference.resolve_detailed(destination);
+    match detailed.outcome() {
+        DetailedOutcome::Matched(path) => return Ok(!planned_missing && PathIdentity::new(path) == *identity),
+        DetailedOutcome::Failed(ResolutionFailure::NoMatch) => {}
+        DetailedOutcome::Failed(ResolutionFailure::Io) => return detailed.into_convenience().map(|_| false),
+        DetailedOutcome::Failed(_) => return Ok(false),
+    }
+    Ok(planned_missing
+        && reference
+            .plan_local_target(destination)
+            .is_ok_and(|planned| PathIdentity::new(planned.path()) == *identity))
+}

@@ -6,8 +6,10 @@
 //! bundle without reading the published copy: [`claudine_profile`] verifies
 //! the compiled manifest and members from memory
 //! ([`VerifiedSnapshot::from_embedded`]) and loads them as a registered host
-//! profile ([`registration::load_embedded`]), the path an installed
-//! registration takes. Its triggers therefore layer as one checked host
+//! profile ([`registration::load_embedded_deferred`]), the path an installed
+//! registration takes except that the YAML kinds are prepared at their
+//! first lookup and the declared-type check runs only where the inventory
+//! is verified as a whole ([`verified_compiled_profile`]). Its triggers therefore layer as one checked host
 //! layer, root unions included (`inline-composition.yaml`'s `prompt` /
 //! `sections` arms), below every ordinary schema-root trigger, which keeps
 //! its higher precedence. Its triggers' origins are
@@ -24,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use darkmatter::config::registration::bundle::{SnapshotRefusal, VerifiedSnapshot};
 use darkmatter::config::registration::{
-    LoadedRegistrations, RegisteredHostProfile, RegisteredHosts, load_embedded, md_owned_names,
+    LoadedRegistrations, RegisteredHostProfile, RegisteredHosts, load_embedded, load_embedded_deferred, md_owned_names,
 };
 use darkmatter::markdown::schemas::{DarkmatterSchemas, EffectiveSchema};
 use simplified_schema::SchemaOriginKind;
@@ -120,12 +122,14 @@ fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> 
 }
 
 /// The profile of the compiled format 4 inventory, prepared once per
-/// process.
+/// process: [`claudine_hosts`]' profile.
 ///
-/// It is both [`RegistrationInventory::claudine_lists`]' verification and
-/// [`claudine_hosts`]' profile: preparing it is most of a short command's
-/// run (about 0.25 s of a debug `claudine compose --dry-run`), so a process
-/// that verifies the inventory and then composes must not prepare it twice.
+/// Preparing it is most of a short command's run, so it is loaded with
+/// [`load_embedded_deferred`]: the YAML kinds are prepared when a document
+/// first needs one, and the declared-type check, which
+/// `claudine_schemas_embedded::the_compiled_profile_defers_nothing_that_refuses`
+/// proves for the compiled bytes, is not repeated in every process.
+/// [`verified_compiled_profile`] runs both.
 ///
 /// ## Panics
 ///
@@ -133,7 +137,32 @@ fn hosts_of_shared(profile: Arc<RegisteredHostProfile>) -> Arc<RegisteredHosts> 
 /// registration tests catch.
 pub(crate) fn compiled_profile() -> &'static Arc<RegisteredHostProfile> {
     static PROFILE: OnceLock<Arc<RegisteredHostProfile>> = OnceLock::new();
-    PROFILE.get_or_init(|| compiled_profile_of(RegistrationInventory::compiled_claudine_lists()))
+    PROFILE.get_or_init(|| {
+        let inventory = RegistrationInventory::compiled_claudine_lists();
+        let loaded = snapshot_of(inventory)
+            .map_err(|refusal| vec![*refusal])
+            .and_then(|snapshot| load_embedded_deferred(snapshot, md_owned_names(), &super::shipped::registered_payload));
+        Arc::new(loaded.unwrap_or_else(|refusals| unverified(inventory, &refusals)))
+    })
+}
+
+/// [`compiled_profile`] with everything it put off prepared and checked:
+/// [`RegistrationInventory::claudine_lists`]' verification, for a command
+/// that publishes, lists, or repairs the inventory.
+///
+/// ## Panics
+///
+/// As [`compiled_profile`].
+pub(crate) fn verified_compiled_profile() -> &'static Arc<RegisteredHostProfile> {
+    let profile = compiled_profile();
+    match profile.deferred_refusals() {
+        [] => profile,
+        refusals => unverified(RegistrationInventory::compiled_claudine_lists(), refusals),
+    }
+}
+
+fn unverified(inventory: &RegistrationInventory, refusals: &[SnapshotRefusal]) -> ! {
+    panic!("Claudine's compiled format {} registration inventory must verify: {refusals:#?}", inventory.format_version())
 }
 
 /// The profile of the compiled format 3 inventory, prepared once per
@@ -150,12 +179,9 @@ pub(crate) fn compiled_fresh_profile() -> &'static Arc<RegisteredHostProfile> {
 }
 
 fn compiled_profile_of(inventory: &RegistrationInventory) -> Arc<RegisteredHostProfile> {
-    profile_of_with(inventory, &super::shipped::registered_payload).map(Arc::new).unwrap_or_else(|refusals| {
-        panic!(
-            "Claudine's compiled format {} registration inventory must verify: {refusals:#?}",
-            inventory.format_version()
-        )
-    })
+    profile_of_with(inventory, &super::shipped::registered_payload)
+        .map(Arc::new)
+        .unwrap_or_else(|refusals| unverified(inventory, &refusals))
 }
 
 /// The registered hosts of an in-process launch: Claudine's compiled format
@@ -228,6 +254,7 @@ pub fn is_claudine_owned(effective: &EffectiveSchema, property: &str) -> bool {
     else {
         return false;
     };
-    // The registered host's triggers layer first, in its own order.
-    layers.triggers.iter().take(registered.triggers.len()).any(|layered| *layered == source)
+    // The registered host's triggers layer after the additive ones, in its
+    // own order; an additive layer types a key without owning it.
+    layers.triggers.iter().skip(layers.additive).take(registered.triggers.len()).any(|layered| *layered == source)
 }

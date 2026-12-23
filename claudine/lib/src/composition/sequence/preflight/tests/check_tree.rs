@@ -17,7 +17,17 @@ fn write(dir: &Path, name: &str, text: &str) {
     fs::write(dir.join(name), text).unwrap();
 }
 
-fn check(dir: &Path, root: &str) -> SequenceCheck {
+/// The walk a live run's barrier makes: the root's `initialize` already ran.
+pub(super) fn check(dir: &Path, root: &str) -> SequenceCheck {
+    check_at(dir, root, true)
+}
+
+/// The walk a dry run makes, with the root's `initialize` still pending.
+pub(super) fn check_before_root_initialize(dir: &Path, root: &str) -> SequenceCheck {
+    check_at(dir, root, false)
+}
+
+fn check_at(dir: &Path, root: &str, root_initialize_ran: bool) -> SequenceCheck {
     let path = dir.join(root);
     let source = load_sequence_fixture(&path.display().to_string()).unwrap();
     let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir).unwrap();
@@ -30,7 +40,8 @@ fn check(dir: &Path, root: &str) -> SequenceCheck {
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir),
-        session: None,
+        session: None, completion: crate::composition::CompletionCheck::Findings,
+        root_initialize_ran,
     })
 }
 
@@ -677,8 +688,8 @@ fn a_root_source_routes_bad_row_keeps_its_authored_place() {
     assert_eq!(found, [
         vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
         vec!["tasks[0] one sequence[0] child.yaml", "tasks[1] two sequence[1] child.yaml ! composition.failed", "tasks[2] three sequence[2] child.yaml"],
-        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
-        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
+        vec!["tasks[0] one sequence[0] rows.yaml", "tasks[1] two sequence[1] rows.yaml ! composition.failed", "tasks[2] three sequence[2] rows.yaml"],
+        vec!["tasks[0] one sequence[0] data.yaml", "tasks[1] two sequence[1] data.yaml ! composition.failed", "tasks[2] three sequence[2] data.yaml"],
         vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
     ].map(|rows| rows.into_iter().map(str::to_string).collect::<Vec<_>>()));
     let formal = check_route(&routes[1].1);
@@ -841,7 +852,7 @@ mod load_positions {
     }
 
     /// R1-F10.8: a row a root data selection reads is located in the data
-    /// file, at its own property; it still resolves from the selecting file.
+    /// file, at its own property, and resolves from that file.
     #[test]
     fn a_selected_data_row_names_the_file_and_row_that_wrote_it() {
         let rows = "- name: one\n  prompt: ./ok.md\n- name: two\n  prompt: ./ok.md\n";
@@ -852,7 +863,7 @@ mod load_positions {
             let file = reference.trim_start_matches("./").split(' ').next().unwrap();
             let check = check_files(&[OK, (file, &data), ("seq.yaml", &format!("sequence: \"{reference}\"\n"))]);
             let site = &check.tasks[1].site;
-            assert!(site.file.ends_with("seq.yaml"), "{reference}: resolves from the root");
+            assert!(site.file.ends_with(file), "{reference}: resolves from the data file");
             let (authored, property) = site.authored();
             assert!(authored.ends_with(file), "{reference}: {authored:?}");
             assert_eq!(property, row, "{reference}");
@@ -968,7 +979,7 @@ fn walk_counting_opens(dir: &Path, root: &str, watched: &[&str]) -> (SequenceChe
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir),
-        session: None,
+        session: None, completion: crate::composition::CompletionCheck::Off, root_initialize_ran: true,
     });
 
     let reads = crate::work_counters::snapshot().since(&work).get(crate::work_counters::Work::CompositionSourceRead);
@@ -1180,7 +1191,7 @@ fn check_after_facts_write_with(writer: FactsWriter, tasks: &str, files: &[(&str
         source_context: &source_context,
         caller_layers: None,
         launch_dir: Some(dir.path()),
-        session: Some(&session),
+        session: Some(&session), completion: crate::composition::CompletionCheck::Off, root_initialize_ran: true,
     });
     assert!(check.root_failures.is_empty(), "{:?}", messages(&check));
     check
@@ -1400,7 +1411,7 @@ fn nested_body_preview_mode_requires_an_admitted_registration() {
 
     let child = ("child.md", "---\nprompt: 'Rewrite the body'\nrows: [{name: body}]\n---\nBody.\n");
     for (start, expected_mode, expected_refusal) in [
-        ("'echo {{ err.msg }}'", CompositionMode::ChainedDocument, true),
+        ("'echo {{ err.message }}'", CompositionMode::ChainedDocument, true),
         ("'echo start'", CompositionMode::InlineFrontmatterPrompt, false),
     ] {
         let seq = format!("kind: sequence
@@ -1522,4 +1533,52 @@ fn successful_root_reference_records_the_observed_rows() {
     assert_eq!(observed.value["sequence"][0]["wth"], serde_json::json!({}));
     assert_eq!(check.tasks.len(), 1);
     assert_eq!(check.tasks[0].site.authored(), (file.as_path(), "sequence[0]"));
+}
+
+/// A dry run types a placeholder from the `$schema` of the document that
+/// authored its command, also when that document is a referenced sequence
+/// file and the command sits in an inline list there.
+#[test]
+fn shell_schema_owner_dry_run_uses_the_document_declaration() {
+    const INNER: &str = "echo inner {{ input }}";
+
+    let dir = TempDir::new().unwrap();
+    let path = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+    fs::create_dir(path.join("sub")).unwrap();
+    write(&path, "input.md", "input\n");
+    let input = path.join("input.md");
+    write(&path, "root.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: string(required)\ninput: '{}'\nsequence:\n  - name: first\n    shell: \"echo first\"\n  - name: nested\n    sequence: ./sub/nested.yaml\n",
+        input.display(),
+    ));
+    write(&path, "sub/nested.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: file(required)\nsequence:\n  - name: inline\n    sequence:\n      - name: inner\n        shell: \"{INNER}\"\n",
+    ));
+
+    let check = check(&path, "root.yaml");
+    assert!(check.root_failures.is_empty(), "{:#?}", messages(&check));
+    assert_rows(&check, &[
+        "tasks[0] first sequence[0] root.yaml",
+        "tasks[1] nested sequence[1] root.yaml",
+        "tasks[1].sequence[0] inline sequence[0] nested.yaml",
+        "tasks[1].sequence[0].sequence[0] inner sequence[0].sequence[0] nested.yaml",
+    ]);
+
+    let nested = path.join("sub").join("nested.yaml");
+    let candidate = check.template_candidates.iter()
+        .find(|candidate| candidate.authored() == Some(INNER))
+        .unwrap_or_else(|| panic!("no candidate for `{INNER}`: {:#?}", check.template_candidates));
+    assert_eq!(biscuit_file::canonicalize_simplified(&candidate.site.source_file).unwrap(), nested);
+    assert!(
+        matches!(&candidate.site.origin, darkmatter::markdown::compose::shell_expansion::ShellCommandOrigin::Frontmatter { key, .. }
+            if key == "sequence[0].sequence[0].shell"),
+        "{:?}", candidate.site,
+    );
+    let template = candidate.template.as_ref().expect("the command parses as a template");
+    let [hole] = template.placeholders().collect::<Vec<_>>()[..] else { panic!("one hole: {template:#?}") };
+    assert_eq!(hole.expression, "input");
+    assert_eq!(
+        hole.typing.approval.text(), "file",
+        "`{INNER}` in {} is typed by that file's `$schema` (`input: file(required)`)", nested.display(),
+    );
 }

@@ -29,7 +29,7 @@ just shipped-schemas
 ```
 
 It lists each artifact whose bytes changed. For example, after an edit to
-`darkmatter/schemas/partials/fm.yaml`:
+`darkmatter/registration/partials/fm.yaml`:
 
 ```text
 regenerated darkmatter/lib/generated/shipped.json

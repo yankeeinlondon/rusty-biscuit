@@ -7,12 +7,16 @@
 //! replacing an attempt cannot reach them. Otherwise a retry would reset the
 //! limit that is supposed to stop it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::time::Instant;
 
 use indexmap::IndexMap;
+use serde::{Serialize, Serializer};
 
 use crate::composition::lifecycle_control::control_budget_for;
+use crate::secrets::mask_secrets;
 
 /// The launch properties a provider cannot renegotiate when a live session is
 /// resumed (spec R8).
@@ -62,46 +66,64 @@ pub struct SessionCompatibilityKey {
 }
 
 impl SessionCompatibilityKey {
-    /// Names of the facets that differ between the key that created a live
-    /// session (`self`) and a freshly prepared launch plan (`other`).
+    /// The facets that differ between the key that created a live session
+    /// (`self`, the `before` side) and a freshly prepared launch plan
+    /// (`other`, the `after` side).
     ///
     /// An empty result means the refreshed plan can safely resume the session.
-    /// A non-empty result is the list of properties the resume must refuse,
-    /// named for the diagnostic.
-    pub fn incompatibilities(&self, other: &Self) -> Vec<String> {
-        let mut facets = Vec::new();
-        if self.provider != other.provider {
-            facets.push("provider".to_string());
-        }
-        if self.model != other.model {
-            facets.push("model".to_string());
-        }
-        if self.binary != other.binary {
-            facets.push("profile/binary".to_string());
-        }
-        if self.resume_protocol != other.resume_protocol {
-            facets.push("resume protocol".to_string());
-        }
-        if self.workspace_cwd != other.workspace_cwd {
-            facets.push("workspace CWD".to_string());
-        }
-        if self.permission_mode != other.permission_mode {
-            facets.push("permission mode".to_string());
-        }
-        if self.interactivity != other.interactivity {
-            facets.push("interactivity".to_string());
-        }
-        if self.structured_output != other.structured_output {
-            facets.push("structured-output mode".to_string());
-        }
+    /// Changes come in field order, then provider-specific keys in the order
+    /// `self`'s keys and then `other`'s new keys are visited. Only facets whose
+    /// encoding is a plain setting publish values, masked through
+    /// [`crate::secrets::mask_secrets`]; the system prompt, MCP set, overlay,
+    /// and provider-specific facets name only the property, since their
+    /// encodings carry prompt digests, server arguments, or environment
+    /// patches.
+    pub fn incompatibilities(&self, other: &Self) -> Vec<SessionCompatibilityChange> {
+        use SessionCompatibilityProperty as P;
+        let mut changes = Vec::new();
+        let mut setting = |property: P, before: Option<&String>, after: Option<&String>| {
+            if before != after {
+                changes.push(SessionCompatibilityChange::disclosed(
+                    property, before, after,
+                ));
+            }
+        };
+        setting(P::Provider, Some(&self.provider), Some(&other.provider));
+        setting(P::Model, self.model.as_ref(), other.model.as_ref());
+        setting(P::Binary, Some(&self.binary), Some(&other.binary));
+        setting(
+            P::ResumeProtocol,
+            Some(&self.resume_protocol),
+            Some(&other.resume_protocol),
+        );
+        setting(
+            P::WorkspaceCwd,
+            Some(&self.workspace_cwd),
+            Some(&other.workspace_cwd),
+        );
+        setting(
+            P::PermissionMode,
+            Some(&self.permission_mode),
+            Some(&other.permission_mode),
+        );
+        setting(
+            P::Interactivity,
+            Some(&self.interactivity),
+            Some(&other.interactivity),
+        );
+        setting(
+            P::StructuredOutput,
+            Some(&self.structured_output),
+            Some(&other.structured_output),
+        );
         if self.system_prompt != other.system_prompt {
-            facets.push("system prompt".to_string());
+            changes.push(SessionCompatibilityChange::withheld(P::SystemPrompt));
         }
         if self.mcp_servers != other.mcp_servers {
-            facets.push("MCP server set".to_string());
+            changes.push(SessionCompatibilityChange::withheld(P::McpServers));
         }
         if self.overlay != other.overlay {
-            facets.push("provider overlay".to_string());
+            changes.push(SessionCompatibilityChange::withheld(P::Overlay));
         }
         let mut seen = BTreeSet::new();
         for key in self.extra.keys().chain(other.extra.keys()) {
@@ -109,16 +131,136 @@ impl SessionCompatibilityKey {
                 continue;
             }
             if self.extra.get(key) != other.extra.get(key) {
-                facets.push(format!("provider identity `{key}`"));
+                changes.push(SessionCompatibilityChange::withheld(P::Extra(key.clone())));
             }
         }
-        facets
+        changes
     }
 
     /// Whether a freshly prepared plan (`other`) can resume a session created
     /// under `self`.
     pub fn is_compatible(&self, other: &Self) -> bool {
         self.incompatibilities(other).is_empty()
+    }
+}
+
+/// One [`SessionCompatibilityKey`] facet, named by a stable token that a
+/// lifecycle handler reads as `err.detail.changed[*].property`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SessionCompatibilityProperty {
+    #[allow(missing_docs)]
+    Provider,
+    #[allow(missing_docs)]
+    Model,
+    #[allow(missing_docs)]
+    Binary,
+    #[allow(missing_docs)]
+    ResumeProtocol,
+    #[allow(missing_docs)]
+    WorkspaceCwd,
+    #[allow(missing_docs)]
+    PermissionMode,
+    #[allow(missing_docs)]
+    Interactivity,
+    #[allow(missing_docs)]
+    StructuredOutput,
+    #[allow(missing_docs)]
+    SystemPrompt,
+    #[allow(missing_docs)]
+    McpServers,
+    #[allow(missing_docs)]
+    Overlay,
+    /// A provider-specific facet, by its [`SessionCompatibilityKey::extra`]
+    /// key; the token is `extra:<key>`.
+    Extra(String),
+}
+
+impl SessionCompatibilityProperty {
+    /// The serialized token (`provider`, `workspace_cwd`, `extra:<key>`, …).
+    pub fn as_token(&self) -> Cow<'_, str> {
+        Cow::Borrowed(match self {
+            Self::Provider => "provider",
+            Self::Model => "model",
+            Self::Binary => "binary",
+            Self::ResumeProtocol => "resume_protocol",
+            Self::WorkspaceCwd => "workspace_cwd",
+            Self::PermissionMode => "permission_mode",
+            Self::Interactivity => "interactivity",
+            Self::StructuredOutput => "structured_output",
+            Self::SystemPrompt => "system_prompt",
+            Self::McpServers => "mcp_servers",
+            Self::Overlay => "overlay",
+            Self::Extra(key) => return Cow::Owned(format!("extra:{key}")),
+        })
+    }
+
+    /// An operator-facing name for terminal rendering.
+    pub fn label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(match self {
+            Self::Provider => "provider",
+            Self::Model => "model",
+            Self::Binary => "profile/binary",
+            Self::ResumeProtocol => "resume protocol",
+            Self::WorkspaceCwd => "workspace CWD",
+            Self::PermissionMode => "permission mode",
+            Self::Interactivity => "interactivity",
+            Self::StructuredOutput => "structured-output mode",
+            Self::SystemPrompt => "system prompt",
+            Self::McpServers => "MCP server set",
+            Self::Overlay => "provider overlay",
+            Self::Extra(key) => return Cow::Owned(format!("provider identity `{key}`")),
+        })
+    }
+}
+
+impl fmt::Display for SessionCompatibilityProperty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.as_token())
+    }
+}
+
+impl Serialize for SessionCompatibilityProperty {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_token())
+    }
+}
+
+/// One facet that differs between a live session's key and a refreshed plan's.
+///
+/// `before`/`after` are present only for facets safe to disclose, already
+/// secret-masked; an absent side is either withheld or (for `model`) unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionCompatibilityChange {
+    #[allow(missing_docs)]
+    pub property: SessionCompatibilityProperty,
+    /// The live session's value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<serde_json::Value>,
+    /// The refreshed plan's value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<serde_json::Value>,
+}
+
+impl SessionCompatibilityChange {
+    fn disclosed(
+        property: SessionCompatibilityProperty,
+        before: Option<&String>,
+        after: Option<&String>,
+    ) -> Self {
+        let masked = |value: &String| serde_json::Value::String(mask_secrets(value).into_owned());
+        Self {
+            property,
+            before: before.map(masked),
+            after: after.map(masked),
+        }
+    }
+
+    fn withheld(property: SessionCompatibilityProperty) -> Self {
+        Self {
+            property,
+            before: None,
+            after: None,
+        }
     }
 }
 
@@ -202,6 +344,7 @@ pub struct ProviderAttempt {
     resume_followup: Option<String>,
     started: Option<Instant>,
     compat_key: Option<SessionCompatibilityKey>,
+    resumes: u32,
 }
 
 impl ProviderAttempt {
@@ -213,7 +356,15 @@ impl ProviderAttempt {
             resume_followup: None,
             started: None,
             compat_key: None,
+            resumes: 0,
         }
+    }
+
+    /// How many resume transitions the live session has completed: zero on a
+    /// fresh attempt, one more on each resume. It paces an exponential resume
+    /// delay and never changes a budget.
+    pub fn resumes(&self) -> u32 {
+        self.resumes
     }
 
     #[allow(missing_docs)]
@@ -351,6 +502,7 @@ impl DocumentIteration {
             // A retry opens a fresh session, so there is no prior-session key to
             // carry forward — the retried attempt records its own on launch.
             compat_key: None,
+            resumes: 0,
         };
     }
 
@@ -359,10 +511,12 @@ impl DocumentIteration {
     ///
     /// The compatibility key of the session-producing attempt travels forward
     /// with the session it belongs to, so the resumed attempt can compare its
-    /// refreshed launch plan against the plan that opened the session.
+    /// refreshed launch plan against the plan that opened the session, and the
+    /// session's resume count advances by one.
     pub fn resume_attempt(&mut self, session: String, message: Option<String>) {
         let number = self.attempt.number.saturating_add(1);
         let compat_key = self.attempt.compat_key.clone();
+        let resumes = self.attempt.resumes.saturating_add(1);
         self.attempt = ProviderAttempt {
             number,
             last_outcome: None,
@@ -370,6 +524,7 @@ impl DocumentIteration {
             resume_followup: message,
             started: None,
             compat_key,
+            resumes,
         };
     }
 }

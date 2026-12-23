@@ -173,6 +173,64 @@ impl ShellApprovalHandler for Answering {
     }
 }
 
+#[derive(Default)]
+struct BrokenApproval(std::sync::atomic::AtomicUsize);
+
+impl ShellApprovalHandler for BrokenApproval {
+    fn approve(&self, _: ShellApprovalRequest) -> Result<ShellApprovalDecision, ShellExpansionError> {
+        unreachable!("schema reads use the slot approval path")
+    }
+
+    fn approve_slot_reads(&self, _: &[SlotGrantRequest]) -> Result<Vec<SlotGrantDecision>, ShellExpansionError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(ShellExpansionError::PolicyIo {
+            target: darkmatter::markdown::compose::shell_expansion::PolicyIoTarget::ApprovalInput,
+            source: std::io::Error::other("answer read failed"),
+        })
+    }
+}
+
+fn assert_failed_slot_approval(error: &SchemaError, document: &Path) {
+    let records = template_diagnostics(error, document).unwrap();
+    assert_eq!(records.len(), 1);
+    let report = serde_json::to_value(&records[0]).unwrap();
+    assert_eq!(report["code"], "schema/not-approved", "{report}");
+    assert_eq!(report["cause"]["code"], "system/file/not-readable", "{report}");
+    assert_eq!(report["cause"]["detail"]["stream"], "stdin", "{report}");
+    assert!(report["cause"].get("location").is_none(), "{report}");
+}
+
+#[test]
+fn an_approval_io_failure_is_retained_during_a_slot_read() {
+    let home = Home::new();
+    let session = home.session(&DataRuntime::new(), home.permissions(&[])).with_handler(Arc::new(BrokenApproval::default()));
+    let document = home.path("doc.md");
+    let markdown = Markdown::try_from_content("---\n$schema: ./schemas/sandbox.yaml\nos: macOS\n---\n\nBody.\n")
+        .unwrap().with_source(ComposeSource::File(document.clone()));
+    let schemas = DarkmatterSchemas::new(home.context()).with_slot_session(Arc::new(session));
+    let error = schemas.effective_for(&markdown).err().expect("the failed prompt refuses the read");
+    assert_failed_slot_approval(&error, &document);
+}
+
+#[test]
+fn a_failed_clean_approval_batch_prevents_reprompting_during_resolution() {
+    use darkmatter::markdown::schemas::clean::CleanSchemaConfig;
+    use std::sync::atomic::Ordering;
+
+    let home = Home::new();
+    let handler = Arc::new(BrokenApproval::default());
+    let session = home.session(&DataRuntime::new(), home.permissions(&[])).with_handler(handler.clone());
+    let document = home.path("doc.md");
+    let markdown = Markdown::try_from_content("---\n$schema: ./schemas/sandbox.yaml\nos: macOS\n---\n\nBody.\n")
+        .unwrap().with_source(ComposeSource::File(document.clone()));
+    let clean = CleanSchemaConfig::new(home.context())
+        .with_slot_session(Arc::new(session))
+        .resolve(Some(&document)).expect("clean context");
+    let error = clean.effective_schema(&markdown).err().expect("a failed approval prevents validation");
+    assert_eq!(handler.0.load(Ordering::Relaxed), 1, "a failed batch does not prompt a second time");
+    assert_failed_slot_approval(&error, &document);
+}
+
 #[test]
 fn a_user_entry_admits_the_file_without_asking() {
     let home = Home::new();
@@ -263,6 +321,15 @@ fn an_excluded_files_always_allow_applies_for_the_run_but_is_not_saved() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].code.as_deref(), Some("dm.config.not_saved"));
     assert!(warnings[0].message.contains("!~/data/os.yaml"), "{}", warnings[0].message);
+    let record = darkmatter::markdown::compose::report_diagnostics::warning_diagnostic(&warnings[0]);
+    let occurrence = record.event.occurrence().expect("a classified warning");
+    darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.grant_not_saved", occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-writable");
+    assert_eq!(occurrence.facts().detail()["save_failure"], "excluded");
+    let event = occurrence.finished();
+    assert_eq!(event.title(), "Approval Was Not Saved");
+    assert!(event.message().contains("entry still excludes the approved item"), "{}", event.message());
+    assert!(!event.message().contains("always allowing"), "the warning's sentence is not quoted: {}", event.message());
 }
 
 #[test]

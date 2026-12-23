@@ -30,6 +30,10 @@ pub struct SequenceSite {
     /// parser's coordinate); `None` otherwise. Kept only beside the file it
     /// was proven in.
     pub position: Option<(usize, usize)>,
+    /// The authored line at [`Self::position`], cut from the text the
+    /// raising layer was reading when it proved the position and no longer
+    /// holds; `None` when a holder of that text can show the line itself.
+    pub captured: Option<Box<darkmatter::findings::DiagnosticExcerpt>>,
 }
 
 impl SequenceSite {
@@ -53,6 +57,7 @@ impl SequenceSite {
             property: (!property.is_empty()).then(|| property.to_string()),
             task: None,
             position: None,
+            captured: None,
         }
     }
 

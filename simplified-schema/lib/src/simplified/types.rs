@@ -18,6 +18,7 @@
 //! See `darkmatter/features/2026-05-11-schemas/spec.md` for the authoring
 //! reference.
 
+use super::fault::{GrammarConstruct, GrammarFault, GrammarRule};
 use indexmap::IndexMap;
 
 use crate::span::SourceSpan;
@@ -144,6 +145,15 @@ impl SchemaShape {
     /// not opt in.
     pub fn advise_unknown_keys(&self) -> Option<&[String]> {
         self.key_declarations.as_ref()?.advise_unknown_keys.as_deref()
+    }
+
+    /// Where resolution copied the literal member `name` from, when it
+    /// assembled this shape from a composition (`$extends`, `...name`) and
+    /// another object declares the member: that declaration's source and
+    /// path. `None` for a member written in this object, and for every
+    /// member of a shape read back from a stored record.
+    pub fn composed_member_site(&self, name: &str) -> Option<&super::SchemaReferenceSite> {
+        self.composed_sites.literal(name)
     }
 
     /// The placement of rename candidates on this object.
@@ -391,6 +401,16 @@ impl PropertyDef {
         match self {
             Self::Single(atom) => atom.is_isolated(),
             Self::Union(atoms) => atoms.iter().any(PropertyAtom::is_isolated),
+        }
+    }
+
+    /// Whether the property is host-`generated`: some atom carries the
+    /// marker, as lowering hoists it from a union's arms. Expects a
+    /// **resolved** definition.
+    pub(crate) fn is_generated(&self) -> bool {
+        match self {
+            Self::Single(atom) => atom.is_generated(),
+            Self::Union(atoms) => atoms.iter().any(PropertyAtom::is_generated),
         }
     }
 
@@ -795,12 +815,13 @@ pub(crate) fn returns_exact_boolean(returns: &PropertyDef) -> bool {
 /// self-contained. A fact is applied against the document's definitions, not
 /// the declaring catalog's, so a name inside the target could never be
 /// honored as written.
-pub(crate) fn narrows_target_problem(target: &PropertyAtom) -> Option<String> {
+pub(crate) fn narrows_target_problem(target: &PropertyAtom) -> Option<(Box<GrammarFault>, String)> {
     let name = named_reference_in(target)?;
-    Some(format!(
+    let message = format!(
         "a narrowing target cannot use the named type `{name}`, at its top or nested inside it; \
          write a self-contained type"
-    ))
+    );
+    Some((GrammarRule::NotAllowed.at(GrammarConstruct::Narrows).inner(GrammarConstruct::TypeName).name(name), message))
 }
 
 /// The first named or definition-table reference in `atom`, depth first.
@@ -1304,6 +1325,95 @@ impl SimplifiedType {
     }
 }
 
+/// Which records a [`Constraint::ErrorRecord`] object admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RecordContract {
+    /// A record of one registered classification.
+    Classified,
+    /// Any error record a host publishes, selected by the record's `code`.
+    Public,
+}
+
+impl RecordContract {
+    /// Every contract, in the order messages list them.
+    pub const ALL: [Self; 2] = [Self::Classified, Self::Public];
+
+    /// The contract's spelling in `$constraints` and in lowered JSON Schema.
+    pub const fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Classified => "classified",
+            Self::Public => "public",
+        }
+    }
+
+    /// The contract spelled `keyword`.
+    pub fn parse(keyword: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|contract| contract.as_keyword() == keyword)
+    }
+}
+
+/// The name a `category(Name)` annotation gives, with where it was written
+/// when the resolution that produced it records that.
+///
+/// It serializes as the bare name, and two annotations are equal when their
+/// names are: the origin is transient, set only while a namespace with a
+/// `categories:` list is prepared, so a namespace's category check can
+/// locate an annotation inherited through imports, aliases, lists, and
+/// unions in the file that wrote it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct CategoryAnnotation {
+    name: String,
+    #[serde(skip)]
+    origin: Option<Box<super::source::SchemaConstraintOrigin>>,
+}
+
+impl CategoryAnnotation {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+
+    /// The declaration that wrote this annotation, when recorded.
+    #[must_use]
+    pub fn origin(&self) -> Option<&super::source::SchemaConstraintOrigin> {
+        self.origin.as_deref()
+    }
+
+    /// Records `origin` as the writer, unless one is already recorded: the
+    /// first stamp is the authored one.
+    pub(crate) fn stamp(&mut self, origin: impl FnOnce() -> super::source::SchemaConstraintOrigin) {
+        if self.origin.is_none() {
+            self.origin = Some(Box::new(origin()));
+        }
+    }
+}
+
+impl PartialEq for CategoryAnnotation {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl From<String> for CategoryAnnotation {
+    fn from(name: String) -> Self {
+        Self { name, origin: None }
+    }
+}
+
+impl From<&str> for CategoryAnnotation {
+    fn from(name: &str) -> Self {
+        name.to_string().into()
+    }
+}
+
+impl std::fmt::Display for CategoryAnnotation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.name)
+    }
+}
+
 /// One constraint applied to a [`PropertyAtom`].
 ///
 /// Every constraint variant maps to either a JSON Schema keyword or an
@@ -1457,6 +1567,14 @@ pub enum Constraint {
     /// objects are always closed, so there it changes nothing.
     Closed,
 
+    /// `$constraints: { error-record: classified }`: the object is an error
+    /// record, judged against the contract of its own code by the check a
+    /// host installs ([`crate::ValidatorCache::with_record_check`]).
+    /// Object-level and block-form only. Lowers to
+    /// `x-darkmatter-error-record`, an annotation to a validator with no
+    /// check.
+    ErrorRecord(RecordContract),
+
     // ── declaration options (`schema` / `type-definition`) ─────────────────
     // Each judges the authored declaration a value carries, never a data
     // value; see
@@ -1501,7 +1619,7 @@ pub enum Constraint {
     /// name is the trimmed raw text and is case-sensitive. On a data type it
     /// lowers to the `x-darkmatter-category` annotation; a schema file that
     /// declares `categories:` rejects a name it does not list.
-    Category(String),
+    Category(CategoryAnnotation),
 
     // ── lifecycle ──────────────────────────────────────────────────────────
     /// `operands(<verb>-short)` or `operands(<verb>-long)`: the value is the
@@ -1676,6 +1794,7 @@ impl Constraint {
             Constraint::MaxKeys(_) => "max-keys",
             Constraint::UncountedKeys(_) => "uncounted-keys",
             Constraint::Closed => "closed",
+            Constraint::ErrorRecord(_) => "error-record",
             Constraint::Mapping => "mapping",
             Constraint::Property { .. } => "property",
             Constraint::Forms(_) => "forms",
@@ -1712,21 +1831,28 @@ pub const MAX_UNCOUNTED_KEYS: usize = 8;
 /// Checks the key list of a [`Constraint::UncountedKeys`]: one to
 /// [`MAX_UNCOUNTED_KEYS`] distinct, nonempty names. The error is the message
 /// both authoring surfaces report.
-pub(crate) fn check_uncounted_keys(keys: &[String]) -> Result<(), String> {
+pub(crate) fn check_uncounted_keys(keys: &[String]) -> Result<(), (Box<GrammarFault>, String)> {
+    const OPTION: &str = "uncounted-keys";
     if keys.is_empty() {
-        return Err("`uncounted-keys` requires at least one key".to_string());
+        return Err((GrammarRule::MissingArguments.option(OPTION), "`uncounted-keys` requires at least one key".to_string()));
     }
     if keys.len() > MAX_UNCOUNTED_KEYS {
-        return Err(format!(
-            "`uncounted-keys` names at most {MAX_UNCOUNTED_KEYS} keys, got {}",
-            keys.len()
+        return Err((
+            GrammarRule::ArgumentCount.option(OPTION).limit(MAX_UNCOUNTED_KEYS).count(keys.len()),
+            format!("`uncounted-keys` names at most {MAX_UNCOUNTED_KEYS} keys, got {}", keys.len()),
         ));
     }
     if keys.iter().any(|key| key.is_empty()) {
-        return Err("`uncounted-keys` cannot name an empty key".to_string());
+        return Err((
+            GrammarRule::InvalidArgument.option(OPTION).expects(&["key_name"]).found(""),
+            "`uncounted-keys` cannot name an empty key".to_string(),
+        ));
     }
     if let Some(repeated) = keys.iter().enumerate().find_map(|(index, key)| keys[..index].contains(key).then_some(key)) {
-        return Err(format!("`uncounted-keys` names `{repeated}` twice"));
+        return Err((
+            GrammarRule::Duplicate.at(GrammarConstruct::ArgumentList).opt(OPTION).name(repeated.as_str()),
+            format!("`uncounted-keys` names `{repeated}` twice"),
+        ));
     }
     Ok(())
 }

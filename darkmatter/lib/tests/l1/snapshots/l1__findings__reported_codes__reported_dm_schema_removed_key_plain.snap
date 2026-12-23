@@ -3,6 +3,15 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ✗ key `setup` has been removed
-      at doc.md:7:1
-      hint: use a preceding `side_effect:` task
+  ■ Error: Removed Parameter: /setup (parameters/removed)
+  ┃ `/setup` has been removed from this schema. Remove it from the document.
+  ┃
+  ┃ The schema says to use instead: use a preceding `side_effect:` task
+  ┃
+  ┃ The value comes from the document's frontmatter.
+  ┃
+  ┃ doc.md:7:1
+  ┃     $constraints: { closed: true }
+  ┃   name: x
+  ┃ ▶ setup: 1
+  ┃   ---

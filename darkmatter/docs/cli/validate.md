@@ -20,20 +20,36 @@ $ md validate refs broken.md
 Broken references in broken.md
 
 broken.md
-  file not found in hyperlink  `./missing.md`  broken.md:3:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
+  ┃
+  ┃ broken.md:3:5
+  ┃ ▶ See [missing](./missing.md).
+  ┃       ^
 
 child.md (transcluded at broken.md:5)
-  file not found in image  `./nope.png`  child.md:2:1
-  hint: create nope.png, or correct the image reference
+  ■ Error: Missing File for Image: ./nope.png (image/missing-file)
+  ┃ No file exists at the image source `./nope.png`. Add the image file, or correct the source.
+  ┃
+  ┃ child.md:2:1
+  ┃ ▶ ![diagram](./nope.png)
+  ┃   ^
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
 
-Below each broken reference is its `hint:` line. The hint names the form
-that holds the reference (a hyperlink, an image, `::file`, `prologue:`), so
-it is the edit to make. The same hint is the `hint` field of
-`--output json`.
+Each broken reference is one entry (see [The reference report](#the-reference-report)).
+Its message names the reference, the form that holds it (a hyperlink, an
+image, `::file`, `prologue:`), and the edit to make. The code in the entry's
+header is the diagnostic's `code`. In `--output json` the same facts are typed
+fields of the diagnostic's `detail`: `reason` is a token for the problem (such
+as `missing_local_target`), `reference` the reference as written, `construct`
+the form that holds it, and `failure` the resolver's
+[class of failure](../errors/file-reference-failures.md#what-each-class-means):
+
+```json
+{"code": "link/missing-file", "detail": {"reason": "missing_local_target", "reference": "./missing.md", "construct": "hyperlink", "failure": "no-match", "base": "/work", "resolved": "/work/missing.md", "certain": true}}
+```
 
 It exits with status 0 when nothing is broken and 1 when something is. Scripts
 should read the status, not the report's text.
@@ -82,7 +98,7 @@ missing, whatever it looks like:
 
 An inclusion whose target composition cannot use at all, such as a bare
 `::file @` or `prologue: "@"`, also exits 1 with composition's error
-(`dm.reference.failure`), reported at the directive or `prologue`/`epilogue`
+(the typed cause classification), reported at the directive or `prologue`/`epilogue`
 value that wrote the target, in the file that wrote it. For a transcluded
 child that is the child's file and line, not the document you named.
 
@@ -93,17 +109,19 @@ the check never opens it as a document or sends a request for it:
 
 | Directive | Accepts | Refused example | Error |
 | --- | --- | --- | --- |
-| `::file`, `prologue`, `epilogue` | an existing Markdown file (`.md`, `.markdown`) | `::file ./notes.txt` | `dm.transclusion.failure` (unsupported file type) |
+| `::file`, `prologue`, `epilogue` | an existing Markdown file (`.md`, `.markdown`) | `::file ./notes.txt` | the typed cause classification (unsupported file type) |
 | `::code` | any existing file | `::code ./src` (a directory: reported as `file not found`) | |
-| `::url` | an absolute URL | `::url ./guide.md`, `::url "#intro"`, `::url //cdn.example.com/a.md` | `dm.transclusion.failure` (URL does not parse) |
-| `::url` | | `::url mailto:team@example.com` | `dm.reference.failure` |
+| `::url` | an absolute URL | `::url ./guide.md`, `::url "#intro"`, `::url //cdn.example.com/a.md` | the typed cause classification (URL does not parse) |
+| `::url` | | `::url mailto:team@example.com` | the typed cause classification |
 
 ```text
 $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./notes.txt`
-⤫ TransclusionError: unsupported file type
-┃ File: /work/doc.md
-┃ Line: 7
-┃ File /work/notes.txt is not a supported markdown document.
+■ Error: Invalid Option for Transclusion: /work/notes.txt (transclude/invalid-option)
+┃ `/work/notes.txt` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
+┃
+┃ doc.md:7:1
+┃ ▶ ::file ./notes.txt
+┃   ^
 ```
 
 An admissible `::url` is accepted without a request, and `--remote` checks
@@ -112,13 +130,13 @@ leaves a refused target to composition, which reports the same error.
 
 Two more cases exit 1 with composition's error:
 an included file that exists but cannot be loaded (it cannot be read, code
-`dm.input.read_failure` at the directive that included it, or its
-frontmatter does not parse, code `dm.frontmatter.yaml_parse` naming that file;
+the typed cause classification at the directive that included it, or its
+frontmatter does not parse, code `frontmatter/malformed` naming that file;
 a `::toc-linking` target that cannot be read, such as a file saved as UTF-16,
 is the same read failure at the `::toc-linking` line, and the message names
 the file it selected),
 and a `when=` condition that fails to evaluate, such as `when="1 / 0"`
-(code `dm.expression.evaluation_failure`, at the directive's line). A
+(code `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`, at the directive's line). A
 condition that is false, or reads a value that is unset or missing, just
 leaves the directive out. A chain of inclusions deeper than the transclusion
 depth limit also exits 1 with composition's depth error, while a cycle of
@@ -128,16 +146,17 @@ check:
 
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
-⤫ TransclusionError: directive parse failed
-┃ Directive parsing failed here:
-┃   2 │
-┃ > 3 │ ::file
-┃ Error: Expected value, found end of directive
+■ Error: Malformed Directive (directive/malformed)
+┃ This directive cannot be read as written.
+┃
+┃ It names nothing to act on. Write the target after the directive keyword.
+┃
+┃ doc.md:3:1
+┃ ▶ ::file
+┃   ^
 $ echo $?
 1
 ```
-
-(The report is abridged here.)
 
 A link is not an inclusion: a link to a file whose frontmatter does not parse
 is checked only for the file's existence. With `--fragments`, a link that
@@ -147,17 +166,21 @@ cannot be checked and is reported as an error with the reason
 
 A link or image whose target is not a valid file reference, such as
 `[setup](@)` (the `@` sigil needs a path after it), is a broken reference of
-its own, reported at the link's line and column with the reason
-`invalid file reference` (issue code `InvalidReference`). It is an error, so
+its own, reported at the link's line and column (code `link/malformed`,
+issue code `InvalidReference`). It is an error, so
 the command exits 1, but the rest of the document is still checked:
 
 ```text
 doc.md
-  invalid file reference in hyperlink  `@`  doc.md:3:1
-  file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
+  ■ Error: Malformed Link: @ (link/malformed)
+  ┃ The hyperlink destination `@` is not a file reference that can resolve. Write a relative path such as `./notes.md` or a repository path such as `/docs/notes.md`.
+  ┃
+  ┃ doc.md:3:1
+  ┃ ▶ [setup](@)
+  ┃   ^
 ```
 
-In `--output json` its diagnostic is `dm.reference.failure` with
+In `--output json` its diagnostic is the typed cause classification with
 `"failure": "invalid-reference"` and the link's `source.line` and `column`. An
 inclusion's invalid target (`::file @`) still stops the run, as `md compose`
 stops on it.
@@ -206,8 +229,12 @@ $ md validate refs broken.md --fail-fast
 Broken references in broken.md
 
 broken.md
-  file not found in hyperlink  `./missing.md`  broken.md:3:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
+  ┃
+  ┃ broken.md:3:5
+  ┃ ▶ See [missing](./missing.md).
+  ┃       ^
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
@@ -327,7 +354,22 @@ the fix goes: the named document first, then transcluded documents depth-first. 
 transcluded document's heading says how it was reached, outermost first:
 `(transcluded at types.md:22 → intro.md:4)`.
 
-Each row has a reason, a construct, the reference as written, and a location.
+On a terminal and in `plain`, each problem is an entry. Its header gives the
+severity (`Error`, `Warning`, or `Info`) and the diagnostic code; on a color
+terminal the header's square and the bar down the entry's left edge take the
+severity's color. The body says, in order:
+
+- the message, which names the reference as written and the construct that
+  holds it, and says what to change; files with a similar name, when the
+  resolver found any, follow it;
+- the location, the authored line under it, and a caret under the column.
+
+The header's title names the problem and the reference
+(`Missing File for Link: ./missing.md`). In `markdown`, `markdown-plus`, and
+`html` each problem is the same header followed by a quoted block with the
+message and the location.
+
+The summary tallies the problems by reason. The reasons are:
 
 | Reason | Meaning |
 |---|---|
@@ -341,11 +383,19 @@ Each row has a reason, a construct, the reference as written, and a location.
 | `no document context` | a relative reference has no document to resolve against |
 | `remote check disabled` | the remote check is turned off |
 
-The construct says what wrote the reference: *in hyperlink*, *in image*, *in
-`::file`*, *in `::code`*, *in `::url`*, *in `::toc-linking`*, *in `::file-links`*,
-*in `prologue:`*, *in `epilogue:`*, and the HTML forms such as *in `<video>`*.
-A detail a reason does not state, such as a remote status or a glob hint, goes on
-a dim line under its row.
+The command's raw issue `reason` remains `unreachable` for a failed remote
+check. Its classified diagnostic records the observed transport outcome:
+`system/network/error-response` includes `detail.status_code`,
+`system/network/slow` includes `detail.timeout_ms`,
+`system/network/unreachable` identifies a refused connection, and
+`system/network/failed` covers other transport failures. Timeouts and connection
+failures have transient disposition; an HTTP response retains its actual status.
+
+
+The construct says what wrote the reference: a hyperlink, an image,
+`::file`, `::code`, `::url`, `::toc-linking`, `::file-links`, `prologue:`,
+`epilogue:`, and the HTML forms such as `<video>`. In `--output json` it is the
+diagnostic's `detail.construct`.
 
 A summary closes the report: the scope and result, then a tally by reason when there
 is more than one, then any warnings and notices.
@@ -361,17 +411,28 @@ When nothing is broken, the report is one line, never empty:
 Checked 3 references across 1 document: all ok
 ```
 
-The report is laid out in columns. A reference and a location are never split, since
-you may want to copy them. At a width too narrow to hold a row, such as `--width 30`
-or a very long reference at `--width 60`, that group's rows stack instead:
+An entry wraps its prose to the width. A location always stays whole on its
+own line, since you may want to copy it. An authored line too long for the
+width is cut with `…`, and its caret still points at the column. At
+`--width 30`:
 
 ```text
 d.md
-  file not found in hyperlink
-    `./missing.md`
-    d.md:5:5
-  hint: create missing.md, or correct the hyperlink reference
+  ■ Error: Missing File for
+    Link: ./missing.md
+    (link/missing-file)
+  ┃ No file exists at the
+  ┃ hyperlink destination
+  ┃ `./missing.md`. Create
+  ┃ the file, or correct the
+  ┃ link.
+  ┃
+  ┃ d.md:3:5
+  ┃ ▶ See [missing](./missing…
+  ┃       ^
 ```
+
+The header wraps too, with its continuation lines indented under the title.
 
 ### Locations
 
@@ -382,10 +443,10 @@ three facts (path, heading, line and column) in the form it supports:
 | Output | A location becomes |
 |---|---|
 | `terminal` with OSC 8 links | `broken.md:3:5`, linked to the bare `file://` path, with `line`, `column`, and `heading` as link parameters |
-| `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, `broken.md:3:5 <file:///work/broken.md>` |
+| `terminal` without them, and `plain` | the text `broken.md:3:5`; with `-v`, the report's title and each group heading also give the document's URI, as `broken.md <file:///work/broken.md>` |
 | `markdown`, `markdown-plus` | `[broken.md:3:5](/work/broken.md#broken '{ qp: { line: 3, column: 5 } }')` |
 | `html` | `<a href="/work/broken.md?heading=broken&line=3&column=5">` |
-| a data output | the diagnostic's `source` fields |
+| a data output | the diagnostic's `location` fields |
 
 Lines and columns are one-based, and a column counts characters, not bytes. Displayed
 relative paths use `/` on every OS.
@@ -426,14 +487,14 @@ and nothing else: no separate error count follows it.
   "warnings": [],
   "outcome": "failure",
   "diagnostics": [
-    { "code": "dm.reference.missing_image", "severity": "error", "...": "..." }
+    { "code": "image/missing-file", "severity": "error", "...": "..." }
   ]
 }
 ```
 
 A success has no `outcome` or `diagnostics`. A failure adds one
 [diagnostic](./data-contracts.md#diagnostics) per problem. A file that cannot be read,
-or a document with a malformed inclusion (code `dm.directive.parse_failure` for
+or a document with a malformed inclusion (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened` for
 a body directive or frontmatter field), has no result to report, so it is
 `{ "outcome": "failure", "diagnostics": [...], "value": null }`. See
 [Data Contracts](./data-contracts.md#other-commands).

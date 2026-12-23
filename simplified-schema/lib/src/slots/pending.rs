@@ -340,6 +340,30 @@ impl PendingSchema {
         })
     }
 
+    /// The resolution this template has when no suggestion is available,
+    /// for a template that only advises ([`super::advises_only`]): every
+    /// `suggest(...)` list resolves to nothing, which leaves its value an
+    /// ordinary one. Nothing is evaluated or read beyond the recorded
+    /// schema texts. `None` when a slot fills anything else (an `enum`
+    /// list, a constraint argument, a type), whose missing value nothing
+    /// can stand for.
+    ///
+    /// ## Errors
+    ///
+    /// As [`Self::replay`]: a later root-union arm holding slots of its own
+    /// is [`SchemaError::UnresolvedSlots`].
+    pub fn without_suggestions(&self) -> Option<Result<ResolvedSchema, SchemaError>> {
+        let template = self.template.as_ref()?;
+        if !super::advises_only(&template.root, &template.definitions) {
+            return None;
+        }
+        let mut values = SlotValues::default();
+        for slot in &self.slots {
+            values.insert(slot, serde_json::Value::Array(Vec::new()));
+        }
+        Some(self.replay(&values))
+    }
+
     /// The resolution [`Self::resolve_recording`] made, run again with the
     /// `values` it returned and the recorded schema texts: nothing is
     /// evaluated and no slot is admitted again. For a host presenting the

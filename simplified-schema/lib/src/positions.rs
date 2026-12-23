@@ -288,9 +288,18 @@ impl PositionMap {
     /// mapping at `segments`. Missing and alias-expanded descendants have no
     /// token of their own.
     pub fn exact_offset(&self, segments: &[String], key: Option<&str>) -> Option<usize> {
+        self.exact_range(segments, key).map(|span| span.start)
+    }
+
+    /// Byte range of an explicitly authored value at `segments` (its whole
+    /// span, every line of a block value), or of `key`'s token within the
+    /// mapping at `segments`. An alias is located at its `*name` token; a
+    /// descendant it expands to, and a missing key or value, has no range.
+    /// Offsets index the text the map was built from.
+    pub fn exact_range(&self, segments: &[String], key: Option<&str>) -> Option<Range<usize>> {
         let PositionSource::Located { root, .. } = self.source() else { return None };
         let target = key.map_or(PositionTarget::Value, PositionTarget::Key);
-        locate_range_in(root, segments, target, true).map(|span| span.start)
+        locate_range_in(root, segments, target, true)
     }
 
     /// Locates every problem of a settled report; does nothing when

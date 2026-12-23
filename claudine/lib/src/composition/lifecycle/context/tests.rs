@@ -6,32 +6,6 @@ use crate::composition::LifecycleSignal;
 use darkmatter::markdown::compose::expression::RuntimeBinding;
 use serde_json::json;
 
-/// Hand-build a [`DiagnosticSnapshot`] for a projection test where no typed
-/// `Diagnostic` reconstructs the `detail` (e.g. a cap payload the label-only
-/// path cannot rebuild). `message` is irrelevant here: `to_value` reads
-/// `LifecycleErrorInfo::msg`, not the embedded snapshot's message.
-fn snapshot_with(
-    code: &str,
-    category: &str,
-    disposition: &str,
-    origin: &str,
-    severity: &str,
-    detail: Value,
-) -> DiagnosticSnapshot {
-    DiagnosticSnapshot {
-        schema_version: crate::diagnostics::DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION,
-        category: category.to_string(),
-        code: code.to_string(),
-        disposition: disposition.to_string(),
-        origin: origin.to_string(),
-        severity: severity.to_string(),
-        detail,
-        message: String::new(),
-        cause: None,
-        frontmatter_excerpt: None,
-    }
-}
-
 #[test]
 fn error_info_from_claudine_error_records_kind_variant_msg() {
     let err = ClaudineError::Io(std::io::Error::other("disk full"));
@@ -59,335 +33,139 @@ fn error_info_from_composition_error_records_kind_variant_msg() {
     assert_eq!(info.kind, "CompositionError");
     assert_eq!(info.variant, "NoRunnableProviders");
     assert!(!info.msg.is_empty());
+    let event = assert_event(&info, "agent/missing", "correctable");
+    assert_eq!(event["severity"], "error", "{event:#}");
 }
 
-#[test]
-fn error_info_to_value_has_kind_variant_msg() {
-    let info = LifecycleErrorInfo {
-        kind: "ClaudineError",
-        variant: "Io".to_string(),
-        msg: "disk full".to_string(),
-        snapshot: None,
-        property: None,
-        reason: crate::composition::LifecycleEvaluationReason::Expression,
-        cause: None,
-    };
+fn assert_event(info: &LifecycleErrorInfo, code: &str, disposition: &str) -> Value {
     let value = info.to_value();
-    assert_eq!(value.get("kind"), Some(&json!("ClaudineError")));
-    assert_eq!(value.get("variant"), Some(&json!("Io")));
-    assert_eq!(value.get("msg"), Some(&json!("disk full")));
+    assert_eq!(value["code"], code, "{value:#}");
+    assert_eq!(value["disposition"], disposition);
+    assert!(value["message"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(value["at"].as_str().is_some());
+    assert!(value["detail"].is_object());
+    assert!(value["trail"].is_array());
+    assert!(value["related"].is_array());
+    for retired in ["category", "variant", "msg", "is_transient", "is_throttled", "is_correctable", "reset_at", "retry_after_ms"] {
+        assert!(value.get(retired).is_none(), "retired field {retired}: {value:#}");
+    }
+    assert_eq!(value, serde_json::to_value(&*info.user_event().unwrap()).unwrap());
+    value
 }
 
 #[test]
-fn composition_error_projects_diagnostic_facets_with_legacy_aliases() {
-    let err = CompositionError::SchemaLoad {
-        source_path: std::path::PathBuf::from("p.md"),
-        message: "bad".to_string(),
+fn composition_error_projects_the_finished_event_without_aliases() {
+    let error = CompositionError::SchemaLoad { diagnostics: Vec::new(), source_path: "p.md".into(), message: "bad".into() };
+    let value = assert_event(&LifecycleErrorInfo::from_composition_error(&error), "schema/missing-file", "correctable");
+    assert_eq!(value["type"], "schema");
+    assert_eq!(value["subtype"], "missing-file");
+    assert!(value.get("kind").is_none());
+    assert_eq!(value["origin"], "author");
+}
+
+#[test]
+fn harness_shell_refusal_preserves_the_authored_command() {
+    let value = assert_event(&LifecycleErrorInfo::from_harness_error(&HarnessError::ShellCommandDenied { command: "rm -rf /".into() }),
+        "shell/not-approved/rejected", "correctable");
+    assert_eq!(value["kind"], "rejected");
+    assert_eq!(value["detail"]["command"], "rm -rf /");
+}
+
+#[test]
+fn provider_error_names_the_provider_and_environment() {
+    let value = assert_event(&LifecycleErrorInfo::from_claudine_error(&ClaudineError::ProviderNotAvailable("codex".into())),
+        "agent/not-installed", "correctable");
+    assert_eq!(value["detail"]["provider"], "codex");
+    assert_eq!(value["origin"], "environment");
+}
+
+#[test]
+fn permission_error_uses_the_typed_filesystem_verdict() {
+    let value = assert_event(&LifecycleErrorInfo::from_claudine_error(&ClaudineError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"))),
+        "system/file/not-allowed", "correctable");
+    assert_eq!(value["severity"], "error", "{value:#}");
+}
+
+macro_rules! runtime_case {
+    ($name:ident, $label:literal, $code:literal, $disposition:literal, $severity:literal) => {
+        #[test]
+        fn $name() {
+            let info = LifecycleErrorInfo::from_action_failure($label, "original failure");
+            let value = assert_event(&info, $code, $disposition);
+            assert_eq!(value["severity"], $severity, "{value:#}");
+            // A run verdict sends its label alone, and an action failure
+            // with no classified cause its verb.
+            if $code == "lifecycle/failed" {
+                assert_eq!(value["detail"], serde_json::json!({"reason": "action_failed", "action": $label}), "{value:#}");
+            } else {
+                assert_eq!(value["detail"], serde_json::json!({"reason": $label}), "{value:#}");
+            }
+        }
     };
-    let value = LifecycleErrorInfo::from_composition_error(&err).to_value();
-    // Legacy aliases stay present, but now read as the deprecated spellings
-    // of the faceted contract: `kind` mirrors `category`, `variant` mirrors
-    // `code` (spec success criteria), not the internal Rust type/arm names.
-    assert_eq!(value.get("kind"), Some(&json!("composition")));
-    assert_eq!(value.get("variant"), Some(&json!("composition.schema_load")));
-    assert!(value.get("msg").is_some());
-    // New typed facets project alongside.
-    assert_eq!(value.get("code"), Some(&json!("composition.schema_load")));
-    assert_eq!(value.get("category"), Some(&json!("composition")));
-    assert_eq!(value.get("disposition"), Some(&json!("correctable")));
-    assert_eq!(value.get("origin"), Some(&json!("author")));
-    assert_eq!(value.get("severity"), Some(&json!("error")));
-    assert_eq!(value["detail"]["source_path"], json!("p.md"));
-    // The deprecated aliases are exactly the faceted fields they alias.
-    assert_eq!(value.get("kind"), value.get("category"));
-    assert_eq!(value.get("variant"), value.get("code"));
 }
+runtime_case!(rate_limit_is_throttled, "rate_limit", "agent/rate-limited", "throttled", "warn");
+runtime_case!(plan_cap_is_throttled, "quota_exceeded", "agent/plan-capped", "throttled", "warn");
+runtime_case!(timeout_silence_is_transient, "step_timeout", "session/timed-out/silence", "transient", "warn");
+runtime_case!(timeout_wall_clock_is_transient, "timeout", "session/timed-out/wall-clock", "transient", "warn");
+runtime_case!(runaway_output_is_unrecoverable, "runaway_volume", "session/runaway/too-much-output", "unrecoverable", "error");
+runtime_case!(provider_exit_is_transient, "agent_failure", "agent/exited", "transient", "warn");
+runtime_case!(repeated_provider_stream_error_is_transient, "repeated_stream_error", "agent/malformed", "transient", "warn");
+runtime_case!(provider_permission_refusal_is_correctable, "permission_denied", "agent/not-authorized/forbidden", "correctable", "error");
+runtime_case!(incomplete_tasks_are_unrecoverable, "incomplete_subagents", "session/incomplete", "unrecoverable", "error");
+runtime_case!(generic_action_is_an_author_correctable_failure, "set_frontmatter", "lifecycle/failed", "correctable", "error");
 
 #[test]
-fn legacy_aliases_mirror_category_and_code_across_classifiable_sources() {
-    // The spec contract: for every classifiable source, `err.kind` reads as
-    // `err.category` and `err.variant` reads as `err.code`. Cover all three
-    // typed-Diagnostic builders plus the label-only `from_code` path.
-    let classifiable = [
-        LifecycleErrorInfo::from_composition_error(&CompositionError::NoRunnableProviders),
-        LifecycleErrorInfo::from_harness_error(&HarnessError::ShellCommandDenied {
-            command: "rm -rf /".to_string(),
-        }),
-        LifecycleErrorInfo::from_claudine_error(&ClaudineError::ProviderNotAvailable(
-            "codex".to_string(),
-        )),
-        LifecycleErrorInfo::from_action_failure("rate_limit", "slow down"),
-    ];
-    for info in classifiable {
-        let value = info.to_value();
-        assert_eq!(
-            value.get("kind"),
-            value.get("category"),
-            "err.kind must alias err.category"
-        );
-        assert_eq!(
-            value.get("variant"),
-            value.get("code"),
-            "err.variant must alias err.code"
-        );
+fn provider_observations_keep_their_grade_in_a_failed_iteration() {
+    use crate::composition::lifecycle::runtime::IterationSummarySignals;
+    use crate::stream::summary::StreamExecutionSummary;
+    use claudine_catalog_types::{CapScope, Quantity, SignalEvent, SignalSource, Unit};
+
+    for (label, signal, expected_code, disposition) in [
+        ("rate_limit", SignalEvent::RateLimited {
+            status_code: Some(429), reset_at: None, retry_after: None, message: Some("slow down".into()),
+        }, "agent/rate-limited", "throttled"),
+        ("quota_exceeded", SignalEvent::UsageCapped {
+            model: CapScope::All, timeframe: Some(Quantity { value: 604800.0, unit: Unit::DurationSecs }),
+            remaining: None, lifts_at: None, message: Some("weekly cap".into()),
+        }, "agent/plan-capped/weekly", "throttled"),
+        ("step_timeout", SignalEvent::StalledGeneration { message: Some("no output yet".into()) },
+            "session/timed-out/silence", "transient"),
+    ] {
+        let mut info = LifecycleErrorInfo::from_action_failure(label, "reported failure");
+        assert_eq!(info.to_value()["severity"], "warn", "{label}");
+        let mut iteration = IterationSummarySignals::from_summary(&StreamExecutionSummary {
+            is_error: true, exit_code: 1, error_kind: Some(label.into()), ..Default::default()
+        });
+        let mut sink = crate::signals::SignalSink::new();
+        sink.emit(signal, SignalSource::Stream);
+        let captured = sink.signals()[0].user_event().unwrap();
+        iteration.apply_observed_events(sink.signals());
+        info.event = iteration.event;
+
+        let value = assert_event(&info, expected_code, disposition);
+        assert_eq!(value["severity"], "error", "{value:#}");
+        assert!(std::sync::Arc::ptr_eq(&captured, &info.user_event().unwrap()));
     }
 }
 
 #[test]
-fn generic_action_verb_projects_only_legacy_aliases() {
-    // A generic lifecycle action verb (not an error_kind) is not
-    // classifiable, so no facet keys appear — only the legacy aliases.
-    // Compatibility decision: with no faceted equivalent to alias,
-    // `err.kind`/`err.variant` fall back to the internal source-type/verb
-    // labels so the failure stays observable during migration.
-    let info = LifecycleErrorInfo::from_action_failure("set_frontmatter", "boom");
+fn event_optional_retry_fields_are_omitted_when_unknown() {
+    let value = assert_event(&LifecycleErrorInfo::from_action_failure("rate_limit", "slow down"), "agent/rate-limited", "throttled");
+    assert_eq!(value["severity"], "warn", "{value:#}");
+    assert!(value.get("retry_at").is_none());
+    assert!(value["detail"].get("reset_at").is_none());
+    assert!(value["detail"].get("retry_after_ms").is_none());
+}
+
+#[test]
+fn a_hand_built_unclassified_snapshot_cannot_reintroduce_aliases() {
+    let info = LifecycleErrorInfo { kind: "LifecycleAction", variant: "x".into(), msg: "message".into(), snapshot: None,
+        property: None, reason: crate::composition::LifecycleEvaluationReason::Expression, cause: None, event: Default::default() };
     let value = info.to_value();
-    assert_eq!(value.get("kind"), Some(&json!("LifecycleAction")));
-    assert_eq!(value.get("variant"), Some(&json!("set_frontmatter")));
-    assert!(value.get("code").is_none(), "no facets for a generic verb");
-    assert!(value.get("category").is_none());
-    assert!(value.get("severity").is_none(), "severity is facet-gated");
-    assert!(value.get("detail").is_none());
-    // The promoted sugar derives from facets, so it is absent too — a
-    // facet-less verb projects only the legacy aliases (catalog §2.6).
-    assert!(value.get("is_transient").is_none());
-    assert!(value.get("is_throttled").is_none());
-    assert!(value.get("is_correctable").is_none());
-    assert!(value.get("reset_at").is_none());
-    assert!(value.get("retry_after_ms").is_none());
-}
-
-#[test]
-fn harness_error_projects_diagnostic_facets() {
-    // The "harness" failure surface: a HarnessError now carries facets.
-    let info = LifecycleErrorInfo::from_harness_error(&HarnessError::ShellCommandDenied {
-        command: "rm -rf /".to_string(),
-    });
-    let value = info.to_value();
-    // `kind`/`variant` are the deprecated aliases of `category`/`code`.
-    assert_eq!(value.get("kind"), Some(&json!("composition")));
-    assert_eq!(value.get("variant"), Some(&json!("composition.shell_expansion")));
-    assert_eq!(value.get("code"), Some(&json!("composition.shell_expansion")));
-    assert_eq!(value.get("category"), Some(&json!("composition")));
-    assert_eq!(value.get("disposition"), Some(&json!("correctable")));
-    assert_eq!(value.get("origin"), Some(&json!("author")));
-    assert_eq!(value.get("severity"), Some(&json!("error")));
-    assert_eq!(value["detail"]["command"], json!("rm -rf /"));
-}
-
-#[test]
-fn claudine_provider_error_projects_provider_facets() {
-    // The "provider" + "top-level Claudine" surface, via `from_claudine_error`.
-    let info = LifecycleErrorInfo::from_claudine_error(&ClaudineError::ProviderNotAvailable(
-        "codex".to_string(),
-    ));
-    let value = info.to_value();
-    // `kind` is the deprecated alias of `category`.
-    assert_eq!(value.get("kind"), Some(&json!("provider")));
-    assert_eq!(value.get("code"), Some(&json!("provider.unavailable")));
-    assert_eq!(value.get("category"), Some(&json!("provider")));
-    assert_eq!(value.get("origin"), Some(&json!("environment")));
-    assert_eq!(value["detail"]["provider"], json!("codex"));
-}
-
-#[test]
-fn claudine_io_error_projects_io_facets() {
-    // A top-level Claudine io failure projects an `io.*` code.
-    let info = LifecycleErrorInfo::from_claudine_error(&ClaudineError::Io(
-        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
-    ));
-    let value = info.to_value();
-    assert_eq!(value.get("code"), Some(&json!("io.permission_denied")));
-    assert_eq!(value.get("category"), Some(&json!("io")));
-}
-
-#[test]
-fn action_failure_error_kind_projects_cap_facets() {
-    // The "cap" surface: a provider rate-limit reaches the lifecycle `err`
-    // as an `error_kind` string carried through `from_action_failure`.
-    let info = LifecycleErrorInfo::from_action_failure("rate_limit", "slow down");
-    let value = info.to_value();
-    assert_eq!(value.get("code"), Some(&json!("cap.rate_limit")));
-    assert_eq!(value.get("category"), Some(&json!("cap")));
-    assert_eq!(value.get("disposition"), Some(&json!("throttled")));
-    assert_eq!(value.get("origin"), Some(&json!("provider")));
-}
-
-#[test]
-fn action_failure_error_kind_projects_timeout_facets() {
-    // The "timeout" surface.
-    let info = LifecycleErrorInfo::from_action_failure("step_timeout", "30m of silence");
-    let value = info.to_value();
-    assert_eq!(value.get("code"), Some(&json!("timeout.step_silence")));
-    assert_eq!(value.get("category"), Some(&json!("timeout")));
-}
-
-#[test]
-fn action_failure_error_kind_projects_runaway_facets() {
-    // The "runaway" surface.
-    let info = LifecycleErrorInfo::from_action_failure("runaway_volume", "flood");
-    let value = info.to_value();
-    assert_eq!(value.get("code"), Some(&json!("runaway.volume")));
-    assert_eq!(value.get("category"), Some(&json!("runaway")));
-    assert_eq!(value.get("disposition"), Some(&json!("unrecoverable")));
-}
-
-#[test]
-fn action_failure_error_kind_projects_provider_facets() {
-    // The "provider" run surface, via an `agent_failure` error_kind.
-    let info = LifecycleErrorInfo::from_action_failure("agent_failure", "exit 1");
-    let value = info.to_value();
-    assert_eq!(value.get("code"), Some(&json!("provider.exited")));
-    assert_eq!(value.get("category"), Some(&json!("provider")));
-}
-
-#[test]
-fn action_failure_error_kind_projects_incomplete_subagent_facets() {
-    // The ratified lifecycle-stack identity for the silent-success shape. The
-    // machine label stays `incomplete_subagents` on the summary; here it must
-    // resolve to a real catalog row rather than falling back to the facet-less
-    // `LifecycleAction` label a `when:` clause cannot usefully match.
-    let info = LifecycleErrorInfo::from_action_failure(
-        "incomplete_subagents",
-        "2 sub-agent tasks did not complete: commit-alpha (stopped), commit-beta (stopped)",
-    );
-    let value = info.to_value();
-    assert_eq!(
-        value.get("code"),
-        Some(&json!("provider.incomplete_subagents"))
-    );
-    assert_eq!(value.get("category"), Some(&json!("provider")));
-    assert_eq!(value.get("disposition"), Some(&json!("unrecoverable")));
-    assert_eq!(value.get("origin"), Some(&json!("provider")));
-    assert_eq!(value.get("severity"), Some(&json!("error")));
-    // `kind`/`variant` are the deprecated spellings of `category`/`code`; the
-    // old facet-less `LifecycleAction` fallback must be gone.
-    assert_eq!(value.get("kind"), Some(&json!("provider")));
-    assert_eq!(
-        value.get("variant"),
-        Some(&json!("provider.incomplete_subagents"))
-    );
-    // Fail-fast: no generic retry handler may pick this up.
-    assert_eq!(value.get("is_transient"), Some(&json!(false)));
-    assert_eq!(value.get("is_throttled"), Some(&json!(false)));
-    assert_eq!(value.get("is_correctable"), Some(&json!(false)));
-}
-
-#[test]
-fn severity_projects_for_classifiable_errors() {
-    // Typed-Diagnostic path: a correctable composition error defaults to
-    // `error` severity (catalog §1).
-    let value =
-        LifecycleErrorInfo::from_composition_error(&CompositionError::NoRunnableProviders)
-            .to_value();
-    assert_eq!(value.get("severity"), Some(&json!("error")));
-
-    // Label-only `from_code` path: a throttled cap defaults to `warning`.
-    let value = LifecycleErrorInfo::from_action_failure("rate_limit", "slow down").to_value();
-    assert_eq!(value.get("disposition"), Some(&json!("throttled")));
-    assert_eq!(value.get("severity"), Some(&json!("warning")));
-}
-
-#[test]
-fn throttled_cap_promotes_is_throttled_and_null_cap_fields() {
-    // A rate-limit cap reaches `err` via `from_action_failure`, so its
-    // facets come from the `from_code` path → `detail` is `Null`. The
-    // predicate sugar reflects the throttled disposition; the cap fields
-    // promote to `null` because the label can't reconstruct them.
-    let info = LifecycleErrorInfo::from_action_failure("rate_limit", "slow down");
-    let value = info.to_value();
-    assert_eq!(value.get("disposition"), Some(&json!("throttled")));
-    assert_eq!(value.get("is_throttled"), Some(&json!(true)));
-    assert_eq!(value.get("is_transient"), Some(&json!(false)));
-    assert_eq!(value.get("is_correctable"), Some(&json!(false)));
-    assert_eq!(value.get("reset_at"), Some(&Value::Null));
-    assert_eq!(value.get("retry_after_ms"), Some(&Value::Null));
-}
-
-#[test]
-fn transient_error_promotes_is_transient_only() {
-    let info = LifecycleErrorInfo::from_action_failure("step_timeout", "30m of silence");
-    let value = info.to_value();
-    assert_eq!(value.get("disposition"), Some(&json!("transient")));
-    assert_eq!(value.get("is_transient"), Some(&json!(true)));
-    assert_eq!(value.get("is_throttled"), Some(&json!(false)));
-    assert_eq!(value.get("is_correctable"), Some(&json!(false)));
-}
-
-#[test]
-fn correctable_error_promotes_is_correctable_only() {
-    // A composition error is `correctable`; its `detail` carries no cap
-    // fields, so `reset_at`/`retry_after_ms` promote to `null`.
-    let value =
-        LifecycleErrorInfo::from_composition_error(&CompositionError::NoRunnableProviders)
-            .to_value();
-    assert_eq!(value.get("disposition"), Some(&json!("correctable")));
-    assert_eq!(value.get("is_correctable"), Some(&json!(true)));
-    assert_eq!(value.get("is_transient"), Some(&json!(false)));
-    assert_eq!(value.get("is_throttled"), Some(&json!(false)));
-    assert_eq!(value.get("reset_at"), Some(&Value::Null));
-    assert_eq!(value.get("retry_after_ms"), Some(&Value::Null));
-}
-
-#[test]
-fn cap_detail_promotes_reset_at_and_retry_after_ms_to_top_level() {
-    // No typed `Diagnostic` reconstructs a cap `detail` (the cap codes reach
-    // `err` via the label-only `from_code` path), so hand-build facets whose
-    // `detail` carries the cap fields and assert they promote out of detail.
-    let info = LifecycleErrorInfo {
-        kind: "LifecycleAction",
-        variant: "rate_limit".to_string(),
-        msg: "slow down".to_string(),
-        snapshot: Some(Box::new(snapshot_with(
-            "cap.rate_limit",
-            "cap",
-            "throttled",
-            "provider",
-            "warning",
-            json!({
-                "provider": "claude",
-                "reset_at": "2026-06-28T17:30:00Z",
-                "retry_after_ms": 5_400_000u64,
-            }),
-        ))),
-        property: None,
-        reason: crate::composition::LifecycleEvaluationReason::Expression,
-        cause: None,
-    };
-    let value = info.to_value();
-    // Promoted to the top level …
-    assert_eq!(value.get("reset_at"), Some(&json!("2026-06-28T17:30:00Z")));
-    assert_eq!(value.get("retry_after_ms"), Some(&json!(5_400_000u64)));
-    assert_eq!(value.get("is_throttled"), Some(&json!(true)));
-    // … while `detail.*` stays canonical.
-    assert_eq!(value["detail"]["reset_at"], json!("2026-06-28T17:30:00Z"));
-    assert_eq!(value["detail"]["retry_after_ms"], json!(5_400_000u64));
-}
-
-#[test]
-fn null_detail_field_promotes_to_null() {
-    // A facet `detail` object that carries no cap fields yields `null`
-    // promoted values — not an error, per the null-sentinel convention.
-    let info = LifecycleErrorInfo {
-        kind: "LifecycleAction",
-        variant: "x".to_string(),
-        msg: "m".to_string(),
-        snapshot: Some(Box::new(snapshot_with(
-            "document.missing_frontmatter",
-            "document",
-            "correctable",
-            "provider",
-            "error",
-            json!({ "doc": "spec.md", "property": "status" }),
-        ))),
-        property: None,
-        reason: crate::composition::LifecycleEvaluationReason::Expression,
-        cause: None,
-    };
-    let value = info.to_value();
-    assert_eq!(value.get("reset_at"), Some(&Value::Null));
-    assert_eq!(value.get("retry_after_ms"), Some(&Value::Null));
-    assert_eq!(value.get("is_correctable"), Some(&json!(true)));
+    assert_eq!(value["message"], "message");
+    assert!(value.get("msg").is_none());
+    assert!(value.get("variant").is_none());
+    assert!(value.get("kind").is_none());
 }
 
 #[test]
@@ -501,6 +279,7 @@ fn the_catalog_supplies_err_and_timing_values() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let timing = LifecycleTiming {
         document_ms: Some(100),
@@ -508,7 +287,7 @@ fn the_catalog_supplies_err_and_timing_values() {
         step_ms: None,
     };
     let (_, globals) = catalog(LifecycleSignal::Failure, Some(&info), Some(&timing));
-    assert!(matches!(globals["err"], RuntimeBinding::Eager(ref err) if err["msg"] == "disk full"));
+    assert!(matches!(globals["err"], RuntimeBinding::Eager(ref err) if err["message"] == "disk full"));
     assert!(matches!(globals["timing"], RuntimeBinding::Eager(ref t) if t["document_ms"] == 100));
     assert!(
         !globals.contains_key("current"),
@@ -535,10 +314,11 @@ fn err_global_resolves_through_dm2_subtree() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let (view, globals) = catalog(LifecycleSignal::Failure, Some(&info), None);
     let state = state(json!({}));
-    let resolved = SubtreeCompose::new(&json!("{{err.msg}}"), &state)
+    let resolved = SubtreeCompose::new(&json!("{{err.message}}"), &state)
         .with_globals(globals)
         .with_binding_view(view)
         .compose()
@@ -577,10 +357,11 @@ fn fm_namespace_reaches_literal_err_property_through_dm2() {
         property: None,
         reason: crate::composition::LifecycleEvaluationReason::Expression,
         cause: None,
+        event: Default::default(),
     };
     let (view, globals) = catalog(LifecycleSignal::Failure, Some(&info), None);
     let state = state(json!({"err": "literal-value"}));
-    let resolved = SubtreeCompose::new(&json!("{{fm.err}} / {{err.msg}}"), &state)
+    let resolved = SubtreeCompose::new(&json!("{{fm.err}} / {{err.message}}"), &state)
         .with_globals(globals)
         .with_binding_view(view)
         .compose()
@@ -678,9 +459,9 @@ fn timing_from_instants_omits_total_ms_without_run_start() {
     assert!(timing.total_ms.is_none());
 }
 
-// --- Phase 5: one selection, hygienic `err.msg`, one-level `err.cause` ------
+// --- Phase 5: one selection, hygienic `err.message`, one-level `err.cause` ------
 
-/// `err.msg` feeds TTS, webhooks, and desktop notifications verbatim, so it is
+/// `err.message` feeds TTS, webhooks, and desktop notifications verbatim, so it is
 /// hygiened at the *constructor*, not at each producer. The nastiest input a
 /// producer can hand over — multi-line, escape-bearing, and long — must come
 /// out as one escape-free line that keeps every word.
@@ -690,8 +471,9 @@ fn err_msg_is_hygiened_for_a_hostile_action_failure() {
         "\u{1b}[31mboom\u{1b}[0m\nsecond line\r\nthird line\n{}",
         "x".repeat(500)
     );
-    let value = LifecycleErrorInfo::from_action_failure("shell", hostile).to_value();
-    let msg = value["msg"].as_str().expect("msg is a string");
+    let info = LifecycleErrorInfo::from_action_failure("shell", hostile);
+    let msg = info.msg.as_str();
+    assert_eq!(info.to_value()["detail"], serde_json::json!({"reason": "action_failed", "action": "shell"}));
 
     assert!(!msg.is_empty());
     assert!(!msg.contains('\u{1b}'), "escape bytes survived: {msg:?}");
@@ -700,7 +482,7 @@ fn err_msg_is_hygiened_for_a_hostile_action_failure() {
 }
 
 /// The same hygiene contract, asserted over every constructor that can reach
-/// `err.msg` — a typed error of each registered kind plus the facet-less
+/// `err.message` — a typed error of each registered kind plus the facet-less
 /// action-failure path.
 #[test]
 fn every_err_msg_producer_is_single_line_and_escape_free() {
@@ -739,7 +521,7 @@ fn every_err_msg_producer_is_single_line_and_escape_free() {
     ];
 
     for (name, info) in cases {
-        assert!(!info.msg.is_empty(), "`{name}` produced an empty err.msg");
+        assert!(!info.msg.is_empty(), "`{name}` produced an empty err.message");
         assert!(!info.msg.contains('\u{1b}'), "`{name}` leaked escapes: {:?}", info.msg);
         assert!(
             !info.msg.contains('\n') && !info.msg.contains('\r'),
@@ -814,7 +596,7 @@ fn err_cause_projects_one_level_of_registered_diagnostic() {
     // The transparent wrapper is walked through, so the *selected* diagnostic
     // is the inner one and it has no registered cause below it.
     let value = LifecycleErrorInfo::from_composition_error(&wrapped).to_value();
-    assert_eq!(value["code"], json!("composition.invalid_file_reference"));
+    assert_eq!(value["code"], json!("parameters/missing-file"));
     assert_eq!(value["cause"], Value::Null, "a leaf must project a null cause");
 
     // A semantic wrapper over a *registered* source projects that source.
@@ -837,7 +619,7 @@ fn err_cause_projects_one_level_of_registered_diagnostic() {
     let value = LifecycleErrorInfo::from_composition_error(&err).to_value();
     let cause = &value["cause"];
     assert!(cause.is_object(), "expected a projected cause, got {cause}");
-    assert_eq!(cause["code"], json!("composition.invalid_file_reference"));
+    assert_eq!(cause["code"], json!("parameters/missing-file"));
     assert!(cause["message"].as_str().is_some_and(|m| !m.is_empty()));
     // v1 exposes exactly one level: `err.cause.cause` is unrepresentable.
     assert!(
@@ -865,20 +647,19 @@ fn from_error_or_action_prefers_facets_and_falls_back_to_the_verb() {
         &CompositionError::FileNotFound("missing.md".to_string()),
     );
     let value = typed.to_value();
-    assert_eq!(value["code"], json!("composition.invalid_file_reference"));
-    // The deprecated aliases mirror the facets for a classifiable error.
-    assert_eq!(value["variant"], json!("composition.invalid_file_reference"));
-    assert_eq!(value["kind"], json!("composition"));
+    assert_eq!(value["code"], json!("parameters/missing-file"));
+    assert!(value.get("variant").is_none());
+    assert!(value.get("kind").is_none());
 
     let untyped =
         LifecycleErrorInfo::from_error_or_action("materialize", &std::io::Error::other("boom"));
     assert!(untyped.snapshot.is_none(), "std::io::Error is not a Claudine diagnostic");
     let value = untyped.to_value();
-    assert_eq!(value["variant"], json!("materialize"));
-    assert_eq!(value["kind"], json!("LifecycleAction"));
+    assert_eq!(value["code"], "lifecycle/failed");
+    assert!(value.get("variant").is_none());
 }
 
-/// A refusal under a long root keeps its complete text in `err.msg`, in the
+/// A refusal under a long root keeps its complete text in `err.message`, in the
 /// serialized snapshot, and in a snapshot restored into a live diagnostic.
 #[test]
 fn a_long_edit_refusal_keeps_its_complete_text_in_err_msg() {
@@ -901,11 +682,39 @@ fn a_long_edit_refusal_keeps_its_complete_text_in_err_msg() {
     assert!(full.contains(&format!("(root: {})", root.display())), "names the whole root: {full}");
     assert!(full.chars().count() > 240, "the fixture is longer than the removed 240-character limit: {full}");
     assert!(!full.contains('…'), "nothing is cut: {full}");
-    assert_eq!(info.to_value()["msg"], json!(full), "`err.msg` projects the complete text");
+    assert_eq!(info.to_value()["detail"]["reason"], "edit_failed");
+    assert_eq!(info.to_value()["detail"]["target"], biscuit_file::to_forward_slash_string(&target), "the event names the whole target");
+    assert_eq!(info.to_value()["cause"]["code"], "system/file/not-allowed");
+    assert_eq!(info.to_value()["cause"]["detail"]["path"], biscuit_file::to_forward_slash_string(&target));
     let snapshot = info.snapshot.as_deref().expect("a classified edit failure").clone();
     assert_eq!(snapshot.message, full);
     assert_eq!(serde_json::to_value(&snapshot).unwrap()["message"], json!(full), "the complete text is serialized");
     let restored = crate::diagnostics::RestoredDiagnostic::new(snapshot.clone());
     assert_eq!(restored.to_string(), full, "a restored diagnostic renders the complete text");
     assert_eq!(DiagnosticSnapshot::from_diagnostic(&restored), snapshot, "re-projection is still a fixed point");
+}
+
+#[test]
+fn a_failed_edit_create_preserves_its_file_write_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.md");
+    let error = CompositionError::LifecycleEditFailed {
+        source_path: dir.path().join("doc.md"),
+        property: "start[0].edit".into(),
+        target: path.clone(),
+        error: Box::new(darkmatter::editor::EditError::Io {
+            operation: "create",
+            path: path.clone(),
+            source: std::io::Error::other("creation failed"),
+        }),
+    };
+    let info = LifecycleErrorInfo::from_composition_error(&error);
+    let value = info.to_value();
+    assert_eq!(value["code"], "lifecycle/failed", "{value}");
+    assert_eq!(value["detail"]["property"], "start[0].edit", "{value}");
+    assert_eq!(value["detail"]["target"], biscuit_file::to_forward_slash_string(&path), "{value}");
+    assert_eq!(value["location"]["file"], biscuit_file::to_forward_slash_string(&dir.path().join("doc.md")), "{value}");
+    assert_eq!(value["cause"]["code"], "system/file/not-writable", "{value}");
+    assert_eq!(value["cause"]["detail"]["operation"], "create", "{value}");
+    assert_eq!(value["cause"]["detail"]["path"], biscuit_file::to_forward_slash_string(&path), "{value}");
 }

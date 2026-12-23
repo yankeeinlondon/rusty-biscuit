@@ -14,34 +14,46 @@
 #
 # A family's `entry` is an action written as a dictionary: a single-action
 # dictionary (a category, whose one verb takes its short or long form) or a
-# bundle of short forms. A stack root or a `then`/`else` body is a list or an
-# entry; a list item is an entry, a conditional, or a bare verb. Only a list
-# item may be a conditional, so every family's cycle runs stack -> item[] ->
-# conditional -> then/else -> stack through child values, and `entry`, which
-# is not recursive, is inlined at both of its references. A root or body
-# dictionary's `when` beside its actions passes these types, as a bundle's
-# did before single-action dictionaries were typed; validation refuses it
-# with the lifecycle parser's own placement rules, which it applies to every
-# action dictionary.
+# bundle of short forms. A stack root is a list, an entry, or one call
+# (`call-action`, `finalize: info('done')`); a `then`/`else` body
+# (`branch-stack`) is a list or an entry, never a call. A list item is an
+# entry, a conditional, a bare verb, or a call. Only a list item may be a
+# conditional, so every family's cycle runs branch-stack -> item[] ->
+# conditional -> then/else -> branch-stack through child values, and `entry`,
+# which is not recursive, is inlined at each of its references. A root or
+# body dictionary's `when` beside its actions passes these types, as a
+# bundle's did before single-action dictionaries were typed; validation
+# refuses it with the lifecycle parser's own placement rules, which it
+# applies to every action dictionary.
+#
+# `call-action` admits any text, malformed calls included: schema validation
+# hands every string at a stack slot to the lifecycle parser's own call
+# check, so a string match alone never accepts a call.
 #
 # A loop's loose verb keys are a bundle of short forms (`loop-bundle`) or a
 # single action in either form (`loop-single`, typed like a category), beside
 # the iteration controls, which `uncounted-keys` leaves out of its one-key
 # count. A `gate` never sits beside a loose verb, so only the bundle arm
-# declares it.
+# declares it; it is a stack root.
 #
 # The sequence container types (`step`, `task`, `group`) that import these
 # stacks live in sequence.yaml.
 kind: schema
 types:
-    bare-verb: "enum(stop, skip, error, retry, break, and, or, branch_exists_on_remote, ipv4, ipv6, remote_vendor) -> a zero-argument verb written as a bare list item"
+    bare-verb: "enum(stop, skip, error, retry, break, and, or, blast_radius, branch_exists_on_remote, get_public_symbols, ipv4, ipv6, remote_vendor) -> a zero-argument verb written as a bare list item"
+    call-action: "string(no-coerce) -> one action written as a call, such as info('done'); the lifecycle parser checks it"
     stack:
+        - item[]
+        - entry
+        - call-action
+    branch-stack:
         - item[]
         - entry
     item:
         - entry
         - conditional
         - bare-verb
+        - call-action
     entry:
         - communicate@./action.yaml
         - flow@./action.yaml
@@ -50,16 +62,21 @@ types:
         - bundle@./action.yaml
     conditional:
         when: "expression(required) -> the condition choosing then or else"
-        then: "stack(required) -> the actions to run when the condition holds"
-        else: "stack -> the actions to run when it does not"
+        then: "branch-stack(required) -> the actions to run when the condition holds"
+        else: "branch-stack -> the actions to run when it does not"
         no_error: "literal(false) -> filled by the default; `no_error` belongs on the actions in the body, and the parser refuses one written here"
     initialize-stack:
+        - initialize-item[]
+        - initialize-entry
+        - call-action
+    initialize-branch-stack:
         - initialize-item[]
         - initialize-entry
     initialize-item:
         - initialize-entry
         - initialize-conditional
         - bare-verb
+        - call-action
     initialize-entry:
         - communicate@./action.yaml
         - flow@./action.yaml
@@ -67,8 +84,8 @@ types:
         - initialize-bundle@./action.yaml
     initialize-conditional:
         when: "expression(required) -> the condition choosing then or else"
-        then: "initialize-stack(required) -> the actions to run when the condition holds"
-        else: "initialize-stack -> the actions to run when it does not"
+        then: "initialize-branch-stack(required) -> the actions to run when the condition holds"
+        else: "initialize-branch-stack -> the actions to run when it does not"
         no_error: "literal(false) -> filled by the default; `no_error` belongs on the actions in the body, and the parser refuses one written here"
     loop-action: "{ op: enum(increment, decrement, set, append, prepend, merge; required), prop: string(not-empty; required), value: unknown }"
     loop-action-entry:
@@ -92,7 +109,7 @@ types:
             - "number(integer; min(1)) -> the most iterations to run"
             - "interpolation@./action.yaml -> a cap such as {{ cap }}, resolved once before the loop starts"
         on_rate_limit: "enum(pause, abort, continue) -> what to do when the provider reports a rate limit; a document loop only"
-        gate: "stack -> the lifecycle stack run after each iteration; never beside loose verb keys"
+        gate: "stack -> the lifecycle stack run after each iteration, a list, a dictionary, or one call; never beside loose verb keys"
         no_error: "boolean(default(false)) -> keep the loop running when one of the loose actions fails"
         say: say-short@darkmatter:lifecycle
         speak: speak-short@darkmatter:lifecycle
@@ -142,6 +159,7 @@ types:
         as_unordered_list: as_unordered_list-short@darkmatter:lifecycle
         basename: basename-short@darkmatter:lifecycle
         basename_without_index: basename_without_index-short@darkmatter:lifecycle
+        blast_radius: blast_radius-short@darkmatter:lifecycle
         branch_exists_on_remote: branch_exists_on_remote-short@darkmatter:lifecycle
         camel_case: camel_case-short@darkmatter:lifecycle
         can_execute: can_execute-short@darkmatter:lifecycle
@@ -166,8 +184,11 @@ types:
         find_files: find_files-short@darkmatter:lifecycle
         find_first_index: find_first_index-short@darkmatter:lifecycle
         find_last_index: find_last_index-short@darkmatter:lifecycle
+        find_symbol: find_symbol-short@darkmatter:lifecycle
         first: first-short@darkmatter:lifecycle
         frontmatter: frontmatter-short@darkmatter:lifecycle
+        get_public_symbols: get_public_symbols-short@darkmatter:lifecycle
+        get_symbols: get_symbols-short@darkmatter:lifecycle
         has_agentic_cli: has_agentic_cli-short@darkmatter:lifecycle
         has_alias: has_alias-short@darkmatter:lifecycle
         has_binary: has_binary-short@darkmatter:lifecycle
@@ -403,6 +424,9 @@ types:
         basename_without_index:
             - basename_without_index-short@darkmatter:lifecycle
             - basename_without_index-long@darkmatter:lifecycle
+        blast_radius:
+            - blast_radius-short@darkmatter:lifecycle
+            - blast_radius-long@darkmatter:lifecycle
         branch_exists_on_remote:
             - branch_exists_on_remote-short@darkmatter:lifecycle
             - branch_exists_on_remote-long@darkmatter:lifecycle
@@ -475,12 +499,21 @@ types:
         find_last_index:
             - find_last_index-short@darkmatter:lifecycle
             - find_last_index-long@darkmatter:lifecycle
+        find_symbol:
+            - find_symbol-short@darkmatter:lifecycle
+            - find_symbol-long@darkmatter:lifecycle
         first:
             - first-short@darkmatter:lifecycle
             - first-long@darkmatter:lifecycle
         frontmatter:
             - frontmatter-short@darkmatter:lifecycle
             - frontmatter-long@darkmatter:lifecycle
+        get_public_symbols:
+            - get_public_symbols-short@darkmatter:lifecycle
+            - get_public_symbols-long@darkmatter:lifecycle
+        get_symbols:
+            - get_symbols-short@darkmatter:lifecycle
+            - get_symbols-long@darkmatter:lifecycle
         has_agentic_cli:
             - has_agentic_cli-short@darkmatter:lifecycle
             - has_agentic_cli-long@darkmatter:lifecycle
@@ -722,10 +755,15 @@ types:
     cancelled-stack:
         - cancelled-item[]
         - cancelled-entry
+        - call-action
+    cancelled-branch-stack:
+        - cancelled-item[]
+        - cancelled-entry
     cancelled-item:
         - cancelled-entry
         - cancelled-conditional
         - "enum(stop) -> stop, written as a bare list item"
+        - call-action
     cancelled-entry:
         - communicate@./action.yaml
         - cancelled-stop@./action.yaml
@@ -734,6 +772,6 @@ types:
         - cancelled-bundle@./action.yaml
     cancelled-conditional:
         when: "expression(required) -> the condition choosing then or else"
-        then: "cancelled-stack(required) -> the actions to run when the condition holds"
-        else: "cancelled-stack -> the actions to run when it does not"
+        then: "cancelled-branch-stack(required) -> the actions to run when the condition holds"
+        else: "cancelled-branch-stack -> the actions to run when it does not"
         no_error: "literal(false) -> filled by the default; `no_error` belongs on the actions in the body, and the parser refuses one written here"

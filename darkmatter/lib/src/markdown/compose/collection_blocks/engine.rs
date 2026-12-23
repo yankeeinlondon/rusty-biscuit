@@ -29,7 +29,7 @@ use super::scopes::authored_origin;
 use crate::markdown::compose::ComposeWarning;
 use crate::markdown::compose::call_precheck::condition_start;
 use crate::markdown::compose::expression::absence::Observation;
-use crate::markdown::compose::expression::evaluate_observed;
+use crate::markdown::compose::expression::{evaluate_observed_with_bindings, evaluate_with_bindings};
 use crate::markdown::compose::member_sites::BodyMembers;
 use super::types::{CollectionKind, CollectionRegion, QuotedExpression, SortOrder};
 use crate::markdown::compose::body_origin::{ExpansionWriter, ScopeRanges, Splice};
@@ -133,7 +133,8 @@ pub(crate) enum Halt {
     /// A failure; no partial result is produced.
     Failed(Box<MarkdownError>),
     /// A dry run could not evaluate a gate, source, or callback without an
-    /// effect or a value it does not have. The page block or collection it
+    /// effect or a value it does not have, or a reference check met a source
+    /// waiting on a command it never runs. The page block or collection it
     /// belongs to keeps its authored text and records the deferral, so this
     /// never leaves the traversal.
     Unavailable(Box<DeferralReason>),
@@ -227,8 +228,8 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     pub opener: AuthoredOpener<'a>,
     /// The report warnings and counters go to.
     pub report: &'a mut ComposeReport,
-    /// Asked before each gate; `true` ends the traversal with
-    /// [`Halt::Blocked`].
+    /// Asked before each gate and after a false one; `true` ends the
+    /// traversal with [`Halt::Blocked`].
     pub stop: &'a mut dyn FnMut(&ComposeReport) -> bool,
     /// Plans by region start, so a region invoked once per enclosing
     /// iteration parses its callbacks once.
@@ -242,6 +243,14 @@ pub(crate) struct Execution<'a, L: EvaluationLookup> {
     /// Whether this traversal only discovers the copies a body could have
     /// (see [`Self::new`]).
     discover: bool,
+    /// Reports a gate that is always false.
+    guards: Option<conditions::AuthoredGuards<'a>>,
+    /// The frontmatter keys whose command a reference check left unrun (see
+    /// [`Self::with_pending_outputs`]).
+    pending_outputs: Option<std::collections::HashSet<String>>,
+    /// The files bound to the source the innermost expanding region reads,
+    /// keyed from that source, which its item locals keep.
+    source_files: crate::markdown::compose::FileValueBindings,
 }
 
 /// The expansion of a body.
@@ -249,9 +258,12 @@ pub(crate) struct Expansion {
     pub output: String,
     pub splices: Vec<Splice>,
     pub scopes: ScopeRanges,
-    /// Output runs a dry run left as written and inert: a collection it
-    /// could not expand. Later stages read them as data.
+    /// Output runs a dry run or a reference check left as written and inert:
+    /// a collection it could not expand. Later stages read them as data.
     pub inert: Vec<Range<usize>>,
+    /// Output runs of `::block` regions a dry run could not decide, kept
+    /// with their directive lines; no inclusion in one is read.
+    pub unchecked: Vec<Range<usize>>,
 }
 
 impl<'a, L: EvaluationLookup> Execution<'a, L> {
@@ -286,7 +298,27 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             members: None,
             member_warnings: RefCell::new(Vec::new()),
             discover: !budget.is_charging(),
+            guards: None,
+            pending_outputs: None,
+            source_files: Default::default(),
         }
+    }
+
+    /// Leaves as written, like a dry run's unavailable source, a collection
+    /// whose source reads one of `pending`: frontmatter keys whose command
+    /// the reference check ahead of composition never runs, so they hold the
+    /// command's text. Only the run knows the items, and so the copies and
+    /// their inclusions. A discovery traversal reads every source as it is.
+    pub(crate) fn with_pending_outputs(mut self, pending: Option<std::collections::HashSet<String>>) -> Self {
+        self.pending_outputs = pending.filter(|pending| !pending.is_empty() && !self.discover);
+        self
+    }
+
+    /// Reports each reached gate `guards` proves always false. A discovery
+    /// traversal decides no gate.
+    pub(crate) fn with_guards(mut self, guards: Option<conditions::AuthoredGuards<'a>>) -> Self {
+        self.guards = guards.filter(|_| !self.discover);
+        self
     }
 
     /// Reports the undeclared members each gate and callback reaches through
@@ -315,8 +347,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         // Kept with a later failure, like every warning reported before it.
         self.flush_members();
         rendered?;
-        let (output, splices, scopes, inert) = writer.finish();
-        Ok(Expansion { output, splices, scopes, inert })
+        let crate::markdown::compose::body_origin::WrittenExpansion { output, splices, scopes, inert, unchecked } = writer.finish();
+        Ok(Expansion { output, splices, scopes, inert, unchecked })
     }
 
     fn render(
@@ -372,11 +404,14 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     // expansion can.
                     Err(Halt::Unavailable(reason)) => {
                         self.defer(DeferredConstruct::BlockCondition, *reason, expression, &region.span, region.start_line);
+                        let start = writer.len();
                         let opener = region.span.start..region.body_span.start;
                         writer.copy(self.content, opener.clone(), path).map_err(|error| self.exhausted(opener, error))?;
                         self.render(writer, region.body_span.clone(), &node.children, scope, path)?;
                         let closer = region.body_span.end..region.span.end;
-                        return writer.copy(self.content, closer.clone(), path).map_err(|error| self.exhausted(closer, error));
+                        writer.copy(self.content, closer.clone(), path).map_err(|error| self.exhausted(closer, error))?;
+                        writer.mark_unchecked(start);
+                        return Ok(());
                     }
                     Err(halt) => return Err(self.in_iteration(halt, span, path)),
                 }
@@ -403,8 +438,9 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
 
     /// Evaluates a `when` condition in `scope`: its context warnings are
     /// reported and `stop` is asked before it runs, as page blocks do. Its
-    /// reached undeclared members are reported after it runs; `start` is the
-    /// body offset of its first byte.
+    /// reached undeclared members, and an always-false warning, are reported
+    /// after it runs, and `stop` is asked again when it is false; `start` is
+    /// the body offset of its first byte.
     fn condition(
         &mut self,
         expression: &str,
@@ -434,9 +470,17 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
             return Err(Halt::Blocked);
         }
         let mut observation = Observation::default();
+        let gate = conditions::Gate::Region(directive);
         let verdict = match scope {
-            Some(scope) => site.evaluate(expression, &ScopedLookup::new(lookup, Arc::clone(scope)), &mut observation),
-            None => site.evaluate(expression, lookup, &mut observation),
+            Some(scope) => site.evaluate_gate(
+                expression,
+                &ScopedLookup::new(lookup, Arc::clone(scope)),
+                &mut observation,
+                self.guards,
+                gate,
+                self.report,
+            ),
+            None => site.evaluate_gate(expression, lookup, &mut observation, self.guards, gate, self.report),
         };
         // A failing gate still reports what it read before failing.
         self.report.add_unknown_root_candidates("condition", std::mem::take(&mut observation.roots), |_| {
@@ -444,6 +488,10 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         });
         if let Some(members) = &self.members {
             self.report.add_warnings(members.warnings(start, expression, &mut observation));
+        }
+        // A false gate may have reported itself always false.
+        if matches!(verdict, Ok(false)) && (self.stop)(self.report) {
+            return Err(Halt::Blocked);
         }
         verdict.map_err(|error| match &error {
             conditions::ConditionError::Eval { cause, .. } if let Some(reason) = cause.unavailable_reason() => {
@@ -475,6 +523,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 failed(CollectionError::InvalidCallback {
                     site: self.site(quoted.span.clone(), &IterationPath::empty()),
                     message: error.to_string(),
+                    rule: crate::markdown::compose::expression::CallbackRule::Syntax(error.failure),
                 })
             })?;
             Ok(Located {
@@ -581,6 +630,18 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         }
 
         let reference = header.source.value.as_str();
+        if let Some(pending) = &self.pending_outputs
+            && crate::markdown::compose::shell_expansion::template::candidate::reads_pending_target(
+                &format!("{{{{ {reference} }}}}"),
+                pending,
+                scope.map(Arc::as_ref),
+            )
+        {
+            // Only a reference check sets `pending_outputs`, and it records no
+            // deferral (it has no passive session), so the reason is never
+            // published; the source stands in for the command it waits on.
+            return Err(Halt::Unavailable(Box::new(DeferralReason::Command { command: reference.to_string() })));
+        }
         let value = match self.evaluate(scope, &Expr::Variable(reference.to_string())) {
             Ok(value) => value,
             Err(_) if self.discover => return Ok(()),
@@ -595,13 +656,22 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     kind: region.kind,
                     reference: reference.to_string(),
                     message: format!("`{reference}`: {error}"),
+                    actual_type: error.kind().to_string(),
+                    declared: false,
                 }));
             }
         };
 
+        let files = match scope {
+            Some(scope) => ScopedLookup::new(self.lookup, Arc::clone(scope)).file_bindings(reference),
+            None => self.lookup.file_bindings(reference),
+        };
+        // A nested region reads its own source; this one's comes back after.
+        let outer = std::mem::replace(&mut self.source_files, files);
         writer.open_expansion();
         let outcome = self.iterate(writer, region, node, plan, &source, scope, path);
         writer.close_expansion();
+        self.source_files = outer;
         outcome
     }
 
@@ -620,6 +690,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 return Err(failed(CollectionError::InvalidCallback {
                     site: self.site(located.span.clone(), path),
                     message: protected.to_string(),
+                    rule: crate::markdown::compose::expression::CallbackRule::ProtectedName(protected),
                 }));
             }
         }
@@ -654,30 +725,78 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         span: &Range<usize>,
         path: &IterationPath,
     ) -> Result<Arc<LexicalScope>, Halt> {
-        let bindings = match pattern {
-            BindingPattern::Identifier(name) => vec![(name.clone(), entry.retained(), OverrideOrigin::Data)],
+        use crate::markdown::compose::{EvaluatedValue, ValuePathSegment};
+        // The item keeps the files bound to it in the source.
+        let item = match entry.key() {
+            Some(key) => ValuePathSegment::Key(key.to_string()),
+            None => ValuePathSegment::Index(entry.index()),
+        };
+        let files = self.source_files.select(std::slice::from_ref(&item));
+        // A dictionary entry is the object `{key, value}`: the files bound to
+        // the source's value sit under its `value` member, and its `key`
+        // binds none.
+        let value_member = [ValuePathSegment::Key("value".to_string())];
+        let item_files = match entry.key() {
+            Some(_) => files.prefixed(&value_member),
+            None => files,
+        };
+        let bindings: Vec<(String, EvaluatedValue)> = match pattern {
+            BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(entry.retained(), item_files))],
             BindingPattern::Fields(fields) => fields
                 .iter()
                 .map(|name| {
+                    let at = [ValuePathSegment::Key(name.clone())];
                     entry
                         .field(name)
-                        .map(|value| (name.clone(), value.into_owned(), OverrideOrigin::Data))
-                        .ok_or_else(|| self.missing_field(name, span, path))
+                        .map(|value| (name.clone(), EvaluatedValue::new(value.into_owned(), item_files.select(&at))))
+                        .ok_or_else(|| self.missing_field("item", name, span, path))
                 })
                 .collect::<Result<_, _>>()?,
         };
-        Ok(frame(parent, bindings))
+        if bindings.iter().all(|(_, value)| value.bindings().is_empty()) {
+            let plain = bindings.into_iter().map(|(name, value)| (name, value.into_value(), OverrideOrigin::Data)).collect();
+            return Ok(frame(parent, plain));
+        }
+        Ok(match parent {
+            Some(parent) => parent.child_tracked(bindings),
+            None => LexicalScope::new_tracked(bindings),
+        })
     }
 
-    /// Binds `pattern` to a computed value (a map result).
+    /// Binds `pattern` to a computed value (a map result), with the files
+    /// its leaves are bound to.
     fn bind_value(
         &self,
         parent: Option<&Arc<LexicalScope>>,
         pattern: &BindingPattern,
-        value: Value,
+        mapped: crate::markdown::compose::EvaluatedValue,
         span: &Range<usize>,
         path: &IterationPath,
     ) -> Result<Arc<LexicalScope>, Halt> {
+        use crate::markdown::compose::{EvaluatedValue, ValuePathSegment};
+        let (value, files) = mapped.into_parts();
+        if !files.is_empty() {
+            let tracked: Vec<(String, EvaluatedValue)> = match pattern {
+                BindingPattern::Identifier(name) => vec![(name.clone(), EvaluatedValue::new(value, files))],
+                BindingPattern::Fields(fields) => match value.as_object() {
+                    Some(object) => fields
+                        .iter()
+                        .map(|name| {
+                            let at = [ValuePathSegment::Key(name.clone())];
+                            object
+                                .get(name)
+                                .map(|found| (name.clone(), EvaluatedValue::new(found.clone(), files.select(&at))))
+                                .ok_or_else(|| self.missing_field("body", name, span, path))
+                        })
+                        .collect::<Result<_, _>>()?,
+                    None => return self.bind_value(parent, pattern, EvaluatedValue::plain(value), span, path),
+                },
+            };
+            return Ok(match parent {
+                Some(parent) => parent.child_tracked(tracked),
+                None => LexicalScope::new_tracked(tracked),
+            });
+        }
         let bindings = match pattern {
             BindingPattern::Identifier(name) => vec![(name.clone(), value, OverrideOrigin::Data)],
             BindingPattern::Fields(fields) => {
@@ -689,6 +808,10 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                             describe(&value),
                             fields.join(", ")
                         ),
+                        mismatch: super::error::PatternFailure {
+                            rule: super::error::PatternRule::NotAnObject, role: "body", field: None,
+                            entry_type: Some(kind(&value).to_string()),
+                        },
                     }));
                 };
                 fields
@@ -697,7 +820,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                         object
                             .get(name)
                             .map(|found| (name.clone(), found.clone(), OverrideOrigin::Data))
-                            .ok_or_else(|| self.missing_field(name, span, path))
+                            .ok_or_else(|| self.missing_field("body", name, span, path))
                     })
                     .collect::<Result<_, _>>()?
             }
@@ -705,10 +828,13 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         Ok(frame(parent, bindings))
     }
 
-    fn missing_field(&self, name: &str, span: &Range<usize>, path: &IterationPath) -> Halt {
+    fn missing_field(&self, role: &'static str, name: &str, span: &Range<usize>, path: &IterationPath) -> Halt {
         failed(CollectionError::PatternMismatch {
             site: self.site(span.clone(), path),
             message: format!("the item has no field `{name}`"),
+            mismatch: super::error::PatternFailure {
+                rule: super::error::PatternRule::MissingField, role, field: Some(name.to_string()), entry_type: None,
+            },
         })
     }
 
@@ -720,12 +846,25 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         entry: &SourceEntry<'_>,
         path: &IterationPath,
     ) -> Result<Value, Halt> {
+        self.call_tracked(located, parent, entry, path).map(crate::markdown::compose::EvaluatedValue::into_value)
+    }
+
+    /// [`Self::call`], keeping the files the result's leaves are bound to:
+    /// a mapper that returns its item, or a member of it, unchanged keeps
+    /// the item's files; one that builds new text binds none.
+    fn call_tracked(
+        &self,
+        located: &Located,
+        parent: Option<&Arc<LexicalScope>>,
+        entry: &SourceEntry<'_>,
+        path: &IterationPath,
+    ) -> Result<crate::markdown::compose::EvaluatedValue, Halt> {
         let frame = self.bind_entry(parent, &located.callback.pattern, entry, &located.span, path)?;
         let lookup = ScopedLookup::new(self.lookup, frame);
         let value = match &self.members {
             Some(members) => {
                 let mut observation = Observation::default();
-                let value = evaluate_observed(&located.callback.body, &lookup, &mut observation);
+                let value = evaluate_observed_with_bindings(&located.callback.body, &lookup, &mut observation);
                 let mut pending = self.member_warnings.borrow_mut();
                 // Every item reaches the same sites; keep each warning once.
                 for warning in members.warnings(located.start, &located.text, &mut observation) {
@@ -735,7 +874,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 }
                 value
             }
-            None => evaluate(&located.callback.body, &lookup),
+            None => evaluate_with_bindings(&located.callback.body, &lookup),
         };
         value.map_err(|cause| self.callback_failure(located.span.clone(), path, cause))
     }
@@ -756,6 +895,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 return Err(failed(CollectionError::InvalidSortKey {
                     site: self.site(located.span.clone(), path),
                     message: format!("the sort key is {}; a key must be a number or a string", describe(other)),
+                    found: describe(other).trim_start_matches("an ").trim_start_matches("a ").to_string(),
+                    earlier: None,
                 }));
             }
         };
@@ -769,6 +910,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     key.kind(),
                     first.kind()
                 ),
+                found: key.kind().to_string(),
+                earlier: Some(first.kind()),
             }));
         }
         Ok(key)
@@ -892,7 +1035,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         };
         let bound = match (region.kind, positional) {
             (CollectionKind::Map, Some(mapper)) => self
-                .call(mapper, scope, entry, item)
+                .call_tracked(mapper, scope, entry, item)
                 .and_then(|mapped| self.bind_value(scope, &plan.body_pattern, mapped, &pattern_span, item)),
             _ => self.bind_entry(scope, &plan.body_pattern, entry, &pattern_span, item),
         };
@@ -914,6 +1057,18 @@ fn frame(parent: Option<&Arc<LexicalScope>>, bindings: Vec<(String, Value, Overr
     match parent {
         Some(parent) => parent.child_with_origins(bindings),
         None => LexicalScope::with_origins(bindings),
+    }
+}
+
+/// The value's JSON kind as a type name, for an event's `entry_type`.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 

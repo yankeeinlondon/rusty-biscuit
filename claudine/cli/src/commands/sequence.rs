@@ -7,7 +7,7 @@ use claudine::composition::{
     self, CompositionError, MarkdownLoadCause, ResolvedCompositionSource, SequenceExecutionOptions,
     SequenceShellCause, parse_interactive_hint,
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::Result;
 use tracing::info_span;
 
 use super::compose::SharedComposeArgs;
@@ -147,6 +147,20 @@ pub(crate) fn expand_shell_source(
     options: &claudine::harness::ShellApprovalOptions,
 ) -> std::result::Result<String, CompositionError> {
     let approved = claudine::harness::shell::validate_and_approve_command(command, options).map_err(|e| {
+        // Once the sequence's approval window closed, a command its recorded
+        // approvals lack is a late command, not a missing prompt.
+        if options.closed_approvals.is_some()
+            && matches!(e, claudine::harness::HarnessError::ShellApprovalUnavailable { .. })
+        {
+            return CompositionError::SequenceShellResolution {
+                command: command.to_string(),
+                task: "sequence source".into(),
+                approval_closed: true,
+                message: "introduced an unapproved command after sequence approval closed".into(),
+                source: None,
+                site: Box::new(claudine::composition::SequenceSite::at(source_file, "sequence")),
+            };
+        }
         // A refusal pre-flight would make speaks with pre-flight's identity
         // (`composition.shell_approval` and its `reason`), not the gate's.
         let source = match claudine::composition::preflight::shell_approval_refusal(
@@ -219,19 +233,16 @@ fn run_sequence_inner(
         args,
     } = args;
 
-    // Early validation: both flags share the same duration grammar.
     if let Some(ref raw) = shared.timeout {
-        claudine::harness::parse_timeout(raw, std::path::Path::new("<--timeout>"))
-            .wrap_err("invalid --timeout value")?;
+        crate::commands::compose::parse_duration_flag(raw, "--timeout", false)?;
     }
     shared.step_timeout_secs()?;
     shared.stall_timeout_secs()?;
 
     // The clap positionals hold the file and any setters before it; the
     // arguments after the file are owned once the file is read, below.
-    let file = super::compose::parse_composition_positionals(&args)?.file_ref.ok_or_else(|| {
-        eyre!("missing file reference: expected exactly one file reference plus optional key=value setters")
-    })?;
+    let file = super::compose::parse_composition_positionals(&args)?.file_ref
+        .ok_or(super::compose::CallerSetterError::MissingFile)?;
     let _interrupt_guard = super::compose::interrupt::install_user_interrupt_guard(&file);
     let stderr_is_tty = std::io::stderr().is_terminal()
         || std::env::var_os("FORCE_COLOR").is_some();
@@ -292,7 +303,9 @@ fn run_sequence_inner(
     // A `kind: group`/`group-catalog`/`task` document is never directly
     // executable — it runs only as (or inside) a sequence task. Catching it
     // here names the construct instead of reporting a missing `sequence:` key.
-    composition::reject_non_sequence_kind(&source)?;
+    // No setter is layered yet, so every property is the document's own.
+    composition::reject_non_sequence_kind(&source)
+        .map_err(|error| error.locate_sequence_refusal(&source, &Default::default(), stderr_is_tty))?;
     // Owned against the sequence document as authored (its own `$schema` and
     // `agent`); per-step providers never narrow the candidates.
     let owned_tokens = super::compose::ownership::own_caller_arguments(
@@ -303,7 +316,8 @@ fn run_sequence_inner(
     )?;
     let parsed = super::compose::parse_composition_positionals(&[args, owned_tokens].concat())?;
 
-    reject_sequence_interactive(&source)?;
+    reject_sequence_interactive(&source)
+        .map_err(|error| error.locate_sequence_refusal(&source, &Default::default(), stderr_is_tty))?;
 
 
     let _sequence_span = info_span!(
@@ -312,7 +326,13 @@ fn run_sequence_inner(
     )
     .entered();
 
-    let set_overrides = super::compose::project_caller_flags(&shared, parsed, &mut source, true)?;
+    let projection = super::compose::project_caller_flags(&shared, parsed, &source, true)?;
+    projection.apply_to_root(&mut source);
+    // A `prep` target's override values are the ones its call captured.
+    let set_overrides = match &shared.handed {
+        Some(handed) => handed.set_overrides.clone(),
+        None => projection.setters.clone(),
+    };
     // A setter supplies a value; the sequence's `$state`/`template` are its
     // plan, so a setter (or `--set` key) naming one, or a path under one, is
     // refused before anything reads it.
@@ -328,29 +348,49 @@ fn run_sequence_inner(
     // judges it (and a root `when:`) first, with the loop parser's messages.
     let document_root: serde_json::Map<String, serde_json::Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), value.clone())).collect();
-    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path)?;
+    // This run stops here, before any report locates the refusal, so the
+    // text already read places it at its authored token.
+    let supplied = super::compose::prep::layered_keys(set_overrides.as_ref());
+    let located = |error: CompositionError| {
+        error.locate_loop_refusal(&source, &supplied, stderr_is_tty).locate_sequence_refusal(&source, &supplied, stderr_is_tty)
+    };
+    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path).map_err(located)?;
     let authored = serde_json::Value::Object(authored_values);
-    let lifecycle = composition::lifecycle::parse_lifecycle_config(&authored, &source.resolved_path)?;
+    let lifecycle = composition::lifecycle::parse_lifecycle_config(&authored, &source.resolved_path).map_err(located)?;
     composition::lifecycle::bindings::reject_removed_sequence_reads(
         &source.resolved_path, composition::lifecycle::bindings::AuthoredDocument {
             frontmatter: &authored, body: source.markdown.content(),
             body_line_offset: source.markdown.frontmatter_line_count(),
         }, set_overrides.as_ref(), Some(&lifecycle),
-    )?;
+    )
+    .map_err(|error| error.locate_removed_read(&source, &supplied))?;
 
-    let shell_options = super::wrap::apply_composition_shell_overrides(
-        super::wrap::build_harness_shell_options(claudine::harness::CapturedPermissions::for_source(
-            &invocation,
-            source_context.file_resolution_context(),
-        )),
-        shared.yolo,
-    );
+    let shell_options = super::wrap::build_harness_shell_options(claudine::harness::CapturedPermissions::for_source(
+        &invocation,
+        source_context.file_resolution_context(),
+    ));
+    // The runner outlives `source`, which the schema cleanup below consumes.
+    let root_as_read = source.clone();
     let shell_runner = |command: &str, source_file: &std::path::Path| {
-        expand_shell_source(command, source_file, &shell_options)
+        expand_shell_source(command, source_file, &shell_options).map_err(|mut error| {
+            // A refused command the root's own `sequence` value wrote is
+            // placed at that value.
+            let written = document_root.get("sequence").and_then(serde_json::Value::as_str)
+                .and_then(|value| value.trim().strip_prefix("$(")?.strip_suffix(')'))
+                .is_some_and(|inner| inner.trim() == command);
+            if written
+                && source_file == root_as_read.resolved_path
+                && let CompositionError::SequenceShellFailed { site, source: SequenceShellCause::Refused { .. }, .. } = &mut error
+            {
+                **site = claudine::composition::SequenceSite::at(source_file, "sequence");
+                return error.locate_sequence_refusal(&root_as_read, &supplied, stderr_is_tty);
+            }
+            error
+        })
     };
 
-    let admitted = composition::sequence::admit_authored_sequence(&source)?;
-    composition::sequence::formal::formal_keys(&document_root, &source.resolved_path)?;
+    let admitted = composition::sequence::admit_authored_sequence(&source).map_err(located)?;
+    composition::sequence::formal::formal_keys(&document_root, &source.resolved_path).map_err(located)?;
     let sequence_id = composition::sequence::normalize::allocate_sequence_id(&source.resolved_path);
 
     let caller_input_records =
@@ -385,7 +425,7 @@ fn run_sequence_inner(
     if refused_prompt.is_some() {
         dropped_optionals.retain(|drop| drop.property != "prompt");
     }
-    emit_dropped_optional_warnings(&dropped_optionals);
+    emit_dropped_optional_warnings(&dropped_optionals, &authored_source.resolved_path, Some(&authored_source));
     // Composition reads the document without its `$state`/`template:` and its
     // inline containers' declarations; the plan is filled from the document
     // as authored. Every later re-read sheds them too
@@ -397,6 +437,7 @@ fn run_sequence_inner(
         yaml,
         admitted,
         shell_runner: &shell_runner,
+        projection,
     };
     super::compose::emit_trigger_warnings(invocation.trigger_findings(), shared.silent);
 
@@ -467,7 +508,7 @@ mod tests {
             max_iterations: None,
             on_rate_limit: None,
             caller_arguments: Default::default(),
-            set_records: Default::default(),
+            handed: None,
             provider_tail: Default::default(),
             provider_tail_notices: Default::default(),
         }
@@ -612,6 +653,36 @@ mod tests {
             } else {
                 assert_eq!(detail["suggestions"], serde_json::json!([]));
             }
+        }
+    }
+
+    /// A closed window's miss names the late command at the `sequence`
+    /// value, before any rule, cache, or handler could open it, and runs
+    /// nothing.
+    #[test]
+    fn a_closed_source_runner_refuses_a_command_its_recorded_approvals_lack() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("child.md");
+        fs::write(&source, "---\nsequence: \"$(git status)\"\n---\n").unwrap();
+        let home = dir.path().join("home");
+        let mut options = crate::commands::wrap::build_harness_shell_options(
+            claudine::harness::CapturedPermissions::of_snapshot(
+                &crate::commands::wrap::harness_orch::test_permissions::user_config(&home, &["prefix git"]),
+            ),
+        );
+        let mut recorded = darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals::new();
+        recorded.insert_exact("git --version".to_string());
+        options.closed_approvals = Some(recorded);
+
+        let error = expand_shell_source("git status", &source, &options).expect_err("a late command");
+
+        match error {
+            CompositionError::SequenceShellResolution { command, approval_closed, site, .. } => {
+                assert_eq!(command, "git status");
+                assert!(approval_closed);
+                assert_eq!(*site, claudine::composition::SequenceSite::at(&source, "sequence"));
+            }
+            other => panic!("expected a closed-window refusal, got {other:?}"),
         }
     }
 }

@@ -1,0 +1,88 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+  [TIME]
+┃ A substitution reads `nmae`, which has no value at run time and no type in
+┃ the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's
+┃ `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
+┃
+┃ doc.md:5
+┃ ▶ Hello {{ nmae }}.
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+    [TIME]
+  ┃ A substitution reads `nmae`, which has no value at run time and no type in
+  ┃ the document's `$schema`.
+  ┃
+  ┃ Check the spelling. If the value is optional, declare it in the document's
+  ┃ `$schema` so an empty value is expected.
+  ┃
+  ┃ The read produced `null`, so the substitution rendered as empty text.
+  ┃
+  ┃ doc.md:5
+  ┃ ▶ Hello {{ nmae }}.
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 0 errors and 1 warning; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Hello .
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "interpolate/undefined-untyped",
+      "type": "interpolate",
+      "subtype": "undefined-untyped",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 5
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "name": "nmae",
+        "site": "interpolation",
+        "consequence": "null",
+        "certain": true
+      },
+      "title": "Undefined Variable: nmae",
+      "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
+    }
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

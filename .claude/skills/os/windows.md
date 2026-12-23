@@ -280,6 +280,25 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
   Claudine CLI tests install the fake provider with
   `CliProcessFixture::install_fake_provider`, which links this way.
+- **Some tests' processes start slowly on `build-win`, and Nextest starts
+  them one after another.** For 17 of the 20 tests of Darkmatter's
+  `base_schema_end_to_end`, 0.18-0.47 s (sometimes 2.0 s) passed between
+  the process's creation and the first line of the test, with under 16 ms of
+  CPU; the same three tests always started in about 16 ms, in three runs, and
+  the tests of the modules before and after started at once. Each next
+  process was created only when the previous one reached its test, so with
+  ten slots a test's reported time included up to nine other launches:
+  5-8.5 s in a package run for tests whose bodies take 0-0.7 s. What delays
+  those launches is not identified (same executable; only the test name on
+  the command line differs). A Windows-only Nextest test group of three
+  bounds it (`darkmatter-windows-base-schema` in `.config/nextest.toml`);
+  the `rust-testing` skill's `test-speed.md` has the probe.
+- **A default-profile Nextest override reaches the rig's `ci` profile.**
+  `platform = { host = "cfg(windows)" }` on a `[[profile.default.overrides]]`
+  entry took effect in `just cross-check --os windows`; `--test-threads N` and
+  `--success-output final` pass through as extra arguments (the expected-test
+  listing step prints an `unexpected argument` error for them and the run
+  proceeds).
 - **A direct process launch needs a standalone executable.** `echo` is a
   `cmd.exe` built-in on native Windows. A fixture for an approved `::shell echo`
   expansion still needs `CliProcessFixture::install_echo()` so the command can

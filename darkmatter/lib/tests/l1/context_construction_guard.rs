@@ -24,6 +24,13 @@ const ALLOWLIST: &[Allowance] = &[
     ),
     allow(
         Gate::Construction,
+        "markdown/compose/report_diagnostics.rs",
+        "FileResolutionContext::from_snapshot",
+        1,
+        "terminal-only sibling suggestions use the failed reference's captured authoring directory, with no ambient discovery",
+    ),
+    allow(
+        Gate::Construction,
         "config/load.rs",
         "FileResolutionContext::from_snapshot",
         1,
@@ -49,6 +56,13 @@ const ALLOWLIST: &[Allowance] = &[
         "FileResolutionContext::from_snapshot",
         1,
         "`compare_trees`, the trusted CI permission-widening check: it judges two pinned commits as object data, with no request, home, or environment, so its context names only the repository root the committed policy files and their references resolve in",
+    ),
+    allow(
+        Gate::Construction,
+        "blast_radius/documents.rs",
+        "FileResolutionContext::from_snapshot",
+        1,
+        "`checkout_context_in` (behind `checkout_context`), the blast-radius documents stage and symbol queries: a context over the admitted checkout root with no home and no environment, so authored roots, entries, links, and `::file` targets resolve only inside the checkout and never through the process",
     ),
     // `RequestSnapshot::from_process`, the only process reader (R2).
     allow(Gate::AmbientState, "markdown/compose/context/request.rs", "std::env::current_dir", 1, "RequestSnapshot::from_process"),

@@ -46,7 +46,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "start[0].action",
         removed: "action",
-        replacement: "list the actions directly",
+        replacement: "List the actions directly",
     },
     Row {
         name: "action_beside_when",
@@ -62,7 +62,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "success[0].say_first",
         removed: "say_first",
-        replacement: "items run in the order written",
+        replacement: "the items of a list run in the order written",
     },
     Row {
         name: "communication_message",
@@ -70,7 +70,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "success[0].say.message",
         removed: "say.message",
-        replacement: "name the payload `text`",
+        replacement: "Name the payload `text`",
     },
     Row {
         name: "communication_sound",
@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "success[0].info.sound",
         removed: "info.sound",
-        replacement: "name the payload `text`",
+        replacement: "Name the payload `text`",
     },
     Row {
         name: "communication_route",
@@ -86,7 +86,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "success[0].message.route",
         removed: "message.route",
-        replacement: "remove `route`",
+        replacement: "Remove `route`",
     },
     Row {
         name: "communication_route_in_unselected_else",
@@ -94,7 +94,7 @@ const ROWS: &[Row] = &[
         body: "Body\n",
         path: "start[0].else[0].message.route",
         removed: "message.route",
-        replacement: "remove `route`",
+        replacement: "Remove `route`",
     },
     Row {
         name: "loop_read_in_frontmatter",
@@ -186,7 +186,7 @@ fn assert_rejected(row_name: &str, mode: Mode) {
     let reported = matches!(mode, Mode::Sequence)
         && stderr.contains("Sequence preflight found")
         && stderr.contains(&format!("removed `{}` grammar", row.removed));
-    let typed = reported || stderr.contains("removed grammar");
+    let typed = stderr.contains("(lifecycle/removed)") && (reported || stderr.contains("■ Error:"));
     assert!(typed, "`{command}`/`{row_name}` renders the typed diagnostic:\n{stderr}");
     for needle in [row.path, row.removed, row.replacement] {
         assert!(stderr.contains(needle), "`{command}`/`{row_name}` names `{needle}`:\n{stderr}");
@@ -251,7 +251,7 @@ fn a_retired_read_introduced_by_a_transclusion_is_rejected_at_render() {
     );
 
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("removed grammar"), "{stderr}");
+    assert!(stderr.contains("■ Error:") && stderr.contains("(lifecycle/removed)"), "{stderr}");
     assert!(stderr.contains("_loop_count") && stderr.contains("loop.count"), "{stderr}");
     assert!(!launched, "the provider must not launch:\n{stderr}");
 }

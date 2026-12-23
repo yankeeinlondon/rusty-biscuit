@@ -5,7 +5,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::attributes::{SyntacticAttribute, rust_attribute};
+use super::attributes::{
+    SyntacticAttribute, first_named_non_comment, rust_attribute, rust_attribute_path_tokens, rust_cfg_attr_payload,
+    rust_outer_attribute_nodes,
+};
 use super::*;
 use crate::file::parents::IndexedParent as _;
 use crate::analysis::counters::count_shared_context_steps;
@@ -72,6 +75,76 @@ pub(crate) fn has_test_attribute(attributes: &[SyntacticAttribute], language: Pr
             .iter()
             .any(|attribute| csharp_attribute_is(attribute, &["Test", "Fact", "TestMethod"])),
         _ => false,
+    }
+}
+
+/// How a Rust test entry point names its runtime tests: one exact name, or
+/// an `rstest` family (the name itself and its `::` descendants, since case
+/// and value expansion add names below it). A family outranks an exact
+/// marker written on the same function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RustTestMarker {
+    Exact,
+    Rstest,
+}
+
+/// The test-entry-point marker of a Rust `function_item`, if it is one: a
+/// free function at module level (directly in the file or in an inline
+/// `mod` chain reaching it) with an outer `#[test]`, `#[tokio::test]`,
+/// `#[rstest]` or `#[rstest::rstest]`, arguments allowed, written directly
+/// or inside `cfg_attr` at any nesting (its condition is not evaluated).
+///
+/// Only these literal paths count: a method, a trait item, a nested
+/// function or a function in a module inside a block is never an entry
+/// point, and neither is another path ending in `::test`. `#[ignore]` does
+/// not suppress the marker.
+pub(crate) fn rust_test_marker(function: Node<'_>, source: &str) -> Option<RustTestMarker> {
+    if function.kind() != "function_item" || !is_at_module_level(function) {
+        return None;
+    }
+    let mut marker = None;
+    for attribute in rust_outer_attribute_nodes(function) {
+        let Some(path) = first_named_non_comment(attribute) else { continue };
+        collect_test_marker(&[path], attribute.child_by_field_name("arguments"), source, &mut marker);
+    }
+    marker
+}
+
+fn collect_test_marker(path: &[Node<'_>], arguments: Option<Node<'_>>, source: &str, marker: &mut Option<RustTestMarker>) {
+    let tokens = rust_attribute_path_tokens(path, source);
+    let found = match tokens.iter().map(AsRef::as_ref).collect::<Vec<&str>>().as_slice() {
+        ["test"] | ["tokio", "::", "test"] => RustTestMarker::Exact,
+        ["rstest"] | ["rstest", "::", "rstest"] => RustTestMarker::Rstest,
+        ["cfg_attr"] => {
+            for payload in arguments.map(rust_cfg_attr_payload).unwrap_or_default() {
+                let split = payload
+                    .iter()
+                    .position(|token| matches!(token.kind(), "token_tree" | "="))
+                    .unwrap_or(payload.len());
+                let arguments = payload.get(split).filter(|token| token.kind() == "token_tree").copied();
+                collect_test_marker(&payload[..split], arguments, source, marker);
+            }
+            return;
+        }
+        _ => return,
+    };
+    *marker = (*marker).max(Some(found));
+}
+
+/// Whether a declaration sits directly in the file or in an inline `mod`
+/// whose ancestors are all inline `mod`s up to the file.
+fn is_at_module_level(declaration: Node<'_>) -> bool {
+    let mut node = declaration;
+    loop {
+        let Some(parent) = node.indexed_parent() else { return false };
+        match parent.kind() {
+            "source_file" => return true,
+            "declaration_list" => match parent.indexed_parent() {
+                Some(module) if module.kind() == "mod_item" => node = module,
+                _ => return false,
+            },
+            _ => return false,
+        }
     }
 }
 
@@ -307,4 +380,62 @@ fn has_deprecated_paragraph(doc: &str) -> bool {
         paragraph_start = false;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marker_of(source: &str, name: &str) -> Option<RustTestMarker> {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&tree_sitter_rust::LANGUAGE.into()).expect("rust grammar");
+        let tree = parser.parse(source, None).expect("parse");
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "function_item"
+                && node.child_by_field_name("name").and_then(|n| n.utf8_text(source.as_bytes()).ok()) == Some(name)
+            {
+                return rust_test_marker(node, source);
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        panic!("no function `{name}`");
+    }
+
+    #[test]
+    fn test_markers_distinguish_exact_names_from_rstest_families() {
+        let cases = [
+            ("#[test]\nfn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[tokio::test(flavor = \"multi_thread\")]\nasync fn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[r#test]\nfn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[tokio /* c */ :: test]\nasync fn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[rstest]\nfn f() {}\n", Some(RustTestMarker::Rstest)),
+            ("#[rstest::rstest]\n#[case(1)]\nfn f(#[case] n: u8) {}\n", Some(RustTestMarker::Rstest)),
+            // A family marker outranks an exact one, written or conditional.
+            ("#[test]\n#[cfg_attr(test, rstest)]\nfn f() {}\n", Some(RustTestMarker::Rstest)),
+            ("#[cfg_attr(unix, rstest::rstest)]\n#[test]\nfn f() {}\n", Some(RustTestMarker::Rstest)),
+            ("#[cfg_attr(a, cfg_attr(b, tokio::test, ))]\nasync fn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[cfg_attr(test /* why */, ignore, test)]\nfn f() {}\n", Some(RustTestMarker::Exact)),
+            ("#[cfg_attr(test)]\nfn f() {}\n", None),
+            ("#[cfg_attr(test, path = \"test\")]\nfn f() {}\n", None),
+            ("#[cfg_attr(test, test_log::test)]\nfn f() {}\n", None),
+            ("#[::tokio::test]\nasync fn f() {}\n", None),
+            ("#[tokio::main]\nasync fn f() {}\n", None),
+            ("#[rstest::fixture]\nfn f() {}\n", None),
+            ("fn f() {}\n", None),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(marker_of(source, "f"), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_markers_need_a_module_level_free_function() {
+        let source = "mod a { mod b { #[test] fn deep() {} } }\nimpl S { #[test] fn method() {} }\ntrait T { #[test] fn item() {} }\nextern \"C\" { #[test] fn foreign(); }\nfn host() { #[test] fn nested() {} mod local { #[test] fn local() {} } }\n";
+        assert_eq!(marker_of(source, "deep"), Some(RustTestMarker::Exact));
+        for name in ["method", "item", "nested", "local"] {
+            assert_eq!(marker_of(source, name), None, "{name}");
+        }
+    }
 }

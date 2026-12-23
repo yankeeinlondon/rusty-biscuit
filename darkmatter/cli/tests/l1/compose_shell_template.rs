@@ -86,6 +86,15 @@ fn template_rule(command: &str) -> String {
     format!("template {}\n", TemplateShape::from_template(&template).canonical_text())
 }
 
+/// The refusal names the `!` entry that removed the command's approval:
+/// `entry` is the start of that entry as the message quotes it.
+#[track_caller]
+fn assert_names_exclusion(stderr: &str, entry: &str) {
+    assert!(mentions(stderr, "shell/not-approved"), "{stderr}");
+    assert!(mentions(stderr, &format!("The entry `{entry}")), "{stderr}");
+    assert!(mentions(stderr, "removes this command's approval"), "{stderr}");
+}
+
 fn stderr_of(assert: &assert_cmd::assert::Assert) -> String {
     unwrapped(&String::from_utf8_lossy(&assert.get_output().stderr))
 }
@@ -164,10 +173,10 @@ before
 #[test]
 fn a_refused_value_runs_nothing_and_never_appears_in_the_error() {
     let cases = [
-        (r#"v=["sekrit-array"]"#, Some("sekrit-array"), "is an array or object"),
-        (r#"v={"sekrit-key":1}"#, Some("sekrit-key"), "is an array or object"),
-        (r#"v="sekrit\u0000nul""#, Some("sekrit"), "contains a NUL byte"),
-        ("v=null", None, "reads 'v', which is missing"),
+        (r#"v=["sekrit-array"]"#, Some("sekrit-array"), "with a list or a mapping"),
+        (r#"v={"sekrit-key":1}"#, Some("sekrit-key"), "with a list or a mapping"),
+        (r#"v="sekrit\u0000nul""#, Some("sekrit"), "holds a NUL character"),
+        ("v=null", None, "reads `v`, which has no value"),
     ];
     for (setter, marker, expected) in cases {
         let recorder = Recorder::new("template_refused_value");
@@ -197,7 +206,9 @@ fn a_string_template_cannot_authorize_a_builtin_blacklisted_fill() {
     let assert = recorder.compose(&["sub=reset", "junk=a;b"]).failure();
 
     let stderr = stderr_of(&assert);
-    assert!(mentions(&stderr, "Blocked command"), "{stderr}");
+    assert!(mentions(&stderr, "shell/not-approved/rejected"), "{stderr}");
+    assert!(mentions(&stderr, "is on the built-in list of dangerous commands"), "{stderr}");
+    assert!(mentions(&stderr, "No setting or approval overrides that list"), "{stderr}");
     assert!(mentions(&stderr, "git {{ sub }} {{ junk }}"), "{stderr}");
 }
 
@@ -214,7 +225,7 @@ fn an_exclusion_stops_a_filled_chain_before_its_first_segment() {
 
     let assert = recorder.compose(&["v=reset", "junk=a;b"]).failure();
 
-    assert!(mentions(&stderr_of(&assert), "excluded by"), "{}", stderr_of(&assert));
+    assert_names_exclusion(&stderr_of(&assert), "!exact argv-recorder reset ");
     assert!(recorder.runs().is_empty(), "no segment of a blocked chain starts");
 }
 
@@ -234,7 +245,7 @@ fn a_template_exclusion_matches_resolved_byte_commands_and_chains() {
     recorder.allow("prefix argv-recorder\n");
     recorder.exclude(&template_rule("argv-recorder a && argv-recorder {{ x }}"));
     let assert = recorder.compose(&[]).failure();
-    assert!(mentions(&stderr_of(&assert), "excluded by"), "{}", stderr_of(&assert));
+    assert_names_exclusion(&stderr_of(&assert), "!template argv-recorder a && argv-recorder {{ string }}`");
     assert!(recorder.runs().is_empty(), "the first segment never starts");
 }
 
@@ -284,7 +295,7 @@ fn template_input_failures_are_never_suppressed() {
     recorder.write("doc.md", "::shell --when-error fallback argv-recorder {{ v }}\n");
     recorder.allow(&template_rule("argv-recorder {{ v }}"));
     let assert = recorder.compose(&["v=[1]", "--allow", "shell-timeout"]).failure();
-    assert!(mentions(&stderr_of(&assert), "is an array or object"), "{}", stderr_of(&assert));
+    assert!(mentions(&stderr_of(&assert), "with a list or a mapping"), "{}", stderr_of(&assert));
     assert!(!String::from_utf8_lossy(&assert.get_output().stdout).contains("fallback"));
 
     let recorder = Recorder::new("template_unsuppressed_transclusion");
@@ -292,7 +303,7 @@ fn template_input_failures_are_never_suppressed() {
     recorder.write("child.md", "---\nv: [1, 2]\n---\n::shell argv-recorder {{ v }}\n");
     recorder.allow(&template_rule("argv-recorder {{ v }}"));
     let assert = recorder.compose(&[]).failure();
-    assert!(mentions(&stderr_of(&assert), "is an array or object"), "{}", stderr_of(&assert));
+    assert!(mentions(&stderr_of(&assert), "with a list or a mapping"), "{}", stderr_of(&assert));
     assert!(recorder.runs().is_empty());
 }
 
@@ -314,7 +325,7 @@ fn a_script_without_a_shebang_is_refused_and_a_shebang_script_runs() {
     let assert = recorder.compose(&["v=x"]).failure();
 
     assert!(
-        mentions(&stderr_of(&assert), "neither a native executable nor a #! script"),
+        mentions(&stderr_of(&assert), "is neither a native executable nor a `#!` script"),
         "{}",
         stderr_of(&assert)
     );
@@ -345,7 +356,7 @@ fn a_batch_file_is_refused_as_a_template_target() {
         let assert = recorder.compose(&["v=x"]).failure();
 
         assert!(
-            mentions(&stderr_of(&assert), &format!("needs an interpreter (a .{extension} file)")),
+            mentions(&stderr_of(&assert), &format!("needs an interpreter (it is a `.{extension}` file)")),
             "{}",
             stderr_of(&assert)
         );
@@ -453,7 +464,7 @@ fn an_exact_exclusion_matches_a_template_fill_with_an_empty_argument() {
 
     let assert = recorder.compose(&[]).failure();
 
-    assert!(mentions(&stderr_of(&assert), "excluded by"), "{}", stderr_of(&assert));
+    assert_names_exclusion(&stderr_of(&assert), "!exact argv-recorder -m \"\"`");
     assert!(recorder.runs().is_empty());
 }
 
@@ -470,15 +481,16 @@ fn a_frontmatter_command_keeps_a_quoted_empty_argument() {
     assert_eq!(recorder.runs(), vec![strings(&["-m", ""])]);
 }
 
-/// The rule lines the non-interactive approval hint suggests, as written in
-/// stderr after its "add one of these" line.
+/// The single-rule alternatives the non-interactive refusal lists, as written
+/// in stderr: one quoted rule per list item after the line that introduces
+/// them.
 fn suggested_rules(stderr: &str) -> Vec<String> {
     let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(stderr);
     plain
         .lines()
-        .skip_while(|line| !line.contains("add one of these"))
+        .skip_while(|line| !line.contains("add the rules of one of these alternatives"))
         .skip(1)
-        .map(|line| line.trim_start_matches(['┃', ' ']).trim_end().to_string())
+        .filter_map(|line| line.trim_start_matches(['┃', ' ']).trim_end().strip_prefix("- `")?.strip_suffix('`').map(str::to_string))
         .filter(|line| ["exact ", "template ", "prefix "].iter().any(|kind| line.starts_with(kind)))
         .collect()
 }

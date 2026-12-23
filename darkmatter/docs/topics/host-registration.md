@@ -220,13 +220,13 @@ digests:
 ```
 
 The schema of the envelope ships with Darkmatter
-(`darkmatter/schemas/darkmatter-host.yaml`) and is importable as
+(`darkmatter/registration/darkmatter-host.yaml`) and is importable as
 `darkmatter-host@darkmatter:host`.
 
 **A manifest of another format is refused, not guessed at.** Darkmatter
 reads `format_version` before it checks anything else. Any integer other
 than 3 or 4 (1, 2, or a later version such as 5) refuses the manifest with
-one `dm.host.registration` warning at its `format_version`:
+one `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning at its `format_version`:
 
 ```text
 unsupported host registration format version 2; update Darkmatter and the host tool, then republish the registration
@@ -330,7 +330,7 @@ registration (a `kind: yaml-schema` in a schema root) cannot declare it.
 | Installed bundle | Darkmatter or DMLS that reads format 3 only | Darkmatter or DMLS that reads format 4 |
 | --- | --- | --- |
 | format 3 | loads it | loads it: triggers, schemas, and whole-YAML validation work as before; it declares no list kinds, so `load_data` returns its kinds' files as data |
-| format 4 | refuses the manifest as an unsupported format version (`dm.host.registration`), and analyzes the host's documents as `md` documents until the reader is updated | loads it, and `load_data` renders its list kinds |
+| format 4 | refuses the manifest as an unsupported format version (`integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`), and analyzes the host's documents as `md` documents until the reader is updated | loads it, and `load_data` renders its list kinds |
 
 So update every reader first, then republish the host's bundle. For
 Claudine:
@@ -410,7 +410,7 @@ refused like any other member, at its catalog's `files` entry.
 
 `config::registration::bundle::load_snapshot(manifest, context)` reads a
 manifest and its members into a `VerifiedSnapshot`, or refuses it with a
-`SnapshotRefusal` (code `dm.host.registration`, located in the manifest at
+`SnapshotRefusal` (code `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`, located in the manifest at
 the failing field; `unsupported_format` holds the version of a manifest in
 another format). It parses no member; the snapshot holds each member's
 verified bytes for the code that does. [`load_registrations`](#how-a-registration-loads)
@@ -633,7 +633,7 @@ when it builds, so a file the build accepts is one registration accepts:
 | --- | --- | --- |
 | `schema-trigger` | `kind`, `name`, `description`, `match`, `$schema`, `types` | `match` is required; a missing or `null` `$schema` makes a matcher-only trigger |
 | `yaml-schema` | `kind`, `description`, `categories`, `$schema`, `types`, and in a format 4 bundle `list-rendering` | `$schema` is a required mapping; `list-rendering` follows [format 4](#format-4-list-kinds) |
-| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean |
+| `namespace-schema` | `kind`, `namespace`, `extend`, `description`, `categories`, `$schema`, `types` | `namespace` is a required string; `$schema` a required mapping, `{}` allowed; `extend`, when written, a YAML boolean; `categories`, when written and not `null`, a nonempty list of quoted or plain YAML strings |
 | `schema` (types-only) | `kind`, `name`, `description`, `categories`, `$schema`, `types` | `types` is a required nonempty mapping; `$schema` absent or `null` |
 | `expression-schema` | `kind`, `description`, `categories`, `types` | `categories` is a required nonempty list and `types` a required nonempty mapping; `description` may be left out or empty, but not `null` |
 
@@ -699,6 +699,15 @@ $schema:
     # "{{ 'widget@../../outside.yaml' }}"     # leaves the bundle: refused at this slot
 ```
 
+An [embedded registration](#a-registration-compiled-into-its-host) follows
+the same boundary under its virtual root (`<acme>`). Its members are bytes
+compiled into the host, not files, so a type a slot returns from a listed
+member (`widget@./library.yaml`, read as `<acme>/schemas/library.yaml`) is
+served from those bytes without asking for a grant; an unlisted or escaping
+reference is refused at the slot as above. Nothing under `<acme>` is ever
+probed or read on the disk, and a slot's own relative file read
+(`load_data('./x.yaml')`) has no folder to resolve from and fails.
+
 A resolution is reused only for the registration revision it read, so a
 republished member is never judged by an earlier copy. A YAML kind or
 namespace schema must be complete when the registration loads; a slot in
@@ -728,6 +737,10 @@ $schema:
 types: {}
 ```
 
+Darkmatter declares its own globals in the same format, one file each under
+`darkmatter/registration/`. Those are compiled into `md` and DMLS and are never
+registered; a host's files add globals beside them.
+
 The namespace files together are the host's **global catalog**: one global
 per file, with its description, its members typed by `$schema` (which may
 import bundled libraries or name the file's own private `types`), and its
@@ -742,6 +755,53 @@ location in that file. `$schema: {}` declares a global with no members.
 - Two files declaring one namespace are refused at both declarations, even
   when one of them is also refused for a problem of its own, such as a
   `$schema` that does not resolve.
+- A namespace may list the categories its members' `category(...)`
+  annotations use (`categories:`, entries `Name` or `Name -> description`).
+  Every annotation in its effective `$schema`, including one written in a
+  library it imports, must name a listed category, compared exactly. An
+  `extend: true` file is checked against its own list only. A refusal is
+  reported where the author fixes it, with the other place as a related
+  location, and its event is `schema/unknown`
+  (`detail.reason: undeclared_category`), `schema/conflict` (a repeated
+  entry), or `schema/malformed` (a blank one):
+
+  ```yaml
+  # ./schemas/run.yaml: refused, because library.yaml writes
+  # `size: number(category(pass))` and `pass` is not `Pass`.
+  # The warning is on that annotation in library.yaml, related to `- Pass`.
+  kind: namespace-schema
+  namespace: run
+  categories:
+      - Pass
+  $schema:
+      widget: widget@./library.yaml
+  ```
+
+  Fix it in either place: list the category in the namespace file (`- pass`),
+  or change the annotation in `library.yaml` to a listed name
+  (`category(Pass)`).
+
+  An annotation in a type Darkmatter itself ships, such as
+  `$extends: context@darkmatter:context-variables` under `categories: [Pass]`,
+  is compiled into `md` and DMLS, so the refusal names it by its path in the
+  Darkmatter repository, for example
+  `darkmatter/registration/partials/context-variables.yaml:19:33`
+  (`detail.property: types.context.cwd`). DMLS shows that warning in the
+  file at that path when one of the open repositories holds it with the same
+  text (a Darkmatter checkout); otherwise it shows it on the namespace's
+  `categories:` list, with that path and position in the message. Either way,
+  you fix it in the namespace: list the category, or import a type that
+  writes none.
+
+  A namespace refused this way still takes part in the
+  check for two files declaring one namespace. A lifecycle `failure` handler
+  tells the refusal apart by its code and reason, never its message:
+
+  ```yaml
+  failure:
+      - when: "err.code == 'schema/unknown' && err.detail.reason == 'undeclared_category'"
+        warn: "{{ err.detail.property }}: list {{ err.detail.category }} in {{ err.detail.namespace_file }}"
+  ```
 - A namespace file is never a document's `$schema` target and never selects
   a YAML document kind.
 - Checking the file itself (`md schema validate ./schemas/run.yaml`, or the
@@ -844,7 +904,7 @@ A host global's member
 (`seq.index`) lands on its key in that global's namespace file, and a bare
 global (`seq`) on the file's `namespace` value. Hover on a built-in member
 such as `current.branch` names
-`darkmatter/schemas/partials/context-variables.yaml`, and go-to-definition
+`darkmatter/registration/partials/context-variables.yaml`, and go-to-definition
 opens that file only when the document's repository contains it (a checkout
 of this repository). None of this observes a value or starts the host.
 
@@ -928,16 +988,17 @@ written (before defaults or coercion; a `$schema` key is ignored) and its
 path. A `literal` value must be equal, so `kind: literal(sequence; required)`
 matches `kind: sequence` and not `kind: other`.
 
-Every registered trigger must also be unable to match a document `md` owns:
-each alternative must require at least one non-null top-level key that the
-`md` host does not own. The `md` host owns its baseline frontmatter
+Every identifying registered trigger (see [additive
+triggers](#additive-triggers-type-a-key-under-any-host) for the other kind)
+must also be unable to match a document `md` owns: each alternative must
+require at least one non-null top-level key that the `md` host does not own. The `md` host owns its baseline frontmatter
 properties, its lifecycle event keys (`initialize`, `composed`, `failed`,
 `cancelled`, `finalize`), and its globals (`fm`, `ctx`, `current`, `env`,
 `err`, `timing`). A document with only `initialize:` belongs to `md` and to
 every host alike, so `initialize` can never select a host:
 
 ```yaml
-# refused: dm.host.identify_too_broad
+# refused: integration/always-true
 kind: schema-trigger
 match:
     group:
@@ -950,19 +1011,91 @@ host either. The proof is structural: when it cannot be made, the whole
 registration is refused with a warning at the trigger's `match:`, rather than
 guessed at.
 
+### Additive triggers type a key under any host
+
+Some keys belong to no host. A `blast-radius:` list, for example, is
+meaningful in an `md` skill and in a Claudine prompt alike, and writing it
+must not turn the skill into a Claudine document. A host types such a key
+with an **additive** trigger: it sets `registration-mode: additive`.
+
+```yaml
+# ./schemas/blast-radius.yaml
+kind: schema-trigger
+registration-mode: additive
+match:
+    - blast-radius: unknown(required)
+    - none:
+          - blast-radius: null(required)
+$schema:
+    blast-radius: string[](isolated) -> the code this document describes
+```
+
+An additive trigger never selects its host. Host selection reads only the
+other triggers (the **identifying** ones; omitting `registration-mode`
+means identifying, and `additive` is the only value you can write). When an
+additive trigger matches, its payload layers into the document's schema
+whichever host the document belongs to: `md`, its own host, another host, or
+none because two hosts claim it.
+
+| Document | Host | Additive layer |
+| --- | --- | --- |
+| `name: review` and `blast-radius: [src/lib.rs]` | `md` | applies |
+| `prompt: Fix it.` and `blast-radius: [src/lib.rs]` | Claudine | applies |
+| `blast-radius: null` | `md` | does not match |
+
+Because it applies everywhere, an additive trigger is held to stricter rules
+than an identifying one. The trigger file itself is refused
+(`schema/malformed`, rule `invalid_value` or `additive_payload`) when:
+
+- `registration-mode` is written `null`, empty, with a value other than
+  `additive`, or as something other than a string;
+- it has no `$schema`, or its `$schema` is `null` or not an inline mapping of
+  properties (a reference or a root union is refused);
+- its root is closed (`$constraints: { closed: true }`), since the host and the
+  document own every other key;
+- a property is `required`, has a `default`, or is written by composition
+  (`file(eager)`, `generated`): an additive layer only types what the
+  document writes.
+
+Registration also refuses an additive trigger whose `$schema` declares a key
+`md` owns (a baseline property, a lifecycle event, or a global), with
+`integration/malformed`, reason `additive_owned_key`, and the key in
+`detail.owned_key`. For a sixth `files` member declaring `title`, the
+warning's detail is:
+
+```json
+{ "reason": "additive_owned_key", "owned_key": "title", "property": "files[5]" }
+```
+
+An additive payload may suggest values with a `{{ … }}` slot, as Claudine's
+`blast-radius` member does with
+`string(no-coerce; suggest({{ try(get_public_symbols(), []) }}))`. When a
+check cannot evaluate that slot (a validation with no slot session, a pass
+that reads nothing, or a read nobody approved), and every slot of the
+payload only fills a `suggest(...)` list, the layer applies with no
+suggestions: each entry is an ordinary string, and a document is never
+stopped because the suggestions are not ready. The type still judges the
+value, so `blast-radius: 3` is still refused. A payload slot anywhere else
+(an `enum(...)` list, a `min(...)`, a template type) still leaves the
+template unresolved there.
+
+A trigger in a schema root is never a registration, so there
+`registration-mode` changes nothing: an additive trigger file layers like any
+other root trigger.
+
 ## How a registration loads
 
 ```mermaid
 flowchart TD
     E[register entry] --> R{manifest resolves<br/>to a local file?}
-    R -- no --> W[dm.host.registration warning]
+    R -- no --> W[integration/malformed warning]
     R -- yes --> D{same canonical manifest<br/>already loaded?}
     D -- yes --> J[add the entry to that profile]
     D -- no --> V{format 3 or 4, every member and<br/>companion matches its digest?}
     V -- no --> W
     V -- yes --> K[classify and prepare every file<br/>from the verified bytes]
     K --> I{every trigger admitted?}
-    I -- no --> T[dm.host.identify_too_broad warning]
+    I -- no --> T[integration/always-true warning]
     I -- yes --> A{triggers, YAML kinds, namespaces,<br/>lifecycle, expression catalogs all load?<br/>no name claimed twice?<br/>host matches lifecycle?}
     A -- no --> W
     A -- yes --> P[publish RegisteredHostProfile]
@@ -1036,7 +1169,7 @@ and is not loaded or reported again.
 `agreement(&profiles)` groups profiles by `host`. Claims whose revisions are
 equal collapse into the first (`HostClaim::Agreed`), so the same release
 installed twice is one host. Claims that differ are a `HostClaim::Conflict`,
-and `HostClaim::diagnostics()` gives one `dm.host.registration` warning per
+and `HostClaim::diagnostics()` gives one `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning per
 claim, whatever their order. The conflict has a different reach for each kind
 of document:
 
@@ -1057,7 +1190,7 @@ Markdown, and each copy's YAML kinds stay available.
 ## Diagnostics
 
 Every diagnostic but `dm.host.foreign_document` (a notice, below) and
-`dm.host.trigger_conflict` (an error, below) is a warning. It names the entry (the declaring file and
+`schema/conflict` (a trigger-layering error, below) is a warning. It names the entry (the declaring file and
 its index in `register`), the failing manifest field when one failed
 (`lifecycle`, `files[1]`; a facts companion is reported under its catalog's
 `files` entry), and the file, line, and column of the problem when known:
@@ -1228,12 +1361,30 @@ also report the selection warnings of the documents they judge.
 
 | Code | When |
 | --- | --- |
-| `dm.host.registration` | a manifest or member is missing, invalid, or remote; a member does not match its digest; a member has an unsupported `kind` or imports outside the bundle; a namespace is reserved or declared twice; two files share a `name`; a manifest of another format version is read; an expression catalog's companion is missing, has no digest, or describes incomplete functions; a `kind: mutation-schema` member is listed; two of a host's catalogs claim one function name or alias; an artifact is refused; the host name differs from the lifecycle artifact's; or two manifests claim one host with different content (reported for each run, and again for a document such a host identifies) |
-| `dm.host.identify_too_broad` | a registered trigger could match on keys `md` owns alone |
-| `dm.host.ambiguous` | two or more hosts' triggers match the same document; it is analyzed as an `md` document |
-| `dm.host.trigger_conflict` | an error on the document: two of the host's triggers that match it declare a property, or the root rules, in ways that cannot be layered as one (see [When two triggers declare one property](#when-two-triggers-declare-one-property)); it names the host, the property or "the root rules", and both trigger files, each with its display name when it declares one |
+| `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` | a manifest or member is missing, invalid, or remote; a member does not match its digest; a member has an unsupported `kind` or imports outside the bundle; a namespace is reserved or declared twice; two files share a `name`; a manifest of another format version is read; an expression catalog's companion is missing, has no digest, or describes incomplete functions; a `kind: mutation-schema` member is listed; two of a host's catalogs claim one function name or alias; an artifact is refused; the host name differs from the lifecycle artifact's; or two manifests claim one host with different content (reported for each run, and again for a document such a host identifies) |
+| `integration/always-true` | a registered trigger could match on keys `md` owns alone |
+| `integration/ambiguous` | two or more hosts' triggers match the same document; it is analyzed as an `md` document |
+| `schema/conflict` | an error on the document: two of the host's triggers that match it declare a property, or the root rules, in ways that cannot be layered as one (see [When two triggers declare one property](#when-two-triggers-declare-one-property)); it names the host, the property or "the root rules", and both trigger files, each with its display name when it declares one |
 | `dm.host.foreign_document` | `md compose` composes a document a registered host identifies; an `info` notice, once per run, naming the host's own command (see [below](#md-compose-of-a-hosts-document)) |
-| `dm.lifecycle.unknown_host` | DMLS only: a root key of a document no registered host identifies is a lifecycle event only a registered host has (see [below](#in-the-editor-dmls)) |
+| `lifecycle/unknown` | DMLS only: a root key of a document no registered host identifies is a lifecycle event only a registered host has (see [below](#in-the-editor-dmls)) |
+
+A script tells `integration/*` refusals apart by
+`detail.reason`, a token such as `manifest_missing`, `member_missing`,
+`digest_mismatch`, `identify_too_broad`, `additive_owned_key`,
+`ambiguous_hosts`, or `function_name_conflict`, never by the message text. The entry is identified
+by `detail.reference` (the `register` entry as written), `detail.name` (the
+member's display label), and `detail.property` (the manifest field, such as
+`files[1]`), and each token adds its own facts: `expected_digest` and
+`actual_digest` for a changed member, `importer` for a broken library another
+member imports, `hosts` for an ambiguous document, `manifests` for two
+manifests claiming one host, `owned_key` for an additive trigger that
+retypes a key `md` owns. Text from outside, such as a YAML parser's
+error, is quoted under `parser_message`, `validator_message`, or `os_error`.
+
+```sh
+md compose doc.md --output json \
+  | jq '.diagnostics[] | select(.code == "integration/malformed" and .detail.reason == "digest_mismatch") | .detail.property'
+```
 
 ## Selecting a document's host
 
@@ -1253,7 +1404,7 @@ flowchart TD
 | Result | When | What applies |
 | --- | --- | --- |
 | `Registered(profile)` | one usable registered host's triggers match the document; `Selected::matched` lists which | that host's matched triggers, its globals, functions, and lifecycle profile, together |
-| `Ambiguous(hosts)` | two hosts' triggers match it (`dm.host.ambiguous`), or a host whose two manifests conflict does (their `dm.host.registration` warnings) | nothing of any host; the document is an `md` document |
+| `Ambiguous(hosts)` | two hosts' triggers match it (`integration/ambiguous`), or a host whose two manifests conflict does (their `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warnings) | nothing of any host; the document is an `md` document |
 | `Md` | anything else | no host |
 
 A document is judged in its own context: its frontmatter, and its own path
@@ -1283,6 +1434,29 @@ fn host_of(snapshot: &ConfigSnapshot, document: &Markdown, path: &std::path::Pat
         HostSelection::Ambiguous(hosts) => println!("ambiguous: {hosts:?}"),
         HostSelection::Md => println!("md"),
     }
+}
+```
+
+### Is the document an agent prompt?
+
+Tools that judge an agent prompt differently from other Markdown (its
+required inputs may arrive after launch) ask which way the registered
+Claudine host runs it. `registered_prompt_mode` answers from the selection's
+matched triggers, reading nothing:
+
+| Matched `claudine` triggers | Result |
+| --- | --- |
+| `schemas/inline-composition.yaml` | `Some(PromptMode::Inline)` |
+| `schemas/composition.yaml` (and not the inline one) | `Some(PromptMode::Compose)` |
+| also a sequence, task, group, or group-catalog document trigger | `None`: the document owns other work |
+| another host, `Ambiguous`, or `Md` | `None` |
+
+```rust
+use darkmatter::config::registration::{Selected, registered_prompt_mode};
+use darkmatter::lifecycle::prompt_completion::PromptMode;
+
+fn is_inline_prompt(selected: &Selected) -> bool {
+    registered_prompt_mode(selected) == Some(PromptMode::Inline)
 }
 ```
 
@@ -1402,6 +1576,38 @@ let profile = load_embedded(snapshot, md_owned_names(), &|_path| None)?;
   other: its matched triggers are checked as one host layer, root unions
   allowed, below every schema-root trigger.
 
+#### Leaving out work the host's build already proved
+
+`load_embedded` prepares and checks every member each time it is called, so
+a short-lived host process pays for all of it on every run. A host whose own
+tests prove that its compiled bundle loads can call `load_embedded_deferred`
+instead, which puts two things off:
+
+| Put off | Runs |
+| --- | --- |
+| Preparing each `kind: yaml-schema` member | Together, the first time anything asks for the profile's YAML kinds: `yaml_kinds()`, `list_kinds()`, or `RegisteredHosts`' `yaml_kinds()`, `list_kind_names()`, `list_kind()` |
+| Checking every member's declared types against the bundle boundary | Only in `RegisteredHostProfile::deferred_refusals()` |
+
+Triggers, the global catalog and its `catalog_hash`, the lifecycle profile,
+and the function catalogs are prepared, and refused, exactly as by
+`load_embedded`, so host selection and trigger matching are the same. A
+process that composes a Markdown document and never validates a whole YAML
+document prepares no YAML kind at all.
+
+```rust,ignore
+let profile = load_embedded_deferred(snapshot, md_owned_names(), &|_path| None)?;
+// In the host's test of its compiled bundle, and wherever it publishes,
+// lists, or reports on the bundle as a whole:
+assert!(profile.deferred_refusals().is_empty());
+```
+
+The host takes on one duty: `deferred_refusals()` must be empty for the bytes
+it compiled in. It holds every refusal `load_embedded` would have reported
+for the work put off, and is empty exactly when `load_embedded` loads the
+same snapshot. If a YAML kind does not prepare after all, the first lookup
+of the profile's kinds panics instead of serving a profile without it. An
+installed bundle has no such proof, so it is always loaded eagerly.
+
 ## Layering
 
 For a document a registered host identifies, the schema layers are, from
@@ -1409,10 +1615,13 @@ lowest to highest:
 
 ```mermaid
 flowchart BT
-    B[Darkmatter baseline] --> H[the host's matched triggers,<br/>checked as one host layer]
+    B[Darkmatter baseline] --> A[matching additive triggers,<br/>every usable host's]
+    A --> H[the host's matched triggers,<br/>checked as one host layer]
     H --> R[triggers from the five schema roots]
     R --> D[the document's own $schema]
 ```
+
+A document no host identifies keeps the same order without the host layer.
 
 A higher layer replaces a property a lower one declares, so a repository's
 root trigger can refine or override a registered host, and the document's
@@ -1445,7 +1654,15 @@ gadget: name      # rejected by the root trigger's `gadget: number`
   the trigger's own file.
 - **Cache identity.** A host layer's validator identity includes the
   manifest's identity and content revision, so a changed host install never
-  reuses a validator compiled for another.
+  reuses a validator compiled for another. An additive layer's identity also
+  includes its registration mode.
+- **Additive layers are lowest.** Every usable host's matching additive
+  triggers layer first, in host registration order and then bundle-path
+  order. The selected host's triggers, root triggers, and the document's
+  `$schema` all replace a property an additive trigger declares, and a
+  replaced property's `{{ … }}` slots are never evaluated. An additive
+  trigger also visible in a schema root applies once, as the registered one.
+  A host whose installs conflict contributes no additive trigger.
 
 ### Higher layers over a host's root union
 
@@ -1469,7 +1686,7 @@ the arm's own declarations, then the root triggers and the document's
       $constraints: { closed: true }
       prompt: string
   prompt: hi
-  extra: hi       # refused: dm.schema.unknown_key
+  extra: hi       # refused: parameters/unknown
   ---
   ```
 
@@ -1516,7 +1733,7 @@ more matched triggers declare is compared pair by pair, after named types and
 | --- | --- |
 | the same type and the same rules | they coalesce; the first trigger in bundle-path order is the property's origin |
 | one type is strictly narrower (`enum(claude, codex)` inside `string`) and presence, null admission, defaults, descriptions, and constraints agree, alternative by alternative | the narrower one applies, with its own origin |
-| incomparable types (`number` and `boolean`), or a narrower type whose rules differ (`string(required)` and an optional `enum(...)`; `string` and `string \| null`; different descriptions, defaults, or constraints) | `dm.host.trigger_conflict` |
+| incomparable types (`number` and `boolean`), or a narrower type whose rules differ (`string(required)` and an optional `enum(...)`; `string` and `string \| null`; different descriptions, defaults, or constraints) | `schema/conflict` |
 
 Every pair counts: a third trigger narrower than both does not hide an
 incompatible pair. Only matched triggers are compared, so two triggers that
@@ -1545,7 +1762,7 @@ review-model:                           review-model:
 These narrow: `b.yaml`'s enum keeps the description of the `string` it
 narrows. Were `b.yaml` to swap the two descriptions, or to move a
 `no-coerce` from the `string` alternative to the list's elements, the
-document would fail with `dm.host.trigger_conflict` on `review-model`, even
+document would fail with `schema/conflict` on `review-model`, even
 though the same descriptions and rules appear somewhere in both. An
 alternative that no single alternative of the other declaration covers (it
 spans two of them) has nothing to be compared with, so it conflicts too.
@@ -1636,7 +1853,7 @@ $schema:                                $schema:
 
 A document with `team: core` gets `agent: enum(claude, codex)`. Were `a.yaml`
 to declare `agent: string(required)`, the document would fail with
-`dm.host.trigger_conflict` naming `agent`, `a.yaml`, and `b.yaml`. The
+`schema/conflict` naming `agent`, `a.yaml`, and `b.yaml`. The
 message gives the host, both trigger files, the property, and the reason; a
 trigger that declares a valid `name` is written `name (path)`
 (`` `team-agent (/home/me/.acme/registration/schemas/a.yaml)` ``), and
@@ -1650,7 +1867,6 @@ with both trigger files in `related` (other keys omitted):
   "valid": false,
   "error": "schema",
   "code": "dm.host.trigger_conflict",
-  "message": "registered host `acme`'s triggers `/home/me/.acme/registration/schemas/a.yaml` and `/home/me/.acme/registration/schemas/b.yaml` conflict on `agent`: one is required and the other is not",
   "related": [
     "/home/me/.acme/registration/schemas/a.yaml",
     "/home/me/.acme/registration/schemas/b.yaml"
@@ -1753,7 +1969,7 @@ flowchart TD
 - **Host globals.** The host's globals (`seq`, `loop`, `group`) are declared,
   so a read of one is not an undeclared property, but they have no value:
   reading one, in a shared event, the frontmatter, or the body, fails as any
-  unavailable global does, with the reason `dm.host.runtime_only`. `md` never
+  unavailable global does, with the reason `interpolate/undefined-untyped`. `md` never
   makes up a value.
 - **Host members of `current`.** A member the host
   [adds to `current`](#extending-current) is admitted and typed, but `md`
@@ -1825,7 +2041,7 @@ keys reserved for its executable YAML tasks. With Claudine registered,
 even though its value is null. Put an action in a YAML task and keep
 the Markdown row's state beside `name`. The editor completes declared
 and observed state fields under `seq`. A lifecycle guard such as
-`err.code == 'composition.markdown_row_action'` exposes that error's
+`err.code == 'sequence/not-allowed'` exposes that error's
 detail fields, including the optional numeric `err.detail.row`.
 
 For a literal reference such as `sequence: ./rows.yaml`, the editor checks
@@ -1837,7 +2053,7 @@ the name expression. A computed row name stays unavailable in diagnostic
 details. Expressions that supply the entire source, shell sources, and files
 whose contents depend on initialization stay unavailable until execution.
 A whole-YAML task that dispatches a `kind: list` file gets
-`composition.list_not_runnable`.
+`sequence/not-allowed`.
 
 - **Registrations load once per configuration.** DMLS reads the home's and
   the repository's configuration files read-only, the way `md` does, and
@@ -1859,11 +2075,11 @@ A whole-YAML task that dispatches a `kind: list` file gets
   changes so that the registration no longer loads, the host's view is
   dropped as soon as the reload completes (see
   [below](#changes-are-followed-without-a-restart)): the document is
-  analyzed as `md`, and the new `dm.host.registration` warning appears on
+  analyzed as `md`, and the new `schema/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning appears on
   the file that is wrong. A file that is saved with the same bytes changes
   nothing.
 - **Ambiguity is `md`.** A document two registered hosts identify gets one
-  `dm.host.ambiguous` warning and `md` analysis.
+  `integration/ambiguous` warning and `md` analysis.
 
 ### Where the warnings appear
 
@@ -1877,15 +2093,15 @@ about how one document was analyzed is published on that document:
 
 | Code | Where |
 | --- | --- |
-| `dm.host.registration`, `dm.host.identify_too_broad` for a refused entry | on the file the problem is in: the configuration file, at the `register` entry naming a manifest that cannot be found, the manifest for its own shape or a member it cannot resolve, otherwise the member |
-| `dm.host.registration` for two manifests claiming one host | on each manifest, and again at the top of every document such a host identifies |
-| `dm.host.ambiguous` | at the top of a document two or more hosts identify |
-| `dm.lifecycle.unknown_host` | at a root key that is a host-only lifecycle event of a registered host which did not identify the document |
+| `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`, `integration/always-true` for a refused entry | on the file the problem is in: the configuration file, at the `register` entry naming a manifest that cannot be found, the manifest for its own shape or a member it cannot resolve, otherwise the member |
+| `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` for two manifests claiming one host | on each manifest, and again at the top of every document such a host identifies |
+| `integration/ambiguous` | at the top of a document two or more hosts identify |
+| `lifecycle/unknown` | at a root key that is a host-only lifecycle event of a registered host which did not identify the document |
 
 An open file keeps its own diagnostics beside these. For example, an open
 `~/.darkmatter.yaml` with an unsaved `network: sometimes` and an entry naming
 a manifest that is not there shows both the configuration's own
-`dm.schema.constraint` error and the entry's `dm.host.registration` warning.
+`parameters/invalid-value` error and the entry's `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning.
 When the problem is fixed, the warning is cleared from the file.
 
 ### Changes are followed without a restart
@@ -1937,7 +2153,7 @@ sequenceDiagram
     Note over S: 300 ms with no change
     S->>W: reload this configuration's registrations
     W-->>S: completed view (or a refusal)
-    S->>S: install the latest completed view for<br/>open Markdown and YAML documents;<br/>publish or clear dm.host.* warnings
+    S->>S: install the latest completed view for<br/>open Markdown and YAML documents;<br/>publish or clear registration diagnostics
 ```
 
 Ordinary editing is never held: a document edit, a schema file a document
@@ -1957,7 +2173,7 @@ flowchart LR
 ```
 
 For example, deleting `globals.lifecycle.json` of a registered host drops
-the host from its documents and puts a `dm.host.registration` warning on the
+the host from its documents and puts a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning on the
 manifest; restoring the file brings the host back and clears the warning.
 Adding a `register` entry to `~/.darkmatter.yaml` registers the host for
 every open document of that configuration, and removing it unregisters it.
@@ -1972,7 +2188,7 @@ DMLS shows a missing `~/.darkmatter.yaml` once per session as a message
 naming `md init`; it never creates the file (see
 [configuration](./configuration.md#how-dmls-reports-configuration)).
 
-`dm.lifecycle.unknown_host` explains a stack that does nothing. With the
+`lifecycle/unknown` explains a stack that does nothing. With the
 `relay` host registered, a document without `sequence:` or `start:` is not a
 relay document, so its `success:` is ordinary data:
 
@@ -1988,3 +2204,9 @@ my_data: 1        # no warning: no registered host uses `my_data`
 Keys `md` shares with every host (`initialize`, `cancelled`, `finalize`) and
 keys no registered host uses as an event are never reported.
 
+
+Per-file validation results retain their domain fields and native result codes,
+such as `dm.host.trigger_conflict` in the example above. Classified diagnostics
+and lifecycle `err` use the shared event code, `schema/conflict` for that case.
+A refusal caused by a schema declaration or filesystem operation retains its
+typed `schema/*` or `system/file/*` code through the registration wrapper.

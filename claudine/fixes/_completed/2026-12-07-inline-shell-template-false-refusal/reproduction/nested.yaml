@@ -1,0 +1,8 @@
+kind: sequence
+$schema:
+    input: file(required) -> any existing file
+sequence:
+    - name: inline
+      sequence:
+          - name: inner
+            shell: "echo inner {{ input }}"

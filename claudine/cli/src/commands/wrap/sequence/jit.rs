@@ -10,6 +10,8 @@
 //! function against the initial source and an empty runtime cell. Sharing one
 //! option builder preserves the approval context; validation probes disable
 //! shell stages and execution proves membership in their approval set.
+//! Only the live preparation delivers composition warnings; a validation
+//! probe's speculative reads never deliver them.
 //!
 //! What is *not* re-derived at a step boundary: the step list itself. Dynamic
 //! sources snapshot once during static preflight (spec → *Phase 1 — Static
@@ -59,6 +61,10 @@ pub(super) struct StepComposeContext<'a> {
     pub(super) file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// Immutable CLI caller values, kept separate from task and runtime layers.
     pub(super) data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state a called document inherits beneath its
+    /// own frontmatter, and the tier of each override above it.
+    pub(super) inherited: Option<composition::InheritedInputs>,
+    pub(super) value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     pub(super) caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
     /// The view of the document being composed; its environment is the one
     /// every epoch opened from it reads.
@@ -72,6 +78,9 @@ pub(super) struct StepComposeContext<'a> {
     pub(super) document_shell_values: Option<darkmatter::markdown::compose::shell_expansion::template::DocumentShellValues>,
     /// Approval-time position and inputs preserved at each execution.
     pub(super) deferred_shell_roots: darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots,
+    /// The lifecycle `shell` call bytes approval resolved for this
+    /// occurrence, run instead of a re-evaluation; `None` outside one.
+    pub(super) shell_call_stamps: Option<Vec<(String, String)>>,
     /// The `loop` values of the innermost looping container around the
     /// document; `None` outside every loop.
     pub(super) loop_values: Option<claudine::composition::LoopAmbient>,
@@ -184,7 +193,7 @@ pub(super) fn compose_step(
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     allow_empty_body: bool,
 ) -> Result<StepComposition, CompositionError> {
-    compose_step_selecting(source, ctx, set_overrides, env_overrides, approved, allow_empty_body, None)
+    compose_step_selecting(source, ctx, set_overrides, env_overrides, approved, allow_empty_body, None, false)
 }
 
 /// Chooses the launch identity's environment (`AGENT`/`MODEL`) from a
@@ -197,7 +206,9 @@ pub(super) type IdentitySelector<'s> = dyn Fn(
 /// [`compose_step`], with the identity the document launches under resolved
 /// before its body renders, so the body's `env.AGENT`/`env.MODEL` name what
 /// the launch selects. `select` returns the environment the composition uses
-/// in place of `env_overrides`. It runs twice, on the same inputs:
+/// in place of `env_overrides`, with `YOLO` set to the bypass the read hints
+/// request ([`composition::EffectiveSelectionHints::yolo_enabled`]). It runs
+/// twice, on the same inputs:
 ///
 /// - on a frontmatter-only, shell-free read
 ///   ([`composition::read_selection_hints`]), so frontmatter values that read
@@ -208,6 +219,13 @@ pub(super) type IdentitySelector<'s> = dyn Fn(
 ///   ([`composition::ResolvedIdentitySelector`]). This is what the body reads.
 ///
 /// A validation probe never selects.
+///
+/// `runs_initialize` is set for a document whose own `initialize` the launch
+/// fires (a prompt task's document, not a body step's masked one). That event
+/// may rewrite the document on disk, so this read withholds its schema
+/// verdict and the harness owes the stabilized reread after `initialize`,
+/// which judges, delivers, and admits what the file then holds, as
+/// `compose` of the same document does.
 ///
 /// ## Errors
 ///
@@ -221,6 +239,7 @@ pub(super) fn compose_step_selecting(
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     allow_empty_body: bool,
     select: Option<&IdentitySelector<'_>>,
+    runs_initialize: bool,
 ) -> Result<StepComposition, CompositionError> {
     // Schema pre-validation before the shell pass. A step whose effective
     // frontmatter is missing required values must report that rather than let
@@ -229,35 +248,44 @@ pub(super) fn compose_step_selecting(
     // `$schema` template resolves through the session the step's composition
     // then takes.
     let slot_session = super::super::launch_slot_session(ctx.invocation, ctx.file_resolution_context)?;
-    let pre = composition::pre_validate_layered_for_mode(
-        source,
-        set_overrides,
-        ctx.launch_area,
-        ctx.file_resolution_context,
-        if ctx.inline_mode {
-            composition::CompositionMode::InlineFrontmatterPrompt
-        } else {
-            composition::CompositionMode::ChainedDocument
-        },
-        ctx.invocation.trigger_findings(),
-        Some(&slot_session),
-    )?;
-    emit_dropped_optional_warnings(&pre.dropped_optionals);
-    crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
-    let step_source = pre.source;
-    // Pre-validation may drop invalid optional keys; the rest keep their origin.
-    let step_overrides =
-        LayeredOverrides::from_parts(pre.set_overrides.as_ref(), set_overrides.data_keys())
-            .with_suppliers(set_overrides.suppliers())
-            .with_sequence_value(set_overrides.sequence_value().cloned());
+    // A document whose own `initialize` still runs is judged on the reread
+    // after it, which may hold what this read lacks.
+    let defer_verdict = runs_initialize && !ctx.validation_probe;
+    let (step_source, step_overrides) = if defer_verdict {
+        crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
+        (source.clone(), set_overrides.clone())
+    } else {
+        let pre = composition::pre_validate_layered_for_mode(
+            source,
+            set_overrides,
+            ctx.inherited.as_ref(),
+            ctx.launch_area,
+            ctx.file_resolution_context,
+            composition::SchemaUse::Prompt,
+            ctx.invocation.trigger_findings(),
+            Some(&slot_session),
+        )?;
+        emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(source));
+        crate::commands::compose::emit_trigger_warnings(ctx.invocation.trigger_findings(), ctx.shared.silent);
+        // Pre-validation may drop invalid optional keys; the rest keep their origin.
+        let step_overrides =
+            LayeredOverrides::from_parts(pre.set_overrides.as_ref(), set_overrides.data_keys())
+                .with_suppliers(set_overrides.suppliers())
+                .with_sequence_value(set_overrides.sequence_value().cloned());
+        (pre.source, step_overrides)
+    };
 
-    let approval_options = super::super::apply_composition_shell_overrides(
-        super::super::build_harness_shell_options_with_cache(
-            claudine::harness::CapturedPermissions::for_source(ctx.invocation, ctx.file_resolution_context),
-            Some(Arc::clone(&ctx.approval_cache)),
-        ),
-        ctx.shared.yolo,
+    let mut approval_options = super::super::build_harness_shell_options_with_cache(
+        claudine::harness::CapturedPermissions::for_source(ctx.invocation, ctx.file_resolution_context),
+        Some(Arc::clone(&ctx.approval_cache)),
     );
+    // The pre-run probe still accumulates approvals; at the step's turn the
+    // sequence's approval window is closed, so its lifecycle audit may only
+    // reuse what was recorded.
+    if !ctx.validation_probe {
+        approval_options.closed_approvals = Some(approved.clone());
+        approval_options.approval_handler = None;
+    }
 
     // Execution receives only the preflight approvals. Re-auditing the live
     // document here would grant new bytes or shapes after the sequence starts.
@@ -269,11 +297,20 @@ pub(super) fn compose_step_selecting(
     } else {
         composition::CompositionMode::ChainedDocument
     };
-    let select = select.filter(|_| !ctx.validation_probe);
+    let hints = bind_effective_yolo(&step_source, &mut prepare_options, ctx.shared.yolo);
+    let cli_yolo = ctx.shared.yolo;
+    let with_intent = select.filter(|_| !ctx.validation_probe).map(|select| {
+        move |hints: &composition::EffectiveSelectionHints| {
+            let mut selected = select(hints)?;
+            selected.env.insert("YOLO".to_string(), hints.yolo_enabled(cli_yolo).to_string());
+            Ok(selected)
+        }
+    });
+    let select: Option<&IdentitySelector<'_>> = with_intent.as_ref().map(|select| select as &IdentitySelector<'_>);
     if let Some(select) = select
-        && let Some(hints) = composition::read_selection_hints(&step_source, &prepare_options, mode)
+        && let Some(hints) = &hints
     {
-        let selected = select(&hints)?;
+        let selected = select(hints)?;
         if let Some(context) = prepare_options.prepared_context.as_mut() {
             selected.install(context, &prepare_options.env_overrides, Some(ctx.invocation.document_environment()));
         }
@@ -290,7 +327,18 @@ pub(super) fn compose_step_selecting(
     // Inline steps prepare via `prepare_inline_with_schema` so the composed
     // `prompt` frontmatter becomes the agent prompt and the prepared closure is
     // `Inline`, which drives body write-back after the provider run.
-    let prepared = if ctx.validation_probe {
+    let prepared = if defer_verdict {
+        // The schema-free composer, as `compose` boots such a document: the
+        // stabilized reread after `initialize` owns the verdict.
+        composition::prepare_document_selecting(composition::DocumentPreparation {
+            entry: composition::DocumentEntryReason::Direct,
+            mode,
+            source: &step_source,
+            prompt_source: composition::PromptSource::ComposedBody,
+            schema: composition::SchemaStage::DeferToStabilizedReread,
+            options: prepare_options,
+        }, select)?
+    } else if ctx.validation_probe {
         composition::prepare_sequence_probe(&step_source, prepare_options, if ctx.inline_mode {
             composition::CompositionMode::InlineFrontmatterPrompt
         } else {
@@ -307,7 +355,12 @@ pub(super) fn compose_step_selecting(
     } else {
         composition::prepare_direct_with_schema(&step_source, prepare_options)?
     };
-    emit_dropped_optional_warnings(&prepared.dropped_optionals);
+    emit_dropped_optional_warnings(&prepared.dropped_optionals, &step_source.resolved_path, Some(&step_source));
+    if !ctx.validation_probe {
+        crate::commands::compose::emit_compose_warnings(
+            &prepared.warnings, ctx.invocation.trigger_findings(), ctx.shared.silent,
+        );
+    }
 
     // Lifecycle preparation has its own mode settlement; share the invocation
     // cache while keeping document approvals fixed by the validation probe.
@@ -336,6 +389,24 @@ pub(super) fn compose_step_selecting(
 /// file resolution. The epoch joins `ctx.run_evidence` when the step supplies
 /// one, so every document of one step observes one view of Git state. `{{seq}}`/`{{seq.previous}}`/`{{seq.next}}` render their `name`
 /// in string context; whole-value and dotted access keep the typed object.
+/// Rebinds `YOLO` in `options` to the bypass this document's launch requests:
+/// the invocation's, or the document's effective `yolo`, which a caller may
+/// have passed down. A hint read that cannot decide keeps the invocation's
+/// seed. Returns the hints read, for a caller that also selects identity.
+pub(super) fn bind_effective_yolo(
+    source: &ResolvedCompositionSource,
+    options: &mut PrepareOptions,
+    cli_yolo: bool,
+) -> Option<composition::EffectiveSelectionHints> {
+    let hints = composition::read_selection_hints(source, options)?;
+    let yolo = hints.yolo_enabled(cli_yolo).to_string();
+    if let Some(context) = options.prepared_context.as_mut() {
+        context.env_mut().insert("YOLO".to_string(), yolo.clone());
+    }
+    options.env_overrides.insert("YOLO".to_string(), yolo);
+    Some(hints)
+}
+
 pub(super) fn step_prepare_options(
     source: &ResolvedCompositionSource,
     ctx: &StepComposeContext<'_>,
@@ -362,6 +433,7 @@ pub(super) fn step_prepare_options(
         pre_approved_commands: None,
         deferred_shell_roots: ctx.deferred_shell_roots.clone(),
         document_shell_values: ctx.document_shell_values.clone(),
+        shell_call_stamps: ctx.shell_call_stamps.clone(),
         env_overrides: env_overrides.clone(),
         perf_enabled: ctx.shared.perf,
         source_repo_root: ctx.source_repo_root.map(Path::to_path_buf),
@@ -370,6 +442,8 @@ pub(super) fn step_prepare_options(
         file_ref_fallback_dir: ctx.launch_area.map(Path::to_path_buf),
         caller_input_records: ctx.caller_input_records.clone(),
         data_defaults: ctx.data_defaults.clone(),
+        inherited: ctx.inherited.clone(),
+        value_tiers: ctx.value_tiers.clone(),
         name_coercion_keys: composition::sequence::reserved::NAME_COERCION_KEYS
             .iter()
             .map(|s| (*s).to_string())

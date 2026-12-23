@@ -6,10 +6,10 @@ Every symbol record, every file index and every `hug` JSON envelope carries a
 `schema_version`:
 
 ```json
-"schema_version": { "major": 5, "minor": 3 }
+"schema_version": { "major": 5, "minor": 4 }
 ```
 
-The current version is **5.3**. A consumer can check it before reading
+The current version is **5.4**. A consumer can check it before reading
 anything else and refuse a major version it does not know.
 
 ## How the version moves
@@ -47,9 +47,10 @@ Neither the schema version nor the extractor revision is part of a record's
 | 5.0 | `relations.references`, `dependencies`, `referenced_by` and `semantics.is_recursive` are derived from scope-aware reference occurrences instead of the first same-named declaration (a change of meaning, so a major bump); a file index may carry `occurrences` and `reference_coverage` |
 | 5.1 | the optional `import_span` on an occurrence, naming the particular import binding a reference uses |
 | 5.2 | the required `imports[].reexported` marker and the optional file-index `reexports` report |
-| 5.3 (current) | the optional `field_use` on an occurrence: a field read, write, struct-literal field or (Rust) struct-pattern field in Rust, Go, C or C++, with its receiver as written |
+| 5.3 | the optional `field_use` on an occurrence: a field read, write, struct-literal field or (Rust) struct-pattern field in Rust, Go, C or C++, with its receiver as written |
+| 5.4 (current) | the required `visibility.is_runnable_test` flag: a test entry point (Rust: a module-level `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[rstest::rstest]` function) |
 
-Only 5.3 is emitted today.
+Only 5.4 is emitted today.
 
 ### Fields added without a bump
 
@@ -124,7 +125,7 @@ fails only for a record with an empty name).
 The kind and visibility conversions cover every variant on both sides. The
 conversion does not carry `keyword`, `declaration_text`, `signature_text`,
 `relations` (`extends` and `implements` included), `semantics`, the
-`is_test` and `is_deprecated` flags, `metrics`, `attributes`, any modifier
+`is_test`, `is_runnable_test` and `is_deprecated` flags, `metrics`, `attributes`, any modifier
 other than `Static`, `StaticStorage` and `Async`,
 `type_info.generic_params` and `type_info.constraints`,
 `TypeMetadata::type_parameters`, or a type alias's aliased type. A record

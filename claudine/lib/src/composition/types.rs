@@ -218,6 +218,16 @@ pub enum LoopAction {
     },
 }
 
+impl LoopAction {
+    /// The top-level property the action writes.
+    pub fn property(&self) -> &str {
+        match self {
+            Self::Increment(prop) | Self::Decrement(prop) => prop,
+            Self::Set { prop, .. } | Self::Append { prop, .. } | Self::Prepend { prop, .. } | Self::Merge { prop, .. } => prop,
+        }
+    }
+}
+
 /// The members of the `loop` global, the values each loop iteration exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmbientVariable {
@@ -622,33 +632,31 @@ impl EffectiveSelectionHints {
     }
 }
 
-/// An evaluated `with:` overlay as the document it targets receives it.
+/// A prompt's evaluated `retry.with` as the retried attempt receives it.
 ///
-/// A relative file value in a `proxy`, `retry`, or `prep` `with:` resolves from
-/// the file that authored the directive, not from the target and not from the
-/// launch directory, so each value keeps that file's context. Only a value the
-/// target's schema selects as a file is anchored; every other value is plain
-/// data. A `null` value removes the key from the target and carries no origin.
+/// It is layered over the document for the reads of exactly one attempt and
+/// is never the document's live state: a document the attempt calls inherits
+/// nothing from it. A relative file value resolves from the file that
+/// authored the `retry`, so each value keeps that file's context. A `null`
+/// value clears the key for the attempt and carries no origin.
 ///
-/// Preparation turns the origins into caller-input records layered below the
-/// caller's own ([`PrepareOptions`](super::PrepareOptions)), so a caller setter
-/// still outranks the overlay, value and origin alike.
+/// Preparation ranks it above the inputs the document was called with and
+/// below an invocation setter ([`PrepareOptions`](super::PrepareOptions)).
 #[derive(Clone, Default, PartialEq)]
-pub struct AnchoredOverlay {
+pub struct RetryOverlay {
     values: indexmap::IndexMap<String, serde_json::Value>,
     origins: BTreeMap<String, biscuit_file::FileResolutionContext>,
-    /// The keys a `retry.with` supplied; the rest are a `proxy.with`'s.
-    retried: BTreeSet<String>,
+    files: darkmatter::markdown::compose::FileValueBindings,
 }
 
-impl fmt::Debug for AnchoredOverlay {
+impl fmt::Debug for RetryOverlay {
     /// Names the properties, never the values: an overlay may carry secrets.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.values.keys()).finish()
     }
 }
 
-impl AnchoredOverlay {
+impl RetryOverlay {
     /// `values`, every one authored in the file `origin` resolves from.
     pub fn new(
         values: indexmap::IndexMap<String, serde_json::Value>,
@@ -659,26 +667,23 @@ impl AnchoredOverlay {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, _)| (key.clone(), origin.clone()))
             .collect();
-        Self { values, origins, retried: BTreeSet::new() }
+        Self { values, origins, files: Default::default() }
     }
 
-    /// [`Self::new`] for the values of a `retry.with`.
-    pub fn retry(
-        values: indexmap::IndexMap<String, serde_json::Value>,
-        origin: &biscuit_file::FileResolutionContext,
-    ) -> Self {
-        let mut overlay = Self::new(values, origin);
-        overlay.retried = overlay.values.keys().cloned().collect();
-        overlay
+    /// This overlay with `files`, keyed from its root, as the files its
+    /// values copied whole (`retry: { with: { spec: "{{ spec }}" } }`): the
+    /// fresh read keeps each selected entry.
+    #[must_use]
+    pub fn with_file_values(mut self, files: darkmatter::markdown::compose::FileValueBindings) -> Self {
+        self.files = files;
+        self
     }
 
-    /// Who supplied `key`'s value: the action whose `with:` holds it, as a
-    /// finding about the value names it. `None` for a key the overlay does
-    /// not set, or removes.
+    /// Who supplied `key`'s value, as a finding about the value names it.
+    /// `None` for a key the overlay does not set.
     pub fn supplier(&self, key: &str) -> Option<darkmatter::markdown::compose::Supplier> {
-        self.values.get(key).filter(|value| !value.is_null())?;
-        let action = if self.retried.contains(key) { "retry" } else { "proxy" };
-        Some(darkmatter::markdown::compose::Supplier::new(format!("the `{action}` action's `with.{key}`")))
+        self.values.get(key)?;
+        Some(darkmatter::markdown::compose::Supplier::lifecycle_action("retry", key))
     }
 
     #[allow(missing_docs)]
@@ -691,41 +696,13 @@ impl AnchoredOverlay {
         self.values.is_empty()
     }
 
-    /// `over` layered key-wise on top: a shared key takes `over`'s value,
-    /// origin, and supplier.
-    #[must_use]
-    pub fn layered(&self, over: &Self) -> Self {
-        let mut layered = self.clone();
-        for (key, value) in &over.values {
-            layered.values.insert(key.clone(), value.clone());
-            match over.origins.get(key) {
-                Some(origin) => layered.origins.insert(key.clone(), origin.clone()),
-                None => layered.origins.remove(key),
-            };
-            if over.retried.contains(key) {
-                layered.retried.insert(key.clone());
-            } else {
-                layered.retried.remove(key);
-            }
-        }
-        layered
-    }
-
-    /// Each non-null value paired with the context of the file that authored
-    /// it, as the caller-input records Darkmatter materializes file values by.
-    pub fn input_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
-        self.origins
-            .iter()
-            .map(|(key, origin)| {
-                (
-                    key.clone(),
-                    darkmatter::markdown::compose::CallerInputRecord::new(
-                        self.values[key].clone(),
-                        origin.clone(),
-                    ),
-                )
-            })
-            .collect()
+    /// `key`'s non-null value paired with the context of the file that
+    /// authored it, as the caller-input record Darkmatter materializes a file
+    /// value by.
+    pub fn input_record(&self, key: &str) -> Option<darkmatter::markdown::compose::CallerInputRecord> {
+        let origin = self.origins.get(key)?;
+        let files = self.files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.to_string())]);
+        Some(darkmatter::markdown::compose::CallerInputRecord::new(self.values.get(key)?.clone(), origin.clone()).with_file_values(files))
     }
 }
 
@@ -743,7 +720,7 @@ impl AnchoredOverlay {
 /// ([`prepare_document`][super::prepare_document]), and only these four layers.
 /// A source-specific value does not belong here: it belongs to the prepared
 /// document, which is rebuilt per target.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CallerInputLayers {
     /// Frontmatter `--set` overrides (JSON object) the caller supplied.
     pub set_overrides: Option<serde_json::Value>,
@@ -755,8 +732,23 @@ pub struct CallerInputLayers {
     pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
+    /// The files values of [`set_overrides`](Self::set_overrides) copied
+    /// whole ([`PrepareOptions::override_files`][super::PrepareOptions]).
+    pub override_files: darkmatter::markdown::compose::FileValueBindings,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// The sender's live state, merged beneath the receiving document's own
+    /// frontmatter ([`PrepareOptions::inherited`][super::PrepareOptions]).
+    pub inherited: Option<InheritedInputs>,
+    /// The tier of each key of [`set_overrides`](Self::set_overrides)
+    /// ([`PrepareOptions::value_tiers`][super::PrepareOptions]).
+    pub value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
+    /// The invocation's setters as the command captured them, when these
+    /// layers also hold values written since (a runtime write shares
+    /// [`set_overrides`](Self::set_overrides) with the setter it replaced for
+    /// this document). Every document these layers' holder calls takes its
+    /// setters from here.
+    pub invocation: Option<super::InvocationInputLayers>,
     /// Fallback data paired with the files that supplied it.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Launch-area directory that anchors caller-supplied file references.
@@ -788,6 +780,77 @@ pub struct CallerInputLayers {
     pub loop_values: Option<super::looping::LoopAmbient>,
 }
 
+/// [`CallerInputLayers::folded_values`] over the layers' parts.
+pub(crate) fn fold_child_values(
+    authored: Option<&serde_json::Map<String, serde_json::Value>>,
+    inherited: Option<&InheritedInputs>,
+    supplied: Option<&serde_json::Map<String, serde_json::Value>>,
+    fallbacks: &darkmatter::markdown::compose::CallerInputRecords,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    let child = Value::Object(authored.cloned().unwrap_or_default());
+    let mut values = match inherited {
+        Some(inherited) => match darkmatter::markdown::compose::inherit_beneath(&child, &Value::Object(inherited.values.as_ref().clone())) {
+            Value::Object(values) => values,
+            _ => unreachable!("two mappings merge into a mapping"),
+        },
+        None => authored.cloned().unwrap_or_default(),
+    };
+    values.extend(supplied.into_iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
+    for (key, fallback) in fallbacks {
+        if values.get(key).is_none_or(Value::is_null) {
+            values.insert(key.clone(), fallback.raw().clone());
+        }
+    }
+    values
+}
+
+/// A sender's live values with the source of each, as a child inherits them.
+#[derive(Clone, PartialEq)]
+pub struct InheritedInputs {
+    /// The values, in the sender's key order.
+    pub values: std::sync::Arc<serde_json::Map<String, serde_json::Value>>,
+    /// Who wrote each value and where, by path.
+    pub sources: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+    /// The files the values are bound to, keyed from the frontmatter root:
+    /// the entries the sender's own preparation or writes selected, which a
+    /// receiving document keeps rather than looking each spelling up again.
+    pub files: std::sync::Arc<darkmatter::markdown::compose::FileValueBindings>,
+}
+
+impl fmt::Debug for InheritedInputs {
+    /// Names the properties, never the values: inherited state may carry
+    /// secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.values.keys()).finish()
+    }
+}
+
+impl fmt::Debug for CallerInputLayers {
+    /// Names the properties of every value-bearing layer, never the values:
+    /// a supplied value may be a secret, and a supplier's phrase can quote
+    /// one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |value: Option<&serde_json::Value>| -> Vec<String> {
+            value.and_then(serde_json::Value::as_object).into_iter().flat_map(|map| map.keys().cloned()).collect()
+        };
+        f.debug_struct("CallerInputLayers")
+            .field("set_overrides", &keys(self.set_overrides.as_ref()))
+            .field("data_override_keys", &self.data_override_keys)
+            .field("value_tiers", &self.value_tiers)
+            .field("sequence_binding", &self.sequence_binding.is_some())
+            .field("caller_input_records", &self.caller_input_records.keys().collect::<Vec<_>>())
+            .field("inherited", &self.inherited)
+            .field("invocation", &self.invocation)
+            .field("data_defaults", &self.data_defaults.keys().collect::<Vec<_>>())
+            .field("file_ref_fallback_dir", &self.file_ref_fallback_dir)
+            .field("pre_approved_commands", &self.pre_approved_commands.is_some())
+            .field("env_overrides", &self.env_overrides.keys().collect::<Vec<_>>())
+            .field("loop_values", &self.loop_values.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CallerInputLayers {
     /// Empty layers resolving through `file_resolution_context`.
     pub fn new(file_resolution_context: biscuit_file::FileResolutionContext) -> Self {
@@ -796,7 +859,11 @@ impl CallerInputLayers {
             data_override_keys: Default::default(),
             value_suppliers: Default::default(),
             sequence_binding: None,
+            override_files: Default::default(),
             caller_input_records: Default::default(),
+            inherited: None,
+            value_tiers: Default::default(),
+            invocation: None,
             data_defaults: Default::default(),
             file_ref_fallback_dir: None,
             file_resolution_context,
@@ -846,7 +913,13 @@ impl CallerInputLayers {
             data_override_keys: options.data_override_keys.clone(),
             value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
+            override_files: options.override_files.clone(),
             caller_input_records: options.caller_input_records.clone(),
+            inherited: options.inherited.clone(),
+            value_tiers: options.value_tiers.clone(),
+            // Options carry each setter named by its tier, which is enough
+            // to recover the invocation.
+            invocation: None,
             data_defaults: options.data_defaults.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
             file_resolution_context: options.file_resolution_context.clone(),
@@ -868,14 +941,122 @@ impl CallerInputLayers {
         super::LayeredOverrides::from_parts(self.set_overrides.as_ref(), &self.data_override_keys)
             .with_suppliers(&self.value_suppliers)
             .with_sequence_value(self.sequence_binding.clone())
+            .with_files(self.override_files.clone())
+    }
+
+    /// The values a document called with these layers holds before it runs,
+    /// by top-level key: `authored` (its own frontmatter, absent for an
+    /// inline list) over the inherited state, under the call's inputs and the
+    /// invocation's setters, with a fallback filling each key still unset.
+    ///
+    /// A list with no frontmatter has no schema to resolve a setter's raw
+    /// value, and it is its sender's own lexical scope: for a key the sender
+    /// holds, it reads the sender's value, which the sender's preparation
+    /// already resolved from that setter.
+    ///
+    /// A reader that needs a child's values without composing it. The merge
+    /// is Darkmatter's; composition applies the same one.
+    pub fn folded_values(&self, authored: Option<&serde_json::Map<String, serde_json::Value>>) -> serde_json::Map<String, serde_json::Value> {
+        let supplied = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        let held = self.inherited.as_ref().filter(|_| authored.is_none());
+        let lexical: Option<serde_json::Map<String, serde_json::Value>> = held.zip(supplied).map(|(held, supplied)| {
+            supplied.iter()
+                .filter(|(key, _)| {
+                    self.value_tiers.get(*key) != Some(&darkmatter::markdown::compose::SourceTier::Invocation)
+                        || !held.values.contains_key(*key)
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        });
+        fold_child_values(authored, self.inherited.as_ref(), lexical.as_ref().or(supplied), &self.data_defaults)
+    }
+
+    /// The files bound to [`Self::folded_values`]`(None)`, keyed from the
+    /// frontmatter root: each value keeps the binding of the layer it won
+    /// from, so a list with no frontmatter of its own reads the entries its
+    /// sender, the call, or a fallback selected.
+    pub fn folded_files(&self) -> darkmatter::markdown::compose::FileValueBindings {
+        use darkmatter::markdown::compose::ValuePathSegment;
+        let mut files = self.inherited.as_ref().map(|inherited| inherited.files.as_ref().clone()).unwrap_or_default();
+        let held = self.inherited.as_ref();
+        let supplied = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        for key in supplied.into_iter().flatten().map(|(key, _)| key) {
+            let lexical = held.is_some_and(|held| held.values.contains_key(key))
+                && self.value_tiers.get(key) == Some(&darkmatter::markdown::compose::SourceTier::Invocation);
+            if lexical {
+                continue;
+            }
+            let path = [ValuePathSegment::Key(key.clone())];
+            let mut bound = self.override_files.select(&path);
+            if bound.is_empty() {
+                bound = self.caller_input_records.get(key).map(|record| record.file_values().clone()).unwrap_or_default();
+            }
+            files.replace(&path, bound);
+        }
+        let values = self.folded_values(None);
+        for (key, fallback) in &self.data_defaults {
+            let filled = values.get(key) == Some(fallback.raw())
+                && !fallback.raw().is_null()
+                && supplied.is_none_or(|supplied| !supplied.contains_key(key))
+                && held.is_none_or(|held| held.values.get(key).is_none_or(serde_json::Value::is_null));
+            if filled {
+                files.replace(&[ValuePathSegment::Key(key.clone())], fallback.file_values().clone());
+            }
+        }
+        files
     }
 
     /// Replace the overrides and their origins together.
     pub fn set_layered_overrides(&mut self, overrides: super::LayeredOverrides) {
+        self.override_files = overrides.files().clone();
         self.sequence_binding = overrides.sequence_value().cloned();
         self.data_override_keys = overrides.data_keys().clone();
         self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
+    }
+
+    /// The layers the target of a handoff prepares with: `handed`, the inputs
+    /// the handoff captured, resolving the target's own references through
+    /// `target`. What belongs to the run rather than to a document carries
+    /// over from these layers: the approved shell set, the composition
+    /// environment, the launch-area anchor, and the lexical sequence
+    /// position. The target is a fresh run, never a loop iteration.
+    #[must_use]
+    pub fn adopting(&self, handed: &Self, target: biscuit_file::FileResolutionContext) -> Self {
+        Self {
+            sequence_binding: self.sequence_binding.clone(),
+            file_ref_fallback_dir: self.file_ref_fallback_dir.clone().or_else(|| handed.file_ref_fallback_dir.clone()),
+            file_resolution_context: target,
+            pre_approved_commands: self.pre_approved_commands.clone(),
+            env_overrides: self.env_overrides.clone(),
+            loop_values: None,
+            ..handed.clone()
+        }
+    }
+
+    /// These layers, built from a command's setter values, for a document a
+    /// lifecycle `prep` called with `handed`: the caller's state and fallbacks
+    /// sit beneath the document as the call captured them, and each value
+    /// the call supplied keeps the tier and supplier it was captured with.
+    #[must_use]
+    pub fn called_with(mut self, handed: Option<&Self>) -> Self {
+        let Some(handed) = handed else { return self };
+        let supplied = self.supplied_keys();
+        self.inherited.clone_from(&handed.inherited);
+        self.data_defaults.clone_from(&handed.data_defaults);
+        self.invocation.clone_from(&handed.invocation);
+        for key in &supplied {
+            if handed.data_override_keys.contains(key) {
+                self.data_override_keys.insert(key.clone());
+            }
+            if let Some(supplier) = handed.value_suppliers.get(key) {
+                self.value_suppliers.insert(key.clone(), supplier.clone());
+            }
+            if let Some(tier) = handed.value_tiers.get(key) {
+                self.value_tiers.insert(key.clone(), *tier);
+            }
+        }
+        self
     }
 
     /// Apply these layers onto `options` — the one assembly point every
@@ -885,7 +1066,10 @@ impl CallerInputLayers {
         options.data_override_keys = self.data_override_keys.clone();
         options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
+        options.override_files = self.override_files.clone();
         options.caller_input_records = self.caller_input_records.clone();
+        options.inherited = self.inherited.clone();
+        options.value_tiers = self.value_tiers.clone();
         options.data_defaults = self.data_defaults.clone();
         options.file_ref_fallback_dir = self.file_ref_fallback_dir.clone();
         options.file_resolution_context = self.file_resolution_context.clone();
@@ -979,11 +1163,18 @@ pub struct PreparedComposition {
     /// instead would silently answer `ctx.area` from wherever the process CWD
     /// had drifted to by the time it asked.
     pub compose_context: darkmatter::markdown::compose::ComposeContext,
-    /// The caller file values the document's schema projected into
-    /// [`Self::effective_frontmatter`], with each caller's spelling, so an
-    /// expression read outside composition (a sequence `template:`) still
-    /// names the caller's file when it fails.
-    pub caller_file_origins: darkmatter::markdown::compose::expression::CallerFileOrigins,
+    /// The files bound to [`Self::effective_frontmatter`]'s values, so an
+    /// expression read outside composition (a sequence `template:`) reads the
+    /// file each one selected, and names the caller's reference when it fails.
+    pub file_values: darkmatter::markdown::compose::FileValueBindings,
+    /// The source of each value of [`Self::effective_frontmatter`] the
+    /// document did not write, as composition recorded where each winner was
+    /// chosen: its tier, its supplier, and the file context it resolves in.
+    pub value_winners: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+    /// The top-level keys this document never passes to a document it calls:
+    /// those its effective schema, a registered trigger, or Darkmatter's
+    /// baseline marks `isolated`.
+    pub isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Claudine-local recorder that attributes work to this exact epoch.
     ///
     /// This remains outside Darkmatter's context value: it observes Claudine
@@ -1010,21 +1201,33 @@ pub enum CompositionClosurePlan {
 pub struct LaunchSchema {
     /// The effective schema resolved during stabilized launch preparation.
     pub effective: darkmatter::markdown::schemas::EffectiveSchema,
-    /// The runtime phase the launch verdict was judged at: `Launch` for
-    /// `inline-compose` (required-but-not-eager properties may still be
-    /// absent), `None` for direct compose, whose launch verdict is the
-    /// unphased authoring contract.
-    pub phase: Option<simplified_schema::SchemaPhase>,
+    /// What the verdict was judged for, which decides its phase
+    /// ([`Self::phase`]): an agent prompt at `Launch`, where
+    /// required-but-not-eager properties may still be absent, or a container
+    /// by the unphased authoring contract.
+    pub schema_use: super::schema::SchemaUse,
     /// The per-property launch status the preparation reached, in schema
     /// declaration order. `None` for a raw JSON Schema or a root union, whose
     /// property table is not modelled.
     pub report: Option<super::schema::SchemaStatusReport>,
+    /// The launch placeholders the prompt verdict set aside: top-level keys
+    /// whose document-authored `null` stands for a value a later actor
+    /// supplies. Empty for a container.
+    pub placeholders: std::collections::BTreeSet<String>,
+}
+
+impl LaunchSchema {
+    /// The runtime phase the launch verdict was judged at.
+    #[must_use]
+    pub const fn phase(&self) -> Option<simplified_schema::SchemaPhase> {
+        self.schema_use.phase()
+    }
 }
 
 impl std::fmt::Debug for LaunchSchema {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LaunchSchema")
-            .field("phase", &self.phase)
+            .field("schema_use", &self.schema_use)
             .field("simplified", &self.effective.simplified.is_some())
             .field("report", &self.report)
             .finish()
@@ -1172,12 +1375,8 @@ pub struct CompositionExecutionRequest {
     pub prep_launch_context: Option<crate::system_prompt::LaunchContext>,
     /// Launch-CWD `EnvironmentContext` projected from captured evidence.
     pub prep_env_context: Option<crate::events::EnvironmentContext>,
-    /// Diagnostic snapshot of the request owner's retained launch failure.
-    ///
-    /// A [`DiagnosticSnapshot`](crate::diagnostics::DiagnosticSnapshot)
-    /// rather than a `String` so the typed `sniff::SniffError` retained
-    /// upstream survives into this `Clone` record.
-    pub prep_launch_detection_error: Option<crate::diagnostics::DiagnosticSnapshot>,
+    /// The request owner's captured launch failure and original public occurrence.
+    pub prep_launch_detection_error: Option<crate::diagnostics::RestoredDiagnostic>,
     /// Whether the caller already emitted the execution header up front.
     ///
     /// `compose` / `inline-compose` resolve the agent eagerly (prompting
@@ -1200,14 +1399,6 @@ pub struct CompositionExecutionRequest {
     /// by every attempt and `sequence` task of one top-level command.
     pub provider_tail_notices: super::ProviderTailNotices,
 
-    /// The committed proxy handoff's evaluated `with:` overlay for this
-    /// document, when it was reached through a proxy. Re-applied over the
-    /// target's authored frontmatter on every re-materialization
-    /// (retry/resume), so the immutable pre-schema handoff input survives
-    /// refresh exactly as canonical preparation left it, each value anchored
-    /// at the source document that authored it. Empty for a directly-invoked
-    /// document.
-    pub proxy_overlay: super::AnchoredOverlay,
 
     /// The invocation-wide run ledger, shared with the provider harness so a
     /// terminal-event proxy can be committed against the one chain while the
@@ -1309,6 +1500,8 @@ pub struct SequenceStepResult {
     /// chain that held only prose.
     /// Boxed to match the `StepOutcome` variant it is moved from.
     pub error_snapshot: Option<Box<DiagnosticSnapshot>>,
+    /// The original classified occurrence, retained for the root failure handler.
+    pub error_event: darkmatter::user_events::catalog::EventAttachment,
     /// Wall-clock duration of the step.
     pub duration: std::time::Duration,
     /// When the step ran a group, one entry per member task that ran, in

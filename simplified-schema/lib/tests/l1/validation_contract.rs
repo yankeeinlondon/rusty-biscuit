@@ -126,6 +126,24 @@ fn scalar_union_preserves_the_pattern_and_leaves_other_constraint_kinds_opaque()
     assert!(schema.validate_strict(&json!({ "value": "accepted", "other": 1 })).is_ok());
 }
 
+/// `null` under a type that admits none is told apart by its evidence; any
+/// other wrong type carries none, and both keep the type-mismatch code.
+#[test]
+fn a_null_under_a_type_that_admits_none_is_typed_and_another_wrong_type_is_not() {
+    let schema = Prepared::new(
+        Arc::new(json!({ "type": "object", "properties": {
+            "name": { "type": "string" }, "count": { "type": "number" }, "note": { "type": ["string", "null"] }
+        } })),
+        None,
+        FileResolutionContext::new(std::env::temp_dir()),
+    ).unwrap();
+    let problems = invalid(schema.validate_strict(&json!({ "name": null, "count": "nope", "note": null })));
+    let at = |path: &str| problems.iter().find(|problem| problem.path == path).unwrap_or_else(|| panic!("{path}: {problems:#?}"));
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert_eq!((at("/name").code, &at("/name").evidence), (ValidationProblemCode::TypeMismatch, &Some(ValidationEvidence::NullValue)));
+    assert_eq!((at("/count").code, &at("/count").evidence), (ValidationProblemCode::TypeMismatch, &None));
+}
+
 #[track_caller]
 fn borrowed<'a>(result: &'a Result<ValidationSuccess<'_>, ValidationFailure>, input: &Value) -> &'a Value {
     match result {

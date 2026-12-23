@@ -126,6 +126,25 @@ scoped to the request.
 [Frontmatter and recursion](./frontmatter-recursion.md#fallback-values-with_data_defaults)
 has a complete example of the caller record.
 
+### Passing a caller's live state
+
+Use `ComposeOptions::with_inherited_frontmatter` when one document calls
+another and the called document should inherit the caller's values. Pass the
+values and a `ValueSources` map that says which file context wrote each one.
+The called document's own values win, and a gap takes the caller's value as
+data.
+
+For example, a caller in `router/` passes `spec: ./spec.md`. A called
+document in `tasks/` that types `spec` as a file reads `router/spec.md`. If
+it writes its own `spec: ./spec.md`, it reads `tasks/spec.md`.
+
+After composing, `ComposeReport::value_winners()` gives the source of each
+value the document did not write, and `ComposeReport::isolated_keys()` gives
+the keys it never passes on.
+
+[Frontmatter and recursion](./frontmatter-recursion.md#a-callers-live-state-with_inherited_frontmatter)
+describes the merge and the source map.
+
 ### Configuration
 
 Every request holds one configuration snapshot (`request.config_snapshot()`),

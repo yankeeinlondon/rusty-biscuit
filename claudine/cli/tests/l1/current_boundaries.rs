@@ -94,15 +94,15 @@ fn an_unknown_current_path_is_an_error(#[case] path: &str) {
     assert_eq!(report["outcome"], "failure", "{report:#}");
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("one diagnostic: {report:#}") };
     assert_eq!(diagnostic["severity"], "error", "{diagnostic:#}");
-    assert_eq!(diagnostic["code"], "dm.expression.unknown_current_member", "{diagnostic:#}");
+    assert_eq!(diagnostic["code"], "expression/unknown", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["reason"], "reserved_root_path_unknown", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["root"], "current", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["name"], path);
+    assert_eq!(diagnostic["location"]["line"], 4);
+    assert_eq!(diagnostic["location"]["column"], 4);
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(
-        message.contains(&format!(
-            "`{path}` is not a member of the reserved `current` root: `current` holds the `ctx` variables by name, \
-             plus any members the selected host adds, so there is no `current.ctx.*` or `current.env.*` nesting"
-        )),
-        "{message}"
-    );
+    assert!(message.contains(path) && message.contains("variables by name"), "{message}");
+    assert!(!message.contains("could not be prepared"), "{message}");
 }
 
 /// A PID under `ctx` is an unknown context variable: Darkmatter's typed
@@ -119,7 +119,7 @@ fn a_pid_under_ctx_is_an_unknown_context_variable(#[case] member: &str) {
     let report: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}:\n{stdout}"));
     assert_eq!(report["outcome"], "failure", "{report:#}");
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("one diagnostic: {report:#}") };
-    assert_eq!(diagnostic["code"], "dm.expression.unknown_context_variable", "{diagnostic:#}");
+    assert_eq!(diagnostic["code"], "expression/unknown", "{diagnostic:#}");
     assert!(diagnostic["message"].as_str().unwrap().contains(&format!("ctx.{member}")), "{diagnostic:#}");
 }
 

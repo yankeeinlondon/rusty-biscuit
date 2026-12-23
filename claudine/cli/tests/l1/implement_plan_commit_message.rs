@@ -259,7 +259,7 @@ fn an_absent_commit_message_without_a_template_rule_is_refused_at_pre_flight() {
         outcome.output
     );
     assert!(
-        outcome.output.contains("requires approval"),
+        outcome.output.contains("needs approval"),
         "{}",
         outcome.output
     );

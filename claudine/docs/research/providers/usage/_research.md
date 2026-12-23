@@ -34,7 +34,7 @@ success:
           - message: "🎉  the **Usage** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Usage research on **{{seq.name}}** failed to complete!"
-    warn: "The Usage research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Usage research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Usage Research on {{seq.name}}
 

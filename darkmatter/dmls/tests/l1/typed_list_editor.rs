@@ -160,7 +160,7 @@ fn open_and_observe(fixture: &mut LspFixture, doc: &Path, text: &str) -> Vec<Val
 }
 
 fn with_code<'d>(diagnostics: &'d [Value], code: &str) -> Vec<&'d Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == json!(code)).collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, code)).collect()
 }
 
 fn completion_labels(fixture: &mut LspFixture, doc: &Path, line: usize, character: usize) -> Vec<String> {
@@ -407,7 +407,7 @@ fn nothing_is_typed_before_the_observation_installs() {
     let text = doc(CALL, "app.slugg");
     let mut fixture = gated_server(&workspace, &root);
     open(&fixture, &doc_path, &text);
-    fixture.round_trip();
+    fixture.barrier();
     let labels = members_after(&mut fixture, &doc_path, &text, "app.");
     assert!(!labels.iter().any(|label| label == "app.slug"), "loading: {labels:?}");
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc_path));
@@ -450,7 +450,7 @@ fn a_stale_result_is_not_reintroduced_after_a_buffer_replaces_the_list() {
     let text = doc(CALL, "app.slugg");
     let mut fixture = gated_server(&workspace, &root);
     open(&fixture, &doc_path, &text);
-    fixture.round_trip();
+    fixture.barrier();
     let (_, diagnostics) = settle_gated(&mut fixture, &doc_path);
     assert_eq!(with_code(&diagnostics, MEMBER).len(), 1, "{diagnostics:#?}");
 
@@ -459,9 +459,9 @@ fn a_stale_result_is_not_reintroduced_after_a_buffer_replaces_the_list() {
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri(&doc_path), "version": 2 }, "contentChanges": [ { "text": format!("{text}\n") } ] }),
     );
-    fixture.round_trip();
+    fixture.barrier();
     open(&fixture, &list, &open_roster());
-    fixture.round_trip();
+    fixture.barrier();
     let labels = members_after(&mut fixture, &doc_path, &text, "app.");
     assert!(!labels.iter().any(|label| label == "app.slug"), "stale, withheld: {labels:?}");
 
@@ -591,5 +591,5 @@ fn rows_under_list_in_a_registered_list_kind_publish_the_migration_at_the_key() 
     assert_eq!(record["range"]["start"], json!({ "line": 1, "character": 0 }), "{diagnostics:#?}");
     let message = record["message"].as_str().unwrap_or_default();
     assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{message}");
-    assert!(with_code(&diagnostics, "dm.schema.missing_required").is_empty(), "{diagnostics:#?}");
+    assert!(with_code(&diagnostics, "parameters/missing").is_empty(), "{diagnostics:#?}");
 }

@@ -5,11 +5,11 @@
 //!
 //! - an interactive `inline-compose` (or a sequence task that composes
 //!   inline) on a provider that cannot capture the final assistant message
-//!   (`composition.inline_interactive_unsupported`);
+//!   (`agent/unsupported`);
 //! - an interactive session with an explicit timeout from a flag, the
-//!   frontmatter, or the environment (`composition.interactive_timeout_conflict`);
+//!   frontmatter, or the environment (`session/conflict`);
 //! - a provider that needs a model only when it runs non-interactively
-//!   (`composition.model_required`), which an interactive session never
+//!   (`agent/missing`), which an interactive session never
 //!   refuses.
 //!
 //! A document whose own `initialize` rewrites `interactive` leaves those
@@ -28,9 +28,9 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const INLINE: &str = "composition.inline_interactive_unsupported";
-const TIMEOUT: &str = "composition.interactive_timeout_conflict";
-const MODEL: &str = "composition.model_required";
+const INLINE: &str = "agent/unsupported";
+const TIMEOUT: &str = "session/conflict";
+const MODEL: &str = "agent/missing";
 
 /// What the dry run reports and what the real run does.
 enum Expect {
@@ -225,8 +225,10 @@ rows! {
         OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "-i"], [], Expect::Clean;
     a_sequence_without_the_flag_needs_a_model:
         OPENCODE_SEQUENCE, ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
-    a_sequence_interactive_setter_does_not_pass_an_isolated_key:
-        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "interactive=true"], [], Expect::Refused(MODEL);
+    // An invocation setter reaches every document of the run, isolated key
+    // or not, so the task's session is interactive.
+    a_sequence_interactive_setter_reaches_its_task_and_needs_no_model:
+        OPENCODE_SEQUENCE, ["sequence", "seq.yaml", "interactive=true"], [], Expect::Clean;
     a_sequence_task_document_interactive_needs_no_model:
         OPENCODE_INTERACTIVE_TASK, ["sequence", "seq.yaml"], [], Expect::Clean;
     a_sequence_task_document_interactive_under_no_interactive_needs_a_model:
@@ -278,9 +280,20 @@ mod model_presence {
         forwarded_model_after_literal_provider_boundary:
             OPENCODE, ["compose", "doc.md", "--", "--", "--model=opencode/model"], [], Expect::Refused(MODEL);
         attached_short_forwarded_model: OPENCODE, ["compose", "doc.md", "--", "-mopencode/model"], [], Expect::Clean;
-        a_task_with_an_empty_hint_can_use_its_enclosing_model:
+        // An empty winning model names no model and replaces the enclosing
+        // one, so the ordinary fallback (none here) decides.
+        a_task_with_an_empty_hint_replaces_its_enclosing_model:
             &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
-            ["sequence", "seq.yaml"], [], Expect::Clean;
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_an_empty_hint_list_replaces_its_enclosing_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: []\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_a_list_of_empty_hints_replaces_its_enclosing_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ['']\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_an_empty_hint_uses_the_environment_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], ["MODEL" => "opencode/other"], Expect::Clean;
         a_task_without_a_hint_can_use_its_enclosing_model:
             &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "Do it.\n")],
             ["sequence", "seq.yaml"], [], Expect::Clean;
@@ -326,7 +339,7 @@ mod model_presence {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!((output.status.code(), launches(&fixture)), (Some($status), $launches), "{stderr}");
                 if $launches == 0 {
-                    assert!(stderr.contains("No model specified"), "{stderr}");
+                    assert!(stderr.contains("(agent/missing)") && stderr.contains("needs a model in a non-interactive run"), "{stderr}");
                 }
             }
         )*};

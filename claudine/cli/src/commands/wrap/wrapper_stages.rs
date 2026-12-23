@@ -16,6 +16,14 @@ use super::{
 };
 use crate::log;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TimeoutModeRefusal {
+    #[error("{option} cannot be used with --interactive mode")]
+    Interactive { option: &'static str },
+    #[error("{option} can only be used in non-interactive mode (provide a prompt or use a composition switch)")]
+    NonInteractiveRequired { option: &'static str },
+}
+
 /// Reject an explicit `--interactive` request combined with a provider timeout.
 ///
 /// Runs before `--edit` opens the editor, so the user is never asked to draft
@@ -30,12 +38,10 @@ pub(crate) fn reject_interactive_timeouts(
         return Ok(());
     }
     if args.timeout.is_some() {
-        return Err(eyre!("--timeout cannot be used with --interactive mode"));
+        return Err(TimeoutModeRefusal::Interactive { option: "--timeout" }.into());
     }
     if args.step_timeout.is_some() {
-        return Err(eyre!(
-            "--step-timeout cannot be used with --interactive mode"
-        ));
+        return Err(TimeoutModeRefusal::Interactive { option: "--step-timeout" }.into());
     }
     Ok(())
 }
@@ -45,16 +51,10 @@ pub(crate) fn validate_timeout_constraints(
     non_interactive_requested: bool,
 ) -> Result<()> {
     if args.timeout.is_some() && !non_interactive_requested {
-        return Err(eyre!(
-            "--timeout can only be used in non-interactive mode \
-             (provide a prompt or use a composition switch)"
-        ));
+        return Err(TimeoutModeRefusal::NonInteractiveRequired { option: "--timeout" }.into());
     }
     if args.step_timeout.is_some() && !non_interactive_requested {
-        return Err(eyre!(
-            "--step-timeout can only be used in non-interactive mode \
-             (provide a prompt or use a composition switch)"
-        ));
+        return Err(TimeoutModeRefusal::NonInteractiveRequired { option: "--step-timeout" }.into());
     }
     Ok(())
 }
@@ -62,8 +62,7 @@ pub(crate) fn validate_timeout_constraints(
 pub(crate) fn parse_cli_timeouts(args: &WrapperArgs) -> Result<Option<std::time::Duration>> {
     let cli_timeout_duration: Option<std::time::Duration> = match args.timeout.as_deref() {
         Some(raw) => Some(
-            claudine::harness::parse_timeout(raw, Path::new("<--timeout>"))
-                .wrap_err("invalid --timeout value")?,
+            crate::commands::compose::parse_duration_flag(raw, "--timeout", false)?,
         ),
         None => None,
     };
@@ -74,8 +73,7 @@ pub(crate) fn parse_cli_timeouts(args: &WrapperArgs) -> Result<Option<std::time:
     }
 
     if let Some(raw) = args.step_timeout.as_deref() {
-        let parsed = claudine::harness::parse_timeout(raw, Path::new("<--step-timeout>"))
-            .wrap_err("invalid --step-timeout value")?;
+        let parsed = crate::commands::compose::parse_duration_flag(raw, "--step-timeout", false)?;
         if parsed == std::time::Duration::from_secs(0) {
             return Err(eyre!(
                 "--step-timeout: zero duration is not accepted; omit the flag or set the env var to 0s to disable the step timeout"
@@ -89,8 +87,7 @@ pub(crate) fn parse_cli_timeouts(args: &WrapperArgs) -> Result<Option<std::time:
     // instead of silently falling through to the `10m` built-in during
     // `resolve_stall_timeout`.
     if let Some(raw) = args.stall_timeout.as_deref() {
-        claudine::harness::parse_timeout_allow_zero(raw, Path::new("<--stall-timeout>"))
-            .wrap_err("invalid --stall-timeout value")?;
+        crate::commands::compose::parse_duration_flag(raw, "--stall-timeout", true)?;
     }
 
     Ok(cli_timeout_duration)
@@ -473,6 +470,8 @@ fn passthrough_launch_intent(
     // facet is refused rather than replayed from slices this path never
     // recorded — see [`launch_plan::LaunchPlanInputs::recorded_only`].
     harness_base_args: &[String],
+    // The forwarded passthrough `harness_base_args` already contains.
+    provider_tail: &claudine::composition::ProviderTail,
     codex_last_message: Option<PathBuf>,
     env_plan: &env::EnvPlan,
     // The passthrough's one document environment, captured at launch.
@@ -507,6 +506,7 @@ fn passthrough_launch_intent(
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
+            provider_tail.clone(),
             harness_base_args.to_vec(),
             codex_last_message,
             env_plan.overlay.clone(),
@@ -523,6 +523,7 @@ pub(crate) fn run_execution_stage(
     profile: &dyn WrapperProfile,
     binary_path: &Path,
     child_args: &[String],
+    provider_tail: &claudine::composition::ProviderTail,
     env_plan: &env::EnvPlan,
     child_cwd: &Path,
     effective_non_interactive: bool,
@@ -560,7 +561,7 @@ pub(crate) fn run_execution_stage(
             original_ref: source_path.display().to_string(),
             source_path,
             base_prompt: Some(base_prompt),
-            overlay: Default::default(),
+            sender: None,
             pending_retry_overlay: None,
             prompt_tail: Vec::new(),
             // A direct wrapper run is one invocation with no caller-owned
@@ -626,6 +627,7 @@ pub(crate) fn run_execution_stage(
                     effective_non_interactive,
                     args,
                     &harness_base_args,
+                    provider_tail,
                     structured_codex_output.map(|output| output.last_message_path.clone()),
                     env_plan,
                     invocation.document_environment().clone(),

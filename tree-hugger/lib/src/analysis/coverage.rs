@@ -51,7 +51,7 @@ use crate::shared::{AnalysisPass, FileSymbolIndex, ProgrammingLanguage, Semantic
 /// retains;
 /// semantics needs the stored occurrences and coverage (the reference edges
 /// alone cannot tell a proven self-call from a same-named one); occurrences,
-/// flags, metrics and comparison facts need the syntax tree. Documentation
+/// flags, metrics, comparison facts and input reads need the syntax tree. Documentation
 /// and imports come with every analysis, so a stored one never lacks them;
 /// one that did would need the syntax tree too.
 pub(crate) fn record_passes_suffice(
@@ -74,6 +74,7 @@ pub(crate) fn record_passes_suffice(
         | Capability::Metrics
         | Capability::Reexports
         | Capability::Comparison
+        | Capability::InputReads
         | Capability::Documentation
         | Capability::Imports => false,
     })
@@ -129,6 +130,7 @@ pub(crate) fn project(mut index: FileSymbolIndex, query: &SymbolQuery) -> Symbol
         if !query.requires(Capability::Flags) {
             symbol.visibility.is_test = false;
             symbol.visibility.is_deprecated = false;
+            symbol.visibility.is_runnable_test = false;
         }
         if !query.requires(Capability::Metrics) {
             symbol.metrics = None;
@@ -149,6 +151,9 @@ pub(crate) fn project(mut index: FileSymbolIndex, query: &SymbolQuery) -> Symbol
     }
     if !query.requires(Capability::Comparison) {
         index.comparison = None;
+    }
+    if !query.requires(Capability::InputReads) {
+        index.input_reads = None;
     }
     if !query.requires(Capability::Reexports) {
         index.reexports = None;

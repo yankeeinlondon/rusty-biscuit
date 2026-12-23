@@ -309,7 +309,7 @@ pub enum MismatchKind {
 }
 
 impl MismatchKind {
-    /// The stable snake_case slug projected to `err.detail.reason`.
+    /// The stable slug in an event's `detail.failure`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

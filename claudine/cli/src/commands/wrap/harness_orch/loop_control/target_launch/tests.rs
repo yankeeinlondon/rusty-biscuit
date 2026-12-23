@@ -158,6 +158,41 @@ fn installed_without(absent: &[Provider]) -> InstalledProviderSnapshot {
     snapshot
 }
 
+#[test]
+fn rebuilt_missing_binary_shares_provider_evidence_with_the_lifecycle_handler() {
+    use claudine::composition::LifecycleErrorInfoExt;
+
+    struct MissingBinary;
+    impl WrapperProfile for MissingBinary {
+        fn provider(&self) -> Provider { Provider::Codex }
+        fn binary(&self) -> &'static str { "biscuit-test-provider-binary-unavailable-4981" }
+        fn resume_settings(&self) -> crate::commands::wrap::profile::ResumeSettings {
+            crate::commands::wrap::profile::ResumeSettings::NONE
+        }
+        fn prompt_delivery(&self, _: &[String], _: &str, _: bool) -> color_eyre::eyre::Result<crate::commands::wrap::profile::PromptDelivery> {
+            unreachable!("binary resolution cannot deliver a prompt")
+        }
+    }
+    let mut intent = intent();
+    intent.installed_snapshot = Some(installed_without(&[Provider::Codex]));
+    let error = resolve_binary_for(Provider::Codex, &MissingBinary, &intent).unwrap_err();
+    assert!(error.to_string().starts_with("rebuilt provider binary resolution failed"));
+    let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "agent/not-installed");
+    assert_eq!(event.facts().detail()["provider"], "codex");
+    assert!(event.message().contains(MissingBinary.binary()));
+    assert!(event.message().contains(Provider::Codex.docs_url()));
+    let handler = claudine::composition::LifecycleErrorInfo::from_error_or_action("harness_launch", &error);
+    assert!(std::sync::Arc::ptr_eq(&handler.event.finished().unwrap(), &event));
+    let seeded_handler = super::super::launch_plan_err_info(&error);
+    assert!(std::sync::Arc::ptr_eq(&seeded_handler.event.finished().unwrap(), &event));
+    let report = super::super::launch_plan_report(error);
+    let fresh_handler = super::super::materialization_err_info(&report);
+    assert!(std::sync::Arc::ptr_eq(&fresh_handler.event.finished().unwrap(), &event));
+    let terminal = crate::output::error_walker::selected_occurrence(report.as_ref()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&terminal.finished(), &event));
+}
+
 /// An environment carrying none of the variables model precedence consults.
 ///
 /// Every fixture below uses it, so a `MODEL` the host shell exports (a
@@ -252,8 +287,9 @@ fn document_with_tags(
     mcp_body_tags: Vec<String>,
 ) -> MaterializedHarnessPrompt {
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter_view: frontmatter.as_object().cloned().unwrap_or_default().into(),
-        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter),
+        live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default()),
         frontmatter,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),
@@ -901,8 +937,14 @@ fn assert_matches_direct_refusal(
     let source = Path::new("/fixture/doc.md");
     let direct = direct_selection_error(&hints, &snapshot, source);
     let rebuilt = rebuild_selection_error(hints, snapshot, source);
+    let handler = super::super::launch_plan_err_info(&rebuilt).user_event().unwrap();
+    let terminal = crate::output::error_walker::selected_occurrence(&rebuilt).unwrap().finished();
+    let direct_event = direct.user_event_occurrence().unwrap().finished();
+    assert_eq!(terminal.facts().classification, direct_event.facts().classification);
+    assert_eq!(terminal.facts().detail(), direct_event.facts().detail());
+    assert!(std::sync::Arc::ptr_eq(&handler, &terminal));
 
-    let launch_plan::LaunchPlanError::ProviderUnavailable(refusal) = rebuilt else {
+    let launch_plan::LaunchPlanError::ProviderUnavailable(refusal) = &rebuilt else {
         panic!("the refusal must keep its selection identity, got: {rebuilt:?}");
     };
     let (
@@ -916,13 +958,16 @@ fn assert_matches_direct_refusal(
             state: want_state,
             installed: want_installed,
         },
-    ) = (&*refusal, &direct)
+    ) = (refusal.presented(), &direct)
     else {
         panic!("both routes must raise AgentResolutionFailed; got {refusal:?} vs {direct:?}");
     };
     assert_eq!(got_state, want_state, "the classified state must match direct selection");
     assert_eq!(got_path, want_path);
     assert_eq!(got_installed, want_installed);
+    let report = super::super::launch_plan_report(rebuilt);
+    let terminal_report = crate::output::error_walker::selected_occurrence(report.as_ref()).unwrap().finished();
+    assert!(std::sync::Arc::ptr_eq(&handler, &terminal_report));
 }
 
 /// A refreshed `agent:` scalar naming a provider the invocation's snapshot does

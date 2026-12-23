@@ -1,5 +1,5 @@
 //! Authored lists read through `load_data` by the real `md` binary: a list
-//! composes to its rendered rows, and a `dm.list.*` failure reaches the JSON
+//! composes to its rendered rows, and a classified list failure reaches the JSON
 //! envelope and the Markdown-mode report with its place in the list source.
 //! The rendering and failure matrix lives in the library's `list_data`
 //! suite; each test here spawns `md` once.
@@ -57,9 +57,9 @@ fn an_invalid_row_reports_its_code_and_list_position() {
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     let records = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(records.len(), 1, "{envelope:#}");
-    assert_eq!(records[0]["code"], "dm.list.invalid_row", "{envelope:#}");
+    assert_eq!(records[0]["code"], "list/invalid-type", "{envelope:#}");
     assert_eq!(
-        records[0]["data_location"],
+        records[0]["detail"]["data_location"],
         json!({ "file": read_entry(&list), "pointer": "/list/1", "line": 4, "column": 7 }),
         "{envelope:#}"
     );
@@ -78,9 +78,9 @@ fn an_unmet_requirement_is_reported_on_stderr() {
     let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains("the caller does not meet the list's requirements"), "{stderr}");
-    assert!(stderr.contains("at `/$schema/topic`"), "{stderr}");
-    assert!(stderr.contains("Expression at line: 1, column: 7"), "{stderr}");
+    assert!(stderr.contains("A caller input does not satisfy the list's `$schema` requirements."), "{stderr}");
+    assert!(stderr.contains("needs.yaml:3:12 (/$schema/topic)"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:1:7"), "{stderr}");
 }
 
 /// A format 4 `acme` registration in the fixture home whose `crew` kind is
@@ -117,12 +117,14 @@ fn rows_under_list_in_a_registered_list_kind_are_refused_at_the_key() {
     let envelope = compose_json(&fixture, 1);
     let records = envelope["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(records.len(), 1, "{envelope:#}");
-    assert_eq!(records[0]["code"], "dm.list.invalid_root", "{envelope:#}");
+    assert_eq!(records[0]["code"], "list/unknown", "{envelope:#}");
     assert_eq!(
-        records[0]["data_location"],
+        records[0]["detail"]["data_location"],
         json!({ "file": read_entry(&list), "pointer": "/list", "line": 2, "column": 7 }),
         "{envelope:#}"
     );
+    assert_eq!(records[0]["detail"]["reason"], "wrong_rows_key", "{envelope:#}");
+    assert_eq!(records[0]["detail"]["suggestion"], "members", "{envelope:#}");
     let message = records[0]["message"].as_str().unwrap_or_default();
     assert!(message.contains("Rename `list:` to `members:`") && message.contains("set `kind: list`"), "{envelope:#}");
 }

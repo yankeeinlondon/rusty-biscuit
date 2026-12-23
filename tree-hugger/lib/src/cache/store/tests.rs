@@ -4,6 +4,7 @@ use std::time::Instant;
 use tempfile::TempDir;
 
 use super::*;
+use crate::cache::inventory::ScopeName;
 use crate::file::query::SymbolQuery;
 
 const DAY: i64 = 86_400;
@@ -274,6 +275,127 @@ fn name_lookups_trust_only_an_intact_projection() {
     assert_eq!(used, vec![(key(1), NameMatch::Unknown), (key(3), NameMatch::Unknown)]);
 }
 
+/// A key distinct from every [`key`], for requests wider than one batch.
+fn wide_key(index: u16) -> AnalysisKey {
+    let mut bytes = [0xA5; 32];
+    bytes[..2].copy_from_slice(&index.to_be_bytes());
+    AnalysisKey(bytes)
+}
+
+fn reference_bundle(key: AnalysisKey, used: &[&str], imported: &[&str]) -> WriteBundle {
+    WriteBundle {
+        projections: Projections {
+            imports: imported.iter().map(|name| (Some("api".to_owned()), (*name).to_owned())).collect(),
+            used_names: Some(names(used)),
+            ..Projections::default()
+        },
+        ..bundle(key, coverage(None, &[Capability::Occurrences], None))
+    }
+}
+
+/// One reference lookup spanning both batch limits answers every requested
+/// key in input order with the sorted union of both indexes' matches. It
+/// decides each distinct key's trust once and runs one statement per
+/// projection, key batch and name batch, never one per name.
+#[test]
+fn a_reference_lookup_matches_both_indexes_in_bounded_batches() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    let store = Store::open_unshared(&path).unwrap();
+    const HELD: u16 = 130;
+    for index in 0..HELD {
+        let own = format!("n{index}");
+        // "alpha" twice: several rows for one name.
+        store
+            .write(reference_bundle(wide_key(index), &["alpha", "alpha", "shared", &own], &["beta", "shared"]))
+            .unwrap();
+    }
+    let (empty, damaged, unrelated, absent) = (key(1), key(2), key(3), key(4));
+    store.write(reference_bundle(empty, &[], &[])).unwrap();
+    store.write(reference_bundle(damaged, &["alpha"], &["beta"])).unwrap();
+    store.write(reference_bundle(unrelated, &["alpha", "shared"], &["beta"])).unwrap();
+    with_test_connection(&path, |connection| {
+        connection.execute("DELETE FROM projection WHERE analysis_key = ?1 AND projection = 2", [&damaged.0[..]])
+    })
+    .unwrap();
+
+    // Reverse order, with a key and a name repeated.
+    let mut keys: Vec<AnalysisKey> = (0..HELD).rev().map(wide_key).collect();
+    keys.extend([empty, damaged, absent, wide_key(7), empty]);
+    let mut requested = names(&["shared", "alpha", "beta", "alpha"]);
+    requested.extend((0..770).map(|index| format!("n{index}")));
+    let distinct_names: usize = 773;
+    let trusted_keys = usize::from(HELD) + 1;
+    let distinct_keys = usize::from(HELD) + 3;
+
+    let before = crate::analysis::counters::work_counters();
+    let answers = store.lookup_reference_names(&keys, &requested).unwrap();
+    let work = crate::analysis::counters::work_counters().since(before);
+
+    let held = |index: u16| NameMatch::Known(names(&["alpha", "beta", &format!("n{index}"), "shared"]));
+    let mut expected: Vec<(AnalysisKey, NameMatch)> = (0..HELD).rev().map(|index| (wide_key(index), held(index))).collect();
+    expected.extend([
+        (empty, NameMatch::Known(Vec::new())),
+        (damaged, NameMatch::Unknown),
+        (absent, NameMatch::Unknown),
+        (wide_key(7), held(7)),
+        (empty, NameMatch::Known(Vec::new())),
+    ]);
+    assert_eq!(answers, expected);
+    assert_eq!(work.name_lookup_keys_checked, distinct_keys as u64, "one trust decision per distinct key");
+    assert_eq!(
+        work.name_match_queries,
+        (2 * trusted_keys.div_ceil(reader::LOOKUP_KEY_BATCH) * distinct_names.div_ceil(reader::LOOKUP_NAME_BATCH)) as u64
+    );
+    assert_eq!(work.name_match_queries, 8, "two projections, two key batches, two name batches");
+
+    // The damaged key's use-name index alone is intact: the single-index
+    // lookup still trusts it, the reference lookup needs both.
+    assert_eq!(
+        store.lookup_used_names(&[damaged], &names(&["alpha"])).unwrap(),
+        vec![(damaged, NameMatch::Known(names(&["alpha"])))]
+    );
+
+    let before = crate::analysis::counters::work_counters();
+    let answers = store.lookup_reference_names(&keys, &[]).unwrap();
+    let work = crate::analysis::counters::work_counters().since(before);
+    assert_eq!(answers.len(), keys.len());
+    assert_eq!(answers[0], (wide_key(HELD - 1), NameMatch::Known(Vec::new())));
+    assert_eq!(answers[usize::from(HELD) + 1], (damaged, NameMatch::Unknown));
+    assert_eq!(work.name_lookup_keys_checked, distinct_keys as u64, "trust is still decided without names");
+    assert_eq!(work.name_match_queries, 0, "no names, no matching statement");
+
+    let before = crate::analysis::counters::work_counters();
+    assert_eq!(store.lookup_reference_names(&[], &requested).unwrap(), Vec::new());
+    assert_eq!(crate::analysis::counters::work_counters().since(before).name_lookup_keys_checked, 0, "no keys, no job");
+}
+
+/// Both production projections' matching statement searches by the key
+/// index, so it reads only the requested analyses' rows.
+#[test]
+fn the_name_matching_statements_search_by_analysis_key() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    Store::open_unshared(&path).unwrap().write(bundle(key(1), declarations_only())).unwrap();
+    for projection in [Projection::Used, Projection::Import] {
+        let table = projection.table();
+        let plan = with_test_connection(&path, |connection| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", reader::match_names_sql(projection, 3, 2));
+            let mut statement = connection.prepare(&sql)?;
+            let parameters = rusqlite::params![&key(1).0[..], &key(2).0[..], &key(3).0[..], "alpha", "beta"];
+            let rows = statement.query_map(parameters, |row| row.get::<_, String>(3))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap();
+        let searched = format!("INDEX {table}_key (analysis_key=?)");
+        assert!(
+            plan.iter().any(|detail| detail.starts_with(&format!("SEARCH {table} ")) && detail.contains(&searched)),
+            "{table}: {plan:?}"
+        );
+        assert!(!plan.iter().any(|detail| detail.starts_with(&format!("SCAN {table}"))), "{table}: {plan:?}");
+    }
+}
+
 fn markers(path: &Path, key: AnalysisKey) -> Vec<(i64, i64, i64, i64, Vec<u8>)> {
     with_test_connection(path, |connection| {
         let mut statement = connection.prepare(
@@ -400,8 +522,7 @@ fn clear_empties_a_recognized_store_and_refuses_others() {
     let store = Store::open_unshared(&path).unwrap();
     store.write(bundle(key(1), declarations_only())).unwrap();
     let root = dir.path().join("root");
-    let seen = store.begin_scope(&root).unwrap();
-    store.reconcile_scope(&root, seen, vec![(root.join("a.rs"), key(1))]).unwrap();
+    store.publish_scope(scope(&root), 0, vec![(root.join("a.rs"), key(1))]).unwrap();
 
     assert_eq!(clear(&path), Ok(ClearOutcome::Cleared));
     assert!(path.exists());
@@ -446,44 +567,158 @@ fn probe_reads_without_creating_or_changing_anything() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
+fn scope(root: &Path) -> PathKey {
+    ScopeName::directory(root).key()
+}
+
+/// The `(path, analysis)` rows of `scope` and its generation, as a reader on
+/// `store` sees them.
+fn mapping(store: &Store, scope: &PathKey) -> Option<(i64, Vec<(PathBuf, AnalysisKey)>)> {
+    let read = store.read_scope(scope.clone(), &[SectionKind::Items]).unwrap()?;
+    Some((read.generation, read.files.into_iter().map(|file| (file.path.to_path().unwrap(), file.key)).collect()))
+}
+
 #[test]
-fn reconcile_skips_a_scope_reconciled_since_it_began() {
+fn a_publication_is_seen_whole_by_another_process_and_supersedes_older_claims() {
+    let dir = TempDir::new().unwrap();
+    let (first, second) =
+        (Store::open_unshared(&database(&dir)).unwrap(), Store::open_unshared(&database(&dir)).unwrap());
+    for byte in [1, 2] {
+        first.write(bundle(key(byte), declarations_only())).unwrap();
+    }
+    let root = dir.path().to_path_buf();
+    let scope = scope(&root);
+    let (a, b) = (root.join("a.rs"), root.join("b.rs"));
+    assert_eq!(mapping(&second, &scope), None);
+    // Both walk the unpublished scope; the second one finishes first.
+    let (seen_by_first, seen_by_second) =
+        (first.scope_generation(scope.clone()).unwrap(), second.scope_generation(scope.clone()).unwrap());
+    assert_eq!((seen_by_first, seen_by_second), (0, 0));
+
+    let newer = second.publish_scope(scope.clone(), seen_by_second, vec![(b.clone(), key(2)), (a.clone(), key(1))]);
+    let stale = first.publish_scope(scope.clone(), seen_by_first, vec![(a.clone(), key(1))]);
+
+    assert_eq!(newer, Ok(ScopePublication::Published { generation: 1 }));
+    assert_eq!(stale, Ok(ScopePublication::Superseded));
+    assert_eq!(mapping(&first, &scope), Some((1, vec![(a.clone(), key(1)), (b, key(2))])));
+
+    let replaced = first.publish_scope(scope.clone(), 1, vec![(a.clone(), key(2))]);
+
+    assert_eq!(replaced, Ok(ScopePublication::Published { generation: 2 }));
+    assert_eq!(mapping(&second, &scope), Some((2, vec![(a, key(2))])));
+}
+
+#[test]
+fn a_reader_that_started_before_a_publication_keeps_the_whole_old_mapping() {
     let dir = TempDir::new().unwrap();
     let path = database(&dir);
     let store = Store::open_unshared(&path).unwrap();
-    store.write(bundle(key(1), declarations_only())).unwrap();
-    // The reconcile's collection removes a root that does not exist.
+    for byte in [1, 2, 3] {
+        store.write(bundle(key(byte), declarations_only())).unwrap();
+    }
     let root = dir.path().to_path_buf();
-    let seen = store.begin_scope(&root).unwrap();
-
-    let first = store
-        .reconcile_scope(&root, seen, vec![(root.join("a.rs"), key(1)), (root.join("b.rs"), key(9))])
-        .unwrap();
-    let second = store.reconcile_scope(&root, seen, Vec::new()).unwrap();
-
-    let ReconcileOutcome::Reconciled {
-        generation,
-        files,
-        skipped,
-        ..
-    } = first
-    else {
-        panic!("{first:?}");
+    let scope = scope(&root);
+    let old = vec![(root.join("a.rs"), key(1)), (root.join("b.rs"), key(2))];
+    store.publish_scope(scope.clone(), 0, old).unwrap();
+    let mut reader = schema::connect_verified(&path, schema::Access::ReadWrite).unwrap();
+    let transaction = reader.transaction().unwrap();
+    let paths = |connection: &rusqlite::Connection| -> Vec<PathBuf> {
+        let read = reader::read_scope(connection, &scope, &[]).unwrap().unwrap();
+        read.files.into_iter().map(|file| file.path.to_path().unwrap()).collect()
     };
-    assert_eq!((generation, files, skipped), (ScopeGeneration(seen.0 + 1), 1, 1));
-    assert_eq!(second, ReconcileOutcome::Skipped);
-    let mapped: i64 =
-        with_test_connection(&path, |connection| connection.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0)))
-            .unwrap();
-    assert_eq!(mapped, 1);
-    assert_eq!(store.begin_scope(&root).unwrap(), generation);
+    let before = paths(&transaction);
+
+    let published = store.publish_scope(scope.clone(), 1, vec![(root.join("c.rs"), key(3))]).unwrap();
+
+    assert_eq!(published, ScopePublication::Published { generation: 2 });
+    assert_eq!(before, [root.join("a.rs"), root.join("b.rs")]);
+    assert_eq!(paths(&transaction), before);
+    transaction.commit().unwrap();
+    assert_eq!(paths(&reader), [root.join("c.rs")]);
+}
+
+#[test]
+fn a_publication_that_cannot_finish_changes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    let store = Store::open_unshared(&path).unwrap();
+    for byte in [1, 2] {
+        store.write(bundle(key(byte), declarations_only())).unwrap();
+    }
+    let root = dir.path().to_path_buf();
+    let scope = scope(&root);
+    let (a, b) = (root.join("a.rs"), root.join("b.rs"));
+    store.publish_scope(scope.clone(), 0, vec![(a.clone(), key(1))]).unwrap();
+    let old = Some((1, vec![(a.clone(), key(1))]));
+
+    let unstored = store.publish_scope(scope.clone(), 1, vec![(a.clone(), key(2)), (b.clone(), key(9))]);
+
+    assert_eq!(unstored, Ok(ScopePublication::Incomplete { missing: 1 }));
+    assert_eq!(mapping(&store, &scope), old);
+
+    // The old rows are already deleted and one new row is written when the
+    // second insert fails.
+    with_test_connection(&path, |connection| {
+        connection.execute_batch(
+            "CREATE TRIGGER second_row BEFORE INSERT ON file WHEN (SELECT COUNT(*) FROM file) = 1 \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+    })
+    .unwrap();
+    let failed = store.publish_scope(scope.clone(), 1, vec![(a, key(2)), (b, key(2))]);
+
+    assert!(matches!(failed, Err(StoreError::Unavailable(_))), "{failed:?}");
+    assert_eq!(mapping(&store, &scope), old);
+}
+
+#[test]
+fn an_unchanged_publication_keeps_the_generation_and_moves_the_verification_time() {
+    let dir = TempDir::new().unwrap();
+    let (now, clock) = test_clock(T0);
+    let store = Store::open_with_clock(&database(&dir), clock).unwrap();
+    store.write(bundle(key(1), declarations_only())).unwrap();
+    let root = dir.path().to_path_buf();
+    let scope = scope(&root);
+    let files = vec![(root.join("a.rs"), key(1))];
+    let verified_at = |store: &Store| store.read_scope(scope.clone(), &[]).unwrap().map(|read| read.last_used);
+    store.publish_scope(scope.clone(), 0, files.clone()).unwrap();
+
+    now.store(T0 + 60, Ordering::SeqCst);
+    assert_eq!(store.scope_generation(scope.clone()), Ok(1));
+    assert_eq!(verified_at(&store), Some(T0), "a claim alone verifies nothing");
+    let unchanged = store.publish_scope(scope.clone(), 1, files);
+
+    assert_eq!(unchanged, Ok(ScopePublication::Unchanged { generation: 1 }));
+    assert_eq!(verified_at(&store), Some(T0 + 60));
+}
+
+#[test]
+fn an_empty_first_publication_is_not_an_unpublished_scope() {
+    let dir = TempDir::new().unwrap();
+    let path = database(&dir);
+    let store = Store::open_unshared(&path).unwrap();
+    let scope = scope(dir.path());
+    // A row nobody published, as an earlier version could leave.
+    with_test_connection(&path, |connection| {
+        connection.execute("INSERT INTO package (root, generation, last_used) VALUES (?1, 0, 0)", [&scope.0])
+    })
+    .unwrap();
+    assert_eq!(mapping(&store, &scope), None);
+
+    let first = store.publish_scope(scope.clone(), 0, Vec::new());
+    let again = store.publish_scope(scope.clone(), 1, Vec::new());
+
+    assert_eq!(first, Ok(ScopePublication::Published { generation: 1 }));
+    assert_eq!(again, Ok(ScopePublication::Unchanged { generation: 1 }));
+    assert_eq!(mapping(&store, &scope), Some((1, Vec::new())));
 }
 
 #[test]
 fn collection_removes_missing_and_idle_roots_and_unreferenced_idle_analyses() {
     let dir = TempDir::new().unwrap();
     let (now, clock) = test_clock(T0);
-    let store = Store::open_with_clock(&database(&dir), clock).unwrap();
+    let path = database(&dir);
+    let store = Store::open_with_clock(&path, clock).unwrap();
     let present = dir.path().to_path_buf();
     let missing = dir.path().join("missing");
     let unknown = PathBuf::from("/unknown-root");
@@ -493,20 +728,34 @@ fn collection_removes_missing_and_idle_roots_and_unreferenced_idle_analyses() {
     for byte in [1, 2, 3] {
         store.write(bundle(key(byte), declarations_only())).unwrap();
     }
-    let seen = store.begin_scope(&present).unwrap();
-    let reconciled = store.reconcile_scope(&present, seen, vec![(present.join("a.rs"), key(1))]).unwrap();
-    assert!(
-        matches!(reconciled, ReconcileOutcome::Reconciled { collection: Ok(Some(_)), .. }),
-        "{reconciled:?}"
-    );
-    store.begin_scope(&idle_present).unwrap();
-    store.begin_scope(&idle_unknown).unwrap();
+    let meta = |name: &str| -> Option<i64> {
+        with_test_connection(&path, |connection| {
+            connection.query_row("SELECT (SELECT value FROM meta WHERE key = ?1)", [name], |row| row.get(0))
+        })
+        .unwrap()
+    };
+    let files = vec![(present.join("a.rs"), key(1))];
+    store.publish_scope(scope(&present), 0, files.clone()).unwrap();
+    assert_eq!(meta("last_collection"), Some(T0), "the first publication collects");
+    store.publish_scope(scope(&idle_present), 0, Vec::new()).unwrap();
+    store.publish_scope(scope(&idle_unknown), 0, Vec::new()).unwrap();
 
     now.store(T0 + 31 * DAY, Ordering::SeqCst);
     store.touch(&[key(3)]).unwrap();
-    for root in [&present, &missing, &unknown] {
-        store.begin_scope(root).unwrap();
+    // Held by another run, so the publications below collect nothing.
+    let claim = |value: i64| {
+        with_test_connection(&path, |connection| {
+            connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('collection_claim', ?1)", [value])
+        })
+        .unwrap()
+    };
+    claim(T0 + 31 * DAY);
+    store.publish_scope(scope(&present), 1, files).unwrap();
+    let selected = ScopeName::selected(&missing, "every other file").key();
+    for scope in [scope(&missing), selected, scope(&unknown)] {
+        store.publish_scope(scope, 0, Vec::new()).unwrap();
     }
+    claim(0);
     let check = |path: &Path| {
         if path == unknown || path == idle_unknown {
             RootState::Unknown
@@ -517,15 +766,9 @@ fn collection_removes_missing_and_idle_roots_and_unreferenced_idle_analyses() {
 
     let report = store.collect_if_due(&check).unwrap();
 
-    assert_eq!(
-        report,
-        Some(CollectionReport {
-            roots_removed: 3,
-            analyses_removed: 1
-        })
-    );
+    assert_eq!(report, Some(CollectionReport { roots_removed: 4, analyses_removed: 1 }));
     assert_eq!(store.keys().unwrap(), vec![key(1), key(3)]);
-    let roots: Vec<PathBuf> = with_test_connection(store.path(), |connection| {
+    let roots: Vec<PathBuf> = with_test_connection(&path, |connection| {
         let mut statement = connection.prepare("SELECT root FROM package ORDER BY id")?;
         let roots = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
         roots.map(|root| root.map(|root| PathKey(root).to_path().unwrap())).collect()

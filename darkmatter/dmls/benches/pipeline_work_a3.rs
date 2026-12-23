@@ -226,6 +226,7 @@ impl Server {
             measure(|| self.overlays.for_document(&self.uri, &text, &self.path, &self.config, &repo, &resolution));
         let source_map = SourceMap::new(self.uri.clone(), self.edits as i32, PositionEncoding::Utf16, Arc::from(text.as_str()));
         let ctx = DocumentContext {
+            events: None,
             uri: &self.uri,
             path: &self.path,
             text: &text,

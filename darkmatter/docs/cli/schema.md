@@ -40,6 +40,7 @@ $ md schema validate good.md bad.md
 | `--schema <PATH>` | use this baseline schema instead of the built-in one |
 | `--disable <baseline-schema\|schema-triggers>` | stop a layer; see [Policy Flags](./policy.md) |
 | `--quiet` | print only failures |
+| `--composed` | judge a recognized Claudine prompt as a finished artifact; see [Claudine prompts](#claudine-prompts) |
 | `-v`, `-vv` | `-v` adds each document's link; `-vv` also adds validation timings to stderr, in formatted outputs only |
 
 The report is the deliverable, so a formatted output writes it to stdout. It exits 0
@@ -58,6 +59,25 @@ schema, and a `schema_file` is added when a schema file declares the default: a
 referenced schema file, a trigger file, or the file a `Name@file` import read the
 type from); the key is absent when there are none. The file itself is never changed.
 
+A problem's `message` is the validator's own sentence, in English, and it is
+the only place a problem is explained: a record in `problems` has no error
+code and no typed detail (a [list document's](#list-documents) finding and a
+[namespace category](#namespace-categories) failure are the exceptions, as is
+a [refused lifecycle call](#refused-lifecycle-calls)). A value that must itself be a schema declaration
+(a `type-definition` or `schema` property) therefore shows the schema
+grammar's sentence there:
+
+```json
+{ "kind": "invalid", "path": "/field", "line": 4, "column": 8, "property": null,
+  "message": "invalid SimplifiedSchema for property `<instance>`: unknown constraint `bogus`",
+  "arm_index": null, "description": null }
+```
+
+Do not match on `message` text. `md compose` reports the same refusal as a
+coded `parameters/invalid-value` event whose `detail.keyword` names the rule
+(`grammar: unknown_option`, `option: bogus`); see
+[user events](../errors/user-events.md).
+
 A problem whose fix the schema proves also carries a `hint` (absent
 otherwise), and the formatted output shows it on a `hint:` line under the
 problem. A key the schema declares `removed(<replacement>)` is a removed-key
@@ -71,6 +91,78 @@ in declaration order, as in ``remove `zzz`, or use one of `name`, `tags` ``.
   "message": "key `fail_fast` has been removed",
   "hint": "set fail_fast on a group object", "arm_index": null, "description": null }
 ```
+
+### Claudine prompts
+
+A Markdown document that the registered `claudine` host runs as a prompt
+(`claudine compose` or `claudine inline-compose`) is checked as a caller
+launches it. A `required` property that is not `eager` is due only when the
+run completes, so its absence never fails the file: at most it is an
+`output/required-property` warning at its `$schema` declaration. A missing
+`required; eager` input is a `parameters/missing` warning. Warnings never
+change the exit status.
+
+```text
+$ md schema validate review.md
+- ✔ the document review.md …
+    - warning [output/required-property] The required property `ticket` may be missing at completion. … (at line 6, column 3)
+```
+
+`--composed` checks a prompt that has finished running instead: every
+`required` property must be present and valid in the stored frontmatter, and
+the file fails (exit 1) otherwise. It cannot be combined with `prop=value`
+assignments when any file is a recognized prompt; that run is refused before
+anything is validated, with exit 2 and one `parameters/invalid-value`
+diagnostic per assignment (`detail.reason` `composed_setter`). For any other
+document `--composed` changes nothing. In a data output the warnings are in
+the file record's `warnings`. See
+[Validating a Claudine prompt](../topics/schemas/schema-validation.md#validating-a-claudine-prompt).
+
+### Refused lifecycle calls
+
+A lifecycle action written as a call, such as `merge_frontmatter('./x.md', 5)`
+under `composed:`, is refused the way `md compose` refuses it: one problem on
+the action's property, with the registered code the lifecycle classifies it
+under and the line and column of the offending argument (or of the point where
+a missing one belongs). The formatted output shows the code in brackets:
+
+```text
+$ md schema validate doc.md
+- ✗ the document doc.md failed schema validation:
+    - composed/0 [expression/arguments/invalid-type] merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind) (at line 3, column 33)
+```
+
+The data record adds `code` and the call's facts in `detail`:
+
+```json
+{ "kind": "type", "path": "/composed/0", "line": 3, "column": 33, "property": null,
+  "code": "expression/arguments/invalid-type",
+  "message": "merge_frontmatter: argument 2 (`obj`) is literal 5.0, expected object (category 5: no value of that type can bind)",
+  "detail": { "name": "merge_frontmatter", "reason": "type", "property": "composed[0]", "event": "composed", … } }
+```
+
+A wrong type inside a nested call (`warn(keys(true))`) is reported at that
+call's argument under the code of that call; a wrong argument count is
+`expression/arguments/missing` or `expression/arguments/too-many`.
+
+Every action that holds a refused call gets its own row, in event order and
+then in the order the actions are written, each with its own code and
+position:
+
+```yaml
+composed:
+  - merge_frontmatter('./x.md', 5)   # /composed/0, expression/arguments/invalid-type at the 5
+  - warn(keys(true))                 # /composed/1, expression/arguments/invalid-type at true
+failed:
+  - keys(true)                       # /failed/0, expression/arguments/invalid-type at true
+```
+
+One limit applies to a call of the wrong shape or argument count, such as
+`merge_frontmatter('./x.md')`: reading an event's actions stops at the first
+such call, so within one event only that call is classified, and a later
+refused call in the same event keeps its schema problem. Other events are
+still read, so their refused calls are classified. A mapping-form action
+(`- info: [1, 2]`) has no call to classify, so its schema problem stands.
 
 A default is still checked with the rest of the value. When it fails a check that
 needs the file system, such as `doc: file(required; eager; default(./note.md))` with
@@ -106,13 +198,23 @@ the schema declares it, or write the property in the document.
 }
 ```
 
-A baseline that cannot be loaded leaves nothing to validate:
+A baseline that cannot be loaded leaves nothing to validate. A formatted output
+prints its record on stderr as a [log entry](../errors/README.md#log-entries)
+and exits 1:
+
+```text
+$ md schema validate good.md --schema ./missing-schema.md
+■ Error: Missing Schema File: ./missing-schema.md (schema/missing-file)
+┃ No file matches the schema reference `./missing-schema.md`. Check the path, or create the schema file it names.
+```
+
+A data output carries the same record:
 
 ```json
 {
   "files": [],
   "outcome": "failure",
-  "diagnostics": [{ "code": "dm.schema.baseline", "severity": "error", "...": "..." }]
+  "diagnostics": [{ "code": "schema/missing-file", "severity": "error", "...": "..." }]
 }
 ```
 
@@ -138,21 +240,92 @@ $ md schema validate roster.yaml
     - list/1 [dm.list.invalid_row] row 2 must be a name or a mapping, got a number (at line 4, column 7)
 ```
 
-In a data output, a list problem has the usual problem fields plus `code` and the
-code's `detail` (the same fields a lifecycle handler reads as `err.detail`; see
-[List errors](../topics/loading-data.md#list-errors)). Its `kind` is `missing` for a
-missing value, `type` for a `null` or wrong-typed one, and `invalid` otherwise, and
-`property` is set only for a missing value:
+In a data output, a list problem retains its validation-result fields and
+native list code. These per-file results are separate from classified event
+records in `diagnostics`. Its `kind` is `missing` for a missing value, `type`
+for a null or wrong-typed value, and `invalid` otherwise; `property` is set
+only for a missing value:
 
 ```json
-{ "path": "/list/1", "property": null, "kind": "type", "line": 4, "column": 7,
+{
+  "path": "/list/1",
+  "property": null,
   "message": "row 2 must be a name or a mapping, got a number",
+  "kind": "type",
+  "line": 4,
+  "column": 7,
   "code": "dm.list.invalid_row",
-  "detail": { "source": "/work/roster.yaml", "property": "/list/1", "row": 2, "id": null,
-              "key": null, "reason": "wrong_type" } }
+  "detail": {
+    "source": "/work/roster.yaml",
+    "property": "/list/1",
+    "row": 2,
+    "id": null,
+    "key": null,
+    "reason": "wrong_type"
+  }
+}
 ```
 
 The definition's own problem at the same place is not repeated, and the run exits 1.
+
+### Namespace categories
+
+A namespace file (`kind: namespace-schema`) may list the categories its
+annotations use:
+
+```yaml
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass
+$schema:
+    $extends: run@./library.yaml
+```
+
+Validating it checks the list the way a host's registration does: every entry
+has a name, no entry repeats another, and every `category(...)` in the
+namespace's schema is in the list, compared exactly (so `category(pass)` does
+not match `Pass`). The annotation may sit in a library the namespace imports,
+so a failure can involve two files. The problem stays in the validated file's
+record, at the place in that file to look: the annotation or entry when the
+file wrote it, otherwise its `categories:` list. The formatted output adds the
+place to fix it (`at:`) and the place it was checked against (`related:`):
+
+```text
+$ md schema validate run.yaml
+- ✗ the document run.yaml failed schema validation:
+    - categories the namespace schema is invalid: `types.run.count`: category `pass` is not declared in the `categories:` list of `/work/run.yaml` (at line 4, column 5)
+        at: /work/library.yaml:4:23
+        related: the namespace's `categories:` list (at /work/run.yaml:4:5)
+```
+
+In a data output the problem keeps its usual fields (`line` and `column` are
+still in the validated file) and adds four more, which no other schema problem
+has:
+
+| Field | What it holds |
+|---|---|
+| `code` | the event a host's registration sends for the same failure: `schema/unknown` for an undeclared category, `schema/conflict` for a repeated entry, `schema/malformed` for a blank name or description |
+| `detail` | that event's detail: `reason` (`undeclared_category`, `duplicate_category`, `blank_category_name`, or `blank_category_description`) and `property`; an undeclared category adds `category` and `namespace_file`, a repeated entry adds `name` |
+| `location` | where the author fixes it: `file`, `line`, and `column` (1-based, counted in characters) |
+| `related` | the other place involved, as `{ "message", "file", "line", "column", "span" }`: the namespace's `categories:` list for an undeclared category, the first entry for a repeated one; empty for a blank entry |
+
+```json
+{
+  "kind": "kind_check", "path": "/categories", "line": 4, "column": 5,
+  "code": "schema/unknown",
+  "detail": { "reason": "undeclared_category", "category": "pass",
+              "property": "types.run.count", "namespace_file": "/work/run.yaml", "certain": true },
+  "location": { "file": "/work/library.yaml", "line": 4, "column": 23 },
+  "related": [{ "message": "the namespace's `categories:` list",
+                "file": "/work/run.yaml", "line": 4, "column": 5, "span": { "start": 54, "end": 60 } }],
+  "...": "..."
+}
+```
+
+Match on `code` and `detail.reason`, never on `message`. An entry that is not
+text at all, such as `- 5`, is an ordinary type problem at that entry, with
+none of these fields.
 
 ### Schema templates
 
@@ -189,7 +362,7 @@ it. Both go through the same read approval:
   "error": "slots",
   "message": "the schema's slots could not be resolved: …",
   "problems": [],
-  "diagnostics": [{ "code": "dm.schema.slot_approval_required", "...": "..." }],
+  "diagnostics": [{ "code": "schema/not-approved/non-interactive", "...": "..." }],
   "grants_needed": [
     { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "once" },
     { "kind": "file", "target": "/repo/claudine/docs/os.yaml", "scope": "persisted" }
@@ -204,6 +377,19 @@ every later run, as choosing "Always allow this file" at the prompt does; see
 `md schema validate` takes no `--allow host=HOST`, so a slot's URL read needs
 `permissions.network: allow` or an answer for this run here (see
 [Schema slot reads](./policy.md#schema-slot-reads)).
+
+In a formatted output, the file's row says its slots did not resolve, and each
+slot problem is a [log entry](../errors/README.md#log-entries) under it. Here the
+slot on line 3 of `provider.md` loads a data file that does not exist:
+
+```text
+$ md schema validate provider.md
+- ✗ the document provider.md could not be checked: its schema's slots did not resolve:
+    ■ Error: Missing File for Transclusion: ./data/gone.yaml (transclude/missing-file)
+    ┃ No file exists at `./data/gone.yaml`, which `load_data()` reads. Create the file, or correct the reference.
+    ┃
+    ┃ provider.md:3:12
+```
 
 ## `md schema detect`
 
@@ -299,7 +485,7 @@ Registered host:
 When two matched triggers of the host
 [cannot be layered as one](../topics/host-registration.md#when-two-triggers-declare-one-property),
 the section lists both matches and then the conflict, naming both trigger files,
-and the run fails with status 1: the same `dm.host.trigger_conflict` that
+and the run fails with status 1: the same `integration/conflict` that
 `md schema validate` and `md compose` refuse the document with. Matching
 triggers whose declarations agree report success.
 
@@ -310,7 +496,7 @@ Registered host:
   - condition 1 — matched
 - /Users/me/.acme/schemas/b.yaml — matched
   - condition 1 — matched
-- conflict [dm.host.trigger_conflict]: /Users/me/.acme/schemas/a.yaml and /Users/me/.acme/schemas/b.yaml conflict on agent: their types are incomparable
+- conflict [integration/conflict]: /Users/me/.acme/schemas/a.yaml and /Users/me/.acme/schemas/b.yaml conflict on agent: their types are incomparable
 ```
 
 A trigger that declares a `name` is written `name (path)` in the conflict line
@@ -320,7 +506,7 @@ In a data output, `registered.conflict` holds `first`, `second`, their `name`
 labels `first_name` and `second_name` (`null` for a trigger without one),
 `subject` (the property, `null` for the root rules), and `reason`, and
 `diagnostics` holds the
-`dm.host.trigger_conflict` error; `outcome` is `failure`. A matched trigger whose
+`integration/conflict` error; `outcome` is `failure`. A matched trigger whose
 payload is a template is left out of this check, since listing it reads nothing.
 
 A trigger whose payload holds `{{ … }}` slots is listed with
@@ -357,6 +543,39 @@ A formatted output depends on `-v`: the default is a summary, and `-v` adds the
 details. A data output always holds the whole catalog in `sections`, whatever the
 verbosity, with `outcome` and `diagnostics`. It paints only on a color terminal; on a
 pipe it is plain text with no escape bytes.
+
+The `ctx.*` reference (the Context Variables section) follows the same split:
+
+- **Formatted outputs** (terminal, Markdown, HTML) show it only with `-v`. Each
+  category of the built-in `ctx` namespace that has members becomes a `###`
+  heading over a flat list, headings in the order of the `categories:` list in
+  `darkmatter/registration/ctx.yaml` and members in the order they are declared.
+- **Data outputs** (JSON, JSON5, YAML, TOML) always include it, as the section
+  whose `id` is `context_variables`. Its `entries` are flat, one per variable,
+  in the same order: by category, then by declaration. The category is a detail
+  of each entry, not a level of nesting:
+
+```json
+{
+  "name": "ctx.branch",
+  "description": "Current local Git branch name, or null outside a repository or at detached HEAD.",
+  "example": null,
+  "constraints": [],
+  "details": [
+    { "name": "type", "value": "string" },
+    { "name": "category", "value": "Repository" },
+    { "name": "required", "value": "false" }
+  ]
+}
+```
+
+The order is stable but grows as variables are added, so a script finds an
+entry by its `name` rather than its position:
+
+```sh
+md schema about --output json \
+  | jq '.sections[] | select(.id == "context_variables") | .entries[] | select(.name == "ctx.branch")'
+```
 
 ## Removed spellings
 

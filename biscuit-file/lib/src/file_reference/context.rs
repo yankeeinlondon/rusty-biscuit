@@ -620,10 +620,47 @@ impl ResolutionContext {
             launch_scope: Some(ctx.launch_scope.clone()),
             implicit_bases: ctx.implicit_bases,
             launch_boundary: ctx.launch_boundary().map(Path::to_path_buf),
-            relative_boundary: (ctx.base_dir_is_boundary() && !ctx.allow_external_relative)
-                .then(|| ctx.tree.path.clone()),
+            relative_boundary: if ctx.allow_external_relative {
+                None
+            } else if ctx.base_dir_is_boundary() {
+                Some(ctx.tree.path.clone())
+            } else {
+                aliased_request_boundary(ctx)
+            },
         }
     }
+}
+
+/// `dir` spelled from `root` when `dir` names a folder inside `root` through
+/// another path: the suffix below the ancestor of `dir` whose canonical form
+/// is `root`'s, joined onto `root`. Only those ancestors are canonicalized,
+/// so a link below them keeps its own name. `None` when `dir` is not really
+/// inside `root`.
+fn respelled_into_tree(root: &Path, dir: &Path) -> Option<PathBuf> {
+    let real = crate::canonicalize_simplified(root).ok()?;
+    let ancestor = dir
+        .ancestors()
+        .find(|ancestor| crate::canonicalize_simplified(ancestor).is_ok_and(|canonical| canonical == real))?;
+    Some(root.join(dir.strip_prefix(ancestor).ok()?))
+}
+
+/// The request tree as `ctx.cwd` spells it, for a context whose own tree is a
+/// fallback only because the two name one checkout through different paths
+/// (macOS's `/var` and `/private/var`, or any symlinked parent): the `cwd`'s
+/// ancestor that really is the request tree's root. Without it a relative
+/// reference from that `cwd` would have no boundary at all, and a link
+/// leading out of the checkout would be followed. `None` when the request
+/// tree is not a boundary or does not really contain `cwd`.
+#[cfg(feature = "file-reference")]
+fn aliased_request_boundary(ctx: &FileResolutionContext) -> Option<PathBuf> {
+    if !ctx.request_tree.origin.is_boundary() {
+        return None;
+    }
+    let root = crate::canonicalize_simplified(&ctx.request_tree.path).ok()?;
+    ctx.cwd
+        .ancestors()
+        .find(|ancestor| crate::canonicalize_simplified(ancestor).is_ok_and(|real| real == root))
+        .map(Path::to_path_buf)
 }
 
 /// Explicit, request-scoped inputs for document-backed file-reference
@@ -914,6 +951,20 @@ impl FileResolutionContext {
         derived.trusted_external_authoring_cwd = trusted;
         derived.derived = true;
         let keeps_tree = self.tree.origin.is_boundary();
+        if keeps_tree && !trusted && !self.tree.contains(&derived.cwd) {
+            // A source spelled through another path to the same checkout
+            // (macOS's `/var` for `/private/var`, or any symlinked parent)
+            // is inside the tree: spell it the way the tree does.
+            if let Some(cwd) = respelled_into_tree(&self.tree.path, &derived.cwd) {
+                derived.source_path = derived
+                    .source_path
+                    .as_deref()
+                    .and_then(|source| source.strip_prefix(&derived.cwd).ok())
+                    .map(|name| cwd.join(name))
+                    .or(derived.source_path);
+                derived.cwd = cwd;
+            }
+        }
         if keeps_tree && (!trusted || self.tree.contains(&derived.cwd)) {
             // A normal derivation keeps the tree even when the new `cwd` left
             // it, so `validate` reports the escape instead of a new tree

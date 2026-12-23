@@ -79,6 +79,50 @@ pub fn check_harness_durations(frontmatter: &Map<String, Value>, source_path: &P
     HarnessDurationChecks { timeout: plan.timeout, step_timeout: plan.step_timeout, refusals }
 }
 
+/// Retain where `text` wrote the duration `error` refuses, so a real run
+/// shows the value a dry run shows. `text` is the document `frontmatter`
+/// was composed from, and `supplied` the top-level keys the run layered
+/// over it.
+///
+/// Unchanged for any other failure, for a key in `supplied`, and unless
+/// `text` writes under that key the very string `frontmatter` holds: a
+/// duration a setter, an expression, or a lifecycle action produced has no
+/// site in the document.
+#[must_use]
+pub fn locate_timeout_refusal(
+    error: HarnessError,
+    frontmatter: &Value,
+    text: &str,
+    supplied: &std::collections::BTreeSet<String>,
+) -> HarnessError {
+    use darkmatter::user_events::source::{CapturedSite, authored_path};
+
+    let HarnessError::InvalidTimeout { source_path, raw, detail, site: None } = error else {
+        return error;
+    };
+    let site = frontmatter.as_object().and_then(|frontmatter| {
+        // The first refusal in validation order is the one the parse returned.
+        let (key, _) = check_harness_durations(frontmatter, &source_path).refusals.into_iter().next()?;
+        let held = frontmatter.get(key)?.as_str()?;
+        if supplied.contains(key) {
+            return None;
+        }
+        let source: std::sync::Arc<str> = std::sync::Arc::from(text);
+        let written = CapturedSite::frontmatter_property(None, std::sync::Arc::clone(&source), &authored_path(key)?)?;
+        let lexical = written.value_text()?;
+        let start = written.marked().end.checked_sub(lexical.len())?;
+        let unquoted = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| lexical.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(lexical);
+        if unquoted != held || source.get(start..written.marked().end) != Some(lexical) {
+            return None;
+        }
+        CapturedSite::authored_text(Some(source_path.clone()), source, start..start).map(std::sync::Arc::new)
+    });
+    HarnessError::InvalidTimeout { source_path, raw, detail, site }
+}
+
 /// Parse composed frontmatter into a [`HarnessPlan`].
 ///
 /// ## Errors
@@ -135,6 +179,7 @@ where
                 format_duration(step),
                 format_duration(total),
             ),
+            site: None,
         })?;
     }
 
@@ -182,6 +227,7 @@ fn warning_refusal(source_path: &Path, key: &str, warning: Duration, hard_key: &
         source_path: source_path.to_path_buf(),
         raw: warning,
         detail,
+        site: None,
     }
 }
 
@@ -314,5 +360,39 @@ mod tests {
         ] if detail == "step_timeout (30s) must not exceed timeout (25s)" && raw == "banana" && property == "step_timeout_warn"));
         let error = parse_harness_plan(&frontmatter, &source).unwrap_err();
         assert_eq!(error.to_string(), checks.refusals[0].1.to_string());
+    }
+
+    /// The line and caret column of the site `text` gives the refusal of
+    /// `frontmatter`, when it gives one.
+    fn located(frontmatter: Value, text: &str, supplied: &[&str]) -> Option<(usize, usize)> {
+        let source = PathBuf::from("doc.md");
+        let error = parse_harness_plan(&frontmatter, &source).unwrap_err();
+        let supplied = supplied.iter().map(|key| key.to_string()).collect();
+        let HarnessError::InvalidTimeout { site, .. } = locate_timeout_refusal(error, &frontmatter, text, &supplied) else {
+            panic!("a timeout refusal");
+        };
+        let site = site?;
+        assert_eq!(site.file(), Some(source.as_path()));
+        Some((site.line(), site.source()[..site.caret()?].rsplit('\n').next()?.chars().count() + 1))
+    }
+
+    #[test]
+    fn a_refused_duration_is_located_at_the_value_the_document_wrote() {
+        assert_eq!(located(json!({"timeout": "nope"}), "---\nagent: x\ntimeout: nope\n---\nBody.\n", &[]), Some((3, 10)));
+        assert_eq!(located(json!({"timeout": "5 parsecs"}), "---\ntimeout: \"5 parsecs\"\n---\n", &[]), Some((2, 10)));
+    }
+
+    #[test]
+    fn a_refused_relationship_is_located_at_the_key_it_refuses() {
+        let text = "---\ntimeout: 1m\nstep_timeout: 5m\n---\n";
+        assert_eq!(located(json!({"timeout": "1m", "step_timeout": "5m"}), text, &[]), Some((3, 15)));
+    }
+
+    #[test]
+    fn a_duration_the_document_did_not_write_has_no_site() {
+        let text = "---\ntimeout: 5m\n---\nBody.\n";
+        assert_eq!(located(json!({"timeout": "nope"}), text, &["timeout"]), None, "a supplied key");
+        assert_eq!(located(json!({"timeout": "nope"}), text, &[]), None, "another string than the text writes");
+        assert_eq!(located(json!({"timeout": "nope"}), "Body.\n", &[]), None, "no frontmatter");
     }
 }

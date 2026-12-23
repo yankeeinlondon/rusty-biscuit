@@ -148,6 +148,7 @@ fn command_name(command: &Commands) -> &'static str {
         Commands::Logs(_) => "logs",
         Commands::Setup(_) => "setup",
         Commands::Doctor(_) => "doctor",
+        Commands::BlastRadius(_) => "blast-radius",
         Commands::Uninstall(_) => "uninstall",
         Commands::Mcp(_) => "mcp",
         Commands::Claude(_)

@@ -1,0 +1,127 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+dry report:
+Dry run of seq.yaml (no commands run)
+
+task step-1 (sequence[0])
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ Step 1 has no `name`. Add a `name:` to the step.
+  ┃
+  ┃ seq.yaml:3:5
+  ┃   kind: sequence
+  ┃   sequence:
+  ┃ ▶   - prompt: ./plan.md
+  ┃       ^
+
+  ℹ not checked: provider, inputs (the task could not be read)
+
+Dry run found 1 error and 0 warnings; 2 checks not run. Previewed 0 of 1 task.
+
+
+dry preview:
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/seq.yaml",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/seq.yaml",
+        "line": 3,
+        "column": 5
+      },
+      "trail": [
+        {
+          "frame": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ],
+      "related": [],
+      "detail": {
+        "reason": "step_name_missing",
+        "step": 1,
+        "property": "sequence[0]",
+        "certain": true
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "Step 1 has no `name`. Add a `name:` to the step."
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: provider (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "Step 1 has no `name`. Add a `name:` to the step.",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 3,
+            "column": 5,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ]
+    },
+    {
+      "code": "dm.check.not_checked",
+      "severity": "info",
+      "message": "not checked: inputs (the task could not be read)",
+      "source": null,
+      "expected_type": null,
+      "actual_type": null,
+      "span": null,
+      "iteration_path": [],
+      "related": [
+        {
+          "message": "Step 1 has no `name`. Add a `name:` to the step.",
+          "source": {
+            "file": "[ROOT]/cwd/seq.yaml",
+            "line": 3,
+            "column": 5,
+            "inserted": false
+          }
+        }
+      ],
+      "trail": [
+        {
+          "kind": "host",
+          "host": "task",
+          "label": "step-1",
+          "property": "sequence[0]"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 2
+  },
+  "models": []
+}

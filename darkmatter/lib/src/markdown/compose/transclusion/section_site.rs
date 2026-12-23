@@ -63,13 +63,17 @@ impl InclusionSite {
         let file = file_of(document).or_else(|| origin.map(|origin| origin.file.clone()))?;
         let text = document
             .loaded_source()
-            .map(|loaded| &*loaded.text)
-            .or_else(|| origin.filter(|origin| origin.file == file).map(|origin| &*origin.text));
+            .map(|loaded| &loaded.text)
+            .or_else(|| origin.filter(|origin| origin.file == file).map(|origin| &origin.text));
         let construct = crate::findings::SectionKey::named(key).map(crate::findings::AuthoredConstruct::section);
-        Some(match section_origin(document, text, key, index, value) {
+        Some(match section_origin(document, text.map(|text| &**text), key, index, value) {
             SectionOrigin::Document(range) => {
                 let authored = range.and_then(|range| AuthoredSpan::locate(text?, range));
-                Self::of_section(file, authored, construct, None)
+                let site = Self::of_section(file, authored, construct, None);
+                match text {
+                    Some(text) => site.with_authored_text(text),
+                    None => site,
+                }
             }
             SectionOrigin::Supplied(supplier) => {
                 let (at, span) = match supplier.at() {

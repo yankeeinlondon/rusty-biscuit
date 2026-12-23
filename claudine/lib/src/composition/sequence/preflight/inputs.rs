@@ -71,7 +71,8 @@ pub struct InputOwner {
     /// keeps its caller's origin.
     pub values: Arc<super::super::document::OwnerValues>,
     layers: Option<CallerInputLayers>,
-    authored: std::collections::BTreeSet<String>,
+    /// The document's own frontmatter, as authored.
+    authored: Map<String, Value>,
 }
 
 /// A prompt document a task references, with the context it was reached in.
@@ -316,7 +317,9 @@ pub(super) fn discover_inputs(
     match root_discovery {
         RootDiscovery::OwnersOnly(referenced) => {
             if let Some(referenced) = referenced {
-                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into(), None)?;
+                let scope = Scope { owner: root, template: None, values: Arc::clone(&discovery.inventory.owners[root].values), layers: None, isolation: None };
+                let layers = discovery.call_layers(&root_path, &scope, &Map::new())?;
+                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into(), Some(layers))?;
             }
             return Ok(discovery.inventory);
         }
@@ -363,6 +366,15 @@ struct Scope<'s> {
     isolation: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
+impl Scope<'_> {
+    /// The scope's values with the files their preparation selected, so a
+    /// target or `with:` template reads the same file the run will.
+    fn bound_values(&self) -> darkmatter::markdown::compose::SharedFrontmatter {
+        darkmatter::markdown::compose::SharedFrontmatter::from(self.values.values.clone())
+            .with_bindings(self.values.file_values.clone())
+    }
+}
+
 struct Discovery<'a> {
     loader: Loader<'a>,
     options: InputDiscoveryOptions<'a>,
@@ -383,7 +395,9 @@ impl Discovery<'_> {
     fn options_for(&self, defer: bool) -> PrepareOptions {
         let mut prepare = PrepareOptions::new(self.options.file_resolution_context.clone());
         if let Some(layers) = self.options.caller_layers {
-            prepare = layers.apply_to(prepare);
+            // `apply_to` installs the layers' (launch) context; the root's
+            // own values still resolve from the caller's context.
+            prepare = layers.apply_to(prepare).resolving_document_from(self.options.file_resolution_context.clone());
         }
         prepare.prepared_context = Some(self.options.compose_context.clone());
         prepare.defer_schema_verdict = defer;
@@ -463,7 +477,7 @@ impl Discovery<'_> {
         self.inventory.owners.push(InputOwner {
             role, path: source.resolved_path.clone(), referenced_from, property, missing, values: Arc::new(values), layers,
             authored: source.markdown.frontmatter().as_map().iter()
-                .filter(|(_, value)| !value.is_null()).map(|(key, _)| key.clone()).collect(),
+                .map(|(key, value)| (key.clone(), value.clone())).collect(),
         });
         Ok(self.inventory.owners.len() - 1)
     }
@@ -481,9 +495,10 @@ impl Discovery<'_> {
         composition::pre_validate_layered_for_mode(
             &composition::resolve::composition_view(source),
             &options.layered_overrides(),
+            options.inherited.as_ref(),
             options.file_ref_fallback_dir.as_deref(),
             &options.file_resolution_context,
-            CompositionMode::ChainedDocument,
+            composition::SchemaUse::Container,
             &options.trigger_findings(),
             slots.as_ref(),
         ).map(|_| ())
@@ -623,7 +638,7 @@ impl Discovery<'_> {
                     return Ok(());
                 }
                 let reference = if reads_template(&reference) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
                     expect_reference(&value, field, property, origin, action_property)?
                 } else { reference };
@@ -651,7 +666,7 @@ impl Discovery<'_> {
             ExecutableField::Sequence => {
                 let resolved;
                 let value = if value.as_str().is_some_and(reads_template) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(target) = self.loader.resolve_target_value(value, &state, origin)? else { return Ok(()) };
                     resolved = target;
                     &resolved
@@ -679,6 +694,7 @@ impl Discovery<'_> {
                 }
                 SequenceSourceSpec::Expression(_) | SequenceSourceSpec::Shell(_) => {
                     return Err(CompositionError::sequence_invalid(
+                        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedSourceType),
                         "a nested `sequence:` must be a list or file reference",
                         crate::composition::SequenceSite::at(origin, action_property),
                     ));
@@ -692,7 +708,7 @@ impl Discovery<'_> {
                     return Ok(());
                 }
                 let reference = if reads_template(&reference) {
-                    let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+                    let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
                     let Some(value) = self.loader.resolve_target_value(&Value::String(reference), &state, origin)? else { return Ok(()) };
                     expect_reference(&value, field, property, origin, action_property)?
                 } else { reference };
@@ -804,9 +820,10 @@ impl Discovery<'_> {
             let keys = self.recovered(grammar::validate_sequence_root(root, path).and_then(|()| formal::formal_keys(root, path)))?;
             let mut source = source_resolution::whole_document_source(path, root, &document.orders)?;
             source.original_text = document.text().unwrap_or_default().into();
-            let layers = (role == InputOwnerRole::Nested).then(|| self.call_layers(Some(&source), origin, scope, options, None))
-                .transpose()?;
-            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string(), layers)?;
+            // A root's whole reference is a call like a nested one, with no
+            // `with:` of its own.
+            let layers = self.call_layers(origin, scope, options)?;
+            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string(), Some(layers))?;
             let Some(keys) = keys else { return Ok(()) };
             let items = source_resolution::formal_sequence_items(root, path)?;
             let scope = Scope { owner, template: keys.template, values: Arc::clone(&self.inventory.owners[owner].values), layers: None, isolation: None };
@@ -815,10 +832,9 @@ impl Discovery<'_> {
             return self.walk_owner_list(items, path, "sequence", &scope);
         }
         // A selection is the enclosing owner's data: its rows are read the
-        // way the graph reads them, with no document of their own. A root
-        // reference's selection runs as the root's rows, from the root's
-        // directory; a nested container's from the selected file's.
-        let rows_origin = if role == InputOwnerRole::RootReference { origin.to_path_buf() } else { path.to_path_buf() };
+        // way the graph reads them, with no document of their own, and
+        // resolve the explicit relative paths written in them from the
+        // selected file.
         let selected = if role == InputOwnerRole::Nested {
             self.selection_scope(origin, scope, options, None, None)?
         } else {
@@ -838,12 +854,11 @@ impl Discovery<'_> {
                 reference, path, &document.value, Arc::clone(&document.orders), origin, &*selected.values, true, &source_options,
             )?)
         };
-        self.walk_plan_steps(&recovered.plan, recovered.ordinals, &rows_origin, &selected)
+        self.walk_plan_steps(&recovered.plan, recovered.ordinals, path, &selected)
     }
 
     fn call_layers(
-        &mut self, source: Option<&ResolvedCompositionSource>, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
-        local_isolation: Option<&std::collections::BTreeSet<String>>,
+        &mut self, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
     ) -> Result<CallerInputLayers, CompositionError> {
         let parent = &self.inventory.owners[scope.owner];
         let resolution = self.options.file_resolution_context.for_source(origin);
@@ -855,30 +870,30 @@ impl Discovery<'_> {
         defaults.extend(super::super::caller_values::defaults_at(options.get("default-values"), &resolution));
         let with = option_map(options, "with");
         let mut explicit = Map::new();
+        // A whole-value copy keeps the file it copied, as the run's call does.
+        let mut with_files = darkmatter::markdown::compose::FileValueBindings::default();
         if !with.is_empty() {
-            let state = super::reapproval::early_binding_state(&scope.values.values.clone().into(), self.options.compose_context.clone())?;
+            let state = super::reapproval::early_binding_state(&scope.bound_values(), self.options.compose_context.clone())?;
             for (key, value) in with {
-                if let Some(value) = self.loader.resolve_target_value(&value, &state, origin)? {
+                if let Some(value) = self.loader.resolve_target_value_tracked(&value, &state, origin)? {
+                    let (value, bound) = value.into_parts();
+                    with_files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())], bound);
                     explicit.insert(key, value);
                 } else if value.is_null() {
                     explicit.insert(key, Value::Null);
                 }
             }
         }
-        let mut isolated = scope.isolation.as_ref().map_or_else(
-            || super::super::caller_values::isolated_keys(&parent.path, None, &resolution),
-            |keys| keys.as_ref().clone(),
-        );
-        if let Some(source) = source {
-            isolated.extend(crate::composition::schema::document_isolated_keys(
-                &source.markdown, &source.resolved_path, &resolution.for_source(&source.resolved_path),
-            ).iter().cloned());
-        }
-        isolated.extend(local_isolation.into_iter().flatten().cloned());
-        Ok(super::super::caller_values::called_layers(
-            scope.values.values.iter(), &explicit, &isolated, &resolution, &resolution.for_source(&parent.path), upstream, defaults, &parent.authored,
-            scope.values.values.get("default-values"),
-        ))
+        // Only the sender isolates: the scope's own declaration, else the
+        // schema of the document that owns it.
+        let isolation = scope.isolation.clone()
+            .unwrap_or_else(|| source_resolution::caller_isolated_keys(&parent.path, &resolution));
+        let sender_context = resolution.for_source(&parent.path);
+        let sender = super::super::caller_values::Sender {
+            isolation: &isolation, context: &sender_context, received: upstream, authored: Some(&parent.authored),
+        };
+        let snapshot = sender.snapshot(scope.values.values.iter()).with_file_values(scope.values.file_values.clone());
+        Ok(sender.call(&snapshot, &explicit, &with_files, &defaults, &resolution))
     }
 
     fn selection_scope<'s>(
@@ -887,14 +902,9 @@ impl Discovery<'_> {
         check: Option<&declarations::PreparedSequenceSchema>,
     ) -> Result<Scope<'s>, CompositionError> {
         let isolation = super::super::caller_values::inline_isolation(check);
-        let layers = self.call_layers(None, origin, scope, options, Some(&isolation))?;
-        let mut values = layers.layered_overrides().values().clone();
-        for (key, record) in &layers.data_defaults {
-            if values.get(key).is_none_or(Value::is_null) {
-                values.insert(key.clone(), record.raw().clone());
-            }
-        }
-        Ok(Scope { owner: scope.owner, template, values: Arc::new(super::super::document::OwnerValues::authored(values)), layers: Some(Arc::new(layers)), isolation: Some(isolation) })
+        let layers = self.call_layers(origin, scope, options)?;
+        let values = super::super::document::OwnerValues { values: layers.folded_values(None), file_values: layers.folded_files() };
+        Ok(Scope { owner: scope.owner, template, values: Arc::new(values), layers: Some(Arc::new(layers)), isolation: Some(isolation) })
     }
 
     fn walk_markdown_call(
@@ -912,7 +922,7 @@ impl Discovery<'_> {
         options: &Map<String, Value>,
     ) -> Result<(), CompositionError> {
         super::super::admit_authored_sequence(source)?;
-        let layers = self.call_layers(Some(source), origin, scope, options, None)?;
+        let layers = self.call_layers(origin, scope, options)?;
         self.push_owner(source, InputOwnerRole::Nested, Some(origin.to_path_buf()), property.into(), Some(layers))?;
         Ok(())
     }

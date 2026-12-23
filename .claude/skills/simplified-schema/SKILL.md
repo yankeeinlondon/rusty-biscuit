@@ -75,8 +75,21 @@ Darkmatter policy. Darkmatter-side details: the `darkmatter` skill's
   candidate calls it too. Expansion inlines `Name@file` types without their
   file, so resolution records each imported default's declaring file in
   `ResolvedSchema::default_files` (`ImportEngine::default_files`, walked over
-  the authored schema after expansion); Darkmatter's `EffectiveSchema` prefers
-  it over the layer origin.
+  the authored schema after expansion; a list's items keyed under
+  `DEFAULT_FILES_ITEM`, a tuple position under its index, a pattern key under
+  `<pattern::RE>` / `<string::RE>`);
+  look a value path up with `resolve::default_file_at`, never `get`.
+  Where union arms declare one path from different files, that table cannot
+  choose: `ResolvedSchema::contested_defaults` (`resolve/default_origins.rs`)
+  keeps each declaration with its arm's lowered schema, and
+  `contested_default_at` picks the arm the completed value matches. Carry both
+  tables wherever `default_files` travels. Claudine's registration artifact
+  cannot record contested paths and refuses to generate one.
+  Darkmatter's `EffectiveSchema` prefers it over the layer origin, and judges
+  an eager default leaf as the file it selects from that file (union arms,
+  `match()`, verdict; `EffectiveSchema::select_default_files`), keeping that
+  file only where a selected eager `file` arm reaches the leaf
+  (`rewrite::retain_selected_defaults`).
 - **Raw shape translation reuses acyclic targets.** `json_shape.rs`
   translates each `$ref` target once per translation and reuses it
   (`Translator::translated`) when its body referred back to nothing outside
@@ -190,7 +203,7 @@ let json_schema = schema.to_json_schema()?;                 // Arc<serde_json::V
 | Export | `to_json_schema()`, `to_simplified_yaml()`; `provenance()` lists files read |
 | Lower-level compile once | `Prepared::new(Arc<Value>, base_dir, ctx)` then `validate_strict`/`validate_soft` |
 | Parse only | `parse_yaml_schema`, `parse_schema_declaration`, `parse_schema_table`, `parse_property_definition`, `parse_standalone_schema_document` |
-| A host namespace file (`kind: namespace-schema`): admit, then resolve its `$schema` with its private `types` | `parse_namespace_schema_document(text, path)` → `NamespaceSchemaDocument` (`extend: bool` for a host's extension of an existing root); `resolve::resolve_namespace_payload(text, path, &ctx, shipped)` ([details](../../../simplified-schema/docs/topics/language/schema-documents.md#kind-namespace-schema), [code map](schema-documents.md#namespaces-labels-and-bundles)) |
+| A host namespace file (`kind: namespace-schema`): admit, then resolve its `$schema` with its private `types` | `parse_namespace_schema_document(text, path)` → `NamespaceSchemaDocument` (`extend: bool` for a host's extension of an existing root; `categories` in authored order); the category check is `resolve::prepare_namespace_document`'s; `resolve::resolve_namespace_payload(text, path, &ctx, shipped)` ([details](../../../simplified-schema/docs/topics/language/schema-documents.md#kind-namespace-schema), [code map](schema-documents.md#namespaces-labels-and-bundles)) |
 | Lower only | `to_json_schema`, `to_json_schema_with_definitions` (needed once a `TypeExpr::Ref` exists) |
 | Strings a schema claims for a property | `claimed_values(&resolved, "kind")` → `Vec<String>` / `ClaimProblem` |
 | Locate a resolver failure in a whole YAML file (carrier `$schema`/`types` restored, union arms followed as sequence indices, the spelled name picks the section, never a `-> description` that mentions it) | `yaml_documents::{reference_site, declaration_segments}` (a file-reference failure's declaration is `SchemaError::reference_site()`, recorded at first read: `ImportEngine::resolve_namespace`, `ExampleRehome`, and `resolve/example_sites.rs::ExampleSites` for examples judged after lowering; `None` when two declarations wrote the spelling; a selected file refused for its role gets the naming declaration through `SchemaError::refused_at` in `resolve_reference_in_context` and `resolve_namespace`, never for a content refusal, and keeps it through `triggers::assemble::refused_trigger_file`); a declaration's text with its descriptions blanked, offsets kept: `simplified::grammar::without_descriptions`; a grammar failure under any document's carrier: `locate_carrier_definition_failure(text, "$schema")`; a validation problem a `schema` carrier reported at itself: `LoadedYamlDocument::locate_declaration_problems` |
@@ -259,16 +272,73 @@ expected type, numeric minimum, or string pattern when these rules explain
 all the errors at that value. Keep the arm boundaries and operand values so
 consumers can distinguish equivalent verdicts from stronger rules.
 
+`ValidationEvidence::NullValue` marks a type mismatch whose value is `null`
+(`validate.rs::validation_evidence`), so a consumer never reads the
+validator's `null is not of type` sentence; an undeclared key is
+`ValidationProblemCode::UnknownKey`, never the `Additional properties` words.
+
+`ValidationEvidence::Keyword(KeywordFault)` is the typed reason one of the
+crate's own keywords (`x-darkmatter-integer`, `-url-scheme`, `-match`,
+`-type-definition`, `-schema`) refused a value; `message` stays the native
+sentence. `jsonschema` carries only a custom keyword's message, so a keyword
+raises through `format::raise(message, fault)` (a thread-local memo keyed by
+that message) and `validate.rs::validation_evidence` reads it back with
+`format::raised`; never build a keyword error with a bare
+`ValidationError::custom`. `SchemaError::InvalidDefault::fault` carries it
+for a default with exactly one refusal. Tests: `tests/l1/keyword_faults.rs`.
+
+`$constraints: {error-record: classified | public}` (block form only,
+`Constraint::ErrorRecord`) lowers to `x-darkmatter-error-record`. The host
+supplies the judge as a `validate::RecordCheck` through
+`ValidatorCache::with_record_check`; each failure expands to the check's own
+problems under the record's path (`validate.rs::record_problems`). Structural
+validators (conversion, completion) never assert it, so a schema without
+records shares one cached validator with and without a check. Tests:
+`tests/l1/error_records.rs`.
+
 `ValidationFailure` is `#[non_exhaustive]`: `InvalidData { problems }`,
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
 cannot run, such as a file check without a file context), and
 `Unprepared { error }` (the schema itself cannot be prepared).
+`SimplifiedSchema` prepares through `SHARED_VALIDATOR_CACHE`
+(`DEFAULT_CACHE_SIZE` 64); a schema compiled into a program for the process's
+life calls `with_private_validator_cache()` so it never occupies or evicts
+host document entries (Darkmatter's user-event templates,
+`user_events/template/schema.rs::compile`). Clones keep the flag.
 
 A definition rejected inside a schema document (standalone payload, `types`
 table, Markdown frontmatter `$schema`, or an imported named-type file) is
-`SchemaError::SchemaDocument { path, message, source, span }`: `source` is the
-grammar's typed error unchanged, `span` a byte range in the exact supplied
-text. Referenced `$schema` file classification (`classify_yaml_schema_text`,
+`SchemaError::SchemaDocument { path, message, source, span, parser_message }`:
+`source` is the grammar's typed error unchanged, `span` a byte range in the
+exact supplied text, and `parser_message` the JSON/YAML parser's own words
+when the text does not parse (`None` for every other rejection; hosts quote
+it as `schema/malformed`'s `detail.parser_message`).
+`SchemaError::Grammar` and `TriggerMatchRule::TypeExpression` carry a
+`GrammarFault` (`simplified/fault.rs`: a `GrammarRule` token, a
+`GrammarConstruct`, and operands), and `SchemaError::CallableCatalog` a
+`CatalogFault`; every new grammar or catalog refusal names a rule there,
+because hosts word the message from the fault (`SchemaError::grammar_fault()`)
+and never quote `message`. A YAML load refusal that is not the parser's is
+recovered as `yaml_documents::yaml_load_fault(text)` (`YamlLoadFault`), and a
+host that appends a supplier to `ValidationProblem::message` does it with
+`ValidationProblem::attribute` (or `attribute_to`, which also records the
+typed `ProblemSupplier` on `ValidationProblem::supplier`) so
+`validator_words()` stays the validator's.
+`SchemaError::InvalidJsonSchema { path, pointer, message }` keeps the
+validator's own words apart from the schema pointer
+(`json_schema_validator_words()`; build it with
+`SchemaError::invalid_json_schema`).
+`SchemaError::Convert { property, message, cause }` carries
+`cause: Option<ConvertCause>`; `ConvertCause::FunctionType` marks a
+description-only `function` type in a value position (`simplified/convert.rs`),
+which Darkmatter sends as `cause: function_type`.
+`SchemaError::NamespaceCategory(Box<NamespaceCategoryError>)` is kept apart
+from `CallableCatalog`: a typed `NamespaceCategoryReason` (`BlankName`,
+`BlankDescription`, `DuplicateName { name }`, `Undeclared { category,
+property, namespace_file }`), the `site` to fix, and `related`
+`CategorySite`s, each with an optional `SitePosition`; hosts word from the
+reason, never the message
+([details](schema-documents.md#namespaces-labels-and-bundles)). Referenced `$schema` file classification (`classify_yaml_schema_text`,
 `classify_json_schema_text`), envelope admission (`envelope.rs`), and the
 ownership line with Darkmatter's `KindRegistry` are in
 [schema-documents.md](schema-documents.md).
@@ -322,3 +392,32 @@ Code maps in this skill: [defaults.md](defaults.md) (presence, `null`, default a
 - **rust-testing** — test tiers, `just` recipes, CI test-input rules.
 
 A host already holding the original YAML parse can use `LoadedYamlDocument::admit_parsed` for whole-document numeric and key admission, with a shared `PositionMap::deferred_projection` over its parsed mapping order.
+
+## Position queries by path
+
+`positions.rs::PositionMap` answers two kinds of question from one projected
+tree. Details and examples:
+[diagnostics](simplified-schema/docs/topics/diagnostics.md).
+
+- **By problem:** `locate_all` / `locate_projected` fill `line` and `column`;
+  `byte_range(&problem)` gives the token a problem is reported at. Lenient
+  below an alias: a path under `*name` reports the `*name` token
+  (`locate_range_in(…, exact = false)`).
+- **By path:** `exact_range(&segments, key)` gives the whole authored value
+  at `segments` (`key: None`, every line of a block value) or the token of
+  `key` inside the mapping at `segments` (`Some(key)`).
+  `exact_offset` is `exact_range(..).map(|span| span.start)`; keep it that
+  way, so the two cannot disagree. List items are addressed by index as a
+  string (`["sequence", "1"]`).
+- **Exact means no invention** (`locate_range_in(…, exact = true)`): a
+  missing key or value, an alias-expanded descendant, and a map with no
+  authored tree (`PositionSource` other than `Located`: empty, or top-level
+  only) return `None`. An alias itself is located at its `*name` token.
+  Never add a fallback to a nearby node here: Darkmatter's user-event
+  anchors (`darkmatter/lib/src/user_events/source.rs`) mark a property from
+  its key range through its value range and quote the value range as
+  authored text, and an invented range would mark or quote text the author
+  did not write.
+- Offsets index the text the map was built from (the YAML alone for
+  `build_position_map`/`deferred`; the enclosing text for
+  `deferred_projection`). Tests: `lib/tests/l1/exact_ranges.rs`.

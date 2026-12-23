@@ -201,13 +201,14 @@ fn compose_in_tmux(
     let mut harness = TmuxHarness::attach(&session);
     let _ = biscuit_test_harness::wait_for_prompt(&mut harness);
 
-    // `--yolo` auto-approves the lifecycle `shell` action at pre-flight; the
-    // pane has a TTY, so without it a run carrying one would sit on a prompt.
-    // Setters follow the document because both are positionals.
+    // The pane has a TTY, so a lifecycle `shell` action no saved rule in the
+    // fixture home approves would sit on a prompt; each test that carries one
+    // saves its rules first. Setters follow the document because both are
+    // positionals.
     let command = format!(
         "cd {dir} && NO_COLOR='1' HOME='{home}' PATH='{path}' \
          CLAUDINE_RENDEZVOUS_REPORT='false' PLAYA_DRY_RUN='1' PLAYA_SPOOL_DIR='{spool}' \
-         {claudine} compose --goose --yolo {document_name}{tail}",
+         {claudine} compose --goose {document_name}{tail}",
         dir = launch_dir.display(),
         home = fixture.home.display(),
         path = augmented_path(&fixture.bin).to_string_lossy(),
@@ -371,6 +372,7 @@ fn level2_ac28_lazy_roots_refresh_between_lifecycle_events() {
     }
     document.push_str("---\nBody\n");
     let doc = write_document(&fixture, "doc.md", &document);
+    common::write_shell_permissions(&fixture.home, &format!("exact git checkout -q -b {BRANCH_AFTER}\n"));
 
     let pane = compose_in_tmux(
         &fixture,
@@ -403,7 +405,7 @@ fn level2_ac28_lazy_roots_refresh_between_lifecycle_events() {
 /// and `failure` handlers. The positive run is load-bearing because an
 /// unresolvable lazy root is a *crashed* expression rather than a quiet null:
 /// the control run — the same shipped prompt with `current.time` rewritten to a
-/// key no catalog holds — halts with a lifecycle evaluation error. Reaching
+/// key no catalog holds — halts with an `expression/unknown` error. Reaching
 /// `success` therefore means the lazy root resolved.
 #[test]
 fn level2_ac28_shipped_prompt_that_references_a_lazy_root_composes() {
@@ -441,7 +443,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
     };
     let setters = "spec=features/f1/spec.md plan=features/f1/plan.md";
     let settled = |pane: &str| {
-        pane.contains("has been created") || pane.contains("lifecycle evaluation error")
+        pane.contains("has been created") || pane.contains("(expression/unknown)")
     };
 
     let pane = compose_in_tmux(&fixture, &fixture.repo, &document, setters, settled);
@@ -453,7 +455,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
         );
     } else {
         assert!(
-            pane.contains("lifecycle evaluation error"),
+            pane.contains("(expression/unknown)"),
             "an unresolvable lazy root in the same shipped prompt must halt the run; pane:\n{pane}"
         );
     }
@@ -479,7 +481,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
 /// happens between `initialize` and the `stdout` read — which is also what
 /// proves the stack evaluates each action when it runs rather than when the
 /// event fires. The control run rewrites the lazy key to one the `current`
-/// root does not hold and must halt with a lifecycle evaluation error.
+/// root does not hold and must halt with an `expression/unknown` error.
 #[test]
 fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
@@ -532,8 +534,21 @@ fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step(
         &format!("#!/bin/sh\n{dirtying}"),
     );
 
+    // The commit step's `cd` is a shell builtin, so it must run as its
+    // resolved bytes: an exact rule on `ctx.repo_root` as Git reports it. A
+    // `template` rule would run it without a shell, where `cd` does not exist.
+    let repo_root = fixture.repo.canonicalize().expect("canonical fixture repository");
+    common::write_shell_permissions(
+        &fixture.home,
+        &format!(
+            "exact rust fmt --all\n\
+             exact cd {} && git add . && git commit -m \"chore: formatted sourced code to the repos agreed on formatting style\"\n",
+            repo_root.display(),
+        ),
+    );
+
     let settled = |pane: &str| {
-        pane.contains("have been committed") || pane.contains("lifecycle evaluation error")
+        pane.contains("have been committed") || pane.contains("(expression/unknown)")
     };
     // The pane wraps long prose lines, so assertions run over a
     // whitespace-collapsed copy.
@@ -562,7 +577,7 @@ fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step(
 
     let control_pane = compose_in_tmux(&fixture, &fixture.repo, &control, "", settled);
     assert!(
-        control_pane.contains("lifecycle evaluation error"),
+        control_pane.contains("(expression/unknown)"),
         "the control proves the assertion above distinguishes: a lazy key the \
          `current` root does not hold, in the same `stdout` action, must halt \
          the run; pane:\n{control_pane}"

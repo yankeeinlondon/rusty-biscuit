@@ -1,5 +1,6 @@
 //! Type definitions for the `::toc-linking` directive.
 
+use crate::markdown::compose::directive_failure::DirectiveFailure;
 use crate::markdown::compose::parse_utils::CursorError;
 use crate::markdown::normalize::HeadingLevel;
 use std::collections::HashSet;
@@ -28,6 +29,9 @@ pub enum TocLinkingError {
     ParseDirective {
         line: usize,
         message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: DirectiveFailure,
         document: Option<PathBuf>,
         /// See [`TocLinkingError::authored`].
         authored: Option<AuthoredSpan>,
@@ -208,6 +212,7 @@ impl From<CursorError> for TocLinkingError {
         TocLinkingError::ParseDirective {
             line: e.line,
             message: e.message,
+            failure: e.failure,
             document: None,
             authored: None,
         }

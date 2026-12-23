@@ -28,7 +28,13 @@
 //! (`file_exists("https://")`, [`ALWAYS_FALSE_CALL_CODE`]), and a call to a
 //! host function whose analysis is incomplete. Each warning carries the
 //! shared record ([`ComposeWarning::diagnostic`]) located at its authored
-//! argument, so composition and DMLS report the same fields.
+//! argument, so composition and DMLS report the same fields. A warning inside
+//! a guarded inclusion target the body passes leave as written
+//! ([`InclusionReach::Late`](super::directive_targets::InclusionReach::Late))
+//! is held, keyed by the target's authored start, out of the upfront warnings
+//! and the blocking-policy check: the transclusion stage reports it when that
+//! target is reached ([`ComposeReport::held_advisories`](super::ComposeReport::held_advisories)),
+//! so an unreached target warns about nothing.
 //!
 //! The same walk records the document's undeclared-member candidates
 //! ([`expression_member_findings`] on every expression it checks, plus each
@@ -42,7 +48,8 @@
 //! `::block` (when page blocks are enabled, the only case in which a false
 //! block is removed) and the locals of every enclosing `::map` / `::filter`
 //! body ([`BodyScopes`]), including bodies and branches no gate would reach:
-//! a runtime gate never excuses a statically invalid call. A region's static
+//! a runtime gate never excuses a statically invalid call (only an advisory
+//! inside a guarded target waits for its gate). A region's static
 //! defects (source typing, protected names, patterns, sort keys) are
 //! rejected once, before any expression runs, and a waived untyped source is
 //! a warning the blocking policy sees with the others, kept with a later
@@ -54,7 +61,7 @@ use super::body_origin::BodyOrigin;
 use super::context::options::ProseInterpolation;
 use super::interpolation::active_inputs::{active_input_ranges, intersects_active};
 use super::conditions::ConditionError;
-use super::context::report::{ExpressionOrigin, WarningIdentity, WarningSubject};
+use super::context::report::{ExpressionOrigin, HeldAdvisories, WarningIdentity, WarningSubject};
 #[cfg(doc)]
 use super::expression::{ALWAYS_FALSE_CALL_CODE, UNCERTAIN_CALL_CODE};
 use super::expression::{
@@ -121,6 +128,10 @@ struct Advisory {
     order: Order,
     function: String,
     finding: ExpressionDiagnostic,
+    /// The call the finding belongs to; `None` for an incomplete-analysis
+    /// warning, which no call check produced.
+    check: Option<CallCheck>,
+    routine: bool,
     /// The frontmatter key path whose string leaf holds it, and that string;
     /// `None` for the body.
     leaf: Option<(Vec<Segment>, String)>,
@@ -133,6 +144,7 @@ struct Advisory {
 /// An undeclared member of one authored expression: a candidate the
 /// evaluator turns into a warning only if it reaches the selector.
 struct MemberAdvisory {
+    condition: bool,
     site: MemberSiteKey,
     /// The text the expression was parsed from.
     expression: super::member_sites::AuthoredExpression,
@@ -180,11 +192,11 @@ impl Advisories {
     ) {
         for check in checks {
             for finding in check.diagnostics(false) {
-                self.push(&check.function, finding, rank, offset, leaf, key);
+                self.push(&check.function, finding, Some(check), (rank, offset), leaf, key, false);
             }
         }
         for call in incomplete {
-            self.push(&call.function, call.diagnostic(), rank, offset, leaf, key);
+            self.push(&call.function, call.diagnostic(), None, (rank, offset), leaf, key, true);
         }
     }
 
@@ -202,12 +214,14 @@ impl Advisories {
         origin_of: &dyn Fn(std::ops::Range<usize>) -> std::ops::Range<usize>,
         leaf: Option<(&[Segment], &str)>,
         key: Option<&str>,
+        condition: bool,
     ) {
         let Some(site) = site else {
             return;
         };
         for finding in expression_member_findings(expr, text, scope) {
             self.members.push(MemberAdvisory {
+                condition,
                 site: site.clone(),
                 expression: text.into(),
                 origin: origin_of(finding.span.clone()),
@@ -218,20 +232,24 @@ impl Advisories {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         function: &str,
         finding: ExpressionDiagnostic,
-        rank: usize,
-        offset: usize,
+        check: Option<&CallCheck>,
+        (rank, offset): Order,
         leaf: Option<(&[Segment], &str)>,
         key: Option<&str>,
+        routine: bool,
     ) {
         self.found.push(Advisory {
             order: (rank, offset + finding.span.start),
             function: function.to_string(),
             origin: offset + finding.span.start..offset + finding.span.end,
+            check: check.filter(|_| [super::expression::UNCERTAIN_CALL_CODE, super::expression::ALWAYS_FALSE_CALL_CODE].contains(&finding.code)).cloned(),
             finding,
+            routine,
             leaf: leaf.map(|(path, text)| (path.to_vec(), text.to_string())),
             key: key.map(str::to_string),
         });
@@ -263,23 +281,26 @@ fn expression_start(text: &str, location: &ExpressionLocation) -> usize {
 ///
 /// One warning per finding [`CallCheck::diagnostics`] shows without
 /// `expressions.strict`, plus one per incomplete host call, in authored
-/// order; and the document's undeclared-member candidates, one per finding
-/// of [`expression_member_findings`] on the same expressions plus each
-/// frontmatter `$(…)` condition and value branch, keyed by authored site.
+/// order, except those inside a guarded inclusion target; the document's
+/// undeclared-member candidates, one per finding of
+/// [`expression_member_findings`] on the same expressions plus each
+/// frontmatter `$(…)` condition and value branch, keyed by authored site;
+/// and the warnings held for each guarded target, keyed by its authored
+/// start.
 ///
 /// ## Errors
 ///
 /// The first rejected call in authored order, carrying
 /// [`ExpressionError::CallCheck`] and the warnings found before it in
 /// authored order (including those earlier in its own expression; none
-/// after it); or, when no call is rejected, the warnings the request's
-/// blocking policy selects.
+/// after it, and none held for a guarded target); or, when no call is
+/// rejected, the upfront warnings the request's blocking policy selects.
 pub(crate) fn check_document(
     markdown: &Markdown,
     provenance: &FrontmatterProvenance,
     options: &super::ComposeRequest,
     schema: &SiteSchema,
-) -> Result<(Vec<ComposeWarning>, MemberCandidates), PrecheckFailure> {
+) -> Result<(Vec<ComposeWarning>, MemberCandidates, HeldAdvisories), PrecheckFailure> {
     let declared = DeclaredTypes::for_site(schema);
     // A declared host global is a declared root: a collection may iterate it,
     // and a local may not shadow it.
@@ -312,6 +333,7 @@ pub(crate) fn check_document(
         rejected = check_body(markdown, options, &site, &mut advisories)
             .map(|(offset, error)| ((BODY_RANK, offset), Rejection::Body(error)));
     }
+    let held = hold_guarded_target_advisories(markdown, options, &mut advisories);
     if let Some((order, rejection)) = rejected {
         advisories.found.retain(|advisory| advisory.order < order);
         advisories.recovered.retain(|(at, _)| *at < order);
@@ -324,12 +346,65 @@ pub(crate) fn check_document(
     let locator = Locator::new(markdown, options);
     let candidates = member_candidates(&locator, std::mem::take(&mut advisories.members));
     let warnings = advisory_warnings(markdown, options, advisories);
+    let held = HeldAdvisories::new(
+        held.into_iter()
+            .map(|(target, found)| (target, advisory_warnings(markdown, options, Advisories { found, ..Default::default() })))
+            .collect(),
+    );
     let policy = options.blocking_policy();
     if policy.blocking(&warnings).is_empty() {
-        return Ok((warnings, candidates));
+        return Ok((warnings, candidates, held));
     }
     let (blocking, rest) = warnings.into_iter().partition(|warning| policy.blocks_warning(warning));
     Err(PrecheckFailure::Blocked { blocking, rest })
+}
+
+/// Takes out of `advisories` the call warnings found inside a guarded
+/// inclusion target the body passes leave as written
+/// ([`InclusionReach::Late`](super::directive_targets::InclusionReach::Late)),
+/// grouped by where the target token starts in the authored body. A guard
+/// can leave that target unread, so its advisories are reported only when it
+/// is reached; a rejected call there still rejects the document.
+fn hold_guarded_target_advisories(
+    markdown: &Markdown,
+    options: &super::ComposeRequest,
+    advisories: &mut Advisories,
+) -> std::collections::BTreeMap<usize, Vec<Advisory>> {
+    use super::directive_targets::{InclusionReach, inclusion_reach};
+    let mut held = std::collections::BTreeMap::<usize, Vec<Advisory>>::new();
+    if advisories.found.is_empty() || !options.call_check_covers(ComposeOperation::Interpolation) {
+        return held;
+    }
+    // Before any stage ran the body is all authored, so a target's authored
+    // start is its offset here.
+    let body = super::body_origin::BodyProvenance::capture(markdown);
+    let targets: Vec<(usize, std::ops::Range<usize>)> = inclusion_reach(
+        markdown.content(),
+        &body.data,
+        body.authored.as_ref(),
+        &[],
+        &options.inclusion_operations(),
+    )
+    .into_iter()
+    .filter_map(|(_, reach)| match reach {
+        InclusionReach::Late(late) => Some((late.authored, late.token.span)),
+        _ => None,
+    })
+    .collect();
+    if targets.is_empty() {
+        return held;
+    }
+    let found = std::mem::take(&mut advisories.found);
+    for advisory in found {
+        let target = targets.iter().find(|(_, span)| {
+            advisory.order.0 == BODY_RANK && span.start <= advisory.origin.start && advisory.origin.end <= span.end
+        });
+        match target {
+            Some((authored, _)) => held.entry(*authored).or_default().push(advisory),
+            None => advisories.found.push(advisory),
+        }
+    }
+    held
 }
 
 /// Where the precheck's findings sit in the document as authored: the
@@ -408,6 +483,16 @@ impl<'m> Locator<'m> {
         };
         Located { position, line, suffix }
     }
+
+    /// The authored line at `position`, a position [`Self::locate`] proved in
+    /// the loaded text, retaining that text as its site.
+    fn excerpt(&self, position: Option<(usize, usize)>) -> Option<super::expression::DiagnosticExcerpt> {
+        let (line, column) = position?;
+        let text = &self.loaded.as_ref()?.content;
+        let source_line = text.lines().nth(line - 1)?;
+        let caret = source_line.char_indices().nth(column - 1).map(|(byte, _)| byte);
+        super::expression::DiagnosticExcerpt::anchored_line(self.document.clone(), text, line, Some(column), caret)
+    }
 }
 
 /// Each member advisory as a candidate warning, keyed by its site and its
@@ -421,7 +506,8 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
         let located = locator.locate(member.leaf.as_ref(), member.key.as_deref(), &member.origin);
         let message = member.finding.message();
         let message = message.strip_suffix('.').unwrap_or(&message);
-        let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position);
+        let excerpt = locator.excerpt(located.position);
+        let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position).with_excerpt(excerpt.clone());
         let warning = ComposeWarning {
             source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
             code: Some(diagnostic.code.clone()),
@@ -443,7 +529,14 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
             MemberCandidate {
                 order: member.finding.span.start,
                 expression: member.expression,
-                warning,
+                detail: Some(crate::user_events::interpolation::UndefinedValue {
+                    name: member.finding.subject.clone(), suggestion: None,
+                    member: Some(member.finding.member.clone()), declared_type: Some(member.finding.declared_type.clone()),
+                    site: if member.condition { crate::user_events::interpolation::ValueSite::Condition }
+                        else { crate::user_events::interpolation::ValueSite::Interpolation },
+                    consequence: None, certain: true,
+                }),
+                warning: warning.with_excerpt(excerpt),
             },
         );
     }
@@ -470,7 +563,8 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             let function = &advisory.function;
             let detail = advisory.finding.message.strip_prefix(&format!("{function}: ")).unwrap_or(&advisory.finding.message);
             let message = format!("`{function}(…)`{location}: {}", Prose::escape_text(detail));
-            let diagnostic = advisory.finding.at(document.clone(), position);
+            let excerpt = locator.excerpt(position);
+            let diagnostic = advisory.finding.at(document.clone(), position).with_excerpt(excerpt.clone());
             let warning = ComposeWarning {
                 source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
                 code: Some(advisory.finding.code.to_string()),
@@ -484,23 +578,43 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
                 path: document.clone(),
                 line_number: line,
                 diagnostic: Some(Box::new(diagnostic)),
+                routine: advisory.routine,
                 ..ComposeWarning::new("interpolation", message)
-            };
+            }
+            .with_excerpt(excerpt);
+            if let Some(check) = &advisory.check {
+                super::report_diagnostics::document_events::defer_call(&warning, check, &advisory.finding);
+            }
             (order, warning)
         })
         .collect();
     let recovered = recovered.into_iter().map(|(order, found)| {
-        let line = markdown.frontmatter_line_count() + body.get(..found.span.start).map_or(0, |before| before.matches('\n').count()) + 1;
+        // The source's position in the loaded text when the body's map
+        // proves it; otherwise its line counts the current body and no
+        // authored line is shown for it.
+        let position = locator.locate(None, None, &found.span).position;
+        let line = position.map(|(line, _)| line).unwrap_or_else(|| {
+            markdown.frontmatter_line_count() + body.get(..found.span.start).map_or(0, |before| before.matches('\n').count()) + 1
+        });
         let mut diagnostic = found.diagnostic;
         if let Some(source) = diagnostic.source.as_mut() {
             source.file = document.clone();
             source.line = Some(line);
+            if let Some((_, column)) = position {
+                source.column = Some(column);
+            }
         }
+        let diagnostic_excerpt = locator.excerpt(position);
+        let mut diagnostic = diagnostic.with_excerpt(diagnostic_excerpt.clone());
         let location = match display.as_deref() {
             Some(document) => format!(" at {document}:{line}"),
             None => format!(" at line {line}"),
         };
+        crate::user_events::document::attach(&mut diagnostic, "collection/untyped-source", serde_json::json!({
+            "reason": "untyped_source", "reference": found.reference, "directive": found.kind.opener(),
+        }), true);
         let warning = ComposeWarning {
+            event: diagnostic.event.clone(),
             source: Some(COLLECTION_SOURCE.to_string()),
             code: Some(diagnostic.code.clone()),
             identity: Some(WarningIdentity {
@@ -514,7 +628,8 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             line_number: Some(line),
             diagnostic: Some(Box::new(diagnostic)),
             ..ComposeWarning::new("collection", format!("{}{location}", Prose::escape_text(&found_message(&found.reference, found.kind))))
-        };
+        }
+        .with_excerpt(diagnostic_excerpt);
         (order, warning)
     });
     let mut all: Vec<(Order, ComposeWarning)> = phrased.into_iter().chain(recovered).collect();
@@ -567,6 +682,7 @@ fn check_frontmatter_value(
                     &|span| offset + span.start..offset + span.end,
                     leaf,
                     Some(key),
+                    false,
                 );
             };
             let (location, check, at) =
@@ -643,6 +759,7 @@ fn record_shell_members(
                 &|found| span.start + found.start..span.start + found.end,
                 Some((&path, text)),
                 Some(key),
+                piece == super::member_sites::ShellPiece::Condition,
             );
         }
     }
@@ -732,6 +849,7 @@ fn check_body(
                 &|span| expression_site.authored_range(span),
                 None,
                 None,
+                expression_site.is_predicate(),
             );
             if let Some((check, at)) = rejected {
                 let start = expression_site.authored_range(at..at + 1).start;
@@ -759,7 +877,7 @@ fn check_body(
             let offset = condition_start(body, directive.span.start, when);
             let (check, at) = rejected_condition(when, &scope, &mut |checks, incomplete, expr, scope| {
                 advisories.record(checks, incomplete, BODY_RANK, offset, None, None);
-                advisories.record_members(expr, when, scope, body_key(offset), &|span| offset + span.start..offset + span.end, None, None);
+                advisories.record_members(expr, when, scope, body_key(offset), &|span| offset + span.start..offset + span.end, None, None, true);
             })?;
             let error = condition_rejection(markdown, when, directive.line, check);
             Some((offset + at, transclusion::TransclusionError::from(error).into()))
@@ -791,6 +909,7 @@ fn check_body(
                 &|span| offset + span.start..offset + span.end,
                 None,
                 None,
+                false,
             );
         };
         if let Some((location, check, at)) =
@@ -831,6 +950,7 @@ fn check_block_conditions(
                         &|span| offset + span.start..offset + span.end,
                         None,
                         None,
+                        true,
                     );
                 },
             ) {
@@ -993,5 +1113,30 @@ fn collection_rejection(markdown: &Markdown, error: CollectionError) -> Markdown
     match located {
         Some(source) => error.with_source(source).into(),
         None => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::compose::{ComposeOptions, ComposeRequest, RequestSnapshot, policy::BlockingPolicy, report_diagnostics::warning_diagnostic};
+
+    #[test]
+    fn incomplete_host_calls_keep_their_routine_warning_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let options = ComposeOptions::new().with_source_file(root.path().join("doc.md"));
+        let request = ComposeRequest::prepare(options, &RequestSnapshot::new(root.path())).unwrap();
+        let markdown: Markdown = "{{ lookup() }}".into();
+        let mut advisories = Advisories::default();
+        advisories.record(&[], &[IncompleteHostCall {
+            function: "lookup".to_string(), span: 0..8, reason: "missing argument metadata".to_string(),
+        }], BODY_RANK, 3, None, None);
+        let warnings = advisory_warnings(&markdown, &request, advisories);
+        assert_eq!(warnings.len(), 1);
+        let record = warning_diagnostic(&warnings[0]);
+        assert_eq!(record.code, super::super::expression::INCOMPLETE_ANALYSIS_CODE);
+        assert_eq!(record.severity, crate::findings::Severity::Warning);
+        assert!(record.event.occurrence().is_none());
+        assert!(BlockingPolicy::default().deny_code(&record.code).blocks_warning(&warnings[0]));
     }
 }

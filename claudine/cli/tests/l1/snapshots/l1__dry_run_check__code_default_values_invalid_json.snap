@@ -7,33 +7,34 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.default_values_invalid",
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
       "severity": "error",
-      "message": "invalid `default-values`: `default-values` must be a mapping, got number",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 6,
-        "column": 21,
-        "inserted": false
+        "column": 21
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "source_path": "/work/seq.yaml",
-        "property": "sequence[0].default-values",
-        "key": null
-      },
-      "hint": "Write `default-values` as a mapping of property names to values.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].default-values"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "default_values_not_mapping",
+        "property": "sequence[0].default-values",
+        "certain": true
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values."
     },
     {
       "code": "dm.check.not_checked",
@@ -46,7 +47,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `default-values`: `default-values` must be a mapping, got number",
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,
@@ -75,7 +76,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `default-values`: `default-values` must be a mapping, got number",
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,

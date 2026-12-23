@@ -108,7 +108,7 @@ For instance:
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached, handing off to Codex"   # runs first
       - proxy: "@prompts/feature-codex.md"                # then ends the event
@@ -121,7 +121,7 @@ failure:
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached, handing off to Codex"   # runs first
       - proxy: "@prompts/feature-codex.md"                # then ends the event
@@ -137,11 +137,11 @@ failure:
 
 ## Writing a directive
 
-Each directive can be written in a **short form**, `verb: value`, or a **long form**, `verb: { parameters }`. Use the long form when you need an optional parameter:
+Each directive can be written in a **short form**, `verb: value`, a **long form**, `verb: { parameters }`, or as a **call**, `verb(arguments)`, such as `retry(2)` or `proxy('./next.md')`. Use the long form when you need an optional parameter such as `delay` or `with`; a call passes only the positional arguments:
 
 ```yaml
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       # short form
       - retry: 2
@@ -152,7 +152,7 @@ failure:
           delay: "30s"
 ```
 
-Values are literal text. To insert a variable or expression, wrap it in `\{{ … }}`, for example `resume: "Fix the \{{ err.code }} error"`. [Lifecycle — Action Forms](lifecycle.md#action-forms) covers both forms in detail.
+In the short and long forms, values are literal text. To insert a variable or expression, wrap it in `\{{ … }}`, for example `resume: "Fix the \{{ err.code }} error"`. A call's arguments are expressions instead: `resume('Fix the ' + err.code + ' error')`. [Lifecycle — Action Forms](lifecycle.md#action-forms) covers all three forms in detail.
 
 ## `stop`
 
@@ -241,19 +241,29 @@ The number is how many *additional* attempts are allowed. `retry` with no number
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
 | `max_attempts` | no | Extra attempts allowed. Defaults to `1`. This is the short-form value. |
-| `delay` | no | Wait before each retry, such as `"30s"` or `"5m"`. Defaults to no wait. |
+| `delay` | no | Wait before each retry, such as `"30s"`, `"2m"`, or `"2 min"`. Defaults to no wait. |
 | `backoff` | no | `fixed` (the default) waits the same `delay` every time. `exponential` doubles the wait after each retry. |
 | `with` | no | Frontmatter values for the next attempt only. Long form only. |
 
 ```yaml
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       - retry:
           max_attempts: 3
           delay: "10s"
           backoff: exponential          # waits 10s, then 20s, then 40s
 ```
+
+**An invalid `delay` is refused.** `delay` is a positive number followed by a unit: seconds (`s`, `sec`, `second`, `seconds`), minutes (`m`, `min`, `minute`, `minutes`), or hours (`h`, `hr`, `hour`, `hours`). Anything else, such as `"2 mins"`, `"0s"`, or `"-5s"`, fails with `lifecycle/invalid-value/duration`. A literal value is refused while the document is prepared, so nothing launches (a `--dry-run` reports it too). A computed value such as `"{{ fm.pause }}"` is checked when its handler runs. Either way the `retry` starts no attempt and spends none of its budget. A `delay` of the wrong type, or a `backoff` other than `fixed` or `exponential`, gets the usual parameter error instead.
+
+```yaml
+failure:
+  - when: "err.code == 'lifecycle/invalid-value/duration'"
+    warn: "Fix {{ err.detail.property }}: it is not a duration."
+```
+
+Earlier releases treated a malformed `delay` as no wait, so a typo such as `"2 mins"` retried at once. It is now an error.
 
 **Telling the next attempt why.** A fresh session does not remember the failure, so `with:` can pass it along. Its entries become frontmatter properties of the retried attempt's fresh read of the document, so the prompt can mention them. They apply to that one attempt only, and nothing is written to disk:
 
@@ -262,10 +272,10 @@ failure:
   - retry:
       max_attempts: 3
       with:
-        reason: "{{ err.msg }}"
+        reason: "{{ err.message }}"
 ```
 
-A later `retry` without `with:`, and a `resume`, do not see these values. The [reference](flow-control-reference.md#retry-overlays) covers how they combine with a `proxy` overlay and what happens when one fails to evaluate.
+A later `retry` without `with:`, and a `resume`, do not see these values, and neither does a document the retried attempt calls: a retry value belongs to one attempt, not to the document's state. On a sequence or group, `retry.with` works differently: it writes the container's runtime state for the new attempt, which the container's children then inherit. The [reference](flow-control-reference.md#retry-overlays) covers how they combine with a `proxy` overlay and what happens when one fails to evaluate.
 
 ## `resume`
 
@@ -276,7 +286,7 @@ Continues the **same** agent session by sending it a follow-up message. The agen
 prompt: "Refactor @src/engine.rs and make the test suite pass"
 timeout: 20m
 failure:
-  - when: "err.category == 'timeout'"
+  - when: "err.type == 'session' && err.subtype == 'timed-out'"
     resume: "You were stopped by a timeout. Continue where you left off and finish the task."
 ---
 ```
@@ -287,8 +297,31 @@ failure:
 |-----------|----------|---------|
 | `message` | **yes** | The follow-up prompt. This is the short-form value. |
 | `max_attempts` | no | How many times this `resume` may fire. Defaults to `1`. |
+| `delay` | no | Wait before each resume, written like `retry`'s `delay`. Defaults to no wait. |
+| `backoff` | no | `fixed` (the default) waits the same `delay` every time. `exponential` doubles it for each further resume of the same session. |
 
 `resume` takes no `with:` (`LifecycleWithUnsupported`): it continues a live session rather than starting a fresh read. Use `set` for values the rest of the run should see.
+
+**Waiting out a temporary failure.** When a provider is briefly unavailable, continuing at once usually fails again. Give `resume` a `delay`. With `backoff: exponential` and `delay: "2s"`, three resumes of one session wait 2, 4, and 8 seconds. A `retry` opens a new session, so the next `resume` after it waits the base `delay` again; the `retry` does not refill the resume budget. `delay` follows the same rules as for [`retry`](#retry): an invalid value such as `"2 mins"` is refused with `lifecycle/invalid-value/duration` and starts no resume.
+
+When Claude Code gives up on an overloaded API, its run reaches `failure` as a `system`/`network` error with `err.detail.reason == 'provider_overloaded'` and `err.disposition == 'transient'`, even when the Claude CLI exits `0`. This handler waits 2 minutes on the first overload, then 4 and 8 minutes if it happens again:
+
+```yaml
+failure:
+  - when: >-
+      err.type == 'system' && err.subtype == 'network'
+      && err.detail.reason == 'provider_overloaded'
+    then:
+      - resume:
+          message: "The provider was overloaded. Continue where you left off."
+          max_attempts: 3
+          delay: "2m"
+          backoff: exponential
+```
+
+If the overload happened before the session opened, there is no session to continue and `resume` fails with `lifecycle/not-allowed` (`no_live_session`). Use `retry` in that case; it opens a fresh session. The [reference](flow-control-reference.md#waiting-before-the-next-attempt) gives the order of the wait and what Ctrl-C does during it.
+
+**The resumed session keeps its launch settings.** A resume runs the provider with the settings the session was opened with: the permission mode (`--yolo` or `yolo: true` stays a bypass, and an ordinary run stays ordinary), the write grants, the model, and the output mode. `resume` re-reads the document first. If that refresh changed a launch setting (the agent, the model, the permission mode, interactivity, the MCP servers, …), the session cannot continue and the resume is refused with `lifecycle/not-allowed/resume`; `err.detail.changed` lists what changed. A provider that cannot carry one of the session's settings on resume, such as OpenCode with a replaced system prompt, refuses with `lifecycle/not-allowed/resume-setting` instead. Both refusals happen before a second agent starts. [Composition — Retry and resume re-entry](claudine/docs/topics/composition.md#retry-and-resume-re-entry) lists what each provider keeps and shows how to recover from a refusal with `retry`.
 
 ## `proxy`
 
@@ -301,14 +334,14 @@ A common use is switching to another agent when one hits a usage limit:
 agent: claude
 prompt: "Implement the feature described in @spec.md"
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Claude usage cap reached, handing off to Codex"
       - proxy: "@prompts/feature-codex.md"
 ---
 ```
 
-Here `@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter.
+Here `@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter. Its own `agent: codex` beats the router's `agent: claude`, and anything it leaves unset it inherits from the router (see [What the next document receives](#what-the-next-document-receives)). If the router also named a Claude `model:`, that model would reach the Codex target too; give the target its own `model:`, or pass `with: { model: null }` as in [Lifecycle — Recover from a usage cap](lifecycle.md#recover-from-a-usage-cap-by-switching-providers).
 
 The target is prepared exactly as if you had run it directly with `claudine compose`, including the same validation and shell approval. If the target file does not exist, the handoff fails with an error instead of silently doing nothing.
 
@@ -325,7 +358,7 @@ success:
         label: "phase-{{ iteration }}"
 ```
 
-`with:` values are evaluated once, in the current document, when the directive fires, and the target receives the results as data: text an agent wrote stays text there, even if it contains `{{{ … }}}` or `$( … )`. Values the caller passed on the command line (`--set key=value`) still win over `with:`. The overlay applies only to this target and is not passed on to further handoffs. The [reference](flow-control-reference.md#passing-values-with-with) covers types, precedence, errors, and the security model.
+`with:` values are evaluated once, in the current document, when the directive fires, and the target receives the results as data: text an agent wrote stays text there, even if it contains `{{{ … }}}` or `$( … )`. A `with:` value beats the target's own value for that key. Values the caller passed on the command line (`--set key=value`) still win over `with:`. Without `with:`, the target still inherits the current document's values wherever it leaves a key unset; see [What the next document receives](#what-the-next-document-receives). The [reference](flow-control-reference.md#passing-values-with-with) covers types, precedence, errors, and the security model.
 
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
@@ -340,10 +373,10 @@ Suspends the **whole run** and schedules it to resume later. The primary use is 
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached; resuming when the window resets"
-      - defer: "{{ err.retry_after || '1h' }}"
+      - defer: "{{ err.retry_at || '1h' }}"
 ```
 
 What "the whole run" means: `defer` acts on the root invocation, whatever primitive fired it. A `defer` raised by a document that is one step of a sequence, or one task of a group, suspends the sequence or group along with it. When the run resumes it picks up at the point where `defer` fired, so earlier steps are not repeated. Deferring only the current step would leave the rest of the sequence running against an agent that cannot answer, which is never what a rate limit calls for.
@@ -424,15 +457,15 @@ initialize:
 
 **The target runs as an invocation of its own**, in the same process (never a spawned `claudine`): its own `initialize`, schema check, shell approval, runtime layer, output accumulator, and output. A document target runs like `compose`, or like `inline-compose` when its frontmatter `prompt:` is a string; a sequence document or YAML sequence file runs like `claudine sequence`. Running a `kind: group` file as a target is **planned**; today the call fails with the sequence command's "not directly executable" error. The target path resolves relative to the document that authored the directive.
 
-**What goes in.** The caller's setters and its `loop`, `seq`, and `group` roots do not reach the target. The `with:` overlay becomes the target's only caller values, as data: a `{{{ … }}}` the caller produced is never evaluated again.
+**What goes in.** The target starts with its own frontmatter and inherits the caller's current values wherever it leaves a key unset, exactly as a `proxy` target does (see [What the next document receives](#what-the-next-document-receives)). The `with:` values beat the target's own, and the invocation's command-line setters beat both. The caller's `loop`, `seq`, and `group` roots do not reach the target. Everything arrives as data: a `{{{ … }}}` the caller produced is never evaluated again.
 
 **What comes back:** only what the target wrote to disk. The caller sees it through fresh file reads or its next preparation. The target's frontmatter, loop frames, and `set` writes never merge back, and its output is reported under the target, not appended to the caller's `seq.outputs`.
 
 **From `initialize`.** The target is prepared and approved on its own, while the caller's `initialize` stays shell-free: a `shell` beside the `prep` is still refused. The caller's own preflight and composition run after the target returns, against the files as they are then.
 
-**Approval.** The target is approved as its own invocation when it runs, under the caller's approval flags (`--yolo`, policy). Listing `prep` targets in a sequence's front-loaded approval is **planned**.
+**Approval.** The target is approved as its own invocation when it runs, under the normal [approval policy](../pre-flight-checks.md#approval-policy); YOLO does not approve its commands. Listing `prep` targets in a sequence's front-loaded approval is **planned**.
 
-**Success and failure.** A target that exits `0` returns, including one whose `initialize` skipped and one whose own root loop ended by `break` with code `0`. Any other status — a failure, a non-zero root `break` code, an interrupt — fails the call. A failed call is an action failure of the caller's current event (`LifecyclePrepFailed`: "`prep` of `<target>` failed: <cause>"): it takes the event's ordinary error route, and `no_error: true` on the `prep` tolerates it like a failed `shell` action. When the target's failure has a code of its own, `err.code` and `err.detail` are that code's, so `when: "err.code == 'composition.model_required'"` catches a target that could not launch for want of a model; a failure with no code of its own (an `error:` the target raised, a non-zero `break` code) is `composition.failed`. In `failure` or `finalize` the event is not re-entered and the original error stays primary. Ctrl-C during a target cancels the whole run (exit `130`).
+**Success and failure.** A target that exits `0` returns, including one whose `initialize` skipped and one whose own root loop ended by `break` with code `0`. Any other status — a failure, a non-zero root `break` code, an interrupt — fails the call. A failed call is an action failure of the caller's current event (`LifecyclePrepFailed`: "`prep` of `<target>` failed: <cause>"): it takes the event's ordinary error route, and `no_error: true` on the `prep` tolerates it like a failed `shell` action. When the target's failure has a code of its own, `err.code` and `err.detail` are that code's, so `when: "err.code == 'agent/missing'"` catches a target that could not launch for want of a model; a failure with no code of its own (an `error:` the target raised, a non-zero `break` code) is the typed cause classification. In `failure` or `finalize` the event is not re-entered and the original error stays primary. Ctrl-C during a target cancels the whole run (exit `130`).
 
 **Cycles.** Calls and handoffs share one cycle domain and `proxy`'s hop limit of 16 over the active chain, so a target cannot `prep` or `proxy` a document with an active call (`LifecyclePrepCycle`: "would re-enter an active call or exceed the hop limit"). Returning releases the call, so calling the same helper again, or on every pass of a loop, is legal. Concurrent group legs keep separate chains.
 
@@ -443,7 +476,38 @@ initialize:
 | `target` | **yes** | The document or sequence to run first. This is the short-form value. |
 | `with` | no | Frontmatter values for the target, as for `proxy`. Long form only. |
 
-The accepted spellings are `prep: "@target.md"` and the long form `prep: { target, with, no_error }`. The target must be a non-empty string (a file reference or a whole-value `{{{ … }}}`); a missing, empty, numeric, or list target is an error. `with` follows `proxy.with` exactly: omitted means no overlay, `with: {}` is an explicit empty overlay, and `null`, a string, or a list is an error. A `prep` in `initialize` is not a shell, so it passes the shell-free check while a `shell` beside it is still refused. An unconditional `prep` may be followed by other items.
+The accepted spellings are `prep: "@target.md"` and the long form `prep: { target, with, no_error }`. The target must be a non-empty string (a file reference or a whole-value `{{{ … }}}`); a missing, empty, numeric, or list target is an error. `with` follows `proxy.with` exactly: omitted and `with: {}` both supply no explicit inputs and behave the same, and `null`, a string, or a list is an error. A `prep` in `initialize` is not a shell, so it passes the shell-free check while a `shell` beside it is still refused. An unconditional `prep` may be followed by other items.
+
+## What the next document receives
+
+When a `proxy` or `prep` starts another document, that document (the **target**) does not start empty. It starts with its own frontmatter and fills every key it leaves unset from the current document's values at the moment the directive fires. A sequence task calling a document follows the same rule.
+
+Take a router that hands its work on:
+
+```yaml
+# router.md
+---
+agent: codex
+topic: auth
+initialize:
+  - proxy: "./target.md"
+---
+```
+
+- **Inherited value.** If `target.md` authors nothing, it reads `topic` as `auth` and runs on Codex.
+- **The target's own value wins.** If `target.md` authors `topic: billing`, it reads `billing`. The target knows its own job, so a router cannot silently overwrite it.
+- **An explicit input wins over the target.** To insist, the router names the value: `proxy: { target: "./target.md", with: { topic: search } }` makes the target read `search`. A `null` there clears the key, so the target reads neither value and only a `default-values` entry or a schema default can fill it.
+- **The command line wins over everything.** `claudine compose router.md topic=cli` makes every document in the run read `cli`.
+
+Some keys never pass on: lifecycle events, run controls such as `timeout`, and any key the router's own `$schema` marks `isolated`. Only the router's schema decides that; the target's schema cannot block a value it is sent.
+
+**`yolo` passes on.** A router's `yolo: true` reaches a target that does not author `yolo`, so the target's launch requests the provider's permission bypass too. A target that must stay supervised authors `yolo: false`, or the router says so with `proxy: { target: "./target.md", with: { yolo: false } }`. The bypass approves none of the target's shell commands; the target's own approval pass decides them (see [Pre-Flight — YOLO and unattended runs](../pre-flight-checks.md#yolo-and-unattended-runs)).
+
+**Chained handoffs.** A value keeps passing on as long as no document in the chain writes its own or isolates it. When `a.md` proxies to `b.md` and `b.md` proxies to `c.md`, a `topic` only `a.md` authored reaches `c.md`. A `with:` is explicit for the one target it names: when `a.md` passes `with: { agent: codex }` to `b.md`, and `b.md` hands on without a `with:`, `c.md` receives `codex` as an ordinary inherited value and still runs on its own `agent` if it authors one.
+
+**`retry.with` is different.** It changes one attempt of the same document, is never passed to the documents that attempt calls, and is gone after the attempt (see [`retry`](#retry)).
+
+The [reference](flow-control-reference.md#what-a-called-document-receives) has the full order, including fallbacks, mappings, files, and model selection.
 
 ## Choosing a directive
 
@@ -451,6 +515,7 @@ The accepted spellings are `prep: "@target.md"` and the long form `prep: { targe
 |-----------|-----------|
 | The agent finished, but the result is incomplete, and it was on the right track | `resume` |
 | The agent got confused, or the failure looks random | `retry` |
+| The provider was briefly unavailable (overloaded, a dropped connection) | `resume` with a `delay`, or `retry` with a `delay` when no session opened |
 | A different prompt or agent should do the work | `proxy` |
 | The result is unacceptable and should count as a failure | `error` |
 | The document has nothing to do on this run | `skip` (from `initialize`) |

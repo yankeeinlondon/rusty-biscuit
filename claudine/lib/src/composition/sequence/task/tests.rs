@@ -294,7 +294,8 @@ fn reported_source(path: &Path, message: &str) -> String {
     let raw = biscuit_file::to_forward_slash_string(path);
     let canonical =
         biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(path).unwrap());
-    [raw, canonical]
+    // The canonical spelling first: on macOS the raw one is its suffix.
+    [canonical, raw]
         .into_iter()
         .find(|spelling| message.contains(spelling.as_str()))
         .unwrap_or_else(|| panic!("{message}\nnames neither spelling of {}", path.display()))
@@ -464,7 +465,7 @@ impl Fixture {
     fn execute_step(&self, index: usize, wiring: &Wiring<'_>) -> TaskOutcome {
         let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(self.frontmatter.clone());
         let live = std::sync::Mutex::new(frontmatter.clone());
-        let stack = StackExecutionContext {
+        let stack = StackExecutionContext { sender: None,
             seq: None,
             signal: LifecycleSignal::Start,
             scope: None,
@@ -907,6 +908,7 @@ impl FakePrompt {
             exit_code: 0,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         })
     }
     fn with(outcome: PromptRunOutcome) -> Self {
@@ -1012,7 +1014,7 @@ mod stages {
             json!({
                 "name": "alpha",
                 "shell": "primary-command",
-                "teardown": [{ "message": "cleanup after: {{ err.msg }}" }],
+                "teardown": [{ "message": "cleanup after: {{ err.message }}" }],
             }),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
@@ -1031,7 +1033,7 @@ mod stages {
         let emitted = recorder.events();
         assert_eq!(emitted.len(), 1, "{emitted:?}");
         assert!(
-            emitted[0].contains("exited with code 3"),
+            emitted[0].replace('\\', "").contains("The shell command `primary-command` ran and exited with status 3."),
             "teardown must see the primary error in `err`: {emitted:?}",
         );
     }
@@ -1152,7 +1154,7 @@ mod stages {
         let dir = TempDir::new().unwrap();
         let source = one_step_source(
             dir.path(),
-            json!({ "name": "alpha", "shell": "primary-command", "setup": "hi" }),
+            json!({ "name": "alpha", "shell": "primary-command", "setup": 3 }),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -1162,7 +1164,7 @@ mod stages {
 
         assert_eq!(outcome.status, TaskStatus::Failed);
         assert!(
-            failure_message(&outcome).contains("must be a list of actions or a dictionary of verbs"),
+            failure_message(&outcome).contains("must be a list of actions, a dictionary of verbs, or one call"),
             "{}",
             failure_message(&outcome),
         );
@@ -2554,8 +2556,10 @@ mod side_effect_tasks {
         let portable_source = biscuit_file::to_forward_slash_string(Path::new(&source));
         assert!(snapshot.message.contains(&portable_source), "{}", snapshot.message);
         let err_value = info.to_value();
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], json!("expression/unknown"));
+        assert_eq!(err_value["detail"]["reason"], "unknown_function");
+        assert_eq!(err_value["detail"]["name"], "unknown_root");
 
         let restored = crate::diagnostics::RestoredDiagnostic::new((**snapshot).clone());
         let rendered = strip_escape_codes(restored.report_block_error_optimistic(Some(200)));
@@ -2622,6 +2626,23 @@ mod side_effect_tasks {
             "a rejected side effect must not emit: {:?}",
             recorder.events(),
         );
+    }
+
+    /// A `side_effect:` task keeps its one-verb mapping: an action written
+    /// as a call there is refused before anything is emitted.
+    #[test]
+    fn lifecycle_call_form_side_effect_call_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let source = one_step_source(dir.path(), json!({ "name": "alpha", "side_effect": "info('not work')" }));
+        let fixture = Fixture::build(dir, &source).unwrap();
+        let recorder = Recorder::default();
+        let shell = FakeTaskShell::default();
+
+        let outcome = fixture.execute(&Wiring::new(&recorder, &shell));
+
+        assert_eq!(outcome.status, TaskStatus::Failed);
+        assert!(failure_message(&outcome).contains("one-verb dictionary"), "{}", failure_message(&outcome));
+        assert!(recorder.events().is_empty(), "a refused side effect must not emit: {:?}", recorder.events());
     }
 
     #[test]
@@ -3005,6 +3026,7 @@ mod task_stack_diagnostics {
         outcome: &TaskOutcome,
         expected_source: &Path,
         expected_property: &str,
+        expected_code: &str,
         expected_excerpt: Option<&str>,
     ) {
         use biscuit_terminal::errors::BlockError;
@@ -3023,9 +3045,17 @@ mod task_stack_diagnostics {
             assert_eq!(property, expected_property);
         }
         assert_eq!(snapshot.detail["property"], json!(expected_property));
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
-        assert_eq!(err_value["msg"], json!(snapshot.message));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], expected_code);
+        match expected_code {
+            "expression/unknown" => {
+                assert_eq!(err_value["detail"]["reason"], "unknown_function");
+                assert_eq!(err_value["detail"]["name"], "unknown_root");
+            }
+            "lifecycle/invalid-type" => assert_eq!(err_value["detail"]["reason"], "set_not_mapping", "{err_value:#}"),
+            "lifecycle/removed" => assert_eq!(err_value["detail"]["reason"], "set_positional_removed", "{err_value:#}"),
+            _ => assert_eq!(err_value["detail"]["reason"], snapshot.message),
+        }
         assert!(snapshot.message.contains(&source), "{}", snapshot.message);
 
         let restored = crate::diagnostics::RestoredDiagnostic::new((**snapshot).clone());
@@ -3077,6 +3107,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set",
+            "lifecycle/invalid-type",
             None,
         );
         // A stack that will not parse fails the task before setup starts.
@@ -3114,6 +3145,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].teardown[0].set",
+            "lifecycle/removed",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3143,7 +3175,7 @@ mod task_stack_diagnostics {
         let (outcome, runtime, commands) = run(&mut fixture);
 
         // A YAML data document has no frontmatter block to excerpt.
-        assert_stack_failure(&outcome, &task_path, "setup[0].set", None);
+        assert_stack_failure(&outcome, &task_path, "setup[0].set", "lifecycle/invalid-type", None);
         assert!(
             !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
@@ -3179,6 +3211,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Setup);
@@ -3214,6 +3247,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].teardown[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Teardown);
@@ -3253,6 +3287,7 @@ mod task_stack_diagnostics {
             &outcome,
             &task_path,
             "setup[0].set.metadata.files[0]",
+            "expression/unknown",
             // An external task document is data, not Markdown, so there is no
             // frontmatter block to excerpt — the same outcome the file-backed
             // group cases record. Enrichment still has to run against *this*
@@ -3299,6 +3334,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].setup[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3328,6 +3364,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].side_effect.set",
+            "lifecycle/invalid-type",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Primary);
@@ -3360,6 +3397,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].side_effect.set",
+            "lifecycle/removed",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3383,7 +3421,7 @@ mod task_stack_diagnostics {
 
         let (outcome, runtime, _) = run(&mut fixture);
 
-        assert_stack_failure(&outcome, &task_path, "side_effect.set", None);
+        assert_stack_failure(&outcome, &task_path, "side_effect.set", "lifecycle/invalid-type", None);
         assert!(
             !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
@@ -3441,12 +3479,15 @@ mod prompt_tasks {
         assert_eq!(outcome.stdout, "final text");
     }
 
+    /// An invocation setter outranks the task's `with:`, which outranks the
+    /// calling scope's runtime write.
     #[test]
-    fn task_inputs_override_setters_and_runtime_mutations() {
+    fn setters_override_task_inputs_which_override_runtime_mutations() {
         let (dir, source) = prompt_fixture(json!({
             "only_with": "from-with",
             "shared": "from-with",
             "mutated": "from-with",
+            "written": "from-with",
         }));
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -3456,6 +3497,9 @@ mod prompt_tasks {
         let engine = EffectEngine::builder().auto_rehash(false).build();
         runtime
             .set(&engine, "mutated", json!("from-mutation"), &Map::new())
+            .unwrap();
+        runtime
+            .set(&engine, "written", json!("from-mutation"), &Map::new())
             .unwrap();
         let setters = json!({ "shared": "from-setters", "mutated": "from-setters" });
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3470,11 +3514,16 @@ mod prompt_tasks {
         assert_eq!(overrides["only_with"], json!("from-with"));
         assert_eq!(
             overrides["shared"],
-            json!("from-with"),
-            "explicit inputs win over setters",
+            json!("from-setters"),
+            "a setter wins over an explicit input",
         );
         assert_eq!(
             overrides["mutated"],
+            json!("from-setters"),
+            "a setter wins over an explicit input and a runtime mutation",
+        );
+        assert_eq!(
+            overrides["written"],
             json!("from-with"),
             "explicit inputs win over runtime mutations",
         );
@@ -3490,8 +3539,9 @@ mod prompt_tasks {
             OverrideOrigin::Data,
             "an evaluated `with` value is data",
         );
-        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Data);
-        assert_eq!(request.set_overrides.origin_of("mutated"), OverrideOrigin::Data);
+        assert_eq!(request.set_overrides.origin_of("written"), OverrideOrigin::Data);
+        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Authored, "a setter is authored input");
+        assert_eq!(request.set_overrides.origin_of("mutated"), OverrideOrigin::Authored);
         assert!(!overrides.contains_key("seq"));
     }
 
@@ -3616,6 +3666,7 @@ mod prompt_tasks {
             exit_code: 4,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3644,6 +3695,7 @@ mod prompt_tasks {
             exit_code: 130,
             interrupted: true,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3677,6 +3729,7 @@ mod prompt_tasks {
                 exit_code,
                 interrupted: true,
                 withheld: false,
+                failed_exit_cause: Default::default(),
             });
             let runtime = Arc::new(RuntimeState::new());
             let mut wiring = Wiring::new(&recorder, &shell);
@@ -3715,6 +3768,7 @@ mod prompt_tasks {
             exit_code: 130,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -4050,9 +4104,11 @@ mod group_definitions {
 
         assert_eq!(info.property.as_deref(), Some(expected_property));
         assert_eq!(snapshot.detail["property"], json!(expected_property));
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
-        assert_eq!(err_value["msg"], json!(snapshot.message));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], json!("expression/unknown"));
+        assert_eq!(err_value["detail"]["reason"], "unknown_function");
+        assert_eq!(err_value["detail"]["name"], "unknown_root");
+        assert_eq!(err_value["location"]["file"], source);
         assert!(
             serde_json::to_value(&**snapshot)
                 .unwrap()
@@ -5959,7 +6015,7 @@ mod document_environment {
         assert_eq!(error.stage, TaskStage::Setup, "the first command that would run is named");
 
         // The full diagnostic names the variable whose change moved the text;
-        // the concise `err.msg` above is clamped before it.
+        // the concise `err.message` above is clamped before it.
         let primary = fixture
             .task()
             .preflight_approvals
@@ -5976,7 +6032,7 @@ mod document_environment {
             }) => {
                 assert_eq!(command, format!("echo run={{{{ env.{PROBE} }}}}"));
                 assert_eq!((approved.as_str(), resolved.as_str()), ("echo run=one", "echo run=two"));
-                assert_eq!(changed, format!("changed: {PROBE}"));
+                assert_eq!(changed, [PROBE]);
             }
             other => panic!("expected SequenceShellApprovalChanged, got {other:?}"),
         }
@@ -6466,7 +6522,7 @@ mod nested_sequences {
         let source = one_step_source(dir.path(), json!({"name":"outer","sequence":[
             {"name":"first","shell":"first"}, {"name":"second","shell":"second"}
         ], "initialize":[{"notify":"initialize"}], "start":[{"notify":"start"}],
-           "failure":[{"notify":"failure"},{"retry":{"max_attempts":1,"delay":"0s","with":{"retry_value":7}}}],
+           "failure":[{"notify":"failure"},{"retry":{"max_attempts":1,"with":{"retry_value":7}}}],
            "success":[{"notify":"success {{ retry_value }}"}], "finalize":[{"notify":"finalize"}]}));
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -6809,3 +6865,6 @@ mod declaration_writes;
 
 #[path = "tests/authoring_documents.rs"]
 mod authoring_documents;
+
+#[path = "tests/lifecycle_call_form_stamps.rs"]
+mod lifecycle_call_form_stamps;

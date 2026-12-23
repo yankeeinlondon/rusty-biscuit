@@ -33,7 +33,7 @@ use biscuit_file::FileResolutionContext;
 use serde_json::json;
 
 use super::manifest::{self, ManifestRefusal, MemberRoots, MemberSpec, ReadManifest};
-use super::{HOST_REGISTRATION_CODE, HostDependency, Refusal, RegistrationDiagnostic, RegistrationRelated};
+use super::{HOST_REGISTRATION_CODE, HostDependency, Refusal, RegistrationDiagnostic, RegistrationReason, RegistrationRelated};
 use crate::config::load::{Registration, SourcePosition};
 
 /// One member of a manifest, resolved and checked: an entry it lists, or an
@@ -123,19 +123,27 @@ impl VerifiedSnapshot {
         let path = root.join(manifest_name);
         if !simplified_schema::embedded::is_plain_segment(name) || name.contains(['<', '>']) {
             let message = format!("the embedded bundle name `{name}` is not one plain path segment");
-            let refusal = Refusal { code: HOST_REGISTRATION_CODE, file: path, at: None, member: None, message, related: Vec::new()  };
+            let reason = RegistrationReason::InvalidBundleName { bundle: name.to_string() };
+            let refusal = Refusal { event: Default::default(), code: HOST_REGISTRATION_CODE, file: path, at: None, member: None, message, reason, related: Vec::new() };
             return Err(Reads::default().refuse(refusal, None));
         }
         let mut reads = Reads::default();
         let mut source = |member: &BundleMember, _: &mut Reads| {
             let Some(bytes) = members.get(&member.path) else {
-                return Err(member_failure(&path, member, format!("`{}` is missing from the embedded bundle", member.reference), false));
+                let reason = RegistrationReason::MemberMissing { value: member.reference.clone() };
+                return Err(member_failure(&path, member, reason, format!("`{}` is missing from the embedded bundle", member.reference), false));
             };
             let actual = content_hash(bytes);
             if actual != member.digest {
+                let reason = RegistrationReason::DigestMismatch {
+                    value: member.reference.clone(),
+                    expected_digest: member.digest.clone(),
+                    actual_digest: actual.clone(),
+                };
                 return Err(member_failure(
                     &path,
                     member,
+                    reason,
                     format!(
                         "`{}` does not match its digest (the manifest lists `{}`, the embedded bytes hash to `{actual}`)",
                         member.reference, member.digest
@@ -289,10 +297,15 @@ impl VerifiedSnapshot {
 /// not match its digest (at that member's entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotRefusal {
+    /// Typed occurrence retained through the registration wrapper.
+    pub event: crate::user_events::catalog::EventAttachment,
     #[allow(missing_docs)]
     pub code: &'static str,
     /// What happened, naming the member when one failed.
     pub message: String,
+    /// The typed facts a classified event carries instead of
+    /// [`Self::message`].
+    pub reason: RegistrationReason,
     /// The file the problem is in.
     pub file: PathBuf,
     /// 1-based line in [`Self::file`], when known.
@@ -323,14 +336,17 @@ pub struct SnapshotRefusal {
 
 impl SnapshotRefusal {
     /// A refusal at `refusal`'s file and position.
-    pub(super) fn of(refusal: Refusal, unsupported_format: Option<i128>, dependencies: Vec<HostDependency>, candidates: Vec<PathBuf>) -> Self {
+    pub(super) fn of(mut refusal: Refusal, unsupported_format: Option<i128>, dependencies: Vec<HostDependency>, candidates: Vec<PathBuf>) -> Self {
+        if refusal.event.occurrence().is_none() { refusal = refusal.classified("integration/malformed"); }
         let (line, column, line_prefix) = match refusal.at {
             Some(at) => (Some(at.line), Some(at.column), Some(at.line_prefix)),
             None => (None, None, None),
         };
         Self {
+            event: refusal.event,
             code: refusal.code,
             message: refusal.message,
+            reason: refusal.reason,
             file: refusal.file,
             line,
             column,
@@ -354,11 +370,13 @@ impl SnapshotRefusal {
     #[must_use]
     pub fn diagnostic(&self, entry: &Registration) -> RegistrationDiagnostic {
         Refusal {
+            event: self.event.clone(),
             code: self.code,
             file: self.file.clone(),
             at: self.position(),
             member: self.member.clone(),
             message: self.message.clone(),
+            reason: self.reason.clone(),
             related: self.related.clone(),
         }
         .into_diagnostic(entry)
@@ -564,7 +582,8 @@ pub fn verify_read(
     reads.record(manifest, bytes);
     let mut source = |member: &BundleMember, reads: &mut Reads| {
         let Some(found) = members.get(&member.path) else {
-            return Err(member_failure(manifest, member, format!("`{}` is missing from the bundle", member.reference), true));
+            let reason = RegistrationReason::MemberMissing { value: member.reference.clone() };
+            return Err(member_failure(manifest, member, reason, format!("`{}` is missing from the bundle", member.reference), true));
         };
         matches_digest(manifest, member, found, reads)?;
         Ok(Arc::clone(found))
@@ -626,14 +645,21 @@ impl Reads {
                 Ok(bytes)
             }
             Err(error) => {
+                let (code, reason) = if error.kind() == io::ErrorKind::NotFound {
+                    ("integration/missing-file", RegistrationReason::ManifestMissing)
+                } else {
+                    ("system/file/not-readable", RegistrationReason::ManifestUnreadable { os_error: error.to_string() })
+                };
                 let refusal = Refusal {
+                    event: Default::default(),
                     code: HOST_REGISTRATION_CODE,
                     file: path.to_path_buf(),
                     at: None,
                     member: None,
                     message: format!("the manifest cannot be read: {error}"),
+                    reason,
                     related: Vec::new(),
-                };
+                }.classified(code);
                 Err(self.refuse_ref(refusal, None))
             }
         }
@@ -797,12 +823,20 @@ fn verify(
     read: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
     reads: &mut Reads,
 ) -> Result<Arc<[u8]>, Failure> {
-    let refuse = |message: String, retryable: bool| member_failure(manifest, member, message, retryable);
-    let missing = || refuse(format!("`{}` is missing from the bundle", member.reference), true);
+    let value = || member.reference.clone();
+    let refuse = |reason: RegistrationReason, message: String, retryable: bool| member_failure(manifest, member, reason, message, retryable);
+    let unreadable = |error: &io::Error| RegistrationReason::MemberUnreadable { value: value(), os_error: error.to_string() };
+    let missing = || {
+        let reason = RegistrationReason::MemberMissing { value: value() };
+        let mut failure = refuse(reason, format!("`{}` is missing from the bundle", member.reference), true);
+        failure.refusal = Box::new((*failure.refusal).classified("integration/missing-file"));
+        failure
+    };
     match linked_component(root, &member.path) {
         Ok(None) => {}
         Ok(Some(link)) => {
             return Err(refuse(
+                RegistrationReason::LinkedMember { value: value(), link: link.clone() },
                 format!(
                     "`{}` passes through `{link}`, a symbolic link or junction; bundle members are plain files below \
                      the manifest's directory",
@@ -812,26 +846,28 @@ fn verify(
             ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(missing()),
-        Err(error) => return Err(refuse(format!("`{}` cannot be inspected: {error}", member.reference), false)),
+        Err(error) => return Err(refuse(unreadable(&error), format!("`{}` cannot be inspected: {error}", member.reference), false)),
     }
     let bytes = match read(&member.location) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(missing()),
-        Err(error) => return Err(refuse(format!("`{}` cannot be read: {error}", member.reference), false)),
+        Err(error) => return Err(refuse(unreadable(&error), format!("`{}` cannot be read: {error}", member.reference), false)),
     };
     matches_digest(manifest, member, &bytes, reads)?;
     Ok(Arc::from(bytes))
 }
 
 /// A refusal at `member`'s manifest entry.
-fn member_failure(manifest: &Path, member: &BundleMember, message: String, retryable: bool) -> Failure {
+fn member_failure(manifest: &Path, member: &BundleMember, reason: RegistrationReason, message: String, retryable: bool) -> Failure {
     Failure {
         refusal: Box::new(Refusal {
+            event: Default::default(),
             code: HOST_REGISTRATION_CODE,
             file: manifest.to_path_buf(),
             at: member.at.clone(),
             member: Some(member.field.clone()),
             message,
+            reason,
             related: Vec::new(),
         }),
         retryable,
@@ -846,9 +882,15 @@ fn matches_digest(manifest: &Path, member: &BundleMember, bytes: &[u8], reads: &
     if actual == member.digest {
         return Ok(());
     }
+    let reason = RegistrationReason::DigestMismatch {
+        value: member.reference.clone(),
+        expected_digest: member.digest.clone(),
+        actual_digest: actual.clone(),
+    };
     Err(member_failure(
         manifest,
         member,
+        reason,
         format!(
             "`{}` does not match its digest (the manifest lists `{}`, the file hashes to `{actual}`); the host may be \
              mid-publish, or its bundle was edited",

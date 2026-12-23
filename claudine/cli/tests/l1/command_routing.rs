@@ -297,7 +297,7 @@ fn no_color_and_plain_suppress_ansi_output() {
 }
 
 #[test]
-fn force_color_enables_ansi_in_non_tty_context() {
+fn document_entries_stay_plain_on_a_pipe_even_with_force_color() {
     let fixture = CliProcessFixture::named("command-routing-force-color");
     let missing = fixture.cwd().join("definitely-missing-sequence.md");
 
@@ -313,10 +313,10 @@ fn force_color_enables_ansi_in_non_tty_context() {
 
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains('\u{1b}'),
-        "expected ANSI output, got: {stderr}"
+        !stderr.contains('\u{1b}'),
+        "piped document entries stay plain, got: {stderr}"
     );
-    assert!(strip_ansi(&stderr).contains("Error:"));
+    assert_missing_sequence_entry(&stderr);
 }
 
 #[test]
@@ -338,5 +338,11 @@ fn errors_stay_on_stderr_for_command_failures() {
         stdout.trim().is_empty(),
         "expected no stdout, got: {stdout}"
     );
-    assert!(strip_ansi(&stderr).contains("Error:"));
+    assert_missing_sequence_entry(&stderr);
+}
+
+fn assert_missing_sequence_entry(stderr: &str) {
+    let heading = common::report_words(stderr.split('┃').next().unwrap());
+    assert!(heading.starts_with("■ Error: ") && heading.contains("(parameters/missing-file)"), "{stderr}");
+    assert_eq!(stderr.matches("(parameters/missing-file)").count(), 1, "{stderr}");
 }

@@ -1,5 +1,6 @@
 //! Type definitions for shell blocks.
 
+use crate::markdown::compose::shell_expansion::syntax::ShellSyntax;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -113,10 +114,15 @@ pub enum ShellBlockError {
         source_file: Option<PathBuf>,
         /// Another line the reason refers to, counted like `line` (such as
         /// where a block a closer misses was opened).
-        note: Option<String>,
+        // A boxed slice, like the two boxes below, keeps this variant
+        // within the size clippy admits for an `Err`.
+        note: Option<Box<str>>,
         /// Where `line` was written in `source_file`, when proven: the
         /// position a diagnostic publishes. Boxed to keep the error small.
         authored: Option<Box<crate::markdown::types::AuthoredSpan>>,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
     },
 
     /// EOF reached with an unclosed shell block. `line` and `authored` are
@@ -219,17 +225,17 @@ impl ShellBlockError {
                     _ => Self::Command { block_start_line, command_line, partial_output, excerpt, source, source_file },
                 }
             }
-            Self::Parse { mut line, message, mut excerpt, source_file, mut note, mut authored } => {
+            Self::Parse { mut line, message, mut excerpt, source_file, mut note, mut authored, syntax } => {
                 if let Some(placed) = site(line) {
                     if note.is_some() {
                         note = crate::markdown::compose::site_scope::scan_note(markdown, data, line - line_offset, |note_line| match placed {
                             DirectiveSite::Body => Some(note_line + line_offset),
                             _ => DirectiveSite::file_line(markdown, origin, note_line),
-                        });
+                        }).map(Into::into);
                     }
                     place_parse(&placed, &mut line, &mut excerpt, &mut authored);
                 }
-                Self::Parse { line, message, excerpt, source_file, note, authored }
+                Self::Parse { line, message, excerpt, source_file, note, authored, syntax }
             }
             Self::Unterminated { mut line, opening_text, mut excerpt, source_file, mut authored } => {
                 if let Some(placed) = site(line) {
@@ -828,6 +834,7 @@ mod tests {
                 source_file: Some(std::path::PathBuf::from("/tmp/doc.md")),
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(crate::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
             },
             &["Source:", "Line: 1", "Message:", "Context:", ">    1 |", "2 |"],
         );

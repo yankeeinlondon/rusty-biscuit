@@ -367,7 +367,10 @@ impl<'a> TerminalLifecycleFixture<'a> {
         fixture.seed_user_config();
         write_executable(&fixture.bin_dir().join("claude"), "#!/bin/sh\nexit 1\n");
         let failure_action = ShellBarrier::new(fixture.workspace_path(), "failure-action");
+        common::write_shell_permissions(fixture.home(), &format!("exact {}\n", failure_action.block_snippet()));
         let md_file = fixture.cwd().join("grace.md");
+        // A quoted scalar, not a `|` block: a block's trailing newline would be
+        // part of the approved bytes, which no rule can spell.
         write(
             &md_file,
             &format!(
@@ -375,15 +378,14 @@ impl<'a> TerminalLifecycleFixture<'a> {
 title: terminal grace
 failure:
   - append_line: ["events.log", "failure-started"]
-  - shell: |
-      {}
+  - shell: {}
   - append_line: ["events.log", "failure-done"]
 finalize:
   - {{append_line: ["events.log", "finalize"]}}
 ---
 Prompt body
 "#,
-                failure_action.block_snippet()
+                serde_json::to_string(&failure_action.block_snippet()).unwrap()
             ),
         );
         Self {
@@ -905,6 +907,10 @@ fn cancelled_prompt_start(looping: bool) {
     );
     let prompt = fixture.cwd().join("prompt.md");
     let start = serde_json::to_string(&barrier.block_snippet()).unwrap();
+    common::write_shell_permissions(
+        fixture.home(),
+        &format!("exact {}\nexact echo cancelled > cancelled-cleanup\n", barrier.block_snippet()),
+    );
     let loop_config = if looping { "loop: { while: 'true' }\n" } else { "" };
     write(&prompt, &format!(r#"---
 {loop_config}start: [{{ shell: {start} }}]
@@ -912,7 +918,7 @@ failure:
   - stdout: forbidden-failure
   - retry: {{ max_attempts: 1 }}
 cancelled:
-  - stdout: "cancelled {{{{ err.variant }}}}"
+  - stdout: "cancelled {{{{ err.code }}}}"
   - shell: "echo cancelled > cancelled-cleanup"
   - append_line: [events.log, {cancelled_read}]
 finalize:
@@ -930,7 +936,7 @@ Prompt body.
     let exit = run.wait_for_exit(EXIT_TIMEOUT);
     assert_eq!(exit.status.code(), Some(130), "{}\n{}", run.stdout(), exit.stderr);
     let stdout = run.stdout();
-    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["cancelled provider.interrupted", "finalized"], "{}", exit.stderr);
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["cancelled session/interrupted", "finalized"], "{}", exit.stderr);
     assert_eq!(std::fs::read_to_string(fixture.cwd().join("cancelled-cleanup")).unwrap().trim(), "cancelled");
     assert!(!fixture.cwd().join("provider-launched").exists());
     // Cancelled before any spawn: neither cleanup event has a child to read.

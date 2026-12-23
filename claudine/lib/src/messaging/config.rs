@@ -185,26 +185,26 @@ impl ScopedMessagingSettings {
         // Validate config names are not blank
         for key in self.configs.keys() {
             if key.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerNameBlank).text(format!(
                     "{}: config name cannot be blank",
                     scope_label
-                )));
+                ))));
             }
         }
 
         // Validate active route exists if specified
         if let Some(active) = &self.active {
             if active.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerActiveBlank).text(format!(
                     "{}: active route name cannot be blank",
                     scope_label
-                )));
+                ))));
             }
             if !self.configs.contains_key(active) {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerActiveUnknown).name(active).text(format!(
                     "{}: active route '{}' not found in configs",
                     scope_label, active
-                )));
+                ))));
             }
         }
 
@@ -230,16 +230,16 @@ fn validate_route_config(
             ..
         } => {
             if channel_id.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("channel_id").text(format!(
                     "{}: route '{}': channel_id cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if bot_token_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("bot_token_env").text(format!(
                     "{}: route '{}': bot_token_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
         }
         MessagingRouteConfig::Slack {
@@ -248,16 +248,16 @@ fn validate_route_config(
             ..
         } => {
             if channel_id.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("channel_id").text(format!(
                     "{}: route '{}': channel_id cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if bot_token_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("bot_token_env").text(format!(
                     "{}: route '{}': bot_token_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
         }
         MessagingRouteConfig::Signal {
@@ -267,22 +267,22 @@ fn validate_route_config(
             ..
         } => {
             if recipient.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("recipient").text(format!(
                     "{}: route '{}': recipient cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if rpc_url_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("rpc_url_env").text(format!(
                     "{}: route '{}': rpc_url_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if account_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("account_env").text(format!(
                     "{}: route '{}': account_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
         }
         MessagingRouteConfig::WhatsApp {
@@ -292,22 +292,22 @@ fn validate_route_config(
             ..
         } => {
             if recipient.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("recipient").text(format!(
                     "{}: route '{}': recipient cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if access_token_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("access_token_env").text(format!(
                     "{}: route '{}': access_token_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
             if phone_number_id_env.trim().is_empty() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerFieldBlank).name(name).value("phone_number_id_env").text(format!(
                     "{}: route '{}': phone_number_id_env cannot be blank",
                     scope_label, name
-                )));
+                ))));
             }
         }
         MessagingRouteConfig::DiscordWebhook {
@@ -320,19 +320,19 @@ fn validate_route_config(
                 .is_none_or(|s| s.is_empty())
                 && webhook_url_env.trim().is_empty()
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookEnvBlank).name(name).text(format!(
                     "{}: route '{}': webhook_url_env cannot be blank when webhook_url is not set",
                     scope_label, name
-                )));
+                ))));
             }
             if let Some(url) = webhook_url
                 && !url.trim().is_empty()
                 && !validate_discord_webhook_url(url)
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookInvalid).name(name).value("discord").text(format!(
                     "{}: route '{}': webhook_url is not a valid Discord webhook URL",
                     scope_label, name
-                )));
+                ))));
             }
         }
         MessagingRouteConfig::SlackWebhook {
@@ -345,19 +345,19 @@ fn validate_route_config(
                 .is_none_or(|s| s.is_empty())
                 && webhook_url_env.trim().is_empty()
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookEnvBlank).name(name).text(format!(
                     "{}: route '{}': webhook_url_env cannot be blank when webhook_url is not set",
                     scope_label, name
-                )));
+                ))));
             }
             if let Some(url) = webhook_url
                 && !url.trim().is_empty()
                 && !validate_slack_webhook_url(url)
             {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::MessengerWebhookInvalid).name(name).value("slack").text(format!(
                     "{}: route '{}': webhook_url is not a valid Slack webhook URL",
                     scope_label, name
-                )));
+                ))));
             }
         }
     }

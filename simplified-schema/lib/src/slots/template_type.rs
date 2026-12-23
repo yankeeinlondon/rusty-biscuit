@@ -86,6 +86,7 @@ pub(crate) fn definition_from_value(slot: &Slot, property: &str, value: &Value) 
                 message: format!("the array is not a list of definitions: {error}"),
                 span: 0..0,
                 related: Vec::new(),
+                fault: crate::GrammarRule::WrongShape.at(crate::GrammarConstruct::Slot).expects(&["string", "sequence"]).actual("sequence"),
             })))
         })?,
         other => {
@@ -94,6 +95,7 @@ pub(crate) fn definition_from_value(slot: &Slot, property: &str, value: &Value) 
                 message: format!("expected a type definition (a string or an array), found {}", json_kind(other)),
                 span: 0..0,
                 related: Vec::new(),
+                fault: crate::GrammarRule::WrongShape.at(crate::GrammarConstruct::Slot).expects(&["string", "sequence"]).actual(json_kind(other)),
             }))));
         }
     };

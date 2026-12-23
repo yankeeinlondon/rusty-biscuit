@@ -128,6 +128,7 @@ required-features = ["terminal-tests"]
 # fixtures.
 source-inputs = [
   "darkmatter/cli/tests/common/context_guard.rs",
+  "darkmatter/cli/tests/common/located_diagnostic_guard.rs",
   "darkmatter/cli/tests/common/source_scan.rs",
   "darkmatter/lib/tests/common/clean_parity/mod.rs",
   "darkmatter/lib/tests/common/entry_point_parity/mod.rs",

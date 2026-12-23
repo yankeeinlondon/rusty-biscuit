@@ -48,7 +48,7 @@ impl Initialized {
         // Each assigned key is the stack's, so a finding about its value
         // names the action, never the document's displaced value.
         let suppliers: Vec<(String, Supplier)> =
-            assigned.keys().map(|key| (key.clone(), Supplier::new("the `initialize` stack's `set` action"))).collect();
+            assigned.keys().map(|key| (key.clone(), Supplier::lifecycle_set(Some("initialize")))).collect();
         Self {
             request: bootstrap.map_options(|options| {
                 options.with_data_overrides(Value::Object(assigned)).with_value_suppliers(suppliers)

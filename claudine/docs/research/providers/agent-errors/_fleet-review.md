@@ -1,6 +1,6 @@
 # Fleet Review — live roster telemetry and accepted checkpoint
 
-Increment **B3** of spec `2026-07-11-provider-errors-as-data`. This records the
+This records the
 live ten-provider run, deterministic outcomes, cross-provider review,
 source-liveness advisory, and Ken's accepted fleet checkpoint.
 

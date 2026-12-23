@@ -454,7 +454,7 @@ fn the_repository_inputs_file_parses_and_names_the_shipped_inputs() {
     let policy_paths: Vec<&str> = inputs.policy_files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(policy_paths, [".darkmatter.yaml", ".claudine/config.yaml"]);
     let schema_paths: Vec<&str> = inputs.default_schemas.iter().map(|schema| schema.path.as_str()).collect();
-    assert_eq!(schema_paths, ["darkmatter/schemas/darkmatter-config.yaml", "claudine/registration/claudine-config.yaml"]);
+    assert_eq!(schema_paths, ["darkmatter/registration/darkmatter-config.yaml", "claudine/registration/claudine-config.yaml"]);
     for required in [
         ".github/ci/permission-inputs.json",
         ".github/workflows/ci.yml",

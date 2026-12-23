@@ -47,7 +47,11 @@ fn check_json(fixture: &CliProcessFixture, root: &str) -> (Option<i32>, Value) {
 struct Row {
     code: String,
     severity: String,
-    message: String,
+    /// A parameters row's reason token and the keys it names, as
+    /// `token (key, …)`; any other row's reason or message.
+    reason: String,
+    /// A parameters row's typed remedy: the schema's replacement for a
+    /// removed key, or the declared keys an unknown key may mean.
     hint: Option<String>,
     /// The file name, line, and column of the row's source.
     at: Option<(String, Option<u64>, Option<u64>)>,
@@ -63,11 +67,21 @@ fn rows(envelope: &Value) -> Vec<Row> {
         .map(|row| Row {
             code: row["code"].as_str().unwrap().to_string(),
             severity: row["severity"].as_str().unwrap().to_string(),
-            message: row["message"].as_str().unwrap().to_string(),
-            hint: row["hint"].as_str().map(ToString::to_string),
-            at: row["source"]["file"].as_str().map(|file| {
+            // A `sequence/*` template writes its message from typed facts.
+            reason: if row["code"] == "dm.check.not_checked" || row["code"] == "composition.no_executable" {
+                assert_eq!(row["severity"], "info", "{row:#}");
+                row["message"].as_str().unwrap().to_string()
+            } else if is_parameters(row) {
+                parameter_reason(row)
+            } else if row["code"].as_str().is_some_and(|code| code.starts_with("sequence/")) {
+                row["message"].as_str().unwrap().replace("\\`", "`")
+            } else if row["code"] == "lifecycle/removed" {
+                format!("{} ({})", row["detail"]["reason"].as_str().unwrap(), row["detail"]["name"].as_str().unwrap())
+            } else { row["detail"]["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}")).to_string() },
+            hint: if is_parameters(row) { parameter_remedy(&row["detail"]) } else { row["detail"]["hint"].as_str().map(ToString::to_string) },
+            at: row["location"]["file"].as_str().map(|file| {
                 let name = file.replace('\\', "/").rsplit('/').next().unwrap().to_string();
-                (name, row["source"]["line"].as_u64(), row["source"]["column"].as_u64())
+                (name, row["location"]["line"].as_u64(), row["location"]["column"].as_u64())
             }),
             trail: row["trail"]
                 .as_array()
@@ -79,6 +93,28 @@ fn rows(envelope: &Value) -> Vec<Row> {
         .collect()
 }
 
+fn is_parameters(row: &Value) -> bool {
+    row["code"].as_str().is_some_and(|code| code.starts_with("parameters/"))
+}
+
+/// `token (key, …)`: the undeclared keys an unknown-key row lists, or else
+/// the last segment of the property it names.
+fn parameter_reason(row: &Value) -> String {
+    let detail = &row["detail"];
+    let token = detail["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}"));
+    let keys: Vec<&str> = match detail["offending_properties"].as_array() {
+        Some(keys) => keys.iter().filter_map(Value::as_str).collect(),
+        None => detail["property"].as_str().and_then(|property| property.rsplit('/').next()).into_iter().collect(),
+    };
+    format!("{token} ({})", keys.join(", "))
+}
+
+fn parameter_remedy(detail: &Value) -> Option<String> {
+    detail["replacement"].as_str().map(ToString::to_string).or_else(|| {
+        detail["suggestions"].as_array().map(|keys| keys.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+    })
+}
+
 /// The rows of `envelope` that are errors or warnings.
 fn findings(envelope: &Value) -> Vec<Row> {
     rows(envelope).into_iter().filter(|row| row.severity != "info").collect()
@@ -88,16 +124,18 @@ fn at(file: &str, line: u64, column: u64) -> Option<(String, Option<u64>, Option
     Some((file.to_string(), Some(line), Some(column)))
 }
 
-const WHEM_MESSAGE: &str = "Additional properties are not allowed ('whem' was unexpected)";
-const WHEM_HINT: &str = "did you mean `when`?";
-const WTH_MESSAGE: &str = "key `wth` is not a declared field, so it is kept as data";
-const WTH_HINT: &str = "did you mean `with`?";
+const WHEM_MESSAGE: &str = "unknown_key (whem)";
+const WHEM_HINT: &str = "when";
+const WTH_MESSAGE: &str = "near_miss_key (wth)";
+const WTH_HINT: &str = "with";
+/// The near-miss advisory as a report renders it.
+const WTH_TEXT: &str = "wth` is not a declared key, so its value is kept";
 
 fn whem(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
     Row {
-        code: "dm.schema.unknown_key".into(),
+        code: "parameters/unknown".into(),
         severity: "error".into(),
-        message: WHEM_MESSAGE.into(),
+        reason: WHEM_MESSAGE.into(),
         hint: Some(WHEM_HINT.into()),
         at,
         trail: trail.iter().map(ToString::to_string).collect(),
@@ -106,9 +144,9 @@ fn whem(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
 
 fn wth(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
     Row {
-        code: "dm.schema.near_miss_key".into(),
-        severity: "warning".into(),
-        message: WTH_MESSAGE.into(),
+        code: "parameters/unknown".into(),
+        severity: "warn".into(),
+        reason: WTH_MESSAGE.into(),
         hint: Some(WTH_HINT.into()),
         at,
         trail: trail.iter().map(ToString::to_string).collect(),
@@ -213,7 +251,7 @@ fn a_yaml_sequence_used_twice_advises_each_occurrence() {
 fn inline_yaml_sequences_advise_as_their_referenced_equivalents() {
     let yaml = twice("keys-yaml-twice", Some(("child.yaml", "kind: sequence\nsequence:\nSTEP")));
     let inline = twice("keys-inline-twice", None);
-    let advice = |rows: &[Row]| rows.iter().map(|row| (row.code.clone(), row.message.clone(), row.hint.clone())).collect::<Vec<_>>();
+    let advice = |rows: &[Row]| rows.iter().map(|row| (row.code.clone(), row.reason.clone(), row.hint.clone())).collect::<Vec<_>>();
     assert_eq!(advice(&inline), advice(&yaml));
     assert_eq!(
         inline.iter().map(|row| row.trail.clone()).collect::<Vec<_>>(),
@@ -235,7 +273,7 @@ fn a_called_markdown_sequence_locates_the_action_and_marks_both_calls_unchecked(
     assert_eq!(code, Some(2), "{envelope:#}");
     let errors = findings(&envelope);
     let [refusal] = errors.as_slice() else { panic!("{envelope:#}") };
-    assert_eq!(refusal.code, "composition.markdown_row_action");
+    assert_eq!(refusal.code, "sequence/not-allowed");
     assert_eq!(refusal.at, at("child.md", 5, 5));
     let paths = rows(&envelope);
     for outer in ["a@sequence[0]", "b@sequence[1]"] {
@@ -312,7 +350,7 @@ fn a_selected_catalog_entrys_keys_are_reported_at_their_occurrence() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    assert_eq!(rows[0].code, "dm.schema.removed_key");
+    assert_eq!(rows[0].code, "parameters/removed");
     assert_eq!(rows[0].at, at("cat.yaml", 8, 5));
     assert_eq!(rows[0].trail, vec!["g@sequence[0]".to_string()]);
     assert_eq!(rows[1], whem(at("cat.yaml", 12, 9), &["g@sequence[0]"]));
@@ -333,7 +371,7 @@ fn repeated_occurrences_keep_their_trails_on_unchecked_rows() {
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = rows(&envelope);
-    let missing: Vec<_> = rows.iter().filter(|row| row.code == "dm.reference.missing_document").map(|row| row.trail.clone()).collect();
+    let missing: Vec<_> = rows.iter().filter(|row| row.code == "sequence/missing-file").map(|row| row.trail.clone()).collect();
     assert_eq!(
         missing,
         vec![
@@ -341,7 +379,7 @@ fn repeated_occurrences_keep_their_trails_on_unchecked_rows() {
             vec!["b@sequence[1]".to_string(), "s@sequence[0].prompt".to_string()],
         ]
     );
-    let unchecked: Vec<_> = rows.iter().filter(|row| row.code == "dm.check.not_checked").map(|row| (row.message.clone(), row.trail.clone())).collect();
+    let unchecked: Vec<_> = rows.iter().filter(|row| row.code == "dm.check.not_checked").map(|row| (row.reason.clone(), row.trail.clone())).collect();
     let trail = |outer: &str| vec![outer.to_string(), "s@sequence[0]".to_string()];
     assert_eq!(
         unchecked,
@@ -373,8 +411,8 @@ fn a_failed_occurrence_does_not_make_the_next_one_a_cycle() {
     assert_eq!(
         rows.iter().map(|row| (row.code.as_str(), row.at.clone(), row.trail.clone())).collect::<Vec<_>>(),
         vec![
-            ("dm.schema.removed_key", at("child.yaml", 2, 1), vec!["a@sequence[0]".to_string()]),
-            ("dm.schema.removed_key", at("child.yaml", 2, 1), vec!["b@sequence[1]".to_string()]),
+            ("parameters/removed", at("child.yaml", 2, 1), vec!["a@sequence[0]".to_string()]),
+            ("parameters/removed", at("child.yaml", 2, 1), vec!["b@sequence[1]".to_string()]),
         ]
     );
 
@@ -410,25 +448,51 @@ fn the_cli_reports_the_referenced_parity_fixture_findings() {
     assert_parity_rows(&parity_fixture(), "ref.md");
 }
 
+/// A native key finding in the `token (key)` shape of [`parameter_reason`].
+fn native_reason(finding: &Value) -> String {
+    let code = finding["code"].as_str().unwrap();
+    let message = finding["message"].as_str().unwrap();
+    let keys: Vec<&str> = if code == "dm.schema.unknown_key" {
+        message.split('\'').skip(1).step_by(2).collect()
+    } else {
+        message.split('`').nth(1).into_iter().collect()
+    };
+    format!("{} ({})", code.trim_start_matches("dm.schema."), keys.join(", "))
+}
+
+/// The typed remedy a native hint becomes: a removed key's replacement, or
+/// the one key a "did you mean" hint names.
+fn native_remedy(finding: &Value) -> Option<String> {
+    let hint = finding["hint"].as_str()?;
+    if finding["code"] == "dm.schema.removed_key" {
+        return Some(hint.to_string());
+    }
+    hint.strip_prefix("did you mean `").and_then(|rest| rest.strip_suffix("`?")).map(ToString::to_string)
+}
+
 fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
     let (_, envelope) = check_json(fixture, root);
     let expected: Vec<Value> = serde_json::from_str(PARITY_EXPECTED).unwrap();
-    let key_rows: Vec<Row> = rows(&envelope).into_iter().filter(|row| row.code.starts_with("dm.schema.")).collect();
+    let key_rows: Vec<Row> = rows(&envelope).into_iter().filter(|row| matches!(row.code.as_str(), "parameters/unknown" | "parameters/removed")).collect();
     let mut expected_rows: Vec<_> = expected
         .iter()
         .map(|finding| {
             (
-                finding["code"].as_str().unwrap().to_string(),
-                finding["severity"].as_str().unwrap().to_string(),
-                finding["message"].as_str().unwrap().to_string(),
-                finding["hint"].as_str().map(ToString::to_string),
+                match finding["code"].as_str().unwrap() {
+                    "dm.schema.unknown_key" | "dm.schema.near_miss_key" => "parameters/unknown",
+                    "dm.schema.removed_key" => "parameters/removed",
+                    other => panic!("unexpected native key fixture code: {other}"),
+                }.to_string(),
+                match finding["severity"].as_str().unwrap() { "warning" => "warn", value => value }.to_string(),
+                native_reason(finding),
+                native_remedy(finding),
                 at("sequence.yaml", finding["line"].as_u64().unwrap(), finding["column"].as_u64().unwrap()),
             )
         })
         .collect();
     let mut published: Vec<_> = key_rows
         .into_iter()
-        .map(|row| (row.code, row.severity, row.message, row.hint, row.at))
+        .map(|row| (row.code, row.severity, row.reason, row.hint, row.at))
         .collect();
     expected_rows.sort();
     published.sort();
@@ -447,15 +511,14 @@ fn an_already_authored_group_option_is_never_a_rename_target() {
     let (_, envelope) = check_json(&fixture, "seq.yaml");
     let findings = findings(&envelope);
     assert_eq!(findings.len(), 1, "{envelope:#}");
-    assert_eq!(findings[0].code, "dm.schema.unknown_key");
-    let hint = findings[0].hint.as_deref().unwrap();
-    assert!(hint.starts_with("remove `max_paralel`"), "{hint}");
-    assert!(!hint.contains("`max_parallel`"), "{hint}");
+    assert_eq!(findings[0].code, "parameters/unknown");
+    assert_eq!(findings[0].reason, "unknown_key (max_paralel)");
+    assert_eq!(findings[0].hint, None, "an authored key is never offered as the rename");
 
     fs::write(fixture.cwd().join("seq.yaml"), sequence("")).unwrap();
     let (_, control) = check_json(&fixture, "seq.yaml");
     let control = rows(&control);
-    assert_eq!(control.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap().hint.as_deref(), Some("did you mean `max_parallel`?"));
+    assert_eq!(control.iter().find(|row| row.code == "parameters/unknown").unwrap().hint.as_deref(), Some("max_parallel"));
 }
 
 #[test]
@@ -495,7 +558,8 @@ fn a_template_supplied_shell_suppresses_a_competing_prompt_rename() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].hint.as_deref(), Some("Keep one of prompt, shell and move the others to steps of their own."));
+    assert_eq!(rows[0].code, "sequence/conflict", "{envelope:#}");
+    assert!(rows[0].reason.contains("declares more than one executable: prompt, shell"), "{envelope:#}");
 }
 
 #[test]
@@ -508,15 +572,15 @@ fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
         ("draft.md", "Draft body.\n"),
     ]);
     let (_, envelope) = check_json(&fixture, "sequence.yaml");
-    assert!(rows(&envelope).iter().all(|row| row.code != "dm.schema.near_miss_key"), "{envelope:#}");
+    assert!(rows(&envelope).iter().all(|row| row.code != "parameters/unknown"), "{envelope:#}");
 
     fs::write(fixture.cwd().join("sequence.yaml"), source("")).unwrap();
     let (code, envelope) = check_json(&fixture, "sequence.yaml");
     assert_eq!(code, Some(1), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].code, "dm.schema.near_miss_key");
-    assert_eq!(rows[0].hint.as_deref(), Some("did you mean `shell`?"));
+    assert_eq!(rows[0].code, "parameters/unknown");
+    assert_eq!(rows[0].hint.as_deref(), Some("shell"));
 }
 
 fn root_reference(reference: &str) -> String {
@@ -666,7 +730,7 @@ fn selecting_the_formal_list_as_data_ignores_its_owner_template() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(stdout.contains("Selected data body."), "{stdout}");
     assert!(!stdout.contains("Template prompt body."), "{stdout}");
-    assert!(!stderr.contains(WTH_MESSAGE), "{stderr}");
+    assert!(!stderr.contains(WTH_TEXT), "{stderr}");
 }
 
 macro_rules! operator_key_case {
@@ -685,15 +749,15 @@ macro_rules! operator_key_case {
                 assert_eq!(code, Some(1), "{envelope:#}");
                 let key_rows = findings(&envelope);
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.near_miss_key");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
                 assert_eq!(key_rows[0].hint.as_deref(), Some($hint));
             }
         }
     };
 }
 
-operator_key_case!(map_consumes_the_source_key, "map(wth, with)", "did you mean `name`?");
-operator_key_case!(map_supplies_the_destination_key, "map(alt, with)", "did you mean `name`?");
+operator_key_case!(map_consumes_the_source_key, "map(wth, with)", "name");
+operator_key_case!(map_supplies_the_destination_key, "map(alt, with)", "name");
 operator_key_case!(name_reads_the_source_key, "name(nmae)", WTH_HINT);
 operator_key_case!(template_reads_the_source_key, "template(nmae)", WTH_HINT);
 
@@ -722,7 +786,7 @@ macro_rules! referenced_removed_case {
                 if key == "setup" {
                     assert_eq!(code, Some(2), "{envelope:#}");
                     assert_eq!(findings.len(), 1, "{envelope:#}");
-                    assert_eq!(findings[0].code, "dm.schema.removed_key");
+                    assert_eq!(findings[0].code, "parameters/removed");
                     assert_eq!(findings[0].at, at($file, $line, $column));
                     assert!(findings[0].hint.as_deref().unwrap().contains("side_effect:"));
                 } else {
@@ -759,7 +823,7 @@ macro_rules! closed_reference_case {
             let key_rows = findings(&envelope);
             assert_eq!(code, Some(2), "{envelope:#}");
             assert_eq!(key_rows.len(), 1, "{envelope:#}");
-            assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
+            assert_eq!(key_rows[0].code, "parameters/unknown");
             assert_eq!(key_rows[0].at, at($file, $line, $column));
             assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
 
@@ -804,12 +868,12 @@ macro_rules! markdown_closed_reference {
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-                assert_eq!(key_rows[0].message, "Additional properties are not allowed ('whem', 'wth' were unexpected)");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
+                assert_eq!(key_rows[0].reason, "unknown_key (whem, wth)");
                 assert_eq!(key_rows[0].at, at("child.md", $line, $column));
                 assert_eq!(key_rows[0].trail, $trail);
-                let hint = key_rows[0].hint.as_deref().unwrap();
-                assert!(hint.contains("`when`") && hint.contains("`with`"), "{envelope:#}");
+                // A typed suggestion names one key; two typos send none.
+                assert_eq!(key_rows[0].hint, None, "{envelope:#}");
             }
 
             #[test]
@@ -819,8 +883,8 @@ macro_rules! markdown_closed_reference {
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-                assert_eq!(key_rows[0].message, "Additional properties are not allowed ('wth' was unexpected)");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
+                assert_eq!(key_rows[0].reason, "unknown_key (wth)");
                 assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
                 assert_eq!(key_rows[0].at, at("child.md", $line + 1, $column));
             }
@@ -849,7 +913,7 @@ macro_rules! markdown_closed_reference {
                 let stopped = run();
                 let stderr = String::from_utf8_lossy(&stopped.stderr);
                 assert_eq!(stopped.status.code(), Some(1), "{stderr}");
-                let shared = stderr.find("Additional properties are not allowed").unwrap_or_else(|| panic!("{stderr}"));
+                let shared = stderr.find("The schema does not declare").unwrap_or_else(|| panic!("{stderr}"));
                 let cause = stderr.find("is not a field of a").unwrap_or_else(|| panic!("{stderr}"));
                 assert!(shared < cause && stderr[shared..cause].contains("wth"), "{stderr}");
                 assert!(!marker.exists());
@@ -858,7 +922,7 @@ macro_rules! markdown_closed_reference {
                 let live = run();
                 let stderr = String::from_utf8_lossy(&live.stderr);
                 assert!(live.status.success(), "{stderr}");
-                assert!(!stderr.contains("Additional properties are not allowed"), "{stderr}");
+                assert!(!stderr.contains("The schema does not declare"), "{stderr}");
                 assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
             }
         }
@@ -893,7 +957,7 @@ fn markdown_task_removal_uses_the_shared_replacement_at_its_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert_eq!(key_rows[0].at, at("child.md", 4, 1));
     assert_eq!(key_rows[0].hint.as_deref(), Some("use a preceding `side_effect:` task for an action or `shell:` task for a command"));
 }
@@ -914,10 +978,10 @@ macro_rules! markdown_group_capacity {
                 let (code, rows) = check(child);
                 assert_eq!(code, Some(2), "{rows:#?}");
                 assert_eq!(rows.len(), 2, "{rows:#?}");
-                let typo = rows.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap();
+                let typo = rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
                 assert_eq!(typo.at, at("child.md", $line, $column));
-                assert_eq!(typo.hint.as_deref(), Some("did you mean `max_parallel`?"));
-                let removed = rows.iter().find(|row| row.code == "dm.schema.removed_key").unwrap();
+                assert_eq!(typo.hint.as_deref(), Some("max_parallel"));
+                let removed = rows.iter().find(|row| row.code == "parameters/removed").unwrap();
                 assert_eq!(removed.at, at("child.md", $line + 1, $column));
                 assert_eq!(removed.hint.as_deref(), Some("omit execution; use a nested sequence for ordered work"));
             }
@@ -942,7 +1006,7 @@ macro_rules! markdown_group_capacity {
                 let (code, rows) = check(&without_selected_removal());
                 assert_eq!(code, Some(2), "{rows:#?}");
                 assert_eq!(rows.len(), 1, "{rows:#?}");
-                assert_eq!(rows[0].code, "dm.schema.unknown_key");
+                assert_eq!(rows[0].code, "parameters/unknown");
                 assert_eq!(rows[0].at, at("child.md", $line, $column));
             }
 
@@ -976,8 +1040,8 @@ fn markdown_task_container_schema_cannot_admit_a_task_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-    assert_eq!(key_rows[0].message, "Additional properties are not allowed ('wth' was unexpected)");
+    assert_eq!(key_rows[0].code, "parameters/unknown");
+    assert_eq!(key_rows[0].reason, "unknown_key (wth)");
     assert_eq!(key_rows[0].at, at("child.md", 9, 1));
 }
 
@@ -1004,10 +1068,13 @@ fn markdown_group_schema_cannot_admit_a_group_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    let unknown = key_rows.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap();
-    assert_eq!(unknown.message, "Additional properties are not allowed ('max_paralel', '$schema' were unexpected)");
+    let unknown = key_rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
+    assert_eq!(unknown.reason, "unknown_key (max_paralel, $schema)");
     assert_eq!(unknown.at, at("child.md", 3, 1));
-    assert!(key_rows.iter().any(|row| row.message.contains("a group object takes no `$schema`")));
+    assert!(
+        key_rows.iter().any(|row| row.code == "sequence/not-allowed" && row.reason.contains("A group object takes no `$schema`.")),
+        "{envelope:#}"
+    );
 }
 
 #[test]
@@ -1034,7 +1101,7 @@ fn a_closed_json5_group_uses_the_shared_removal_replacement() {
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
     assert_eq!(key_rows[0].at, at("group.json5", 2, 2));
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert_eq!(key_rows[0].hint.as_deref(), Some("omit execution; use a nested sequence for ordered work"));
 
     fs::write(fixture.cwd().join("group.json5"),
@@ -1063,13 +1130,13 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let dry = run(&["--dry-run"]);
     let dry_text = String::from_utf8_lossy(&dry.stderr);
     assert_eq!(dry.status.code(), Some(1), "{dry_text}");
-    assert!(dry_text.contains(WTH_MESSAGE), "{dry_text}");
+    assert!(dry_text.contains(WTH_TEXT), "{dry_text}");
     assert!(!marker.exists());
 
     let live = run(&[]);
     let live_text = String::from_utf8_lossy(&live.stderr);
     assert!(live.status.success(), "{live_text}");
-    assert!(live_text.contains(WTH_MESSAGE), "{live_text}");
+    assert!(live_text.contains(WTH_TEXT), "{live_text}");
     assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
     fs::remove_file(&marker).unwrap();
 
@@ -1079,7 +1146,7 @@ fn whole_file_root_advice_reaches_human_dry_run_and_live_reports() {
     let stopped = run(&[]);
     let stopped_text = String::from_utf8_lossy(&stopped.stderr);
     assert_eq!(stopped.status.code(), Some(1), "{stopped_text}");
-    assert!(stopped_text.contains(WTH_MESSAGE) && stopped_text.contains("missing.md"), "{stopped_text}");
+    assert!(stopped_text.contains(WTH_TEXT) && stopped_text.contains("missing.md"), "{stopped_text}");
     assert!(!marker.exists());
 }
 
@@ -1093,7 +1160,7 @@ fn an_unresolved_catalog_reference_does_not_own_other_entries() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert!(key_rows[0].message.contains("missing") && !key_rows[0].code.starts_with("dm.schema."), "{envelope:#}");
+    assert!(key_rows[0].reason.contains("missing") && !matches!(key_rows[0].code.as_str(), "parameters/unknown" | "parameters/removed"), "{envelope:#}");
 }
 
 #[test]
@@ -1106,7 +1173,7 @@ fn an_unresolved_markdown_catalog_reference_does_not_own_other_entries() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert!(key_rows[0].message.contains("missing") && !key_rows[0].code.starts_with("dm.schema."), "{envelope:#}");
+    assert!(key_rows[0].reason.contains("missing") && !matches!(key_rows[0].code.as_str(), "parameters/unknown" | "parameters/removed"), "{envelope:#}");
 }
 
 #[test]
@@ -1119,10 +1186,10 @@ fn a_schema_key_only_covers_a_parser_refusal_at_the_same_authored_path() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert!(key_rows[0].trail.first().unwrap().starts_with("first"));
     assert!(key_rows[1].trail.first().unwrap().starts_with("second"));
-    assert!(key_rows[1].message.contains("setup"), "{envelope:#}");
+    assert!(key_rows[1].reason.contains("setup"), "{envelope:#}");
 }
 
 referenced_key_case!(offset_brackets_are_literal_mapping_keys, "steps.yaml",
@@ -1139,7 +1206,7 @@ fn an_independent_root_refusal_keeps_authored_key_advice_without_a_preview() {
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
-    assert!(key_rows.iter().any(|row| row.message.contains("guard")), "{envelope:#}");
+    assert!(key_rows.iter().any(|row| row.code == "lifecycle/not-allowed" && row.reason == "misplaced_when"), "{envelope:#}");
     assert!(key_rows.contains(&wth(at("steps.yaml", 6, 5), &[])), "{envelope:#}");
     assert!(!envelope.to_string().contains("A prompt the unread plan cannot preview"), "{envelope:#}");
 }
@@ -1162,12 +1229,12 @@ fn a_consumed_authored_key_supplies_the_prompt_without_unsafe_advice() {
     let dry = command(&["--dry-run"]);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
     assert!(String::from_utf8_lossy(&dry.stdout).contains("Topic is safe."));
-    assert!(!String::from_utf8_lossy(&dry.stderr).contains(WTH_MESSAGE));
+    assert!(!String::from_utf8_lossy(&dry.stderr).contains(WTH_TEXT));
     assert!(!marker.exists());
 
     let live = command(&[]);
     assert!(live.status.success(), "{}", String::from_utf8_lossy(&live.stderr));
-    assert!(!String::from_utf8_lossy(&live.stderr).contains(WTH_MESSAGE));
+    assert!(!String::from_utf8_lossy(&live.stderr).contains(WTH_TEXT));
     assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
 }
 
@@ -1179,7 +1246,7 @@ fn a_command_backed_list_remains_unchecked_and_passive() {
     let (code, envelope) = check_json(&fixture, "seq.md");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
-    assert!(rows(&envelope).iter().any(|row| row.code == "dm.check.not_checked" && row.message.contains("command")), "{envelope:#}");
+    assert!(rows(&envelope).iter().any(|row| row.code == "dm.check.not_checked" && row.reason.contains("command")), "{envelope:#}");
     assert!(!fixture.cwd().join("marker").exists());
 }
 
@@ -1207,10 +1274,10 @@ fn a_parser_refusal_is_not_covered_by_another_use_of_the_same_authored_row() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert!(key_rows[0].trail.first().unwrap().starts_with("first"));
     assert!(key_rows[1].trail.first().unwrap().starts_with("second"));
-    assert!(key_rows[1].message.contains("setup"), "{envelope:#}");
+    assert!(key_rows[1].reason.contains("setup"), "{envelope:#}");
 }
 
 referenced_key_case!(offset_numeric_segments_are_mapping_keys, "steps.yaml",
@@ -1286,7 +1353,7 @@ fn state_and_selected_markdown_share_authored_positions() {
     let fixture = fixture("batched-markdown-diagnostic-positions", &[("seq.yaml", root), ("child.md", child), ("x.md", "x\n")]);
     let (rows, prepared) = indexed_report(&fixture, 2);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    assert_eq!(rows[0].code, "composition.markdown_row_action");
+    assert_eq!(rows[0].code, "sequence/not-allowed");
     assert_eq!(rows[0].at, at("child.md", 5, 5));
     assert_eq!(rows[1], wth(at("child.md", 10, 5), &["selected@sequence[1]", "two@rows[0].wth"]));
     assert_eq!(prepared.iter().filter(|file| *file == "child.md").count(), 1, "{prepared:?}");
@@ -1382,9 +1449,9 @@ fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] op
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
-        code: "dm.schema.unknown_key".into(),
+        code: "parameters/unknown".into(),
         severity: "error".into(),
-        message: "Additional properties are not allowed ('wth' was unexpected)".into(),
+        reason: "unknown_key (wth)".into(),
         hint: Some(WTH_HINT.into()),
         at: at("rows", 6, 9),
         trail: vec!["outer@[0]".into(), trail],
@@ -1414,7 +1481,7 @@ fn selected_child_removal_names_the_authored_key(
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
-    assert_eq!(found[0].code, "dm.schema.removed_key");
+    assert_eq!(found[0].code, "parameters/removed");
     assert_eq!(found[0].severity, "error");
     assert_eq!(found[0].at, at("rows", line, column));
     assert_eq!(found[0].trail, [format!("{container}@[0]"), trail.into()]);
@@ -1445,7 +1512,7 @@ fn live_selected_group_removal_reports_the_authored_key_and_typed_stop() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     let (report, cause) = stderr.split_once("The run stopped at:").unwrap_or_else(|| panic!("{stderr}"));
     assert!(report.contains("rows:6:9"), "{stderr}");
-    assert!(report.contains("`setup` has been removed"), "{stderr}");
+    assert!(report.contains("/setup` has been removed"), "{stderr}");
     assert!(cause.contains("rows") && cause.contains("uses the removed `setup` grammar"), "{stderr}");
     let selected: Value = serde_json::from_slice(&fs::read(snapshot).unwrap()).unwrap();
     assert_eq!(selected["code"], "composition.lifecycle_invalid", "{selected:#}");
@@ -1462,10 +1529,10 @@ fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
-    assert_eq!(found[0].code, "dm.reference.missing_document");
+    assert_eq!(found[0].code, "sequence/missing-file");
     assert_eq!(found[0].at, at("rows", 2, 70));
-    assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the `prompt:` reference")), "{report:#}");
-    assert!(report["diagnostics"][0]["suggestions"].as_array().is_some_and(|paths| {
+    assert!(found[0].reason.contains("Create the document before a real run, or correct the reference"), "{report:#}");
+    assert!(report["diagnostics"][0]["detail"]["suggestions"].as_array().is_some_and(|paths| {
         paths.iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("/ok.md")))
     }), "{report:#}");
 
@@ -1512,7 +1579,7 @@ fn selected_template_advice_depends_on_which_key_is_read(
         assert!(found.is_empty(), "{report:#}");
     } else {
         assert_eq!(found.len(), 1, "{report:#}");
-        assert!(found[0].message.contains("empty name"), "{report:#}");
+        assert!(found[0].reason.contains("empty name"), "{report:#}");
     }
 }
 
@@ -1541,9 +1608,9 @@ fn a_mapped_group_key_covers_its_containers_parser_refusal() {
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
-        code: "dm.schema.removed_key".into(),
+        code: "parameters/removed".into(),
         severity: "error".into(),
-        message: "key `execution` has been removed".into(),
+        reason: "removed_key (execution)".into(),
         hint: Some("omit execution; use a nested sequence for ordered work".into()),
         at: at("rows", 3, 5),
         trail: vec!["outer@[0].incoming.execution".into()],
@@ -1588,4 +1655,101 @@ fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
+}
+
+/// The excerpt rows the terminal report places under the location link
+/// `link`, without the caret row.
+fn placed(stderr: &str, link: &str) -> Vec<String> {
+    let rows: Vec<String> = stderr
+        .lines()
+        .map(|line| match line.trim_start().strip_prefix('┃') {
+            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
+            None => String::new(),
+        })
+        .collect();
+    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
+    rows[at + 1..].iter().take_while(|row| !row.is_empty()).filter(|row| row.trim() != "^").cloned().collect()
+}
+
+/// The terminal report of `claudine <args>`, which runs no provider.
+fn report_text(fixture: &CliProcessFixture, args: &[&str]) -> String {
+    let output = fixture.command().args(args).output().unwrap();
+    crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr))
+}
+
+/// One `#[test]` per row: a key finding's terminal entry shows the key as
+/// its own file wrote it, between that file's lines, whichever suggestion
+/// the key earned. `$source` is the file holding the key, spelled `wth`.
+macro_rules! key_site_case {
+    ($($name:ident: $key:literal => $suggestion:literal, $root:expr, $file:literal, $source:expr, $link:literal, $rows:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let root: Option<String> = $root;
+            let source = $source.replace("wth", $key);
+            let mut files = vec![($file, source.as_str()), ("x.md", "x\n")];
+            if let Some(root) = &root {
+                files.push(("seq.yaml", root.as_str()));
+            }
+            let fixture = fixture(stringify!($name), &files);
+            let stderr = report_text(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
+            let expected: Vec<String> = $rows.iter().map(|row: &&str| row.replace("wth", $key)).collect();
+            assert_eq!(placed(&stderr, $link), expected, "{stderr}");
+            assert!(stderr.contains(concat!("- `", $suggestion, "`")), "the suggestion is kept: {stderr}");
+        }
+    )*};
+}
+
+const INLINE_STEP: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n  - name: after\n    prompt: ./x.md\n";
+const INLINE_ROWS: [&str; 5] = ["    - name: s", "      prompt: ./x.md", "▶     wth: {}", "    - name: after", "      prompt: ./x.md"];
+const REFERENCED_STEP: &str = "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n";
+const REFERENCED_ROWS: [&str; 3] = ["    - name: s", "      prompt: ./x.md", "▶     wth: {}"];
+
+key_site_case! {
+    an_inline_near_miss_key_shows_its_line_between_its_neighbors: "wth" => "with", None, "seq.yaml", INLINE_STEP, "seq.yaml:6:5", INLINE_ROWS;
+    an_inline_key_near_another_declared_key_shows_the_same_site: "whem" => "when", None, "seq.yaml", INLINE_STEP, "seq.yaml:6:5", INLINE_ROWS;
+    a_referenced_near_miss_key_shows_the_lines_of_its_own_file: "wth" => "with", Some(root_reference("./steps.yaml")), "steps.yaml",
+        REFERENCED_STEP, "steps.yaml:5:5", REFERENCED_ROWS;
+    a_referenced_key_near_another_declared_key_shows_the_same_site: "whem" => "when", Some(root_reference("./steps.yaml")), "steps.yaml",
+        REFERENCED_STEP, "steps.yaml:5:5", REFERENCED_ROWS;
+    a_yaml_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.yaml")), "steps.yaml",
+        "- name: s\n  prompt: ./x.md\n  wth: {}\n", "steps.yaml:3:3", ["  - name: s", "    prompt: ./x.md", "▶   wth: {}"];
+    a_json_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.json")), "steps.json",
+        "[{\"name\": \"s\", \"prompt\": \"./x.md\",\n  \"wth\": {}}]\n", "steps.json:2:3",
+        ["  [{\"name\": \"s\", \"prompt\": \"./x.md\",", "▶   \"wth\": {}}]"];
+    a_json5_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.json5")), "steps.json5",
+        "[{name: 's', prompt: './x.md',\n  wth: {},}]\n", "steps.json5:2:3", ["  [{name: 's', prompt: './x.md',", "▶   wth: {},}]"];
+    a_jsonl_rows_near_miss_key_shows_the_line_of_the_row_file: "wth" => "with", Some(root_reference("./steps.jsonl")), "steps.jsonl",
+        "{\"name\": \"first\", \"prompt\": \"./x.md\"}\n{\"wth\": {}, \"name\": \"s\", \"prompt\": \"./x.md\"}\n", "steps.jsonl:2:2",
+        ["  {\"name\": \"first\", \"prompt\": \"./x.md\"}", "▶ {\"wth\": {}, \"name\": \"s\", \"prompt\": \"./x.md\"}"];
+}
+
+const ADVICE: &str = "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: goose\ncolour: blue\n---\nBody\n";
+const ADVICE_ROWS: [&str; 5] = ["    \"<string>\": unknown", "    $advise-unknown-keys: [agent]", "▶ promt: x", "  agent: goose", "  colour: blue"];
+
+/// A document's own passive advice keeps the site Darkmatter captured.
+#[test]
+fn a_dry_run_root_advice_shows_its_key_between_its_neighbors() {
+    let fixture = fixture("key-advice-dry", &[("advice.md", ADVICE)]);
+    let stderr = report_text(&fixture, &["compose", "--goose", "--dry-run", "advice.md"]);
+    assert!(stderr.contains("(parameters/unknown)") && stderr.contains("- `prompt`"), "{stderr}");
+    assert_eq!(placed(&stderr, "advice.md:6:1"), ADVICE_ROWS, "{stderr}");
+    let output = fixture.command().args(["compose", "--goose", "--dry-run", "--json", "advice.md"]).output().unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+    let advice: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == "parameters/unknown").collect();
+    let [row] = advice.as_slice() else { panic!("one advice row: {envelope:#}") };
+    assert!(!row["message"].as_str().unwrap().contains("promt: x"), "the message carries no source: {row:#}");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_live_root_advice_shows_its_key_between_its_neighbors() {
+    let fixture = CliProcessFixture::named("key-advice-live");
+    fixture.install_fake_provider("goose");
+    fs::write(fixture.cwd().join("advice.md"), ADVICE.replace("  \"<string>\": unknown\n", "")).unwrap();
+    let marker = fixture.cwd().join("provider-launched.txt");
+    let output = fixture.command().env("PROVIDER_MARKER", &marker).args(["compose", "--goose", "advice.md"]).output().unwrap();
+    let stderr = crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && marker.exists(), "the advice stops nothing: {stderr}");
+    assert!(stderr.contains("(parameters/unknown)") && stderr.contains("- `prompt`"), "{stderr}");
+    assert_eq!(placed(&stderr, "advice.md:5:1"), ["    prompt: string", "    $advise-unknown-keys: [agent]", "▶ promt: x", "  agent: goose", "  colour: blue"], "{stderr}");
 }

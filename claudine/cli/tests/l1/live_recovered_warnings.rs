@@ -1,6 +1,7 @@
 //! A real run shows a tolerated inclusion failure with the same fix a dry run
-//! reports: the authored construct, the authored position, and the hint, once,
-//! before the provider starts. Applying the fix clears the warning.
+//! reports: the authored construct, the authored position, and the remedy
+//! its template words, once, before the provider starts. Applying the fix
+//! clears the warning.
 
 use std::fs;
 
@@ -35,8 +36,9 @@ fn run(fixture: &CliProcessFixture, marker: &std::path::Path, command: &str) -> 
     (output.status.code(), strip_ansi(&String::from_utf8_lossy(&output.stderr)), launches)
 }
 
-/// Runs `command` over `document` and asserts one warning naming `lines`, then
-/// that writing `fix` leaves no warning. The fake provider edits nothing, so
+/// Runs `command` over `document` and asserts one warning naming `lines`
+/// (compared with the entry's wrapping and frame removed), then that writing
+/// `fix` leaves no warning. The fake provider edits nothing, so
 /// `inline-compose` exits 1 after the launch.
 fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&str], fix: (&str, &str)) {
     let expected = (Some(i32::from(command == "inline-compose")), 1);
@@ -47,16 +49,22 @@ fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&
     let (code, stderr, launches) = run(&fixture, &marker, command);
 
     assert_eq!((code, launches), expected, "{stderr}");
-    assert_eq!(stderr.matches("warning: [transclusion]").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning:").count(), 1, "{stderr}");
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     for line in lines {
-        assert!(stderr.contains(line), "missing {line:?}: {stderr}");
+        assert!(flat.contains(line), "missing {line:?}: {stderr}");
     }
-    assert!(!stderr.contains("I/O error"), "{stderr}");
+    assert!(!stderr.contains("system/file/not-readable"), "{stderr}");
+    if command == "inline-compose" {
+        assert!(stderr.contains("(output/unchanged)"), "the fake provider leaves the body unchanged: {stderr}");
+    } else {
+        assert!(!stderr.contains("■ Error:"), "{stderr}");
+    }
 
     fs::write(fixture.cwd().join(fix.0), fix.1).unwrap();
     let (code, stderr, launches) = run(&fixture, &marker, command);
     assert_eq!((code, launches), expected, "{stderr}");
-    assert!(!stderr.contains("warning: [transclusion]"), "{stderr}");
+    assert!(!stderr.contains("■ Warning:"), "{stderr}");
 }
 
 #[test]
@@ -66,10 +74,9 @@ fn compose_shows_the_hint_of_a_tolerated_missing_target() {
         "compose",
         "---\nignore_invalid: true\n---\n# Doc\n\n::file ./clip.md\n",
         &[
-            "file not found in `::file`",
+            "(transclude/missing-file)",
+            "No file exists at `./clip.md`, which `::file` names. Create the file, or correct the reference.",
             "doc.md:6:1",
-            "hint: create clip.md, or correct the `::file` reference",
-            "failure: no-match",
         ],
         ("clip.md", "Clip.\n"),
     );
@@ -82,10 +89,9 @@ fn inline_compose_shows_the_hint_of_a_tolerated_section_target() {
         "inline-compose",
         "---\nignore_invalid: true\nprompt: Write it.\nprologue: ./clip.md\n---\n# Doc\n",
         &[
-            "file not found in prologue:",
+            "(transclude/missing-file)",
+            "No file exists at `./clip.md`, which `prologue:` names. Create the file, or correct the reference.",
             "doc.md:4:11",
-            "hint: create clip.md, or correct the `prologue:` reference",
-            "failure: no-match",
         ],
         ("clip.md", "Clip.\n"),
     );
@@ -97,7 +103,12 @@ fn compose_shows_the_hint_of_a_tolerated_unsupported_target() {
         "live-warning-unsupported",
         "compose",
         "---\nignore_invalid: true\n---\n# Doc\n\n::file ./notes.txt\n",
-        &["Unsupported file type for transclusion", "hint: include a Markdown file"],
+        &[
+            "(transclude/invalid-option)",
+            "notes.txt` is not a file type that can be transcluded as Markdown.",
+            "Include it with `::code` instead, or point the directive at a Markdown file.",
+            "doc.md:6:1",
+        ],
         ("doc.md", "---\nignore_invalid: true\n---\n# Doc\n\n::code ./notes.txt\n"),
     );
 }

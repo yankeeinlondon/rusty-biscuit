@@ -28,7 +28,7 @@ pub(super) struct RootRun<'a> {
     pub(super) approval_values: Option<super::ApprovalValues>,
     pub(super) pending: Option<ContainerEventDecision>,
     pub(super) child_error: Option<LifecycleErrorInfo>,
-    pub(super) proxy_location: Option<claudine::composition::ActionLocation>,
+    pub(super) proxy_request: Option<claudine::composition::EvaluatedProxyRequest>,
     /// The root's loop, when it repeats; allocated before `initialize`.
     pub(super) frame: Option<LoopFrame>,
     /// The runtime state the current pass entered `start` with; `None`
@@ -47,16 +47,25 @@ impl<'a> RootRun<'a> {
         prewarm: claudine::composition::lifecycle::prewarm::PrewarmHandle,
     ) -> Self {
         Self { runner: ContainerRunner::new(LifecycleRunGuard::new(config, context, stack.emitter)).with_subject(SubjectKind::RootSequence),
-            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, approval_values: None, pending: None, child_error: None, proxy_location: None,
+            stack, runtime, started: false, approved: None, graph: None, plan: None, collected_overrides: None, approval_values: None, pending: None, child_error: None, proxy_request: None,
             frame, checkpoint: None, prewarm }
     }
 
     /// Make `values` the root's own values for the events that follow, over
-    /// whatever its live document cell holds; later runtime writes layer
+    /// whatever its live document cell holds, each bound to the files `files`
+    /// selected for it (keyed from the root); later runtime writes layer
     /// above them at each event.
-    pub(super) fn refresh_event_values(&self, values: serde_json::Map<String, serde_json::Value>) {
+    pub(super) fn refresh_event_values(
+        &self,
+        values: serde_json::Map<String, serde_json::Value>,
+        files: &darkmatter::markdown::compose::FileValueBindings,
+    ) {
         if let Some(live) = self.stack.live_frontmatter {
-            live.lock().expect("root frontmatter poisoned").extend(values);
+            let mut live = live.lock().expect("root frontmatter poisoned");
+            for (key, value) in values {
+                let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+                live.insert_evaluated(key, darkmatter::markdown::compose::EvaluatedValue::new(value, bound));
+            }
         }
     }
 
@@ -160,8 +169,9 @@ impl<'a> RootRun<'a> {
                 );
             }
             let result = self.runner.execute_event(signal, &stack);
-            if let Some(claudine::composition::lifecycle::executor::StackControl::Proxy { location, .. }) = &result.outcome.control {
-                self.proxy_location = Some(location.clone());
+            if let Some(claudine::composition::lifecycle::executor::StackControl::Proxy { target, target_file, overlay, overlay_files, location }) = &result.outcome.control {
+                let target = claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() };
+                self.proxy_request = Some(stack.proxy_request(target, overlay, overlay_files, location.clone(), vec![stack.source_path.to_path_buf()]));
             }
             match result.decision {
                 ContainerEventDecision::Failure { error: raised } => {
@@ -181,6 +191,7 @@ impl<'a> RootRun<'a> {
                     };
                     // A refused recovery is a failure: the error is recorded,
                     // and a `finalize` the run already owes still runs.
+                    let typed = typed.capture_user_event();
                     let info = LifecycleErrorInfo::from_composition_error(&typed);
                     self.runner.set_error(info.clone());
                     self.runner.execute_event(LifecycleSignal::Finalize, &stack.with_signal(LifecycleSignal::Finalize));
@@ -191,7 +202,9 @@ impl<'a> RootRun<'a> {
                 decision => {
                     if matches!(decision, ContainerEventDecision::Finished { .. }) && self.runner.is_cancelled() {
                         for error in self.runner.secondary_errors() {
-                            self.stack.emitter.emit_warn(error.msg.as_str(), self.stack.term);
+                            if let Some(event) = error.event.occurrence() {
+                                self.stack.emitter.emit_user_event(LifecycleSignal::Cancelled, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), self.stack.term);
+                            } else { self.stack.emitter.emit_warn(error.msg.as_str(), self.stack.term); }
                         }
                     } else if matches!(decision, ContainerEventDecision::Finished { failed: true }) {
                         self.report_recorded(&[reported.as_ref()]);
@@ -213,7 +226,10 @@ impl<'a> RootRun<'a> {
         }
     }
 
-    pub(super) fn retry(&mut self, delay: std::time::Duration, overlay: &indexmap::IndexMap<String, serde_json::Value>) -> Result<()> {
+    pub(super) fn retry(
+        &mut self, delay: std::time::Duration, overlay: &indexmap::IndexMap<String, serde_json::Value>,
+        overlay_files: &darkmatter::markdown::compose::FileValueBindings,
+    ) -> Result<()> {
         self.started = false;
         // The failure being retried beat any `break` its pass fired.
         if let Some(frame) = &self.frame { frame.discard_break(); }
@@ -227,7 +243,7 @@ impl<'a> RootRun<'a> {
             }
             _ => self.runtime.clear_outputs(),
         }
-        if let Err(error) = self.runtime.set_batch_from(self.stack.effect_engine, overlay, self.stack.frontmatter, self.stack.source_path) {
+        if let Err(error) = self.runtime.set_bound_batch_from(self.stack.effect_engine, overlay, overlay_files, self.stack.frontmatter, self.stack.source_path) {
             let info = LifecycleErrorInfo::from_error_or_action("retry", &error);
             self.event(LifecycleSignal::Blocked, Some(info))?;
             return Err(error.into());
@@ -256,6 +272,12 @@ pub(super) fn mask_body_events(
     }
 }
 
+/// Run the document a root sequence's `proxy` handed off to, and every
+/// document that one hands off to in turn.
+///
+/// `request` carries what the root's state was when its directive fired.
+/// `runtime` is the root's cell: the chain's documents write into it, and
+/// read what the root wrote as inherited state.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_proxy(
     source: &claudine::composition::ResolvedCompositionSource,
@@ -263,30 +285,23 @@ pub(super) fn run_proxy(
     invocation: &claudine::invocation_context::InvocationContext,
     source_context: &claudine::invocation_context::SourceContext,
     resolution: &biscuit_file::FileResolutionContext,
-    setters: Option<&serde_json::Value>,
-    caller_input_records: &darkmatter::markdown::compose::CallerInputRecords,
     runtime: &Arc<RuntimeState>,
-    location: claudine::composition::ActionLocation,
-    target: String,
-    overlay: indexmap::IndexMap<String, serde_json::Value>,
+    request: claudine::composition::EvaluatedProxyRequest,
     verbose: u8,
     approved: Option<&darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
 ) -> Result<i32> {
     use claudine::composition::{self, SurfacedHandoff};
-    use crate::commands::compose::prep::{ActiveDocumentOutcome, StepScope, prepare_and_run_active_document, resolve_composition_source};
+    use crate::commands::compose::prep::{ActiveDocumentOutcome, HandedInputs, StepScope, prepare_and_run_active_document, resolve_composition_source};
     use crate::commands::compose::CompositionKind;
     let cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let ledger = Arc::new(std::sync::Mutex::new(composition::RunLedger::new(source.resolved_path.clone(), Arc::clone(&cache))));
-    let provenance = composition::ProxyProvenance::new(source.resolved_path.clone(),
-        location, vec![source.resolved_path.clone()]);
-    let mut handoff = SurfacedHandoff::Request(composition::EvaluatedProxyRequest::new(target, overlay, provenance));
-    let overrides = composition::layered_set_overrides(composition::LayeredOverrides::authored(setters), Some(&runtime.snapshot()), None);
-    let mut scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), data_defaults: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
+    let mut handoff = SurfacedHandoff::Request(request);
+    let scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: Default::default(), data_defaults: Default::default(), inherited: None, value_tiers: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
         task_frame_writer: None, env_overrides: Default::default(), operation: shared.operation.clone(),
         // The root's own handoff reports no step status line.
         launch_log: None };
-    let mut caller_overrides = Some(overrides.to_value());
-    let mut records = caller_input_records.clone();
+    let mut caller_overrides = None;
+    let mut records = Default::default();
     let mut active_resolution = source_context.file_resolution_context().clone();
     loop {
         let committed = match handoff {
@@ -294,21 +309,24 @@ pub(super) fn run_proxy(
             SurfacedHandoff::Committed(committed) => *committed,
         };
         let target_ref = committed.resolved_target().to_string_lossy().into_owned();
-        let mut target_source = resolve_composition_source(&target_ref, CompositionKind::Direct, shared, resolution)?;
-        scope.data_defaults = composition::sequence::document::handoff_data_defaults(source, &target_source, resolution);
-        super::super::overlay::merge_frontmatter_overlay(target_source.markdown.frontmatter_mut().as_map_mut(), committed.overlay());
-        // Anchored at the source, whose `with` authored the values.
-        let overlay = composition::AnchoredOverlay::new(committed.overlay().clone(), &active_resolution);
+        let target_source = resolve_composition_source(&target_ref, CompositionKind::Direct, shared, resolution)?;
+        let handed = HandedInputs::of(&committed);
+        if let Some((overrides, handed_records)) = handed.overrides() {
+            caller_overrides = overrides;
+            records = handed_records;
+        }
+        runtime.hand_off();
         let target_file = committed.authored_target().to_string();
         let document = invocation.capture_document();
         let context = document.derive_source(&target_source.resolved_path)?;
         active_resolution = context.file_resolution_context().clone();
         let (outcome, _) = prepare_and_run_active_document(shared, CompositionKind::Direct, target_source, &target_file,
-            &overlay, Some(Box::new(committed)), false, &mut None, &shared.system_prompt_args(), &mut caller_overrides,
+            &handed, Some(Box::new(committed)), false, &mut None, &shared.system_prompt_args(), &mut caller_overrides,
             &mut records, composition::InteractiveSchemaOptions::default(), &Some(resolution.request_cwd().to_path_buf()),
             &cache, &ledger, verbose, None, Vec::new(), std::time::Instant::now(), document, context, Some(&scope), None)?;
         match outcome {
-            ActiveDocumentOutcome::Done { exit_code, .. } => return Ok(exit_code),
+            // The target ends the command, which reports only its status.
+            ActiveDocumentOutcome::Done(completed) => return Ok(completed.exit_code),
             ActiveDocumentOutcome::Handoff(next) => handoff = next,
         }
     }

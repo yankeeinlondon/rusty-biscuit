@@ -407,7 +407,7 @@ fn assert_choose_many_markers(frame: &CapturedFrame, expected_checked: usize) {
 // ----------------------------------------------------------------------
 
 fn run_file_chooser_test<H: KeySender>(harness: &mut H) {
-    let ws = stage_workspace("cover: 'file(required)'", "cover: {{ fm.cover }}");
+    let ws = stage_workspace("cover: 'file(required;eager)'", "cover: {{ fm.cover }}");
     let (chooser_frame, _) = drive_chooser(harness, &ws, &[]);
     assert_chooser_and_detail(&chooser_frame);
     assert_choose_one_markers(&chooser_frame);
@@ -430,7 +430,7 @@ fn run_file_chooser_test<H: KeySender>(harness: &mut H) {
 
 fn run_file_array_chooser_test<H: KeySender>(harness: &mut H) {
     let ws = stage_workspace(
-        "attachments: 'file[](required)'",
+        "attachments: 'file[](required;eager)'",
         "attachments: {{ fm.attachments }}",
     );
     let (chooser_frame, _) =
@@ -468,13 +468,13 @@ fn run_file_array_chooser_test<H: KeySender>(harness: &mut H) {
 // ----------------------------------------------------------------------
 
 fn run_wide_layout_test<H: KeySender>(harness: &mut H) {
-    let ws = stage_workspace("cover: 'file(required)'", "Plan.");
+    let ws = stage_workspace("cover: 'file(required;eager)'", "Plan.");
     let (chooser_frame, _) = drive_chooser(harness, &ws, &[]);
     assert_wide_layout(&chooser_frame);
 }
 
 fn run_tall_layout_test<H: KeySender>(harness: &mut H) {
-    let ws = stage_workspace("cover: 'file(required)'", "Plan.");
+    let ws = stage_workspace("cover: 'file(required;eager)'", "Plan.");
     let (chooser_frame, _) = drive_chooser(harness, &ws, &[]);
     assert_tall_layout(&chooser_frame);
 }

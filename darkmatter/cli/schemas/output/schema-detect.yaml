@@ -11,7 +11,10 @@ types:
         file: string(required)
         schema: unknown(required)
     diagnostic:
-        code: string(required) -> stable code, e.g. dm.reference.missing_hyperlink
+        - user_event@darkmatter:user-event
+        - routine-diagnostic@this
+    routine-diagnostic:
+        code: enum(composition.cancelled, config.provider_default_unreadable, dm.check.not_checked, dm.config.created, dm.config.migration, dm.config.missing, dm.context.build_failure, dm.glob.skipped_symlink, dm.hash.changed, dm.hash.no_stored_hash, dm.host.foreign_document, dm.output.fractional_width, dm.output.open_failed, dm.output.serialization_failed, dm.schema.slot_canceled; required) -> routine notices and command results retain their existing shape
         severity: enum(info,warning,error;required)
         message: string(required)
         source: source -> null when no file is known

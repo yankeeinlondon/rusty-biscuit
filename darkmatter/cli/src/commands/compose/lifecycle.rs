@@ -18,7 +18,6 @@
 //! - The first Ctrl-C cancels the run (cleanup still runs, exit 130); a
 //!   second one exits at once.
 
-use std::cell::OnceCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +27,7 @@ use std::time::Instant;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Report, Result, eyre};
+use darkmatter::lifecycle::error::ActionFault;
 use darkmatter::config::registration::RegisteredHostProfile;
 use darkmatter::editor::{EditorHostFacts, EditorOutput, ProcessEditorService};
 use darkmatter::effects::EffectEngine;
@@ -43,19 +43,20 @@ use darkmatter::lifecycle::run::ApprovalEpoch;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals;
 use darkmatter::markdown::compose::shell_expansion::{ShellApprovalHandler, ShellCommandEntry};
-use darkmatter::markdown::compose::report_diagnostics::lifecycle_failure_diagnostics;
+use darkmatter::markdown::compose::report_diagnostics::{lifecycle_failure_diagnostics, reference_issue_diagnostic};
 use darkmatter::markdown::compose::{ComposeOperation, ComposeReport, ComposeRequest, ComposeWarning};
-use serde_json::{Map, Value};
+use darkmatter::user_events::catalog::EventAttachment;
+use serde_json::Value;
 
 use crate::args::policy::ResolvedPolicy;
 
 use super::{
     combined, ComposedDocument, Initialized, PendingTriggerWarnings, ReferenceCheck, blocked_diagnostics, check_references, compose_error,
     deliver_check_failure_warnings, deliver_refused_check_warnings,
-    open_output_artifact, preflight_approval_error, render_reference_report, render_reference_warnings,
-    report_compose_diagnostics, report_compose_failure, report_deferred_references,
+    open_output_artifact, preflight_approval_error, render_reference_report,
+    report_compose_diagnostics, report_compose_failure, report_deferred_references, StderrEntries,
 };
-use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit};
+use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit, document_failure_records, failure_event};
 use crate::output::stderr_terminal;
 
 /// The root document's lifecycle under the `md` profile, or `None` when it
@@ -80,7 +81,29 @@ pub(super) fn root_lifecycle(
     }
     md_host::parse_lifecycle(&frontmatter, source_path, Some(md.frontmatter()))
         .map(Some)
-        .map_err(Report::new)
+        .map_err(|error| {
+            use darkmatter::markdown::compose::report_diagnostics::{WithAuthoredSource, error_diagnostics};
+            let message = eyre!("{error}");
+            // The refusal's records capture the property it names from the text
+            // already loaded, never by reading the file again. They are prepared
+            // once here, so a terminal draws the entry a data output reports.
+            let records = error_diagnostics(&WithAuthoredSource::new(error, source_path, md));
+            ClassifiedFailure::about_document(ClassifiedFailure::report(message, records))
+        })
+}
+
+/// A failure of the lifecycle shell walk as the run reports it: a refused
+/// `shell` call is classified at its authored call, as a grammar refusal is.
+fn shell_walk_failure(error: darkmatter::lifecycle::preflight::PreflightError, md: &Markdown, source_path: &Path) -> Report {
+    match error {
+        darkmatter::lifecycle::preflight::PreflightError::LifecycleCall(error) => {
+            use darkmatter::markdown::compose::report_diagnostics::{WithAuthoredSource, error_diagnostics};
+            let message = eyre!("{error}");
+            let records = error_diagnostics(&WithAuthoredSource::new(*error, source_path, md));
+            ClassifiedFailure::about_document(ClassifiedFailure::report(message, records))
+        }
+        other => Report::new(other),
+    }
 }
 
 /// Rejects a lifecycle call the design-time check proves wrong, against the
@@ -115,7 +138,10 @@ pub(super) fn reject_incompatible_calls(
         md_host::registry(),
         schema.as_ref(),
     )
-    .map_err(Report::new)
+    .map_err(|error| {
+        let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error);
+        ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("{error}"), records))
+    })
 }
 
 /// The keys composition keeps deferred: `md`'s event keys for a lifecycle
@@ -143,7 +169,8 @@ fn lifecycle_frontmatter(md: &Markdown, foreign: Option<&RegisteredHostProfile>)
 /// The lifecycle's shell commands for the report-only `--shell` mode,
 /// collected without running a stack.
 pub(super) fn report_candidates(config: &LifecycleConfig, source_path: &Path) -> Vec<ShellCommandEntry> {
-    md_host::lifecycle_shell_sources(config, source_path).entries
+    let sources = md_host::lifecycle_shell_sources(config, source_path);
+    sources.entries.into_iter().chain(sources.exact).collect()
 }
 
 fn frontmatter_value(md: &Markdown) -> Value {
@@ -181,28 +208,27 @@ pub(super) struct LifecycleCompose<'a> {
 /// run's status when it did not succeed.
 pub(super) fn run(mut compose: LifecycleCompose<'_>) -> Result<()> {
     let sink = compose.document.sink;
-    let bootstrap = bootstrap_frontmatter(compose.md, &compose.request, &mut compose.pending_triggers, sink)?;
+    let entries = StderrEntries::new(&compose.launch_dir, compose.md.source().as_ref());
+    let bootstrap = bootstrap_frontmatter(compose.md, &compose.request, &mut compose.pending_triggers, sink, &entries)?;
     let interrupted = install_interrupt_handler();
     ignore_broken_pipe_signal();
-    let term = stderr_terminal();
+    let term = entries.stderr_terminal().clone();
     let started = compose.started;
     let effects = TerminalEffects { term: &term, sink, stage: Mutex::new("") };
-    let mut host = ComposeHost::new(compose, bootstrap, &effects, interrupted);
+    let mut host = ComposeHost::new(compose, bootstrap, &effects, entries, interrupted);
     let config = host.config.clone();
     let end = md_host::drive(&mut host, &config);
     // A run that never reached composition (`initialize` skipped or failed)
     // still delivers what the bootstrap found.
-    let term_cell = OnceCell::new();
-    let _ = term_cell.set(term.clone());
-    host.pending_triggers.deliver(sink, None, &term_cell);
+    host.pending_triggers.deliver(sink, None, &host.entries);
     if let Some(error) = &end.error
-        && host.reported.as_deref() != Some(error.msg.as_str())
+        && !host.reported.as_ref().is_some_and(|reported| reported.shares_capture_with(&error.event))
     {
         match sink {
-            // A failure with no typed cause is an authored message, not a
-            // problem in the document.
             Some(sink) if error.cause.is_some() => sink.document_diagnostics(lifecycle_failure_diagnostics(error)),
             Some(sink) => sink.diagnostics(lifecycle_failure_diagnostics(error)),
+            None if error.cause.is_some() => host.entries.records(lifecycle_failure_diagnostics(error)),
+            None if error.event.occurrence().is_some() => host.entries.show(lifecycle_failure_diagnostics(error)),
             None => effects.status(StatusState::Error, error.msg.as_str()),
         }
     }
@@ -226,7 +252,8 @@ fn bootstrap_frontmatter(
     request: &ComposeRequest,
     pending_triggers: &mut PendingTriggerWarnings,
     sink: Option<&ReportSink>,
-) -> Result<Map<String, Value>> {
+    entries: &StderrEntries,
+) -> Result<darkmatter::markdown::compose::SharedFrontmatter> {
     let bootstrap = request.clone().map_options(|options| {
         options
             .with_deferred_schema_verdict(true)
@@ -236,11 +263,26 @@ fn bootstrap_frontmatter(
     });
     let (projected, report) = md.compose_with_warnings(&bootstrap).map_err(|failure| {
         pending_triggers.hold(&failure.warnings);
-        pending_triggers.deliver(sink, failure.error.blocked_diagnostics(), &OnceCell::new());
+        pending_triggers.deliver(sink, failure.error.blocked_diagnostics(), entries);
         compose_error(failure.error)
     })?;
     pending_triggers.hold(&report.warnings);
-    Ok(projected.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect())
+    Ok(bound_frontmatter(projected.frontmatter().as_map(), &report.file_values))
+}
+
+/// The composed frontmatter `map` with the files `files` binds to its leaves,
+/// so a lifecycle action reads a bound property's selected file rather than
+/// looking its spelling up again.
+fn bound_frontmatter<'m>(
+    map: impl IntoIterator<Item = (&'m String, &'m Value)>,
+    files: &darkmatter::markdown::compose::FileValueBindings,
+) -> darkmatter::markdown::compose::SharedFrontmatter {
+    let mut frontmatter = darkmatter::markdown::compose::SharedFrontmatter::default();
+    for (key, value) in map {
+        let bound = files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+        frontmatter.insert_evaluated(key.clone(), darkmatter::markdown::compose::EvaluatedValue::new(value.clone(), bound));
+    }
+    frontmatter
 }
 
 /// The process's interrupt flag. The first Ctrl-C sets it; a second exits
@@ -393,21 +435,34 @@ struct ComposeHost<'a> {
     approved: ShellPreApprovals,
     effect_engine: EffectEngine,
     effects: &'a TerminalEffects<'a>,
+    /// Where a formatted run shows the document's findings.
+    entries: StderrEntries,
     interrupted: Arc<AtomicBool>,
     started: Instant,
     stdin_is_input: bool,
     composed: Option<(Markdown, ComposeReport)>,
     deferred_report: Option<darkmatter::markdown::reference::validate::ReferenceValidationReport>,
-    /// The message of the failure already rendered in full, so the run's end
-    /// does not repeat it.
-    reported: Option<String>,
+    /// The preparation failure already delivered to the run's output.
+    reported: Option<EventAttachment>,
+}
+
+enum PrepareFailure {
+    Undelivered(&'static str, Report),
+    ReferenceReport { error: Report, selected: Option<EventAttachment> },
+}
+
+impl From<(&'static str, Report)> for PrepareFailure {
+    fn from((step, error): (&'static str, Report)) -> Self {
+        Self::Undelivered(step, error)
+    }
 }
 
 impl<'a> ComposeHost<'a> {
     fn new(
         compose: LifecycleCompose<'a>,
-        bootstrap: Map<String, Value>,
+        frontmatter: darkmatter::markdown::compose::SharedFrontmatter,
         effects: &'a TerminalEffects<'a>,
+        entries: StderrEntries,
         interrupted: Arc<AtomicBool>,
     ) -> Self {
         // The boundary is the caller's launch scope, not the document's
@@ -418,7 +473,6 @@ impl<'a> ComposeHost<'a> {
             .launch_scope()
             .local_root()
             .to_path_buf();
-        let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(bootstrap);
         Self {
             md: compose.md,
             bootstrap: compose.request,
@@ -438,6 +492,7 @@ impl<'a> ComposeHost<'a> {
             approved: ShellPreApprovals::new(),
             effect_engine: EffectEngine::builder().mutation_root(mutation_root).build(),
             effects,
+            entries,
             interrupted,
             started: Instant::now(),
             stdin_is_input: compose.stdin_is_input,
@@ -447,35 +502,44 @@ impl<'a> ComposeHost<'a> {
         }
     }
 
-    /// Renders `report` in full and returns the error the run selects: the
-    /// typed diagnostic `md` registers when one is in the report's chain (a
-    /// `dm.list.*` failure), else an action failure labeled `verb`.
-    fn fail(&mut self, verb: &str, report: Report) -> LifecycleErrorInfo {
-        match self.document.sink {
+    /// Reports the failure and passes the rendered occurrence to the handler.
+    /// A formatted run shows document failures as log entries. Other reports
+    /// keep their own rendering and fall back to selecting from the chain.
+    fn fail(&self, verb: &str, report: Report) -> LifecycleErrorInfo {
+        let event = match self.document.sink {
             Some(sink) => sink.failure(&report),
-            None => eprintln!("{}", render_report(&report)),
-        }
+            None => match document_failure_records(&report, self.entries.document.as_deref()) {
+                Some(records) => {
+                    let event = failure_event(&report, records.iter());
+                    self.entries.show(records);
+                    event
+                }
+                None => {
+                    eprintln!("{}", render_report(&report));
+                    None
+                }
+            },
+        };
         let chain: &(dyn std::error::Error + 'static) = report.as_ref();
-        let error = LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain);
-        self.reported = Some(error.msg.clone());
-        error
+        match event {
+            Some(event) => LifecycleErrorInfo::from_reported_error_with(&md_host::MdDiagnostics, verb, chain, event),
+            None => LifecycleErrorInfo::from_error_or_action_with(&md_host::MdDiagnostics, verb, chain),
+        }
     }
 
     /// Every check and composition after `initialize`, all judging `state`,
     /// which [`Initialized::after_initialize`] formed once; the approvals and
     /// the slot session are added to it for composition and the later events.
-    fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), (&'static str, Report)> {
+    fn try_prepare(&mut self, state: &mut Initialized) -> std::result::Result<(), PrepareFailure> {
         if let Some(allow) = self.check_references {
             let check = check_references(self.md, state, allow).map_err(|error| {
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &term_cell);
+                deliver_check_failure_warnings(&error, state.request(), &mut self.pending_triggers, self.document.sink, &self.entries);
                 match combined::after_check_failure(self.md, state, allow, &error, &self.launch_dir) {
                     Some(combined) => {
                         combined.deliver(self.document.sink, &self.launch_dir);
-                        ("references", unresolved_references())
+                        PrepareFailure::ReferenceReport { error, selected: combined.selected_failure() }
                     }
-                    None => ("references", error),
+                    None => PrepareFailure::Undelivered("references", error),
                 }
             })?;
             match check {
@@ -493,11 +557,10 @@ impl<'a> ComposeHost<'a> {
                     }
                     self.deferred_report = Some(report);
                 }
-                ReferenceCheck::Refused(report) => {
-                    let term_cell = OnceCell::new();
-                    let _ = term_cell.set(self.effects.term.clone());
-                    deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &term_cell);
+                ReferenceCheck::Refused { report, selected } => {
+                    deliver_refused_check_warnings(&report, &mut self.pending_triggers, self.document.sink, &self.entries);
                     let combined = combined::after_refusal(self.md, state, &report, &self.launch_dir);
+                    let selected = reference_issue_diagnostic(&report.issues[selected]).event;
                     match (self.document.sink, combined) {
                         (Some(sink), Some(combined)) => {
                             sink.summary(darkmatter::markdown::output::command::ReferenceSummary::from_report(&report));
@@ -507,17 +570,25 @@ impl<'a> ComposeHost<'a> {
                         (None, Some(combined)) => combined.deliver(None, &self.launch_dir),
                         (None, None) => {
                             eprint!("{}", render_reference_report(&report, &self.launch_dir));
-                            eprint!("{}", render_reference_warnings(&report, self.effects.term));
+                            self.entries.references(&report);
                         }
                     }
-                    return Err(("references", unresolved_references()));
+                    return Err(PrepareFailure::ReferenceReport {
+                        error: eyre!("the document has unresolved references"),
+                        selected: Some(selected),
+                    });
                 }
             }
         }
 
-        let effective = Value::Object(self.live.lock().expect("live frontmatter lock").to_map());
-        md_host::stamp_lifecycle_shells(&mut self.config, &effective, self.md, state.request(), &self.source_path)
-            .map_err(|error| ("shell", Report::new(error)))?;
+        let (effective, files) = {
+            let live = self.live.lock().expect("live frontmatter lock");
+            (Value::Object(live.to_map()), live.bindings().clone())
+        };
+        // Pre-flight renders `{{ absolute(spec) }}` from the same bound file
+        // the event later reads.
+        md_host::stamp_bound_lifecycle_shells(&mut self.config, &effective, &files, self.md, state.request(), &self.source_path)
+            .map_err(|error| ("shell", shell_walk_failure(error, self.md, &self.source_path)))?;
 
         let extra = md_host::lifecycle_shell_sources(&self.config, &self.source_path);
         let options = state.request().options();
@@ -526,7 +597,7 @@ impl<'a> ComposeHost<'a> {
             || options.is_enabled(ComposeOperation::FrontmatterShellExpansion);
         // Lifecycle shells are audited whether or not a body shell operation
         // is enabled; disabling one never authorizes the other.
-        let slot_grants = if body_shells || !extra.entries.is_empty() || !extra.candidates.is_empty() {
+        let slot_grants = if body_shells || !extra.entries.is_empty() || !extra.candidates.is_empty() || !extra.exact.is_empty() {
             let approvals = self
                 .md
                 .compose_preflight_approvals_with(state.request(), self.approval_handler.clone(), extra)
@@ -535,11 +606,7 @@ impl<'a> ComposeHost<'a> {
                     self.pending_triggers.merge_into(&mut warnings);
                     match self.document.sink {
                         Some(sink) => sink.warnings(&warnings),
-                        None => super::report_failure_trigger_warnings(
-                            &warnings,
-                            super::preflight_blocked(&error),
-                            &OnceCell::new(),
-                        ),
+                        None => super::report_failure_trigger_warnings(&warnings, super::preflight_blocked(&error), &self.entries),
                     }
                     let error = preflight_approval_error(error);
                     // The condition-blind walk can stop at an inclusion the
@@ -553,9 +620,9 @@ impl<'a> ComposeHost<'a> {
                                 eprint!("{}", render_reference_report(&report, &self.launch_dir));
                             }
                             combined.deliver(self.document.sink, &self.launch_dir);
-                            ("references", unresolved_references())
+                            PrepareFailure::ReferenceReport { error, selected: combined.selected_failure() }
                         }
-                        None => ("shell", error),
+                        None => PrepareFailure::Undelivered("shell", error),
                     }
                 })?;
             // A trigger only a child composition skips holds is reported by
@@ -586,7 +653,7 @@ impl<'a> ComposeHost<'a> {
             self.md.compose_with_warnings(state.request()).map_err(|failure| {
                 let error = report_compose_failure(
                     *failure, self.deferred_report.as_ref(), &mut self.pending_triggers,
-                    self.document.sink, &OnceCell::new(),
+                    self.document.sink, &self.entries,
                 );
                 ("compose", error)
             })?;
@@ -608,18 +675,19 @@ impl<'a> ComposeHost<'a> {
         // reported by its last stages stops the run here, before `write`.
         blocked_diagnostics(state.request().options().blocking_policy(), &report.warnings, &[])
             .map_err(|error| ("compose", error))?;
-        self.frontmatter =
-            composed.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+        self.frontmatter = bound_frontmatter(composed.frontmatter().as_map(), &report.file_values);
         let mut live = self.live.lock().expect("live frontmatter lock");
-        for (key, value) in self.frontmatter.iter() {
-            live.insert(key.clone(), value.clone());
+        for key in self.frontmatter.keys() {
+            if let Some(value) = self.frontmatter.evaluated(key) {
+                live.insert_evaluated(key.clone(), value);
+            }
         }
         drop(live);
         self.composed = Some((composed, report));
         Ok(())
     }
 
-    fn try_write(&self) -> Result<()> {
+    fn try_write(&self) -> std::result::Result<(), (Report, ActionFault)> {
         let (composed, report) = self.composed.as_ref().expect("the run writes only after a preparation");
         let artifact = self.document.artifact(composed);
         if let Some(sink) = self.document.sink {
@@ -629,14 +697,18 @@ impl<'a> ComposeHost<'a> {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{}", artifact.content)
             .and_then(|()| stdout.flush())
-            .map_err(|error| eyre!("failed to write the composed document: {error}"))?;
+            .map_err(|error| {
+                let fault = ActionFault::OutputWrite { os_error: error.to_string() };
+                (eyre!("failed to write the composed document: {error}"), fault)
+            })?;
         drop(stdout);
         if self.document.show {
-            open_output_artifact(&artifact)?;
+            open_output_artifact(&artifact).map_err(|report| {
+                let os_error = report.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>()).map(ToString::to_string);
+                (report, ActionFault::OutputOpen { os_error })
+            })?;
         }
-        let term_cell = OnceCell::new();
-        let _ = term_cell.set(self.effects.term.clone());
-        report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+        report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.entries);
         Ok(())
     }
 }
@@ -678,48 +750,46 @@ impl MdRunHost for ComposeHost<'_> {
         self.initialized = Some(state);
         match prepared {
             Ok(()) => Ok(ApprovalEpoch(1)),
-            Err((verb, report)) => {
+            Err(failure) => {
                 // A preparation that stopped before composing (a lifecycle
                 // shell that cannot be stamped) delivers the bootstrap's
                 // findings ahead of its failure; refused references
                 // delivered them with their own report.
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                self.pending_triggers.deliver(self.document.sink, None, &term_cell);
+                self.pending_triggers.deliver(self.document.sink, None, &self.entries);
                 if self.document.sink.is_none() {
-                    report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                    report_deferred_references(self.deferred_report.as_ref(), &self.entries);
                 }
-                Err(self.fail(verb, report))
+                let error = match failure {
+                    PrepareFailure::Undelivered(verb, report) => self.fail(verb, report),
+                    PrepareFailure::ReferenceReport { error, selected } => {
+                        LifecycleErrorInfo::from_reported_error_with(
+                            &md_host::MdDiagnostics, "references", error.as_ref(), selected.unwrap_or_default(),
+                        )
+                    }
+                };
+                self.reported = Some(error.event.clone());
+                Err(error)
             }
         }
     }
 
     fn write(&mut self) -> std::result::Result<(), LifecycleErrorInfo> {
-        self.try_write().map_err(|report| {
+        self.try_write().map_err(|(report, fault)| {
             // The composition's warnings follow the document; one that could
             // not be written still delivers its skipped triggers.
             if self.document.sink.is_none()
                 && let Some((_, composed_report)) = &self.composed
             {
-                let term_cell = OnceCell::new();
-                let _ = term_cell.set(self.effects.term.clone());
-                super::report_failure_trigger_warnings(&composed_report.warnings, None, &term_cell);
-                report_deferred_references(self.deferred_report.as_ref(), &self.launch_dir, &term_cell);
+                super::report_failure_trigger_warnings(&composed_report.warnings, None, &self.entries);
+                report_deferred_references(self.deferred_report.as_ref(), &self.entries);
             }
-            LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "write", report.to_string())
+            LifecycleErrorInfo::from_action_fault_with(&md_host::MdDiagnostics, "write", report.to_string(), fault)
         })
     }
 
     fn interrupted(&self) -> bool {
         self.interrupted.load(Ordering::SeqCst)
     }
-}
-
-/// The failure of a preparation whose reference findings are already
-/// reported: the sink holds each one's diagnostic, so this sentence only
-/// drives the `failed` stack.
-fn unresolved_references() -> Report {
-    ClassifiedFailure::report(eyre!("the document has unresolved references"), Vec::new())
 }
 
 /// `report` as `md` renders an error: the styled block of a Darkmatter error

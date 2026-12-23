@@ -41,17 +41,17 @@ pub use flags::WrapperArgs;
 pub(crate) use flags::{has_explicit_native_output_request, reject_retired_composition_flags};
 pub(crate) use harness_orch::{
     AttemptLaunch, CachedHarnessLoopContext, HarnessPromptMode, HarnessPromptState,
-    MaterializedHarnessPrompt, apply_composition_shell_overrides, build_harness_launch,
+    MaterializedHarnessPrompt, build_harness_launch,
     build_harness_shell_options, build_harness_shell_options_with_cache,
     execute_harness_attempt, launch_slot_session, find_wrapper_harness_source,
-    harness_prompt_mode_label, load_overlaid_document,
+    harness_prompt_mode_label, load_document, mark_provider_bypass,
     materialize_passthrough_harness_seed,
     materialized_harness_prompt_from_prepared, run_harness_loop,
 };
 pub(crate) use inline::{
     extract_tags_from_prompt, report_inline_agent_status, strip_prompt_tags_for_provider,
 };
-pub(crate) use overlay::{frontmatter_map_to_value, merge_frontmatter_overlay};
+pub(crate) use overlay::frontmatter_map_to_value;
 pub(crate) use policy::{
     StreamSummaryContext, StructuredCodexOutput, StructuredSummaryDetails,
     build_structured_plumbing, emit_stream_summary, format_summary_prose,
@@ -148,12 +148,25 @@ pub(crate) fn resolve_binary_path_direct(
 }
 
 fn binary_missing_error(profile: &dyn WrapperProfile) -> color_eyre::eyre::Error {
-    eyre!(
-        "cannot run wrapped {} session because '{}' is not installed or not on PATH (docs: {})",
-        profile.provider(),
-        profile.binary(),
-        profile.provider().docs_url()
-    )
+    let provider = profile.provider();
+    let binary = profile.binary();
+    let url = provider.docs_url();
+    let occurrence = crate::output::error_walker::capture_cli_error(
+        "agent/not-installed",
+        serde_json::json!({"reason":"binary_missing", "provider":provider.as_slug(), "executable":binary, "url":url}),
+        darkmatter::user_events::EventOrigin::Environment,
+    );
+    claudine::diagnostics::user_events::CapturedOccurrence::new(occurrence)
+        .with_source(BinaryMissing { provider, binary, url }).into()
+}
+
+/// The native message of a wrapped provider whose executable is absent.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot run wrapped {provider} session because '{binary}' is not installed or not on PATH (docs: {url})")]
+struct BinaryMissing {
+    provider: claudine::provider::Provider,
+    binary: &'static str,
+    url: &'static str,
 }
 
 fn bootstrap_mcp_state(repo_root: Option<&std::path::Path>) -> Result<bool> {
@@ -336,9 +349,10 @@ fn run_provider_wrapper_inner(
     let (extracted_args, mut prompt_source, prompt_indices) =
         profile::extract_prompt_source_from_passthrough(profile, &child_args, has_piped_stdin)?;
     child_args = extracted_args;
-    // The user's forwarded arguments, before any Claudine injection, for the
-    // forwarding notice. Reporting only: the child argv is never rebuilt
-    // from it.
+    // The user's forwarded arguments, before any Claudine injection. The
+    // forwarding notice reports it, and a resume reads it to tell the
+    // injections it replays from the tail it appends once; the fresh child
+    // argv is never rebuilt from it.
     let provider_tail = flags::passthrough_provider_tail(
         &child_args,
         dash_boundary.map(|at| {
@@ -848,6 +862,7 @@ fn run_provider_wrapper_inner(
         profile,
         &binary_path,
         &child_args,
+        &provider_tail,
         &env_plan,
         child_cwd,
         effective_non_interactive,

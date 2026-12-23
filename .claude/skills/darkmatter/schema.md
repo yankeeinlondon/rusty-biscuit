@@ -128,7 +128,7 @@ A `$schema` target must export `$schema`: referenced YAML
 without one is `NotASchemaDocument` (`NoSchemaProperty`, or `TypesOnly` for a
 `types`-only library, which still serves `Name@file` imports), and there is no
 raw-YAML JSON Schema fallback (raw JSON Schema lives in a `.json` file declaring
-Draft 2020-12). The `dm.schema.missing_simplified_envelope` code remains public
+Draft 2020-12). The `schema/missing` code remains public
 but the loader no longer emits it. Classification is passive: it uses the
 already-parsed YAML value and performs no additional I/O. User docs:
 `darkmatter/docs/topics/schemas/definition.md#what-a-schema-reference-may-point-at`.
@@ -165,7 +165,7 @@ own definition files never duplicate); the path is compared through
 `SourceBuffers::key`, so an editor-only copy matches too. A private `Builder` keeps the context
 required (the context-construction guard rejects `Option<&FileResolutionContext>`).
 Kind checks (`semantic.rs`, `ValidationProblemCode::KindCheck`,
-`dm.schema.kind_check`) run for `schema`/`schema-trigger`/`yaml-schema` only
+`parameters/invalid-value`) run for `schema`/`schema-trigger`/`yaml-schema` only
 after the definition passes, over the copy it accepted
 (`EffectiveSchema::data_copy`). They never re-judge shape: `schema` and
 `yaml-schema` parse with `simplified_schema::parse_selected_standalone_schema_document`
@@ -177,7 +177,10 @@ root closure removed therefore admits an added key
 (`kind_semantic_checks.rs::an_opened_*`). Strict loads keep their own
 authority: trigger discovery uses `parse_trigger_envelope*`, and imports,
 factories, and the registry's `prepare_candidate` admit against the compiled
-definitions. `TriggerMatch` carries `span`; it is filled by
+definitions. `TriggerMatch` carries `span` and a typed `rule`
+(`simplified_schema::TriggerMatchRule`, with the operands that decide the
+correction; a new `TriggerMatch` site names its rule, and `schema_detail`
+sends it as `detail.rule` plus per-rule facts); `span` is filled by
 `triggers::envelope::locate_trigger_error` from the message's leading field, and
 discovery findings get a `position()` from it. Tests:
 `lib/tests/l1/{yaml_kind_registry,yaml_document_loading,yaml_document_selection,kind_semantic_checks}.rs`
@@ -283,6 +286,26 @@ idempotent, and present values are preserved exactly. Expression typing
 (`scope/shape.rs::Shape::from_definition`) drops `null` for a required
 property or one with a non-null literal default.
 
+Agent prompts: `DarkmatterSchemas::validate_prompt_summarized(&Markdown,
+PromptView)` (`markdown/schemas/prompt_validation.rs`) is the one entry for a
+document `registered_prompt_mode` recognizes. `PromptView::Run` is
+`validate_passive_prompt`'s launch verdict with the root missing-required
+problems of `caller_inputs` moved out of `report` into
+`PromptValidation::caller_inputs`, plus `findings`
+(`LocatedRequiredProperty`: the byte range of the finding's
+`DeclarationSite` in the document's own `$schema` (the key, the root-union
+arm's key, or the reference naming the file), `None` for the baseline or a
+trigger, and `referenced`, the referenced file's text and declaration range).
+A finding's `alternative` and `declaration` come from `Analysis::finding`
+over `PhaseLayers::document` and `document_arm_files` (the file each
+`$schema` list entry selected). `PromptView::Composed` is
+`EffectiveSchema::validate_stored` at `SchemaPhase::Completion`. Both prepare
+the effective schema once. The passive analysis treats a key whose authored
+value has `pending_reason` (template or `$( … )`) as present at launch, except
+a whole-value `{{ … }}` span (`is_whole_value_span`), which can still be
+missing. `md schema validate` and DMLS are the callers (see [cli.md](cli.md),
+[dmls.md](dmls.md)); the analysis itself is in [lifecycle.md](lifecycle.md).
+
 Defaults: `EffectiveSchema::validate_instance` judges the candidate
 `simplified_schema::defaults::prepare_defaults` completes from the schema's
 `DefaultPlan` (`default_plan()`, memoized per layered identity; soft paths:
@@ -301,12 +324,27 @@ default's pointer, no line/column (`default_problem`). Composition
 conversion in every pass (skipping composition-pending, `exclude_keys`, and
 present paths), then loops verdict → insert while a re-matched trigger reports
 more; it returns the inserted paths and the pipeline marks them data in
-`FrontmatterProvenance`. Pass 1 interpolation runs before this, so only pass 2
-and later see a default. Preparation runs on every value, valid or not; never
+`FrontmatterProvenance`. Most defaults are already in place by then:
+`compose/document_files.rs::DocumentFiles` prepares every default through the
+same `applied_defaults` as soon as its container holds final text (before
+pass 1, when the key holding it resolves, after shell output) so every reader
+sees it, and returns what it wrote (`record_defaults`) for the same data
+marking and `filled_defaults`; it binds an eager `file` default too, and leaves
+one whose eager leaf selects no file to `run_with_registry` (see
+[compose.md](compose.md), "Document values"). Preparation runs on every value, valid or not; never
 reintroduce an "accepted as written" shortcut before it.
 Provenance of an inserted default: `complete` fills each `AppliedDefault::origin`
-from `default_files` (a `Name@file` import's declaring file), else `origins`
-(top-level key); `validate_instance` calls `defaults::attribute_problems` after
+through `DefaultSites::origin`: from `default_files` (a `Name@file` import's
+declaring file, looked up with `simplified_schema::resolve::default_file_at`
+so a list item or pattern key finds it), else `origins` (top-level key). A
+top-level key one layer (or root-union arm) declares literally and another's
+root pattern also matches takes the layer the default's `pointer` names
+(`top_level_declaration`: `properties` or `patternProperties` past at most
+one root `anyOf` arm, so the arm the value selects decides); when the pointer
+says neither, the literal declaration's file and layer only when the literal
+declares a default at that path (`literal_declares_default` over the merged
+schema), else the pattern's entries and the highest layer whose root pattern
+matches; `validate_instance` calls `defaults::attribute_problems` after
 `locate_all`, and composition, whose verdicts see defaults already inserted,
 keeps every default it inserted across both passes (`filled_defaults` in the
 pipeline, each `FilledDefault` carrying its `AppliedDefault`) and attributes the
@@ -335,7 +373,28 @@ be omitted at launch and must be written by completion
 (`lib/tests/l1/schemas_effective_presence.rs`). Completion observes the final working instance without coercion, while
 the existing unphased `validate*` authoring behavior remains unchanged. Raw JSON
 Schema retains its authored `required` behavior at both phases, and trigger
-match conditions reject `eager` because matching has no runtime phase.
+match conditions reject `eager` because matching has no runtime phase. The
+projection covers every SimplifiedSchema layer (baseline, trigger payloads,
+registered root unions, document), so a lower layer's non-eager requirement
+is deferred at launch too; `generated` stays exempt at launch even with
+`eager` (`lib/tests/l1/prompt_launch_layers.rs`).
+
+Every phase candidate (`phase_projection`) is passive; the agent prompt launch
+verdict (`EffectiveSchema::validate_prompt_launch{,_completed}`,
+`DarkmatterSchemas::validate_prompt_launch_with_authored`) projects with
+`FileChecks::Canonical`, keeping eager file probes. Its identity is the
+projected layers' merge digest, which the passive step derives again whenever
+it changes the schema, so the two never share a validator for different JSON.
+`prompt_launch_instance` removes launch placeholders (document-authored
+top-level `null`s, after defaults, for a winning SimplifiedSchema declaration
+that every literal-discriminant-applicable arm requires and rejects `null`
+for), judged per arm on the unphased validators. Compose applies it only under
+`ComposeOptions::prompt_launch_validation` with `schema_phase == Launch`
+(`schema_validation.rs::{prompt_launch, document_keys}`: no `value_supplier`,
+written in the raw frontmatter, held by no `inherited_frontmatter` /
+`external_state`), for the verdict and the coercion candidate; children reset
+the flag in `directive_child_request` and `nested.rs::prepare_child`
+(`lib/tests/l1/prompt_launch_placeholders.rs`).
 
 Caller records retain an immutable raw value and file-resolution origin per
 property. Before frontmatter interpolation pass 1, an exactly selected eager or
@@ -343,11 +402,12 @@ non-recursive lazy file arm materializes that value from its caller origin.
 Eager local files must exist; lazy local files bind their first ordered
 candidate without a probe, lazy HTTP(S) values remain remote, and recursive
 lazy values fail because they have no single unprobed identity. This prelude
-does not validate or mutate document-authored values. Markdown body
-interpolation reads a separate portable presentation value, including through
-static member and index selection; path operations, comparisons, frontmatter
-expressions, and lifecycle state keep the native semantic identity. The raw
-record remains unchanged for fresh preparation against another active schema.
+does not validate or mutate document-authored values. The frontmatter leaf
+holds the launch-checkout spelling (`sub/mod.md`, else absolute) that body
+text, comparisons, string functions, and shell placeholders read; the selected
+file is a bound `FileValue` that file operands read (see compose.md § "File
+values: spelling and identity"). The raw record remains unchanged for fresh
+preparation against another active schema.
 
 `ValidationProblem` retains the public message plus typed code, JSON-pointer
 instance path, optional schema path, offending property, source position, and
@@ -455,7 +515,10 @@ session's gate for the slot's defining file (or the request base,
 import" }` (deny → `SLOT_DENIED_CODE`, none → `SLOT_APPROVAL_REQUIRED_CODE`,
 the handler asked for this computed target; pre-flight never sees it), and
 `observe` records `Observation`s in the `DataRuntime` (read set, cache
-`InputCheck`s, DMLS watches). The refusal arrives as
+`InputCheck`s, DMLS watches). A listed member of an embedded registration's
+virtual bundle (`<name>/…`) is never asked about or observed: it is served
+from the verified bytes, and `grants/gate.rs::is_schema_file` never probes a
+relative (virtual) defining path. The refusal arrives as
 `SlotResolutionError::Refused`, so `session::needs_grant` and
 `cache::caches_failure` judge `Refused` codes as well as `Failed` ones. The
 template-type `SlotResultKind`s map to their own codes in
@@ -485,8 +548,11 @@ evaluates in `request.for_source(defining_file)` over the command's
 `data::runtime::capture_observations`) and context digests (`ctx` groups,
 `env.NAME`, whole `env`). A failure is a `SlotFailure` wrapping the
 `ExpressionError` (`host::failure_code`); `compose::report_diagnostics::slot_resolution_diagnostics`
-positions it at the slot in its defining file and keeps `data_location` and
-reference fields. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
+positions it at the slot in its defining file and keeps `detail.data_location`
+where the code's template declares it. A refused slot sends a `slot_*`
+token as `reason` (`document_schema.rs::admission_reason`, through
+`admission_detail_reason`), whatever the slot's registered code,
+`expression/*` included; no slot refusal sends a sentence. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
 Positions come only from text the resolution kept, never a re-read: every
 inline `$schema` resolution passes its authored text
 (`simplified_schema::resolve::AuthoredSchemaValue`) through
@@ -505,8 +571,8 @@ Approval is `schemas/slots/grants/`, judged from the reading document (the
 slot's defining schema file; the document for an inline `$schema`) before
 the file is opened or the `load_data`/data memo consulted.
 `gate.rs::SlotGrants`/`RunGates` order: invalid `permissions` refuse every
-read with the config error's own code (`dm.config.invalid`/`dm.config.reference`)
-→ a listing needs no approval → deny-for-run (`dm.schema.slot_denied`) /
+read with the config error's own code (`config/invalid-value`/`config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file`)
+→ a listing needs no approval → deny-for-run (`schema/not-approved/rejected`) /
 allow-for-run (overrides a `!` exclusion) → captured `permissions.file-read`
 pre-approval (user ∪ (repo `HEAD` ∧ working copy), `!` from any layer removes
 it; see `docs/topics/configuration.md`) or, for a URL, network consent
@@ -517,7 +583,7 @@ allowed this run); nothing is ever asked about a folder. Choices are exactly
 allow-for-run, "always allow" a file (offered only with valid permissions;
 `config::permissions::persist::save_user_approval` writes an exact glob-escaped
 `~/` entry to the user scope's `file-read` and the file is allowed for the
-rest of the run either way; a failed save is a `dm.config.not_saved`
+rest of the run either way; a failed save is a `system/file/not-writable`
 warning via `SlotSession::take_not_saved_warnings`), and deny-for-run; no
 folder, site, URL-any-query, or persistent deny exists, and the captured
 config is never reloaded mid-run. `matching.rs::GrantBook` holds this run's
@@ -637,13 +703,14 @@ boundary before building the child request.
 
 ## Runtime baseline
 
-The runtime baseline is the resolved `fm` declaration of the global catalog
-`darkmatter/schemas/darkmatter.yaml` (`schemas::catalog::GlobalCatalog::darkmatter()`),
-authored in `darkmatter/schemas/partials/fm.yaml`. That partial declares
+The runtime baseline is the resolved `fm` of the built-in catalog
+(`schemas::catalog::GlobalCatalog::darkmatter()`), declared in
+`darkmatter/registration/fm.yaml` and
+authored in `darkmatter/registration/partials/fm.yaml`. That partial declares
 `content_policy: "policy[](min(1))@../../../content-policy/schemas/content-policy.yaml"`
 (optional, no default) and imports `style@./style.yaml` and
 `context@./context-variables.yaml`. `schemas/embedded.rs::SHIPPED` holds the
-compiled-in bundle (catalog, its schema partials, `content_policy::EDITOR_SCHEMA`;
+compiled-in bundle (the six namespace files, their schema partials, `content_policy::EDITOR_SCHEMA`;
 never the callable catalogs `functions.yaml`/`mutations.yaml`)
 keyed by repo-relative virtual paths. Embedded imports resolve
 lexically with `/` (no `~ & ^ $ % @`, URLs, globs, or climbing above the
@@ -804,7 +871,7 @@ Baseline, Selecting the Baseline; both stay Darkmatter's); Content Policy's typi
 ## Imports and dictionaries
 
 - `Name@darkmatter:<stem>` is reserved: it names type `Name` in the shipped
-  partial `darkmatter/schemas/partials/<stem>.yaml` from `SHIPPED`, whatever
+  partial `darkmatter/registration/partials/<stem>.yaml` from `SHIPPED`, whatever
   the importer is (disk file, embedded document, host bundle), never reading
   the disk (`DefNamespace::Shipped`; relative imports inside it stay in
   `SHIPPED`). `named_type_reference_path` returns `None` for it, as for
@@ -1082,7 +1149,7 @@ References; Choosing an Arm: Reporting versus Changing Data).
   `Constraint { array_level: false }` rejection, and on a single named type
   any list before `[]` is a `SchemaError::Convert`. Match on the
   fields, never the message. DMLS projects it as
-  `dm.schema.invalid_type_definition` with the definition as related info.
+  `schema/conflict`, `schema/cycle`, `schema/invalid-type`, `schema/malformed`, `schema/unknown` with the definition as related info.
 - Scope: arm constraints stay on items; post-`[]` constraints go on the
   container (merged via `merge_constraints`, so contradictions are
   `ConstraintConflict`). Arm `required`/`generated`/`eager` hoist to the
@@ -1176,7 +1243,16 @@ References; Choosing an Arm: Reporting versus Changing Data).
   schema is keyed by a `LayeredIdentity` over ordered `(LayerRole, digest)`
   layers (`site_schema_with_override`, `merged_trigger_schema`, whose memo
   stores the identity), and a phase result that changed the schema derives
-  one (`phase_json_schema`, `LayeredIdentity::derived_from(..).phase_projection(..)`);
+  one: `phase_json_schema` projects each SimplifiedSchema layer
+  (`project_layer`: `phase::lower` overlaid on the layer's JSON with
+  `phase::merge_with_effective`, keyed `LayeredIdentity::derived_from(layer)
+  .phase_projection(phase, projected)`, memoized in `LAYER_PROJECTIONS`;
+  raw layers pass through; the overlay never holds a layer to the
+  simple-object root contract, since the document's root may carry pattern
+  keys or a schema-valued `additionalProperties`, tests
+  `prompt_launch_layers.rs::prompt_launch_*pattern_key*`), re-merges them through `assemble_layers`
+  (`merged_trigger_schema`, union pairing included), then makes the result
+  passive (`passive_derivation`, `DERIVATIONS`);
   `CompiledValidators::build_with_digest` compiles under it. The shipped
   baseline and prepared trigger payloads carry generated canonical digests
   (`BaselineRecord::digest`, `PayloadRecord::digest`,
@@ -1334,7 +1410,7 @@ stands, as it does for `md schema validate` and Claudine's launch verdict.
 
 Literal discriminants use one presentation-neutral union-arm selector shared
 by library validation and DMLS. Expression-typed values enable expression
-completion, hover, and `dm.expression.*` diagnostics.
+completion, hover, and classified expression diagnostics.
 
 Source spans come from one locator in `simplified/source.rs` with two
 grammars. Strict (schema documents) and tolerant (frontmatter) share
@@ -1385,7 +1461,12 @@ option's scalar). Registration's text path keeps them on
 `InvalidFact.overloads` instead; `HostCatalogError::span()/related()` are
 located in the catalog source. A standalone file's payload failure is a
 `SchemaError::SchemaDocument` whose message repeats the cause and which keeps
-the typed cause (`source`) and its byte `span` in that file. Callable-catalog
+the typed cause (`source`) and its byte `span` in that file; when the text
+does not parse, its `parser_message` quotes the parser alone, which
+`user_events/document_schema.rs` sends as `schema/malformed`
+(`schema_document`) `detail.parser_message`. A `SchemaError::Convert` with
+`cause: Some(ConvertCause::FunctionType)` sends `cause: function_type`; read
+these typed fields, never the message. Callable-catalog
 conflicts use `SchemaError::CallableCatalog` with both authored spans, including
 when comparison resolves local helper types. DMLS locates other standalone
 payload failures with secondary locations while assembling
@@ -1499,7 +1580,7 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   `TriggerRegistry::findings` / `DarkmatterSchemas::discovery_findings()`
   (discovery order; the first cause; `identity()` = normalized path or
   `(bundle, name)`; code `SCHEMA_INVALID_TRIGGER_CODE` =
-  `dm.schema.invalid_trigger`, warning). A skipped file keeps its name
+  the typed cause classification, warning). A skipped file keeps its name
   claimed, so shadowing is unchanged. Only infrastructure failures stay
   `Err`: an unenumerable root, an enumerated file that cannot be read, a
   case-fold collision, a bundle structure error. The library never prints a
@@ -1599,7 +1680,7 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
   only after filename selection, only when bundle name and every file's
   bytes match; served entries reparse the envelope and skip payload
   resolution and the merge/compile checks. After editing
-  `darkmatter/schemas/`, Content Policy's editor schema, or preparation
+  `darkmatter/registration/`, Content Policy's editor schema, or preparation
   code, run the root `just shipped-schemas` (regenerates Simplified
   Schema's, Darkmatter's, and Claudine's artifacts; replaces none unless all
   generate); a code-only change to what Darkmatter prepares bumps
@@ -1646,11 +1727,16 @@ library-owned one fails `lib/tests/l1/schema_language_ownership_guard.rs`.
 
 ## Authored global catalog
 
-`darkmatter/schemas/darkmatter.yaml` is the one declaration of every global's
-shape: `kind: schema`, `description`, and a `$schema` mapping of `fm`, `ctx`,
-`current`, `env`, `err`, `timing`, mostly named imports from the types-only
-`partials/`. `schemas/catalog.rs` loads it strictly (`GlobalCatalog`,
-`CatalogError { field, reason }`; `DARKMATTER_GLOBALS`): every global
+`darkmatter/registration/{fm,ctx,current,env,err,timing}.yaml` declare the
+built-in globals, one `kind: namespace-schema` file each, importing from the
+types-only `partials/`. `schemas/builtin_namespaces.rs` assembles them
+(`GlobalCatalog::from_namespace_sources`, identity `darkmatter:globals`), each
+declaration keeping its authored position (`GlobalDeclaration::provenance`,
+which DMLS links to). `env` alone may be `$schema: {}`. Darkmatter declares
+these names; host registration refuses them, apart from `current` with
+`extend: true`. `schemas/catalog.rs` also reads a caller's aggregate catalog
+file (`kind: schema`, a `$schema` mapping of the six names). Both are strict
+(`CatalogError { catalog, field, position, reason }`; `DARKMATTER_GLOBALS`): every global
 required, null/empty/wrong kinds rejected, the base `current` must equal
 `ctx` (a host's additions live only in its extension, below, so `current`
 is `ctx` plus those members and `ctx` is never extended),
@@ -1674,13 +1760,32 @@ the `catalog_hash` digest map is unchanged in form. `current_members()`/
 `check_current_extension` is the shared invariant. The shipped record's
 `current_extension` field is always written (`null` without one):
 `GlobalCatalog::from_record` (built-in catalogs) refuses a non-null one,
-`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it. DMLS hovers and completes host globals from the
+`from_host_record` (Claudine's `shipped.rs::accept_globals`) accepts it.
+Every declaration record also always writes `categories`
+(`GlobalDeclaration::categories()`: the namespace file's `categories:` list,
+line and column in that file; `null` without one). Both readers admit a stored
+list with `catalog::admit_categories` (nonempty, trimmed unique names,
+nonblank descriptions, positive coordinates, and every annotation the
+definition reaches named, walked by
+`simplified_schema::resolve::visit_category_annotations`). The built-in `ctx`
+must list categories and give each direct member exactly one on its own atom
+(`builtin_namespaces::category_verdict`, applied at source assembly at the
+member's key and in `shipped.rs::accept_catalog` before `current` is
+compared); `context::context_variable_groups()` is the report view of it.
+`current.yaml` imports the same `context` type (same members) but carries no
+`categories:` list; categories are display-only and never change capture
+groups. A namespace's failures are events (`schema/unknown`
+`undeclared_category` with `category`/`property`/`namespace_file`,
+`schema/conflict` `duplicate_category`, `schema/malformed`
+`blank_category_name`/`blank_category_description`), located at the
+annotation in the file that wrote it with the `categories:` list as related.
+DMLS hovers and completes host globals from the
 selected registered host's namespace catalog (`RegisteredHostProfile::globals`),
 treating each as `ExecutionDependent` (DMLS cannot know loop/group
 membership); schema roots are never searched for a host catalog. Inside an
 md event's stack DMLS uses that event's registry `BindingView`
 (`dmls/src/overlay/event_views.rs`), so `err` where the event has none is
-`dm.expression.unavailable_global`.
+`interpolate/not-allowed`.
 
 - **`function(...)` narrowing clause.** `narrows(param: T; true-implies |
   true-iff | false-implies)` (or presence-only `narrows(param; kind)`, which

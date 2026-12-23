@@ -177,7 +177,7 @@ or null source renders nothing, as does an empty iterable. A non-null scalar
 is an error. Map behavior does not waive ordinary schema validation: a missing
 required frontmatter property still fails that validation.
 
-The recovery's warning (`dm.collection.untyped_map_source`) is reported once,
+The recovery's warning (`collection/untyped-source`) is reported once,
 at the source. When a later `::map` or `::filter` has a static defect, such as
 a scalar source, composition fails before anything runs and the failure report
 keeps the earlier warning ahead of the defect. A recovered source written after
@@ -602,6 +602,31 @@ discovery or authorize a command. At execution, each target must match the
 discovered graph for its iteration scope; a newly encountered target fails
 without late approval. Retaining the target graph does not promise to cache
 arbitrary callback results.
+
+### Including only the files that exist
+
+A selection option decides which copies reach an inclusion. With `paths`
+declared as `string[](required)` in `$schema`, this map includes each path
+that exists and leaves out the rest without an error:
+
+```md
+::map paths filter="path => file_exists(path)"
+::file "{{i}}"
+::end-map
+```
+
+Preflight still inspects every candidate: it reads each path that exists,
+so a command in any of those files is approved up front, and it skips a path
+that names no file without an error. Composition then evaluates the target
+only for the copies the selection keeps. A map without `filter=`, `while=`,
+or `until=` keeps every item, so when it renders, a missing path in it is a
+missing-target error, as it would be outside the map. An inclusion's own
+`when=` is evaluated for each copy with that copy's item in scope, and works
+the same way. See
+[Guarded inclusions](./preflight-checks.md#guarded-inclusions) for the
+approval walk and
+[Conditional Transclusion](../transclusion/block-transclusion.md#conditional-transclusion)
+for the order in which guards are checked.
 
 ## Failures, Limits, and Diagnostics
 

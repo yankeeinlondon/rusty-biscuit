@@ -23,8 +23,8 @@ fn compose_dry_run_refuses_a_composed_key_naming_start() {
 
     let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("lifecycle event `composed` is named `start` by this host"), "{stderr}");
-    assert!(stderr.contains("`start:`"), "{stderr}");
+    assert!(stderr.contains("Removed Lifecycle Syntax: composed (lifecycle/removed)"), "{stderr}");
+    assert!(stderr.contains("This host names the `composed` event `start`. Write `start:` instead."), "{stderr}");
 }
 
 #[cfg(unix)]

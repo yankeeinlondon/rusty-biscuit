@@ -449,10 +449,19 @@ pub(crate) fn removed_loop_read_in_composition(
             match error {
                 MarkdownError::InIteration(failure) => authored_site(&failure.error),
                 MarkdownError::Interpolation { key, source, .. } => match source.as_ref() {
-                    SourceRef::OnDiskSpan { context, span } => Some(
-                        crate::composition::SequenceSite::at(&context.absolute, key.as_deref().unwrap_or(""))
-                            .at_position(span.line(), span.column()),
-                    ),
+                    SourceRef::OnDiskSpan { context, span } => {
+                        let (line, column) = (span.line(), span.column());
+                        let mut site = crate::composition::SequenceSite::at(&context.absolute, key.as_deref().unwrap_or(""))
+                            .at_position(line, column);
+                        // The context's text is the site's only while it
+                        // holds the span at the position the span names.
+                        if biscuit_file::source_position(&context.content, span.range().start) == Some((line, column)) {
+                            site.captured = darkmatter::findings::DiagnosticExcerpt::anchored(
+                                Some(context.absolute.clone()), &context.content, span.range(), line, column,
+                            ).map(Box::new);
+                        }
+                        Some(site)
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -461,6 +470,7 @@ pub(crate) fn removed_loop_read_in_composition(
         return Some(CompositionError::RemovedGrammar {
             source_path: source_path.to_path_buf(), path: "render".into(),
             removed: read.path.clone(), replacement: format!("use `{replacement}`"),
+            spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement }),
             site: authored_site(error).map(Box::new),
         });
     }
@@ -592,6 +602,7 @@ pub(crate) fn removed_loop_grammar(
         path,
         removed: removed.to_string(),
         replacement: format!("use `{LOOP_ROOT}.{member}`"),
+        spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement: format!("{LOOP_ROOT}.{member}") }),
         site: None,
     }
 }

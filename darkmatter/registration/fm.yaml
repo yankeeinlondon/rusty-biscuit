@@ -1,0 +1,5 @@
+kind: namespace-schema
+namespace: fm
+description: the frontmatter; its resolved definition is the built-in document baseline
+$schema:
+    $extends: fm@./partials/fm.yaml

@@ -1,12 +1,13 @@
 //! The editor responses to the repository's largest lifecycle document,
 //! pinned exactly: hover text and ranges, completion order and edits,
-//! diagnostic codes, ranges, messages, and severities, definition targets,
+//! internal checker identities, ranges, messages, and severities, definition targets,
 //! and document links. The document and Claudine's schema bundle are the
 //! frozen A3 benchmark inputs, with Claudine's lifecycle and globals from an
 //! explicitly registered format 3 bundle ([`crate::claudine_host`], with
 //! its A3 trigger), driven in-process through the provider registry as the
 //! benchmark drives them, so a change to how the frontmatter walk owns or
-//! caches schema shapes cannot change what an editor receives.
+//! caches schema shapes cannot change these provider results. The LSP publisher
+//! separately projects retained occurrences to active public classification codes.
 //!
 //! Regenerate a golden with `DMLS_UPDATE_GOLDEN=1` only for an intended
 //! response change.
@@ -104,6 +105,7 @@ impl Session {
         assert!(overlay.is_some(), "the document has a frontmatter overlay");
         let source_map = SourceMap::new(self.uri.clone(), 1, PositionEncoding::Utf16, Arc::from(text));
         let ctx = DocumentContext {
+            events: None,
             uri: &self.uri,
             path: &self.path,
             text,
@@ -137,7 +139,13 @@ fn portable_under(root: &Path, value: Value) -> Value {
         match value {
             Value::String(text) => Value::String(replace(&text)),
             Value::Array(items) => Value::Array(items.into_iter().map(|item| walk(item, replace)).collect()),
-            Value::Object(map) => Value::Object(map.into_iter().map(|(key, item)| (key, walk(item, replace))).collect()),
+            Value::Object(mut map) => {
+                if let Some(event) = map.get_mut("user_event").and_then(Value::as_object_mut) {
+                    assert!(event.get("at").is_some_and(Value::is_string));
+                    event.insert("at".to_string(), json!("<observation-time>"));
+                }
+                Value::Object(map.into_iter().map(|(key, item)| (key, walk(item, replace))).collect())
+            }
             other => other,
         }
     }
@@ -379,6 +387,7 @@ fn a3_lifecycle_fault_diagnostics_and_completions_are_unchanged() {
     ];
     let actual = session.with_document(&text, |ctx, registry| {
         let diagnostics = registry.diagnostics(ctx);
+        assert_eq!(registry.diagnostics(ctx), diagnostics, "one snapshot retains its prepared occurrences");
         let completions: Vec<Value> = completions
             .iter()
             .map(|(label, offset)| {

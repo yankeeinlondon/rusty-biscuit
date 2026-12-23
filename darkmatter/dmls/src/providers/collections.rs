@@ -61,7 +61,31 @@ pub(super) fn diagnostics(
     for finding in collections::region_findings(ctx.text, &site, view) {
         if let Some(range) = ctx.source_map.byte_range_to_lsp(finding.span) {
             let severity = if finding.warning { DiagnosticSeverity::WARNING } else { DiagnosticSeverity::ERROR };
-            out.push(diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message));
+            let record = diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message.clone());
+            out.push(crate::diagnostics::document_events::project(ctx, record, |record| {
+                match finding.event {
+                    // A callback header problem always carries the expression
+                    // parser's rule; one without it has no typed cause to send.
+                    collections::RegionEvent::Header { callback: true, failure } => {
+                        let detail = serde_json::json!({"reason": "invalid_callback"});
+                        let detail = match failure.syntax.clone() {
+                            Some(syntax) => darkmatter::markdown::compose::expression::CallbackRule::Syntax(syntax).with_facts(detail),
+                            None => detail,
+                        };
+                        darkmatter::user_events::document::attach(record, "expression/malformed", detail, false)
+                    }
+                    collections::RegionEvent::Header { callback: false, failure } => darkmatter::user_events::document::attach(
+                        record, "directive/malformed",
+                        failure.with_facts(serde_json::json!({"reason": "malformed_region"})), false,
+                    ),
+                    collections::RegionEvent::Recovered { reference, directive } => darkmatter::user_events::document::attach(
+                        record, "collection/untyped-source", serde_json::json!({
+                            "reason": "untyped_source", "reference": reference, "directive": directive,
+                        }), false,
+                    ),
+                    collections::RegionEvent::Error(error) => darkmatter::markdown::compose::report_diagnostics::document_events::collection(record, &error, false),
+                }
+            }));
         }
     }
 
@@ -71,18 +95,17 @@ pub(super) fn diagnostics(
         let text = &authored.site.text;
         for found in call_check::call_diagnostics(&authored.site.expression, text, &authored.site.scope, strict) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(found.span.clone())) {
-                out.push(call_check::lsp_diagnostic(range, source::COMPOSE, found));
+                let predicate = authored.site.is_predicate();
+                let site = if predicate { darkmatter::user_events::interpolation::ValueSite::Condition } else { darkmatter::user_events::interpolation::ValueSite::Interpolation };
+                out.push(call_check::lsp_diagnostic(ctx, range, source::COMPOSE, found, site));
             }
         }
         for (name, span) in expressions::unknown_function_calls(&authored.site.expression, text) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(authored.authored(span)) {
-                out.push(diagnostic(
-                    range,
-                    DiagnosticSeverity::ERROR,
-                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION,
-                    source::COMPOSE,
-                    expressions::unknown_function_message(&name),
-                ));
+                let record = diagnostic(range, DiagnosticSeverity::ERROR,
+                    crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
+                    expressions::unknown_function_message(&name));
+                out.push(crate::diagnostics::document_events::unknown_function(ctx, record, &name));
             }
         }
     }
@@ -598,6 +621,7 @@ mod tests {
         .unwrap();
         let profile = ClientProfile::from_initialize(&params, PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text: &text,

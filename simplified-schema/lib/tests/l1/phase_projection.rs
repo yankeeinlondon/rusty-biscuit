@@ -1,5 +1,6 @@
 //! `phase::merge_with_effective` over an effective schema whose root is a
-//! union (a registered host's union layer) and an object document.
+//! union (a registered host's union layer) and an object document, and over
+//! a document root that is not a simple object.
 
 use serde_json::json;
 use simplified_schema::phase::merge_with_effective;
@@ -65,4 +66,25 @@ fn a_union_document_projects_into_the_cross_product_of_a_host_union() {
         assert_eq!(arm["required"], json!([host]), "the projection lifts only `{document}`'s presence");
         assert!(arm["properties"].get(document).is_some() && arm["properties"].get(host).is_some());
     }
+}
+
+#[test]
+fn a_pattern_key_root_projects_onto_its_own_schema() {
+    let open_root = |required: serde_json::Value| {
+        json!({
+            "type": "object",
+            "properties": {"prompt": {"type": "string"}},
+            "patternProperties": {"^x-": {"type": "number"}},
+            "additionalProperties": {"type": "string"},
+            "x-darkmatter-advise-unknown-keys": ["agent"],
+            "required": required,
+        })
+    };
+
+    let merged = merge_with_effective(&open_root(json!(["prompt"])), open_root(json!([]))).unwrap();
+
+    assert_eq!(merged.get("required"), None, "the projection's presence wins");
+    assert_eq!(merged["patternProperties"], json!({"^x-": {"type": "number"}}));
+    assert_eq!(merged["additionalProperties"], json!({"type": "string"}));
+    assert_eq!(merged["x-darkmatter-advise-unknown-keys"], json!(["agent"]));
 }

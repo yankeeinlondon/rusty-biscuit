@@ -183,6 +183,7 @@ mod tests {
             message: "x".into(),
             span: 0..0,
             related: Vec::new(),
+            fault: simplified_schema::GrammarRule::Unexpected.into(),
         }));
         for (kind, code) in [
             (SlotResultKind::Empty, SLOT_EMPTY_CODE),

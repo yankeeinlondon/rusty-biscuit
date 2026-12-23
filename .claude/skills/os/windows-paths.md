@@ -152,6 +152,12 @@ against that, never against `to_string_lossy()`.
 15. **Markdown escape handling eats a backslash.** Windows temp dirs contain
     `\.tmpXXXX`, and CommonMark resolves `\.`, `\-`, `\_`. A Windows-only path
     missing one backslash is a Markdown round-trip, not path resolution.
+    Debug quoting followed by Markdown can also produce three backslashes per
+    separator in a finished message; escape counts are not always powers of
+    two. A baseline normalizer must
+    recognize those spellings only for its known fixture path, leaving other
+    paths and Markdown escapes intact. `reference_report_baselines` tests
+    each layer; globally unescaping the message hides rendering differences.
 16. **A projected Git path keeps `/` on Windows.** Sniff's
     `GitPath::to_native_path` (and so `GitRepo::changed_paths`) returns Git's
     spelling, `dir/file.rs`, not `dir\file.rs`: Windows opens either, and
@@ -192,6 +198,16 @@ against that, never against `to_string_lossy()`.
     start of every row. Match against the rows
     joined after removing escape sequences (`without_escapes` in
     `darkmatter/cli/tests/l1/schema_trigger_rename.rs`).
+21. **A path that starts with `/` is a foreign absolute path on Windows, not a
+    miss.** Darkmatter's file references treat `/log.md` as "absolute only on
+    another operating system" (`transclude/malformed-path`), where Linux and
+    macOS look it up and report `NoMatch`. A path template whose value is
+    null renders that way: `::file "{{ dir }}/log.md" when="dir"` with
+    `dir: null` composes silently on Unix and fails on Windows, because
+    approval discovery evaluates targets under a false guard and excuses
+    only a lookup miss. A test of a template under a false guard should render
+    an implicit relative path (`"logs/{{ dir }}.md"`) so every OS sees the same
+    miss (`guarded_inclusion_authored_target_forms_keep_their_rules`).
 
 ## Worktree include links and junctions
 

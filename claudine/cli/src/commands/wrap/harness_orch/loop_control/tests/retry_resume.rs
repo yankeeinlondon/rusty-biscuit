@@ -51,7 +51,7 @@ fn run_production_attempt_preflight(
         term,
         loop_start: loop_start_now(),
     };
-    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, false)
+    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, false, false)
         .expect("fresh retry/resume document preflight succeeds");
 }
 
@@ -107,11 +107,12 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     let retry = outcome_with(StackControl::Retry {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay: std::time::Duration::ZERO,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     assert!(matches!(
         dispatch_terminal_control(
+            LifecycleSignal::Failure,
             &retry,
             1,
             active.iteration_mut(),
@@ -149,9 +150,9 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     let expected_cwd = biscuit_file::to_forward_slash_string(fx._dir.path());
     assert!(retried.prompt.contains(&format!("cwd={expected_cwd}")));
     assert_eq!(retried.frontmatter["prepared_cwd"], serde_json::json!(expected_cwd));
-    // D8.4: an eager file() materializes the winning absolute NATIVE path —
-    // unlike ctx.cwd above, this value is never portable-converted.
-    let expected_spec = fx._dir.path().join("spec.md").display().to_string();
+    // Outside any checkout an eager file() is spelled as its absolute path,
+    // `/`-separated like ctx.cwd above.
+    let expected_spec = biscuit_file::to_forward_slash_string(&fx._dir.path().join("spec.md"));
     assert_eq!(retried.frontmatter["spec"], serde_json::json!(expected_spec));
     crate::commands::wrap::composition::staged_boot::install_prepared_lifecycle(
         &mut guard,
@@ -191,10 +192,11 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     guard.mark_provider_launched();
     let resume = outcome_with(StackControl::Resume {
         message: "continue".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     assert!(matches!(
         dispatch_terminal_control(
+            LifecycleSignal::Success,
             &resume,
             2,
             active.iteration_mut(),
@@ -295,10 +297,11 @@ fn dispatch_retry_from_failure_continues_and_resets_guard() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay: std::time::Duration::ZERO,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         1,
         active.iteration_mut(),
@@ -347,10 +350,11 @@ fn dispatch_retry_from_finalize_continues_and_resets_guard() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay: std::time::Duration::ZERO,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -393,9 +397,10 @@ fn dispatch_resume_from_finalize_seeds_prompt_state() {
 
     let outcome = outcome_with(StackControl::Resume {
         message: "finish the task".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -441,11 +446,12 @@ fn dispatch_retry_exhausts_after_budget() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
-        overlay: indexmap::IndexMap::new(),
+        delay: std::time::Duration::ZERO,
+        overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
     });
     // attempt 2 has reached the ceiling → fall through (no continue).
     let action = dispatch_terminal_control(
+        LifecycleSignal::Blocked,
         &outcome,
         2,
         active.iteration_mut(),
@@ -481,9 +487,10 @@ fn dispatch_resume_with_session_seeds_prompt_state() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Resume {
         message: "please finish the task".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -526,9 +533,10 @@ fn dispatch_resume_without_session_aborts_typed() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Resume {
         message: "x".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Blocked,
         &outcome,
         1,
         active.iteration_mut(),
@@ -563,7 +571,13 @@ fn dispatch_resume_without_session_aborts_typed() {
 #[test]
 fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     let fx = fixture(serde_json::json!({
-        "failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.msg }}"]}]}],
+        "failure": [
+            {"when": "err.code == 'lifecycle/not-allowed'", "then": [{"append_line": ["events.log", "exact-parent"]}]},
+            {"when": "err.type == 'lifecycle' && err.subtype == 'not-allowed'", "then": [{"append_line": ["events.log", "family"]}]},
+            {"when": "err.code == 'lifecycle/not-allowed/resume'", "then": [{"append_line": ["events.log",
+                "resume {{ err.app }} {{ err.detail.reason }} {{ err.detail.changed[0].property }}: {{ err.detail.changed[0].before }} -> {{ err.detail.changed[0].after }}"]}]},
+            {"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}
+        ],
         "finalize": [{"when": "err", "then": [{"append_line": ["events.log", "finalize-ran"]}]}]
     }));
     let emitter = RecordingEmitter::default();
@@ -582,7 +596,8 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     // was reset by `reset_for_next_iteration`, so the slot is free again.
     assert!(guard.record_event_emission(LifecycleSignal::Start));
 
-    let report = route_incompatible_resume(
+    let report = route_resume_refusal(
+        None,
         &mut guard,
         &fx.materialized,
         &fx.source_path,
@@ -591,7 +606,11 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
         &eng,
         CompositionError::LifecycleResumeIncompatible {
             source_path: fx.source_path.clone(),
-            facets: vec!["model".to_string()],
+            changed: vec![claudine::composition::SessionCompatibilityChange {
+                property: claudine::composition::SessionCompatibilityProperty::Model,
+                before: Some(serde_json::json!("opus")),
+                after: Some(serde_json::json!("sonnet")),
+            }],
         },
         std::time::Instant::now(),
     );
@@ -602,23 +621,19 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
         "a post-`start` refusal is a `failure`, never a pre-flight `blocked`"
     );
     assert!(guard.finalize_emitted(), "the owed `finalize` fired");
-    let log = std::fs::read_to_string(&fx.log_path).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(
-        lines.len(),
-        2,
-        "each stack runs exactly once; got {lines:?}"
-    );
-    assert!(
-        lines[0].contains("cannot reuse the live session") && lines[0].contains("model"),
-        "`failure` observes the refusal itself as `err`, naming the changed facet; got {:?}",
-        lines[0]
-    );
-    assert_eq!(lines[1], "finalize-ran", "`finalize` saw `err` populated");
+    let log = std::fs::read_to_string(&fx.log_path).unwrap().replace("\r\n", "\n");
+    let failure = log.strip_suffix("finalize-ran\n").unwrap_or_else(|| panic!("`finalize` follows the full failure message: {log}"));
+    assert_eq!(log.lines().filter(|line| *line == "finalize-ran").count(), 1, "`finalize` runs exactly once: {log}");
+    let mut lines = failure.lines();
+    assert_eq!(lines.next(), Some("family"), "exact parent equality never matches the child, the type/subtype family does: {log}");
+    assert_eq!(lines.next(), Some("resume claudine resume_incompatible model: opus -> sonnet"), "{log}");
+    let message: String = lines.collect::<Vec<_>>().join("\n");
+    assert_eq!(message.matches("no longer matches the session").count(), 1, "`failure` appends the template's message exactly once: {log}");
+    assert!(message.contains("`opus` became `sonnet`") && message.contains("`retry`"), "{message}");
     assert!(
         report
             .downcast_ref::<CompositionError>()
-            .is_some_and(|e| matches!(e, CompositionError::LifecycleResumeIncompatible { .. })),
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeIncompatible { .. })),
         "the incompatibility stays the active error rather than being replaced"
     );
 }
@@ -646,17 +661,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
             [OverlayReason::Mcp, OverlayReason::RepoResources].into_iter().collect(),
         )
         .unwrap();
-    let launch = crate::commands::wrap::harness_orch::AttemptLaunch {
-        args: Vec::new(),
-        provider_tail: claudine::composition::ProviderTail::default(),
-        env: std::collections::HashMap::new(),
-        stdin_seed: None,
-        wire_prompt: None,
-        timeout_config: Default::default(),
-        step_timeout_user_configured: false,
-        stall_timeout: None,
-        stall_timeout_user_configured: false,
-    };
+    let launch = std::collections::HashMap::new();
     let key = |overlay| {
         crate::commands::wrap::harness_orch::session_key::session_compat_key(
             Provider::Codex,
@@ -674,10 +679,18 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
             Some(overlay),
         )
     };
-    let facets = key(&opened).incompatibilities(&key(&refreshed));
-    assert_eq!(facets, vec!["provider overlay".to_string()]);
+    let changed = key(&opened).incompatibilities(&key(&refreshed));
+    assert_eq!(
+        changed,
+        vec![claudine::composition::SessionCompatibilityChange {
+            property: claudine::composition::SessionCompatibilityProperty::Overlay,
+            before: None,
+            after: None,
+        }],
+        "the overlay facet is named alone and discloses no plan encoding",
+    );
 
-    let fx = fixture(serde_json::json!({"failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.msg }}"]}]}]}));
+    let fx = fixture(serde_json::json!({"failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}]}));
     let emitter = RecordingEmitter::default();
     let ctx = LifecycleRuntimeContext {
         settings: &fx.settings,
@@ -692,7 +705,8 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     let eng = engine(fx._dir.path());
     assert!(guard.record_event_emission(LifecycleSignal::Start));
 
-    let report = route_incompatible_resume(
+    let report = route_resume_refusal(
+        None,
         &mut guard,
         &fx.materialized,
         &fx.source_path,
@@ -701,7 +715,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
         &eng,
         CompositionError::LifecycleResumeIncompatible {
             source_path: fx.source_path.clone(),
-            facets,
+            changed,
         },
         std::time::Instant::now(),
     );
@@ -709,13 +723,69 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     assert_eq!(guard.terminal_signal(), Some(LifecycleSignal::Failure));
     let log = std::fs::read_to_string(&fx.log_path).unwrap();
     assert!(
-        log.contains("cannot reuse the live session") && log.contains("provider overlay"),
+        log.contains("no longer matches the session") && log.contains("the provider overlay"),
         "`failure` observes the refusal naming the overlay facet; got {log:?}"
     );
     assert!(
         report
             .downcast_ref::<CompositionError>()
-            .is_some_and(|e| matches!(e, CompositionError::LifecycleResumeIncompatible { .. })),
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeIncompatible { .. })),
+    );
+}
+
+/// The refusal for a setting the provider cannot carry takes the same route as
+/// an incompatible plan. A raise inside the catch stacks supersedes it, as it
+/// supersedes every post-`start` launch failure; without one the typed
+/// refusal propagates.
+#[test]
+fn a_resume_setting_refusal_routes_like_a_launch_failure_and_yields_to_a_cleanup_raise() {
+    let route = |finalize: serde_json::Value| {
+        let fx = fixture(serde_json::json!({
+            "failure": [{"when": "err", "then": [{"append_line": ["events.log",
+                "{{ err.code }} {{ err.detail.provider }} {{ err.detail.settings[0] }}"]}]}],
+            "finalize": finalize,
+        }));
+        let emitter = RecordingEmitter::default();
+        let ctx = LifecycleRuntimeContext {
+            settings: &fx.settings,
+            messaging: &fx.messaging,
+            term: &fx.term,
+            source_path: &fx.source_path,
+            repo_root: Some(fx._dir.path()),
+            launch_area: None,
+            context: None,
+        };
+        let mut guard = LifecycleRunGuard::new(&fx.config, &ctx, &emitter);
+        let eng = engine(fx._dir.path());
+        assert!(guard.record_event_emission(LifecycleSignal::Start));
+        let report = route_resume_refusal(
+            None,
+            &mut guard,
+            &fx.materialized,
+            &fx.source_path,
+            Some(fx._dir.path()),
+            &fx.term,
+            &eng,
+            CompositionError::LifecycleResumeSettingUnsupported {
+                source_path: fx.source_path.clone(),
+                provider: "opencode".to_string(),
+                settings: vec!["system_prompt".to_string()],
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(guard.terminal_signal(), Some(LifecycleSignal::Failure));
+        assert!(guard.finalize_emitted(), "the owed `finalize` fired");
+        let log = std::fs::read_to_string(&fx.log_path).unwrap();
+        assert_eq!(log.lines().next(), Some("lifecycle/not-allowed/resume-setting opencode system_prompt"), "{log}");
+        report
+            .downcast_ref::<CompositionError>()
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeSettingUnsupported { .. }))
+    };
+
+    assert!(route(serde_json::json!([])), "without a raise the typed refusal propagates");
+    assert!(
+        !route(serde_json::json!([{"append_line": ["events.log", "{{ missing_root() }}"]}])),
+        "a raise in the cleanup stack supersedes the refusal"
     );
 }
 
@@ -825,7 +895,7 @@ fn assert_document_recovery_event_order(control: serde_json::Value) {
 
 #[test]
 fn document_retry_reenters_directly_without_finalizing_failed_attempt() {
-    assert_document_recovery_event_order(serde_json::json!({"retry": {"max_attempts": 1, "delay": "0s"}}));
+    assert_document_recovery_event_order(serde_json::json!({"retry": {"max_attempts": 1}}));
 }
 
 #[test]

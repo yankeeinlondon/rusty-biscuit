@@ -119,8 +119,8 @@ text) names none, so a host can tell a block error of its own document from
 one of a file it transcludes.
 
 Inside a repeated `::map` or `::filter` body, a command failure's structured
-`source` and `span` identify the authored command, and `iteration_path` retains
-the original item. A failure charging the block's combined output identifies
+`location` identifies the authored command and an iteration frame in `trail`
+retains the original item. A failure charging the block's combined output identifies
 the block opener, where that output is inserted.
 
 In terminal error output, preserved partial output is visually demoted with

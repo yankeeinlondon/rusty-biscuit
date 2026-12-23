@@ -2,10 +2,21 @@
 
 Part of the `rust-testing` skill; [SKILL.md](SKILL.md) is the index.
 
-An L1 test over 5 s is a failing test even when its assertions pass: hosted
+An L1 test at 5 s or longer is slow even when its assertions pass: hosted
 CI runners have 2–4 cores and run the whole package suite in parallel, so a
 test near the limit on a development host times out there. Aim for about
 2.5 s when run alone on a development host.
+
+## How far to go: two attempts, then report
+
+Bringing a slow test under 5 s is a best effort with a limit. An attempt is:
+find where the time goes, change the test or the code it exercises, and
+measure again, alone and inside its package run. Make at most two attempts
+for a slow test, or for a group of slow tests that share one cause. Then
+report each test that is still slow (its name, the operating system, its
+time before and after, and what each attempt changed) and move on. Do not
+make a third attempt or rerun a suite to re-measure. This holds on every
+operating system; a build host is not exempt and is not chased harder.
 
 ## Under load: the 10 s allowance
 
@@ -15,9 +26,9 @@ slow-test log records it, so read a loaded run this way:
 
 | Duration in a loaded run | Verdict |
 | --- | --- |
-| 5 s or less | passes |
-| over 5 s, under 10 s | re-measure alone; it fails only if it is over 5 s there |
-| 10 s or longer | fails, whatever it takes alone |
+| under 5 s | not slow |
+| 5 s or longer, under 10 s | re-measure alone; it is slow only if it is 5 s or longer there |
+| 10 s or longer | slow, whatever it takes alone |
 
 A host is under load when its load average is well above its core count
 (`uptime`), or when other heavy jobs are visibly running. A test that reaches
@@ -241,3 +252,20 @@ Nextest test group (`repo-deps-fixture-compiles`, `max-threads = 4`, in
 its time is not counted, and the run's wall-clock stayed about 10.8 s. Keep
 cheap inspections out of the group, and add a new fixture-compiling test to
 the group's override filter.
+
+### 12. A module's tests slow together on Windows, an empty test included
+
+When every test of one module takes 5-8 s in a package run on native
+Windows, even one that takes 0.03 s alone, the time may be in launching the
+processes, not in the tests. Print, at the first and last line of each test,
+the time since the process was created and its CPU time (`GetProcessTimes`),
+and compare with Nextest's figure: Darkmatter's `base_schema_end_to_end`
+bodies took 0.7 s or less, each process waited 0.2-0.5 s before its first
+line, and the launches came one after another, so each of twenty tests
+started together counted the launches ahead of it (the `os` skill's
+`windows.md`). Nothing in the tests was left to cut, so a Windows-only
+Nextest test group bounds the queue (`darkmatter-windows-base-schema`,
+`max-threads = 3`): 8.5 s → 2.2 s at most in the package run, same total.
+Run the module beside a cheap module that sorts before it and one after; a
+filtered run of the module alone cannot tell this from a slow start of the
+whole run.

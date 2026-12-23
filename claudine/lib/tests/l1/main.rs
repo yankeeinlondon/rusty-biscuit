@@ -6,6 +6,7 @@
 //! `Cargo.toml` sets `autotests = false`, so a file in this directory that is
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
+mod additive_registration;
 mod agent_errors_fleet;
 mod assistant_stream_width;
 mod boundary_lint;
@@ -27,16 +28,19 @@ mod darkmatter_setup;
 mod context_construction_guard;
 mod deprecated_compatibility;
 mod diagnostic_detail_conformance;
+mod error_contract_domains;
 mod host_catalog;
 mod host_publication;
 mod installed_registration;
 mod installed_registration_agreement;
 mod claudine_identification;
 mod invalid_trigger_findings;
+mod prompt_launch_contract;
 mod kimi_wire;
 mod lifecycle_control_flow_spike;
 mod lifecycle_lift_ready_guard;
 mod lifecycle_one_implementation_guard;
+mod located_diagnostic_guard;
 mod messaging_delivery;
 mod messaging_spawn_guard;
 mod model_catalog_integration;
@@ -65,3 +69,6 @@ mod type_scope_ownership_guard;
 mod typed_stream_protocols;
 mod claudine_schema_parity;
 mod yaml_serializer_guard;
+mod validator_refusal_guard;
+
+mod user_event_migration;

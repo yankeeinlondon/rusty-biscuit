@@ -96,12 +96,12 @@ pub(crate) fn latest_diagnostics(fixture: &mut LspFixture<'_>, uri: &str) -> Vec
     latest["diagnostics"].as_array().cloned().unwrap_or_default()
 }
 
-/// The `dm.schema.*` codes among `diagnostics`.
+/// The active schema-definition and parameter codes among `diagnostics`.
 fn schema_codes(diagnostics: &[Value]) -> Vec<String> {
     diagnostics
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
-        .filter(|code| code.starts_with("dm.schema."))
+        .filter(|code| crate::common::matches_event_prefix(code, "dm.schema."))
         .map(str::to_string)
         .collect()
 }
@@ -145,7 +145,7 @@ fn an_unsaved_definition_edit_refreshes_an_open_document_until_the_definition_cl
     open(&fixture, &uri(&definition), ROSTER_DEFINITION);
     edit(&fixture, &uri(&definition), 2, &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 2, "character": 7 }), "{diagnostics:#?}");
 
     // Closing it unsaved restores the file on disk.
@@ -175,7 +175,7 @@ fn a_definition_created_on_disk_starts_claiming_and_deleting_it_clears_the_resul
     write(&definition, ROSTER_DEFINITION);
     changed(&fixture, &[(&definition, 1)]);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -200,7 +200,7 @@ fn an_edited_root_schema_file_refreshes_the_document_that_names_it() {
     fixture.initialize(watched_params(&[root]));
 
     open(&fixture, &uri(&document), text);
-    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["dm.schema.type_mismatch".to_string()]);
+    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["parameters/invalid-type".to_string()]);
 
     write(&contract, "$schema:\n    port: string\n");
     changed(&fixture, &[(&contract, 2)]);
@@ -231,7 +231,7 @@ fn each_workspace_folder_selects_from_its_own_definitions() {
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&first.join("team.yaml")))), Vec::<String>::new());
     assert_eq!(
         schema_codes(&latest_diagnostics(&mut fixture, &uri(&second.join("team.yaml")))),
-        vec!["dm.schema.type_mismatch".to_string()]
+        vec!["parameters/invalid-type".to_string()]
     );
     fixture.shutdown();
 }
@@ -255,7 +255,7 @@ fn a_yaml_documents_kinds_are_prepared_off_the_dispatch_thread() {
     // The prepared kinds judge the document: an error proves the
     // definition was found by that preparation.
     edit(&fixture, &uri(&document), 2, &ROSTER.replace("roster_version: 1", "roster_version: 2"));
-    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["dm.schema.constraint".to_string()]);
+    assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), vec!["parameters/invalid-value".to_string()]);
     fixture.shutdown();
 }
 
@@ -299,7 +299,7 @@ fn a_yaml_documents_contract_is_prepared_and_compiled_off_the_dispatch_thread() 
     for (path, text) in &documents {
         open(&fixture, &uri(path), text);
         let diagnostics = latest_diagnostics(&mut fixture, &uri(path));
-        assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{}: {diagnostics:#?}", path.display());
+        assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{}: {diagnostics:#?}", path.display());
     }
     open(&fixture, &uri(&library_user), library_text);
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&library_user))), Vec::<String>::new());
@@ -331,13 +331,15 @@ fn a_yaml_documents_contract_is_prepared_and_compiled_off_the_dispatch_thread() 
 /// diagnostics follow the data. Changing the declaration prepares again.
 #[test]
 fn a_data_only_edit_reuses_the_prepared_contract_and_reads_no_schema_file() {
+    // Measure document preparation separately from the message catalog's one-time startup.
+    darkmatter::user_events::catalog::embedded_catalog().unwrap();
     let workspace = LspWorkspace::new();
     let root = workspace.path();
     init_repository(root);
     let documents = contract_documents(root, "ops");
     let mut fixture = LspFixture::start(&workspace);
     fixture.initialize(watched_params(&[root]));
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
 
     for (path, text) in &documents {
         open(&fixture, &uri(path), text);
@@ -391,13 +393,13 @@ fn deleting_the_last_data_property_of_a_root_schema_document_reports_the_missing
 
     open(&fixture, &uri(&document), &with_data);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 2, 2);
     assert!(body.contains("the owning team"), "a data key hovers its selected declaration: {body}");
 
     edit(&fixture, &uri(&document), 2, schema);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.missing_required".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/missing".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["severity"], json!(1), "{diagnostics:#?}");
     assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("owner")), "{diagnostics:#?}");
 
@@ -433,7 +435,7 @@ fn an_invalid_declaration_of_a_root_schema_document_is_published_once() {
 
     open(&fixture, &uri(&document), text);
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.invalid_type_definition".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["schema/malformed".to_string()], "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 1, "character": 18 }), "{diagnostics:#?}");
 
     // A buffer that does not load is one parse problem, the loader's.
@@ -480,7 +482,7 @@ fn a_bare_root_schema_searches_the_schema_roots_only_inside_a_workspace_folder()
         })
         .collect();
     assert_eq!(codes[0], Vec::<String>::new(), "inside the folder `~/schemas` is searched");
-    let prepare = "dm.schema.prepare".to_string();
+    let prepare = "schema/missing-file".to_string();
     assert_eq!(codes[1], vec![prepare.clone()], "outside every folder no root is searched");
     assert!(codes[2].contains(&prepare), "a Markdown document outside every folder resolves the same way: {codes:?}");
     assert_eq!(codes[3], Vec::<String>::new(), "an explicit path resolves anywhere");
@@ -512,7 +514,7 @@ fn assert_unsaved_source_refreshes(
     saved: &str,
     edited: &str,
 ) {
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
     open(fixture, &uri(dependent), dependent_text);
     assert_eq!(schema_codes(&latest_diagnostics(fixture, &uri(dependent))), Vec::<String>::new(), "saved control");
     let saved_hover = hover(fixture, &uri(dependent), owner_line, 2);
@@ -624,7 +626,7 @@ fn an_unsaved_new_definition_in_a_schema_root_claims_its_kind_until_it_closes() 
     assert!(!definition.exists());
     open(&fixture, &uri(&definition), &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -648,12 +650,12 @@ fn an_unsaved_file_at_a_missing_root_schema_target_is_selected_until_it_closes()
     fixture.initialize(watched_params(&[root]));
 
     open(&fixture, &uri(&document), text);
-    let prepare = vec!["dm.schema.prepare".to_string()];
+    let prepare = vec!["schema/missing-file".to_string()];
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), prepare, "saved control: missing");
 
     open(&fixture, &uri(&contract), "$schema:\n    owner: number\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
 
     fixture.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&contract) } }));
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), prepare, "closed unsaved");
@@ -678,7 +680,7 @@ fn an_unsaved_file_at_a_missing_import_of_a_definition_is_read_until_it_closes()
     let library = root.join("shared/types.yaml");
     open(&fixture, &uri(&library), &type_library("number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
 
     fixture.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&library) } }));
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), missing, "closed unsaved");
@@ -762,7 +764,7 @@ fn an_unsaved_edit_of_an_imported_type_library_refreshes_an_open_schema_document
     // schema document, the route of the root-`$schema` contract.
     for (path, _, line) in &documents {
         let diagnostics = latest_diagnostics(&mut fixture, &uri(path));
-        assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.invalid_type_definition".to_string()], "{diagnostics:#?}");
+        assert_eq!(schema_codes(&diagnostics), vec!["schema/unknown".to_string()], "{diagnostics:#?}");
         assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": line, "character": 11 }), "{diagnostics:#?}");
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains("unknown named type `Owner`"), "{diagnostics:#?}");
@@ -799,7 +801,7 @@ fn an_unsaved_edit_of_a_json_schema_target_refreshes_the_document_that_names_it(
 
     // Raw JSON Schema has no SimplifiedSchema hover, so only the judgment is
     // compared (the YAML targets' probe also compares hover).
-    let mismatch = vec!["dm.schema.type_mismatch".to_string()];
+    let mismatch = vec!["parameters/invalid-type".to_string()];
     open(&fixture, &uri(&document), text);
     assert_eq!(schema_codes(&latest_diagnostics(&mut fixture, &uri(&document))), Vec::<String>::new(), "saved control");
 
@@ -839,7 +841,7 @@ fn an_unsaved_definition_in_a_schema_root_folder_that_does_not_exist_claims_its_
     assert!(!definition.parent().unwrap().exists(), "the schema root is absent");
     open(&fixture, &uri(&definition), &ROSTER_DEFINITION.replace("owner: string", "owner: number"));
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     let body = hover(&mut fixture, &uri(&document), 1, 2);
     assert!(body.contains("roster_version"), "{body}");
 
@@ -886,7 +888,7 @@ fn metadata_named_fields_of_a_root_schema_document_are_judged_by_its_contract_al
 
     edit(&fixture, &uri(&document), 20, "$schema:\n    categories: number[]\ncategories: [ops]\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
-    assert_eq!(schema_codes(&diagnostics), vec!["dm.schema.type_mismatch".to_string()], "{diagnostics:#?}");
+    assert_eq!(schema_codes(&diagnostics), vec!["parameters/invalid-type".to_string()], "{diagnostics:#?}");
     fixture.shutdown();
 }
 
@@ -912,7 +914,7 @@ fn an_unfinished_kind_in_a_schema_root_publishes_only_whole_document_results() {
     edit(&fixture, &uri(&document), 3, "kind:\n$schema: ./missing.yaml\nowner: ops\n");
     let diagnostics = latest_diagnostics(&mut fixture, &uri(&document));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
-    assert_eq!(diagnostics[0]["code"], "dm.schema.prepare", "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], "schema/missing-file", "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["range"]["start"], json!({ "line": 1, "character": 9 }), "{diagnostics:#?}");
 
     edit(&fixture, &uri(&document), 4, "kind:\n$schema:\n    owner: string\nowner: ops\n");
@@ -955,4 +957,148 @@ fn an_opened_checkout_schema_definition_admits_an_added_key_in_the_editor() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("media")), "{diagnostics:#?}");
     fixture.shutdown();
+}
+
+/// A namespace whose effective schema carries a `category(...)` annotation
+/// its `categories:` list does not name. An annotation an imported library
+/// wrote is ranged at the namespace's list, linked to the annotation in the
+/// library, and its event stays on the annotation; an unsaved edit of the
+/// library that names a listed category clears it. An annotation the
+/// namespace wrote is ranged at the annotation itself, with no link.
+#[test]
+fn an_undeclared_category_is_ranged_in_the_namespace_and_linked_to_the_annotation_that_wrote_it() {
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    init_repository(root);
+    let library_text = "kind: schema\ntypes:\n    run:\n        count: number(category(pass))\n";
+    let library = root.join("schemas/library.yaml");
+    write(&library, library_text);
+    let namespace_text = "kind: namespace-schema\nnamespace: run\ncategories:\n    - Pass\n$schema:\n    total: number(category(Pass))\n    $extends: run@./library.yaml\n";
+    let namespace = root.join("schemas/run.yaml");
+    write(&namespace, namespace_text);
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(watched_params(&[root]));
+
+    open(&fixture, &uri(&namespace), namespace_text);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["severity"], json!(1), "{found:#}");
+    assert_eq!(found["range"]["start"], json!({ "line": 3, "character": 4 }), "at the list: {found:#}");
+    let annotation = json!({ "line": 3, "character": "        count: number(".len() });
+    assert_eq!(
+        found["relatedInformation"],
+        json!([{
+            // The resolver names an imported file by its canonical path
+            // (macOS `/var` is `/private/var`).
+            "location": { "uri": uri(&biscuit_file::canonicalize_simplified(&library).unwrap()), "range": { "start": annotation, "end": annotation } },
+            "message": "the annotation `types.run.count` is written here",
+        }]),
+        "{found:#}"
+    );
+    let event = &found["data"]["user_event"];
+    assert_eq!(event["code"], json!("schema/unknown"), "{event:#}");
+    let detail = &event["detail"];
+    assert_eq!(
+        (detail["reason"].as_str(), detail["category"].as_str(), detail["property"].as_str()),
+        (Some("undeclared_category"), Some("pass"), Some("types.run.count")),
+        "{detail:#}"
+    );
+    assert!(detail["namespace_file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{detail:#}");
+    let location = &event["location"];
+    assert!(location["file"].as_str().is_some_and(|file| file.ends_with("schemas/library.yaml")), "on the annotation: {event:#}");
+    assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(4), Some(23)), "{event:#}");
+    let [related] = event["related"].as_array().map(Vec::as_slice).unwrap_or_default() else { panic!("the list: {event:#}") };
+    assert!(related["file"].as_str().is_some_and(|file| file.ends_with("schemas/run.yaml")), "{event:#}");
+    assert_eq!((related["line"].as_u64(), related["column"].as_u64()), (Some(4), Some(5)), "{event:#}");
+
+    // The library's buffer, edited and never saved, is what the namespace imports.
+    open(&fixture, &uri(&library), library_text);
+    edit(&fixture, &uri(&library), 2, &library_text.replace("category(pass)", "category(Pass)"));
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    assert!(diagnostics.is_empty(), "the unsaved library names a listed category: {diagnostics:#?}");
+
+    let local = namespace_text.replace("category(Pass)", "category(pass)").replace("    $extends: run@./library.yaml\n", "");
+    edit(&fixture, &uri(&namespace), 2, &local);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/unknown"), "{found:#}");
+    assert_eq!(found["range"]["start"], json!({ "line": 5, "character": 18 }), "at the annotation: {found:#}");
+    assert!(found.get("relatedInformation").is_none_or(Value::is_null), "{found:#}");
+    let location = &found["data"]["user_event"]["location"];
+    assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(6), Some(19)), "{found:#}");
+
+    let duplicate = namespace_text.replace("    - Pass\n", "    - Pass\n    - Pass\n").replace("    $extends: run@./library.yaml\n", "");
+    edit(&fixture, &uri(&namespace), 3, &duplicate);
+    let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+    let [found] = diagnostics.as_slice() else { panic!("one category failure: {diagnostics:#?}") };
+    assert_eq!(found["code"], json!("schema/conflict"), "{found:#}");
+    assert_eq!(found["data"]["user_event"]["detail"]["reason"], json!("duplicate_category"), "{found:#}");
+    assert_eq!(found["range"]["start"]["line"], json!(4), "at the repeat: {found:#}");
+    assert_eq!(found["relatedInformation"][0]["location"]["range"]["start"]["line"], json!(3), "the first: {found:#}");
+    fixture.shutdown();
+}
+
+/// The shipped partial that annotates `ctx.cwd` `category(Invocation)`, its
+/// repository-relative path, and where that annotation is:
+/// `(zero-based line, one-based character column)`, counted here from the
+/// partial's own text.
+pub(crate) fn shipped_cwd_annotation() -> (&'static str, &'static str, u64, u64) {
+    let text = include_str!("../../../registration/partials/context-variables.yaml");
+    let declaration = text.find("    cwd: \"string(generated; category(Invocation))").expect("the `cwd` declaration");
+    let start = declaration + text[declaration..].find("category(Invocation)").expect("its annotation");
+    let line_start = text[..start].rfind('\n').map_or(0, |index| index + 1);
+    let line = text[..start].matches('\n').count() as u64;
+    let column = text[line_start..start].chars().count() as u64 + 1;
+    ("darkmatter/registration/partials/context-variables.yaml", text, line, column)
+}
+
+/// A namespace listing only `Pass` that imports the shipped `context` type,
+/// whose `cwd` member Darkmatter annotates `category(Invocation)`.
+const SHIPPED_IMPORT: &str = "kind: namespace-schema\nnamespace: run\ncategories: [Pass]\n$schema:\n    $extends: context@darkmatter:context-variables\n";
+
+/// An annotation a shipped partial wrote links to the repository's copy of
+/// that partial when its text matches the compiled one, and its event names
+/// that copy; without a matching copy there is no link (no file URI is
+/// invented for a compiled-in source), the failure stays at the list, and
+/// the event keeps the partial's virtual path with its line and column.
+#[test]
+fn an_undeclared_category_from_a_shipped_partial_links_to_a_matching_checkout_copy_only() {
+    let (shipped, partial, line, column) = shipped_cwd_annotation();
+    for (copy, matching) in [(Some(partial.to_string()), true), (Some(format!("# edited\n{partial}")), false), (None, false)] {
+        let case = format!("copy: {}, matching: {matching}", copy.is_some());
+        let workspace = LspWorkspace::new();
+        let root = workspace.path();
+        init_repository(root);
+        if let Some(copy) = &copy {
+            write(&root.join(shipped), copy);
+        }
+        let namespace = root.join("schemas/run.yaml");
+        write(&namespace, SHIPPED_IMPORT);
+        let mut fixture = LspFixture::start(&workspace);
+        fixture.initialize(watched_params(&[root]));
+        open(&fixture, &uri(&namespace), SHIPPED_IMPORT);
+        let diagnostics = latest_diagnostics(&mut fixture, &uri(&namespace));
+        let [found] = diagnostics.as_slice() else { panic!("{case}: one category failure: {diagnostics:#?}") };
+        assert_eq!(found["code"], json!("schema/unknown"), "{case}: {found:#}");
+        assert_eq!(found["range"]["start"], json!({ "line": 2, "character": 12 }), "{case}: at the list: {found:#}");
+        let event = &found["data"]["user_event"];
+        assert_eq!(event["detail"]["property"], json!("types.context.cwd"), "{case}: {event:#}");
+        let location = &event["location"];
+        assert_eq!((location["line"].as_u64(), location["column"].as_u64()), (Some(line + 1), Some(column)), "{case}: {event:#}");
+        let file = location["file"].as_str().unwrap_or_default().replace('\\', "/");
+        let related = found["relatedInformation"].as_array().cloned().unwrap_or_default();
+        if matching {
+            assert!(std::path::Path::new(&file).is_absolute() && file.ends_with(shipped), "{case}: the copy: {event:#}");
+            let [link] = related.as_slice() else { panic!("{case}: the annotation: {found:#}") };
+            let target = link["location"]["uri"].as_str().unwrap_or_default();
+            assert!(target.starts_with("file://") && target.ends_with(shipped), "{case}: {link:#}");
+            let at = json!({ "line": line, "character": column - 1 });
+            assert_eq!(link["location"]["range"], json!({ "start": at, "end": at }), "{case}: {link:#}");
+        } else {
+            assert_eq!(file, shipped, "{case}: the virtual path: {event:#}");
+            assert!(related.is_empty(), "{case}: no invented link: {found:#}");
+        }
+        fixture.shutdown();
+    }
 }

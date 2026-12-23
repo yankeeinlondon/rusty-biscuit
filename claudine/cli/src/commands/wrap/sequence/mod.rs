@@ -77,7 +77,6 @@ fn approve_preflight_graph(
     graph: &composition::PreflightGraph,
     source_context: &claudine::invocation_context::SourceContext,
     approval_cache: composition::SharedApprovalCache,
-    shared: &SharedComposeArgs,
     launch_area: Option<&std::path::Path>,
     invocation: &claudine::invocation_context::InvocationContext,
     graph_context: &darkmatter::markdown::compose::ComposeContext,
@@ -91,15 +90,10 @@ fn approve_preflight_graph(
         return Ok(closed.cloned().unwrap_or_default());
     }
 
-    let approval_options = super::apply_composition_shell_overrides(
-        super::build_harness_shell_options_with_cache(
-            claudine::harness::CapturedPermissions::for_source(invocation, source_context.file_resolution_context()),
-            Some(approval_cache),
-        ),
-        shared.yolo,
+    let mut approval_options = super::build_harness_shell_options_with_cache(
+        claudine::harness::CapturedPermissions::for_source(invocation, source_context.file_resolution_context()),
+        Some(approval_cache),
     );
-
-    let mut approval_options = approval_options;
     if let Some(approved) = closed {
         approval_options.closed_approvals = Some(approved.clone());
         approval_options.approval_handler = None;
@@ -120,21 +114,27 @@ fn approve_preflight_graph(
     };
 
     let result =
-        composition::resolve_graph_shell_approvals(graph, &approval_options, &compose_options)
+        composition::resolve_graph_shell_approvals(graph, &approval_options, &compose_options, Some(composition::PerSourcePolicy {
+            invocation,
+            owner: source_context.source_path(),
+        }))
             .inspect_err(|error| {
                 if is_missing_include(error)
                     && let Some(document) = composing.borrow().as_deref()
                 {
                     emit_missing_include_note(document);
                 }
-            })?;
+            })
+            .map_err(|error| graph.locate_refused_prompt_command(error, &caller.overrides.values().keys().cloned().collect()))?;
     Ok(result.approved_commands)
 }
 
 /// The environment overrides a root step composes the invocation document
 /// under, at Phase 1c's probe and at its turn: `target` (the step's planned
-/// target, if it has one) as `AGENT`/`MODEL`, and the `--yolo` flag. A dry
-/// run composes the same stages with them.
+/// target, if it has one) as `AGENT`/`MODEL`, and the `--yolo` flag as the
+/// `YOLO` seed, which the step's preparation replaces with the document's
+/// effective intent (`jit::compose_step_selecting`). A dry run composes the
+/// same stages with them.
 pub(crate) fn root_step_env(
     shared: &SharedComposeArgs,
     target: Option<&claudine::composition::ResolvedExecutionTarget>,
@@ -214,7 +214,11 @@ pub(crate) fn approval_compose_request(
     if let Some(call) = &reference.call {
         opts = call.overrides.apply_to(opts)
             .with_caller_input_records(call.records.clone())
-            .with_data_defaults(call.defaults.clone());
+            .with_data_defaults(call.defaults.clone())
+            .with_value_tiers(call.tiers.clone());
+        if let Some(inherited) = &call.inherited {
+            opts = opts.with_inherited_frontmatter(Arc::clone(&inherited.values), Arc::clone(&inherited.sources));
+        }
         if let Some(area) = launch_area {
             opts = opts.with_file_ref_fallback_dir(area.to_path_buf());
         }
@@ -363,16 +367,25 @@ pub(crate) fn execute_sequence(
     // there is; `start` prepares them again with what has been written and
     // collected since.
     let event_values = root_event_values(&RootEventInputs {
+        handed: shared.handed.as_deref(),
         source, overrides: user_set_overrides.as_ref(), runtime_writes: serde_json::Map::new(),
         caller_input_records: &caller_input_records, launch: invocation.launch_file_resolution_context(),
         launch_area: Some(file_resolution_context.request_cwd()), compose_context: &context,
         file_resolution_context: &file_resolution_context,
     });
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(event_values.unwrap_or_else(|| frontmatter.clone()));
+    let (event_values, event_files) = event_values.unwrap_or_else(|| (frontmatter.clone(), Default::default()));
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(event_values).with_bindings(event_files);
     let live = Mutex::new(frontmatter_view.clone());
     let lifecycle_context = LifecycleRuntimeContext { settings: &settings, messaging: &messaging, term: &term,
         source_path: &source.resolved_path, repo_root: source_context.repository_root(), launch_area: Some(file_resolution_context.request_cwd()), context: Some(&context) };
-    let stack = StackExecutionContext { seq: Some(&seq), signal: LifecycleSignal::Initialize, scope: None,
+    let root_sender = {
+        let mut received = composition::CallerInputLayers::from_caller_overrides(
+            user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
+        ).called_with(shared.handed.as_deref());
+        received.caller_input_records.clone_from(&caller_input_records);
+        composition::sequence::document::root_call_sender(source, &frontmatter_view, &received, &file_resolution_context)
+    };
+    let stack = StackExecutionContext { sender: Some(&root_sender), seq: Some(&seq), signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &frontmatter_view, live_frontmatter: Some(&live), runtime_state: Some(&runtime), err: None,
         timing: None, current: Some(invocation.current_authority().memoized()), group: None, loop_values: None, base_dir: Some(source_context.base_dir()),
         ctx_base_dir: Some(file_resolution_context.request_cwd()), prepared_context: Some(&context), file_resolution_context: &file_resolution_context,
@@ -380,16 +393,20 @@ pub(crate) fn execute_sequence(
         source_path: &source.resolved_path, repo_root: source_context.repository_root(), messaging: &messaging, settings: &settings };
     // A looping root allocates its loop before `initialize`, which already
     // reads the first pass's values.
-    let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)?;
+    let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)
+        .map_err(|error| {
+            let supplied = crate::commands::compose::prep::layered_keys(user_set_overrides.as_ref());
+            error.locate_loop_refusal(&root_sequence.authored, &supplied, term.is_tty)
+        })?;
     if !lifecycle.stacks.initialize.is_empty() {
         let mut layers = composition::CallerInputLayers::from_caller_overrides(
             user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
-        );
+        ).called_with(shared.handed.as_deref());
         layers.caller_input_records.clone_from(&caller_input_records);
         let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
             source: &root_sequence.authored, compose_context: context.clone(),
             invocation: &invocation, source_context: &source_context, caller_layers: Some(&layers),
-            launch_dir: Some(invocation.launch_cwd()), session: None,
+            launch_dir: Some(invocation.launch_cwd()), session: None, completion: composition::CompletionCheck::Off, root_initialize_ran: true,
         });
         for task in &mut checked.tasks {
             if let Some(index) = task.admission_failure
@@ -430,7 +447,7 @@ pub(crate) fn execute_sequence(
     match root.event(LifecycleSignal::Initialize, None)? {
         ContainerEventDecision::Continue => {},
         ContainerEventDecision::Skip => return Ok(0),
-        ContainerEventDecision::Proxy { target, overlay } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, user_set_overrides.as_ref(), &caller_input_records, &runtime, root.proxy_location.take().expect("proxy decision carries its authored location"), target, overlay, verbose, root.approved.as_ref()),
+        ContainerEventDecision::Proxy { .. } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, &runtime, root.proxy_request.take().expect("a proxy decision carries its request"), verbose, root.approved.as_ref()),
         ContainerEventDecision::Finished { failed } => return Ok(if root.runner.is_cancelled() { 130 }
             else if let Some(code) = (!failed).then(|| root.broken_exit_code()).flatten() { code }
             else { i32::from(failed) }),
@@ -444,10 +461,12 @@ pub(crate) fn execute_sequence(
         // stopped in, and changes nothing the lifecycle below reads.
         let outcome = match outcome {
             Err(error) if !root.started => {
-                let values = preflight_values(root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone()), &runtime);
+                let caller = root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone());
+                let values = preflight_values(caller.clone(), &runtime);
                 Err(with_preflight_report(error, &crate::commands::document_check::RunState {
                     authored_root: &root_sequence.authored, root_yaml: root_sequence.yaml.as_ref(),
-                    invocation: &invocation, shared, values, assigned: runtime.mutation_keys(),
+                    invocation: &invocation, shared, caller: caller_values(caller),
+                    values, assigned: runtime.mutation_keys(),
                 }))
             }
             other => other,
@@ -458,7 +477,7 @@ pub(crate) fn execute_sequence(
                 (LifecycleSignal::Cancelled, root.runner.primary_error().cloned())
             },
             Ok(0) => (LifecycleSignal::Success, None),
-            Ok(_) => (LifecycleSignal::Failure, root.child_error.take().or_else(|| Some(LifecycleErrorInfo::from_action_failure("sequence", "a sequence child failed")))),
+            Ok(_) => (LifecycleSignal::Failure, root.child_error.take().or_else(|| Some(LifecycleErrorInfo::from_action_fault("sequence", "a sequence child failed", darkmatter::lifecycle::error::ActionFault::ChildFailed)))),
             // A failure before the root reached `start` blocks it.
             Err(error) => (claudine::composition::lifecycle::policy::failure_event(darkmatter::lifecycle::run::FailureStage::Setup, root.started),
                 Some(LifecycleErrorInfo::from_error_or_action("sequence", error.as_ref()))),
@@ -469,8 +488,8 @@ pub(crate) fn execute_sequence(
         }
         let decision = root.pending.take().map(Ok).unwrap_or_else(|| root.event(signal, error));
         match decision? {
-            ContainerEventDecision::Retry { delay, overlay } => root.retry(delay, &overlay)?,
-            ContainerEventDecision::Proxy { target, overlay } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, user_set_overrides.as_ref(), &caller_input_records, &runtime, root.proxy_location.take().expect("proxy decision carries its authored location"), target, overlay, verbose, root.approved.as_ref()),
+            ContainerEventDecision::Retry { delay, overlay, overlay_files } => root.retry(delay, &overlay, &overlay_files)?,
+            ContainerEventDecision::Proxy { .. } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, &runtime, root.proxy_request.take().expect("a proxy decision carries its request"), verbose, root.approved.as_ref()),
             ContainerEventDecision::Finished { failed } => return if root.runner.is_cancelled() { Ok(130) } else if failed { outcome.and(Ok(1)) }
                 else { Ok(root.broken_exit_code().unwrap_or(0)) },
             ContainerEventDecision::Skip => return Ok(0),
@@ -482,12 +501,17 @@ pub(crate) fn execute_sequence(
 /// The values a real run's passive report reads: the caller's (and those
 /// collected for it), then every runtime write so far.
 fn preflight_values(overrides: Option<serde_json::Value>, runtime: &composition::RuntimeState) -> serde_json::Map<String, serde_json::Value> {
-    let mut values = match overrides {
-        Some(serde_json::Value::Object(values)) => values,
-        _ => serde_json::Map::new(),
-    };
+    let mut values = caller_values(overrides);
     values.extend(runtime.mutations());
     values
+}
+
+/// The caller's values (and those collected for it) alone.
+fn caller_values(overrides: Option<serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    match overrides {
+        Some(serde_json::Value::Object(values)) => values,
+        _ => serde_json::Map::new(),
+    }
 }
 
 /// `error` with the passive check's report of every problem observable
@@ -509,6 +533,8 @@ struct RootEventInputs<'a> {
     source: &'a ResolvedCompositionSource,
     /// The caller's setters, with every value collected for the root.
     overrides: Option<&'a serde_json::Value>,
+    /// The inputs a `prep` that called this sequence captured for it.
+    handed: Option<&'a composition::CallerInputLayers>,
     /// Every runtime write so far, above the caller's values.
     runtime_writes: serde_json::Map<String, serde_json::Value>,
     caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
@@ -529,11 +555,17 @@ struct RootEventInputs<'a> {
 /// may still supply one. Nothing runs (frontmatter `$( … )` is not
 /// expanded). `None` when the values do not prepare; the step that composes
 /// the root reports why, and the events read the authored values meanwhile.
-fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone());
+fn root_event_values(
+    inputs: &RootEventInputs<'_>,
+) -> Option<(serde_json::Map<String, serde_json::Value>, darkmatter::markdown::compose::FileValueBindings)> {
+    let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone()).called_with(inputs.handed);
     layers.caller_input_records.extend(inputs.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
     layers.file_ref_fallback_dir = inputs.launch_area.map(std::path::Path::to_path_buf);
-    let mut options = layers.apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()));
+    // The root's own values resolve from its source, as the run prepares
+    // them; only the caller layers keep their launch origin.
+    let mut options = layers
+        .apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()))
+        .resolving_document_from(inputs.file_resolution_context.clone());
     let mut overrides = options.layered_overrides();
     for (key, value) in &inputs.runtime_writes {
         overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone(), composition::runtime_set_supplier());
@@ -543,7 +575,7 @@ fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<Str
     options.defer_schema_verdict = true;
     composition::sequence::document::prepare_sequence_document_values(
         inputs.source, options, composition::CompositionMode::ChainedDocument,
-    ).ok().map(|prepared| prepared.values)
+    ).ok().map(|prepared| (prepared.values, prepared.file_values))
 }
 
 /// The root sequence's loop frame, when its frontmatter declares `loop:`.
@@ -702,6 +734,7 @@ fn execute_sequence_inner(
         None => super::launch_slot_session(&prep_context.invocation, &file_resolution_context)?,
     };
     let root_plan_request = RootPlanRequest {
+        handed: shared.handed.as_deref(),
         root: root_sequence,
         runtime_writes: root.runtime.mutations().into_iter().collect(),
         caller_input_records: &caller_input_records,
@@ -725,6 +758,10 @@ fn execute_sequence_inner(
                 overrides.as_ref(),
                 Some(&slot_session),
             )?;
+            // A retried attempt starts over from its first task with the
+            // writes the earlier attempt made: the barrier judges it again.
+            let layers = root_plan_request.layers(overrides.as_ref());
+            completion_barrier(source, root_sequence, &graph, &layers, &graph_context, &prep_context)?;
             (plan.clone(), graph, overrides.clone(), None)
         }
         _ => {
@@ -738,6 +775,7 @@ fn execute_sequence_inner(
                 Some(&prepared.layers),
                 &prepared.inventory,
             )?;
+            completion_barrier(source, root_sequence, &graph, &prepared.layers, &graph_context, &prep_context)?;
             // Empty containers still enter their lifecycle and produce an
             // empty result.
             if prepared.plan.steps.is_empty() {
@@ -805,7 +843,6 @@ fn execute_sequence_inner(
                 &graph,
                 &prep_context.source_context,
                 Arc::clone(&shared_approval_cache),
-                shared,
                 Some(prep_context.launch_workspace.launch_cwd.as_path()),
                 &prep_context.invocation,
                 &graph_context,
@@ -852,8 +889,9 @@ fn execute_sequence_inner(
     // Each provider-launching task is classified from its own `agent`:
     // predicted (resolved now; one that cannot resolve fails the run before
     // any task starts, even behind a false `when:`), decided at launch, or
-    // missing a provider, which takes the nearest enclosing sequence
-    // document's `agent`. Only a task still missing one gates the run: a
+    // missing a provider: the prediction already folded what the task
+    // inherits and its declared fallbacks, so no enclosing document's own
+    // `agent` is read again. Only a task still missing one gates the run: a
     // terminal reviews it, and anything else fails with
     // `AgentResolutionFailed`. A graph of only shell and side-effect tasks
     // has no site and needs no provider.
@@ -864,7 +902,10 @@ fn execute_sequence_inner(
     if first_preflight && !silent {
         fn warn(task: &composition::PreflightTask) {
             if let Some(advisory) = task.agent_advisory {
-                log::warn(&format!("{} in {} ({})", advisory.message(), task.label, advisory.code()));
+                let finding = composition::report_diagnostics::agent_advisory_diagnostic(
+                    advisory, &task.diagnostic.source_path, &task.diagnostic.task_property,
+                ).with_trail(darkmatter::findings::Trail::host("task", &task.label, &task.diagnostic.task_property));
+                crate::output::error_walker::emit_document_entries(&[finding]);
             }
             match &task.action {
                 composition::PreflightAction::Group(group) => group.tasks.iter().for_each(warn),
@@ -873,7 +914,11 @@ fn execute_sequence_inner(
                         if let Some(child) = &step.task {
                             warn(child);
                         } else if let Some(advisory) = step.body_agent_advisory {
-                            log::warn(&format!("{} in {} → {} ({})", advisory.message(), task.label, step.name, advisory.code()));
+                            let property = format!("sequence[{}]", step.index);
+                            let finding = composition::report_diagnostics::agent_advisory_diagnostic(
+                                advisory, &sequence.origin_path, &property,
+                            ).with_trail(darkmatter::findings::Trail::host("task", format!("{} → {}", task.label, step.name), property));
+                            crate::output::error_walker::emit_document_entries(&[finding]);
                         }
                     }
                 }
@@ -924,8 +969,7 @@ fn execute_sequence_inner(
         // The state-specific pre-prompt message (a styled `Invalid Agent:`
         // line, the zero-installed-list breakdown) shares its source of truth
         // with the no-TTY abort body.
-        let root_state = claudine::composition::classify_agent_resolution(&raw_hints, snapshot);
-        if let Some(markup) = super::composition::agent_prompt_message(&root_state, &source.resolved_path) {
+        if let Some(markup) = review::review_message(&selections) {
             log::message(&claudine::composition::agent_message_prose(markup).render(&log::terminal()));
         }
         if !review::review_selections(&mut selections, |drafts| {
@@ -989,12 +1033,17 @@ fn execute_sequence_inner(
         approval_cache: Arc::clone(&shared_approval_cache),
         inline_mode,
         file_resolution_context: &file_resolution_context,
-        data_defaults: Default::default(),
+        // A sequence a `prep` called composes its own document over the
+        // state that call handed it.
+        data_defaults: shared.handed.as_ref().map(|handed| handed.data_defaults.clone()).unwrap_or_default(),
+        inherited: shared.handed.as_ref().and_then(|handed| handed.inherited.clone()),
+        value_tiers: shared.handed.as_ref().map(|handed| handed.value_tiers.clone()).unwrap_or_default(),
         caller_input_records: &caller_input_records,
         invocation: &prep_context.invocation,
         // Each step opens its own run at its turn.
         run_evidence: None,
         deferred_shell_roots: Default::default(),
+        shell_call_stamps: None,
         loop_values: None,
         validation_probe: false,
         document_shell_values: None,
@@ -1054,12 +1103,13 @@ fn execute_sequence_inner(
             root_yaml: root_sequence.yaml.as_ref(),
             invocation: &prep_context.invocation,
             shared,
+            caller: caller_values(validated.resolved_overrides.clone()),
             values: preflight_values(validated.resolved_overrides.clone(), &root.runtime),
             assigned: root.runtime.mutation_keys(),
         };
         if let Some(report) = crate::commands::document_check::preflight_advisories(&state) {
             let launch_dir = prep_context.invocation.launch_cwd().to_path_buf();
-            log::message(&crate::commands::document_check::render_preflight_report(&report, None, &log::terminal(), Some(&launch_dir)));
+            log::message(&crate::commands::document_check::render_preflight_report(&report, None, &log::stderr_terminal(), Some(&launch_dir)));
         }
     }
 
@@ -1074,6 +1124,7 @@ fn execute_sequence_inner(
             cli_model,
         },
         source,
+        projection: &root_sequence.projection,
         prep_context: &prep_context,
         shared,
         compose: &compose_ctx,
@@ -1100,14 +1151,15 @@ fn execute_sequence_inner(
         // Each entry reads the root's values as prepared now, from the
         // file as it reads now: what the caller supplied and was
         // collected, then every write so far.
-        let live = composition::reload_composition_source(source).ok();
+        let live = root_sequence.projection.reload_root(source).ok();
         if let Some(values) = root_event_values(&RootEventInputs {
+        handed: shared.handed.as_deref(),
             source: live.as_ref().unwrap_or(source), overrides: run_context.user_set_overrides.as_ref(), runtime_writes: root.runtime.mutations().into_iter().collect(),
             caller_input_records: &caller_input_records, launch: prep_context.invocation.launch_file_resolution_context(),
             launch_area: Some(prep_context.launch_workspace.launch_cwd.as_path()), compose_context: &graph_context,
             file_resolution_context: &file_resolution_context,
         }) {
-            root.refresh_event_values(values);
+            root.refresh_event_values(values.0, &values.1);
         }
         let decision = root.event(claudine::composition::LifecycleSignal::Start, None)?;
         if !matches!(decision, claudine::composition::lifecycle::runtime::ContainerEventDecision::Continue) {
@@ -1118,9 +1170,11 @@ fn execute_sequence_inner(
             iterate::run_sequence_steps(&run_context, &mut perf_accumulator, &root.runtime)?;
 
         if let Some(step) = summary.steps.iter().find(|step| !step.success) {
-            let mut error = claudine::composition::lifecycle::context::LifecycleErrorInfo::from_action_failure(
-                "sequence", step.error.clone().unwrap_or_else(|| "a sequence child failed".into()));
+            let mut error = claudine::composition::lifecycle::context::LifecycleErrorInfo::from_action_fault(
+                "sequence", step.error.clone().unwrap_or_else(|| "a sequence child failed".into()),
+                darkmatter::lifecycle::error::ActionFault::ChildFailed);
             error.snapshot = step.error_snapshot.clone();
+            if step.error_event.occurrence().is_some() { error.event = step.error_event.clone(); }
             root.child_error = Some(error);
         }
         if let Some(acc) = perf_accumulator.as_mut() {
@@ -1166,6 +1220,72 @@ fn execute_sequence_inner(
                 return Err(error.into());
             }
         }
+    }
+}
+
+/// The sequence-wide required-property barrier, after the root's
+/// `initialize` settled and its caller inputs were collected (`layers` holds
+/// both, and on a retried attempt every write the run made so far): refuse
+/// before any task when a prompt the run is certain to reach certainly fails
+/// its completion check
+/// ([`SequenceCheck::completion_refusal`](composition::SequenceCheck::completion_refusal)).
+/// The refusal is a setup failure, so the root's `blocked` owns it. A graph
+/// with no schema-bearing prompt, no nested body step, and no entry-stack
+/// `prep` or `proxy` has nothing to check and is not walked.
+fn completion_barrier(
+    source: &ResolvedCompositionSource,
+    root_sequence: &RootSequence<'_>,
+    graph: &composition::PreflightGraph,
+    layers: &composition::CallerInputLayers,
+    graph_context: &darkmatter::markdown::compose::ComposeContext,
+    prep_context: &super::composition::CompositionPrepContext,
+) -> Result<()> {
+    let root_body = graph.steps.iter().any(|step| step.task.is_none())
+        && source.markdown.frontmatter().as_map().contains_key("$schema");
+    let nested_body = graph.steps.iter().filter_map(|step| step.task.as_ref()).any(composes_a_nested_body);
+    if !root_body && !nested_body && !graph.prompt_documents.iter().any(|document| document.has_schema) && !graph.has_entry_handoff() {
+        return Ok(());
+    }
+    let checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
+        source: &root_sequence.authored,
+        compose_context: graph_context.clone(),
+        invocation: &prep_context.invocation,
+        source_context: &prep_context.source_context,
+        caller_layers: Some(layers),
+        launch_dir: Some(prep_context.invocation.launch_cwd()),
+        session: None, completion: composition::CompletionCheck::Findings,
+        // The barrier runs once the root's `initialize` fell through.
+        root_initialize_ran: true,
+    });
+    let Some(refusal) = checked.completion_refusal() else { return Ok(()) };
+    // Placed at the declaration in the text the walk held for the prompt
+    // (a body step's prompt is the root itself; a handoff target's, the read
+    // the walk judged).
+    let held = match &refusal {
+        composition::CompositionError::RequiredProperty { source_path, .. } => checked
+            .prompts
+            .get(source_path)
+            .or_else(|| (source.resolved_path == *source_path).then_some(source)),
+        _ => None,
+    };
+    let refusal = match held {
+        Some(held) => {
+            let stderr_is_tty = std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
+            refusal.enrich_supplied_frontmatter_from_source(held, &layers.supplied_keys(), stderr_is_tty)
+        }
+        None => refusal,
+    };
+    Err(refusal.into())
+}
+
+/// Whether `task` is, or holds, a nested sequence with a body step: a
+/// prompt occurrence of that sequence's own document.
+fn composes_a_nested_body(task: &composition::PreflightTask) -> bool {
+    match &task.action {
+        composition::PreflightAction::Sequence(sequence) => sequence.steps.iter()
+            .any(|step| step.task.as_ref().is_none_or(composes_a_nested_body)),
+        composition::PreflightAction::Group(group) => group.tasks.iter().any(composes_a_nested_body),
+        _ => false,
     }
 }
 

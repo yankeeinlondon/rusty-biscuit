@@ -66,7 +66,7 @@ finds oversized files:
 hug symbols                         # every declaration in the nearest package
 hug functions --changed-files --json      # functions in uncommitted files, as JSON
 hug refs parse --callers 'src/**'   # who calls `parse`
-hug blast-radius --base default     # this branch's changed declarations and their dependents
+hug blast-radius --base default     # this branch's changed declarations, their dependents and tests
 hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```
 
@@ -110,12 +110,15 @@ overview.
 - [Symbol Kinds, Visibility and `static`](./docs/symbol-kinds-and-visibility.md)
 - [Scope-Aware References](./docs/references.md): occurrences and `hug refs`
 - [Blast Radius](./docs/blast-radius.md): changed declarations and what
-  depends on them, with member evidence tied to the receiver visible at each use
+  depends on them, with member evidence tied to the receiver visible at each use,
+  and the Rust tests they reach as nextest filters
 - [Re-exports](./docs/reexports.md): what each language forwards, and how
   complete the report is
 - [Declared Type Relations](./docs/type-relations.md) and
   [Cyclomatic Complexity](./docs/cyclomatic-complexity.md)
 - [Tree Hugger's Persistent Symbol Cache](./docs/cache-design.md)
+- [Grammar Tiers](./docs/grammar-tiers.md): which grammars a build
+  carries (`core`, `extended`, `lang-*` features)
 - [Tree-sitter Queries](./docs/queries.md): the query files behind every
   report, and what is vendored from nvim-treesitter
 - [Testing Tree Hugger](./docs/testing.md): running the tests, for

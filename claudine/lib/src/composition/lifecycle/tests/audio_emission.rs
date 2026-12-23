@@ -192,7 +192,7 @@ fn execute_with(
         .auto_rehash(false)
         .build();
     let fm = darkmatter::markdown::compose::SharedFrontmatter::default();
-    let context = executor::StackExecutionContext {
+    let context = executor::StackExecutionContext { sender: None,
         seq: None,
         signal,
         scope: None,

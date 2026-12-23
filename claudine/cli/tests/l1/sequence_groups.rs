@@ -82,11 +82,26 @@ fn trace(workspace: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Approve each of `commands` by its exact bytes. A command using shell syntax
+/// beyond one simple command (`>>`, `;`, a loop) is approved only whole, never
+/// by a `prefix` rule, and these carry a newline inside a `printf` argument,
+/// which `common::write_shell_permissions` (one rule per line) cannot express.
+fn approve_exact(fixture: &CliProcessFixture, commands: &[&str]) {
+    let rules: Vec<String> =
+        commands.iter().map(|command| serde_json::to_string(&format!("exact {command}")).unwrap()).collect();
+    fs::write(
+        fixture.home().join(".darkmatter.yaml"),
+        format!("permissions:\n  shell-commands: [{}]\n", rules.join(", ")),
+    )
+    .unwrap();
+}
+
 /// Root sequence tasks run in declaration order and report each task by name.
 #[test]
 fn root_sequence_tasks_run_in_declaration_order() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(&fixture, &["printf 'one\n' >> trace.txt", "printf 'two\n' >> trace.txt"]);
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -119,6 +134,7 @@ sequence:
 fn a_group_file_reference_executes_the_same_bundle() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(&fixture, &["printf 'one\n' >> trace.txt", "printf 'two\n' >> trace.txt"]);
     let bundle = fixture.cwd().join("bundle");
     fs::create_dir(&bundle).unwrap();
     fs::write(
@@ -150,6 +166,7 @@ fn a_group_file_reference_executes_the_same_bundle() {
 fn a_named_catalog_entry_executes_the_same_bundle() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(&fixture, &["printf 'one\n' >> trace.txt", "printf 'two\n' >> trace.txt"]);
     fs::write(
         fixture.cwd().join("catalog.yaml"),
         "kind: group-catalog\ngroups:\n  - name: other\n    tasks:\n      - name: unused\n        shell: \"printf 'wrong\\n' >> trace.txt\"\n  - name: bundle\n    tasks:\n      - name: first\n        shell: \"printf 'one\\n' >> trace.txt\"\n      - name: second\n        shell: \"printf 'two\\n' >> trace.txt\"\n",
@@ -206,7 +223,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("set fail_fast on a group object"), "{stderr}");
+    assert!(stderr.contains("(lifecycle/removed)") && stderr.contains("`fail_fast` is a key of a `group:` object only"), "{stderr}");
     assert!(trace(fixture.cwd()).is_empty(), "no task may run: {stderr}");
 }
 
@@ -239,7 +256,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("set fail_fast on a group object"), "{stderr}");
+    assert!(stderr.contains("(lifecycle/removed)") && stderr.contains("`fail_fast` is a key of a `group:` object only"), "{stderr}");
     assert!(trace(fixture.cwd()).is_empty(), "no task may run: {stderr}");
 }
 
@@ -302,6 +319,7 @@ sequence:
 fn outputs_chain_through_root_sequence_tasks() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix printf\n");
     fs::write(
         fixture.cwd().join("member.md"),
         "---\nstart:\n  info: 'prior is {{ fm.prior }}'\n---\n\nMember body.\n",
@@ -341,6 +359,14 @@ sequence:
 fn a_parallel_group_overlaps_its_members() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(
+        &fixture,
+        &[
+            "touch started-one; attempts=0; while [ ! -f started-two ] || [ ! -f started-three ]; do attempts=$((attempts + 1)); [ $attempts -lt 500 ] || exit 90; sleep 0.01; done; printf 'one\n' >> trace.txt",
+            "touch started-two; attempts=0; while [ ! -f started-one ] || [ ! -f started-three ]; do attempts=$((attempts + 1)); [ $attempts -lt 500 ] || exit 90; sleep 0.01; done; printf 'two\n' >> trace.txt",
+            "touch started-three; attempts=0; while [ ! -f started-one ] || [ ! -f started-two ]; do attempts=$((attempts + 1)); [ $attempts -lt 500 ] || exit 90; sleep 0.01; done; printf 'three\n' >> trace.txt",
+        ],
+    );
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -377,6 +403,7 @@ sequence:
 fn max_parallel_bounds_the_overlap() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix /bin/sh\n");
     fs::write(
         fixture.cwd().join("count-active.sh"),
         r#"set -eu
@@ -444,6 +471,7 @@ sequence:
 fn a_parallel_group_commits_one_named_result() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix printf\n");
     fs::write(
         fixture.cwd().join("reader.md"),
         "---\nstart:\n  info: 'entry is {{ fm.entry }}'\n---\n\nReader body.\n",
@@ -487,6 +515,14 @@ sequence:
 fn a_failed_parallel_member_lets_its_siblings_finish() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(
+        &fixture,
+        &[
+            "printf 'boom\n' >> trace.txt; exit 3",
+            "sleep 1 && printf 'survivor\n' >> trace.txt",
+            "printf 'later-step\n' >> trace.txt",
+        ],
+    );
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -563,7 +599,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("setup") && stderr.contains("preceding"), "{stderr}");
+    assert!(stderr.contains("removed") && stderr.contains("setup") && stderr.contains("as its own task ahead of this one"), "{stderr}");
     assert!(!stderr.contains("shared is from-late"), "{stderr}");
     assert!(common::launch_recorder::launches(&launches).is_empty(), "a removed setup launched a provider");
 }
@@ -575,6 +611,7 @@ sequence:
 fn parallel_group_members_are_attributed_across_both_channels() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix printf\n");
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -643,6 +680,7 @@ sequence:
 fn parallel_body_lines_carry_their_own_tasks_bar_color() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix printf\n");
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -700,6 +738,7 @@ fn bounded_group_frames_share_one_left_edge() {
     let column_of_header = |max_parallel: usize| -> usize {
         let fixture = CliProcessFixture::named("sequence-groups");
         fake_goose(&fixture);
+        common::write_shell_permissions(fixture.home(), "prefix printf\n");
         let md = fixture.cwd().join("seq.yaml");
         fs::write(
             &md,
@@ -742,6 +781,7 @@ sequence:
 fn a_silent_group_run_emits_no_task_frames() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    approve_exact(&fixture, &["printf 'one\n' >> trace.txt", "printf 'two\n' >> trace.txt"]);
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
@@ -776,6 +816,7 @@ sequence:
 fn perf_reports_the_group_task_hierarchy() {
     let fixture = CliProcessFixture::named("sequence-groups");
     fake_goose(&fixture);
+    common::write_shell_permissions(fixture.home(), "prefix printf\n");
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,

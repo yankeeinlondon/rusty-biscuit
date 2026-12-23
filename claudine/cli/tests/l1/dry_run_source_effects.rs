@@ -49,7 +49,7 @@ fn case(name: &str) -> Case {
     Case { fixture, marker }
 }
 
-/// The dry run of a YAML sequence and its report as one line of prose.
+/// The dry run and its prose without terminal wrapping gutters.
 fn dry_run(case: &Case, frontmatter: &str) -> (Option<i32>, String, String) {
     fs::write(case.fixture.cwd().join("seq.yaml"), frontmatter).unwrap();
     let bash = case.marker.with_file_name("bash");
@@ -62,7 +62,7 @@ fn dry_run(case: &Case, frontmatter: &str) -> (Option<i32>, String, String) {
         .unwrap();
     assert!(!case.fixture.audio_spool().exists());
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    let report = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let report = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     (output.status.code(), report, strip_ansi(&String::from_utf8_lossy(&output.stdout)))
 }
 
@@ -96,7 +96,7 @@ fn assert_template_site(name: &str, frontmatter: impl Fn(&str) -> String) {
     let (code, report, _) = dry_run(&case, &frontmatter(EFFECT));
     assert_no_launch(&case, &report);
     assert_eq!(code, Some(2), "report:\n{report}");
-    assert!(report.contains("a list template may not call a function with an effect"), "report:\n{report}");
+    assert!(report.contains("A list template may not call a function with an effect, and `has_alias` has one."), "report:\n{report}");
 
     assert_pure(&case, frontmatter);
 }
@@ -213,7 +213,7 @@ sequence:
       observed: "{{ has_alias('post-refusal-probe') }}"
   - {name: writer, prompt: ./child.md}
 finalize:
-  - append_line: [cause.log, '{{ err.msg }}']
+  - append_line: [cause.log, '{{ err.message }}']
 "#).unwrap();
     let result = case.fixture.command()
         .env("SHELL", case.marker.with_file_name("bash"))

@@ -1,11 +1,11 @@
 //! Harness presentation logic.
 //!
-//! All output uses `Status::from_prose` with `StatusTheme::Circular` and
-//! writes to stderr. Every public function takes `Terminal` for rendering.
+//! Routine checks use status lines; refused audit commands render their
+//! retained user events. All output writes to stderr through the console sink.
 
 use std::path::Path;
 
-use biscuit_terminal::components::prose::{LineBreaks, Prose};
+use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::status::{Status, StatusState, StatusTheme};
 use biscuit_terminal::prelude::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
@@ -91,6 +91,13 @@ pub fn report_shell_audit_header(count: usize, term: &Terminal) {
 /// Emit individual shell audit outcomes.
 pub fn report_shell_audit_outcomes(report: &crate::harness::model::ShellAuditReport, term: &Terminal) {
     for outcome in &report.outcomes {
+        if let Some(failure) = &outcome.failure {
+            let occurrence = failure.user_event_occurrence().expect("audit failures retain their typed occurrence");
+            if !occurrence.claim_terminal_delivery() { continue; }
+            let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
+            crate::render::console::write_stderr_line(&entry.render(term));
+            continue;
+        }
         let state = if outcome.passed {
             StatusState::Success
         } else {
@@ -152,24 +159,6 @@ pub fn report_prompt_property(has_prompt: bool, is_non_empty: bool, term: &Termi
             term,
         );
     }
-}
-
-/// Emit a terminal unhandled failure banner.
-///
-/// `message` is plain text — often a provider's own diagnostic — and is shown
-/// exactly as written, so a masked secret (`****`) is not read as emphasis.
-/// Its first line is the status line; any further line (such as a `hint:`
-/// row) follows on a row of its own.
-pub fn report_unhandled_failure(message: &str, term: &Terminal) {
-    crate::render::console::write_stderr_line(&unhandled_failure_text(message, term));
-}
-
-fn unhandled_failure_text(message: &str, term: &Terminal) -> String {
-    Status::from_prose(prose_escape(message))
-        .with_line_breaks(LineBreaks::Hard)
-        .state(StatusState::Error)
-        .theme(StatusTheme::Circular)
-        .render(term)
 }
 
 #[cfg(test)]
@@ -306,6 +295,7 @@ mod tests {
                     },
                     passed: true,
                     message: "<green-500>echo ok</green-500> approved".to_string(),
+                    failure: None,
                 },
                 ShellAuditOutcome {
                     command: AuditedCommand {
@@ -316,6 +306,9 @@ mod tests {
                     },
                     passed: false,
                     message: "<red-500>rm -rf /</red-500> denied by policy".to_string(),
+                    failure: Some(std::sync::Arc::new(crate::composition::CompositionError::PreFlightShellAuditFailed {
+                        source: crate::harness::HarnessError::ShellCommandDenied { command: "rm -rf /".into() },
+                    }.capture_user_event())),
                 },
             ],
         };
@@ -351,26 +344,4 @@ mod tests {
         report_prompt_property(false, false, &term);
     }
 
-    // -- report_unhandled_failure --
-
-    #[test]
-    fn unhandled_failure_keeps_each_further_line_on_its_own_row() {
-        let term = Terminal::builder()
-            .width(200)
-            .color_depth(biscuit_terminal::discovery::detection::ColorDepth::None)
-            .build();
-        let rendered = biscuit_terminal::utils::escape_codes::strip_escape_codes(
-            unhandled_failure_text("file not found: a*.md\nhint: quote it", &term),
-        );
-        let rows: Vec<&str> = rendered.lines().collect();
-        assert_eq!(rows.len(), 2, "{rendered:?}");
-        assert!(rows[0].ends_with("file not found: a*.md"), "{rendered:?}");
-        assert_eq!(rows[1], "hint: quote it", "{rendered:?}");
-    }
-
-    #[test]
-    fn report_unhandled_failure_renders() {
-        let term = test_terminal();
-        report_unhandled_failure("shell audit failed", &term);
-    }
 }

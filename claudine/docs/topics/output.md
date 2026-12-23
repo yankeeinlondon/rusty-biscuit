@@ -124,7 +124,7 @@ split:
 
   ```sh
   claudine compose task.md --dry-run --json | jq -r '.diagnostics[].code'
-  # composition.provider_unresolved
+  # agent/missing
   ```
 
 The exit status is `2` if the report contains an error and `1` if its most
@@ -133,7 +133,7 @@ findings exits `0`. The JSON `models` array records the selected provider,
 model, and selection source for each preview with a resolved provider.
 
 Every finding carries a specific `code` that a script can match. A problem
-the check cannot classify is reported as `internal.bug`: that is a defect in
+the check cannot classify is reported as `internal/bug`: that is a defect in
 Claudine to report, not something the document can fix.
 
 ## `--output` is refused

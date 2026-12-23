@@ -12,9 +12,9 @@ start:
 success:
     success: "Dependency planning session completed. Review the plan at {{ctx.repo_root}}/reviews/{{ctx.today}}-dependency-upgrade/plan.md."
 blocked:
-    warn: "Dependency planning was blocked before the agent started: {{err.msg}}"
+    warn: "Dependency planning was blocked before the agent started: {{err.message}}"
 failure:
-    warn: "Dependency planning failed: {{err.msg}}. Any partial plan still needs review."
+    warn: "Dependency planning failed: {{err.message}}. Any partial plan still needs review."
 ---
 # Dependency Upgrade and Alignment Planner
 
@@ -36,7 +36,7 @@ invalid JSON are recorded as unavailable evidence; they are not automatically
 classified as resolver conflicts. Partial collection still permits a plan with
 explicit blockers and uncertainty.
 
-Composition runs the collector, including during Claudine `--dry-run`. The block
+Composition runs the collector; a Claudine `--dry-run` is passive and skips it. The block
 allows enough time for the collector's six reports, each bounded to 300 seconds,
 plus tool and repository probes. Do not move setup into a `start` lifecycle
 handler: this evidence must exist before the agent receives the composed prompt.

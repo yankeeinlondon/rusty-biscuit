@@ -7,7 +7,10 @@
 //! value it holds before the run. Each row pairs the dry run with the real
 //! non-interactive run of the same files: a write of the read key passes
 //! both, and a write of an unrelated `other` leaves the value static, which
-//! both refuse. Static values stay checked: the step's position, a literal,
+//! both refuse. A write reaches a reader only where the reader leaves the
+//! key unset: a reader that authors the key keeps its own value, which both
+//! runs refuse whatever is written. Static values stay checked: the step's
+//! position, a literal,
 //! the pre-flight reference walk, and a standalone document's own
 //! `initialize`, whose writes do not reach its own composition. A pass the
 //! real run makes before any task starts (a prompt's approval discovery,
@@ -65,13 +68,29 @@ fn guarded(condition: &str) -> String {
     format!("---\n---\n\n::block when=\"{condition}\"\nRead.\n::end-block\n")
 }
 
-/// R2-F2.1: the reader's whole body is guarded by `topic == 'a'`.
+/// The sequence's own `topic`, which a reader that leaves the key unset
+/// inherits until a task writes it.
+const SEQUENCE_TOPIC: &str = "topic: missing\n";
+
+/// R2-F2.1: the reader's whole body is guarded by `topic == 'a'`, a key it
+/// inherits from the sequence.
 fn page_block(key: &str) -> Vec<(&'static str, String)> {
+    two_tasks(key, &guarded("topic == 'a'"), "", SEQUENCE_TOPIC)
+}
+
+/// The same guard in a reader that authors `topic: missing` itself.
+fn page_block_authored(key: &str) -> Vec<(&'static str, String)> {
     two_tasks(key, GUARDED, "", "")
 }
 
-/// R2-F2.2: the reader's schema refuses its own `topic: missing`.
+/// R2-F2.2: the reader's schema refuses the `topic: missing` it inherits
+/// from the sequence.
 fn schema(key: &str) -> Vec<(&'static str, String)> {
+    two_tasks(key, SCHEMA_ONLY, "", SEQUENCE_TOPIC)
+}
+
+/// The same schema in a reader that authors `topic: missing` itself.
+fn schema_authored(key: &str) -> Vec<(&'static str, String)> {
     two_tasks(key, SCHEMA, "", "")
 }
 
@@ -293,47 +312,53 @@ later_state! {
     page_block_after_a_write_of_its_key_is_conditional: page_block("topic"), SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: Some(0), launched: 2;
     page_block_after_an_unrelated_write_is_the_proven_empty_body: page_block("other"), SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 1;
+        Dry::Refused("body/empty"), real: Some(1), launched: 1;
     schema_after_a_write_of_its_key_is_not_judged: schema("topic"), SEQUENCE,
         Dry::Unchecked(&["schema check", "interpolation"]), real: Some(0), launched: 2;
     schema_after_an_unrelated_write_is_the_proven_constraint: schema("other"), SEQUENCE,
-        Dry::Refused("dm.schema.constraint"), real: Some(1), launched: 1;
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
+    // The reader's own value outranks what the sequence holds, so a write
+    // of the key changes nothing the reader composes with.
+    an_authored_page_block_key_keeps_the_proven_empty_body_after_a_write_of_it: page_block_authored("topic"), SEQUENCE,
+        Dry::Refused("body/empty"), real: Some(1), launched: 1;
+    an_authored_schema_key_keeps_the_proven_constraint_after_a_write_of_it: schema_authored("topic"), SEQUENCE,
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     with_chain_to_a_written_key_is_known_at_the_tasks_turn: with_chain("topic"), SEQUENCE,
         Dry::Unchecked(&["input `topic`", "interpolation"]), real: Some(0), launched: 2;
     with_chain_beside_an_unrelated_write_is_the_proven_constraint: with_chain("other"), SEQUENCE,
-        Dry::Refused("dm.schema.constraint"), real: Some(1), launched: 1;
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     with_chain_under_another_name_is_known_at_the_tasks_turn: with_chain_renamed("topic"), SEQUENCE,
         Dry::Unchecked(&["input `subject`"]), real: Some(0), launched: 2;
     with_chain_under_another_name_beside_an_unrelated_write_is_proven_wrong: with_chain_renamed("other"), SEQUENCE,
-        Dry::Refused("dm.schema.constraint"), real: Some(1), launched: 1;
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     with_literal_beside_an_unrelated_write_is_proven: with_literal("other"), SEQUENCE,
         Dry::Proven, real: Some(0), launched: 2;
-    // The write replaces the literal at the task's turn, so the reader's
-    // reads of it wait for launch; both runs pass.
+    // The `with:` literal outranks the write at the task's turn. The dry run
+    // still leaves reads of a written key for launch; both runs pass.
     with_literal_under_a_write_of_its_key_passes_both_runs: with_literal("topic"), SEQUENCE,
         Dry::Unchecked(&["interpolation"]), real: Some(0), launched: 2;
     root_initialize_writing_the_key_leaves_the_body_conditional: root_initialize("topic"), MARKDOWN_SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: Some(0), launched: 1;
     root_initialize_writing_another_key_is_the_proven_empty_body: root_initialize("other"), MARKDOWN_SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 0;
+        Dry::Refused("body/empty"), real: Some(1), launched: 0;
     // Phase 1c composes a root step before any task, with only the root
     // `initialize` writes: a later task's write of the key is not there yet.
     a_root_body_step_after_a_tasks_write_of_its_key_is_the_probes_empty_body: root_body_after_a_write("topic"), SEQUENCE,
-        Dry::RefusedEarlier("dm.compose.empty_body", &["`::block` condition"]), real: Some(1), launched: 0;
+        Dry::RefusedEarlier("body/empty", &["`::block` condition"]), real: Some(1), launched: 0;
     a_later_steps_outputs_are_known_only_at_launch: sequence_state("length(seq.outputs) > 0"), SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: Some(0), launched: 2;
     a_true_step_position_composes: sequence_state("seq.index == 2"), SEQUENCE,
         Dry::Proven, real: Some(0), launched: 2;
     a_false_step_position_is_the_proven_empty_body: sequence_state("seq.index == 1"), SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 1;
+        Dry::Refused("body/empty"), real: Some(1), launched: 1;
     a_standalone_initialize_writing_the_key_keeps_the_proven_empty_body: standalone("topic"), ["compose", "doc.md"],
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 0;
+        Dry::Refused("body/empty"), real: Some(1), launched: 0;
     a_standalone_initialize_writing_another_key_keeps_the_proven_empty_body: standalone("other"), ["compose", "doc.md"],
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 0;
+        Dry::Refused("body/empty"), real: Some(1), launched: 0;
     a_reference_after_a_write_of_its_key_is_still_checked_before_the_run: reference("topic"), SEQUENCE,
-        Dry::Refused("dm.reference.missing_transclusion"), real: Some(1), launched: 0;
+        Dry::Refused("transclude/missing-file"), real: Some(1), launched: 0;
     a_reference_after_an_unrelated_write_is_checked_before_the_run: reference("other"), SEQUENCE,
-        Dry::Refused("dm.reference.missing_transclusion"), real: Some(1), launched: 0;
+        Dry::Refused("transclude/missing-file"), real: Some(1), launched: 0;
     a_loop_pass_value_is_known_only_at_launch: looping(), SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: Some(0), launched: 2;
 }
@@ -512,7 +537,7 @@ every_spelling! {
         Dry::Proven, real: None, launched: 0;
     a_page_block_on_a_false_step_position_is_empty_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 1")), |read: &String| sequence_state(read), SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: None, launched: 0;
+        Dry::Refused("body/empty"), real: None, launched: 0;
     // R3-F1.2
     an_interpolation_of_later_outputs_is_unchecked_in_every_spelling:
         OUTPUTS.map(has), |read: &String| interpolated(read), SEQUENCE,
@@ -525,19 +550,19 @@ every_spelling! {
     // the enum verdict on the later value is never drawn.
     an_enum_property_on_later_outputs_is_refused_by_discovery_and_not_judged_in_every_spelling:
         OUTPUTS.map(has), |read: &String| enum_property(read), SEQUENCE,
-        Dry::RefusedEarlier("dm.expression.evaluation_failure", &["frontmatter value"]), real: Some(1), launched: 0;
+        Dry::RefusedEarlier("expression/arguments/invalid-type", &["frontmatter value"]), real: Some(1), launched: 0;
     an_enum_property_on_a_true_step_position_passes_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 2")), |read: &String| enum_property(read), SEQUENCE,
         Dry::Proven, real: Some(0), launched: 2;
     an_enum_property_on_a_false_step_position_is_refused_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 1")), |read: &String| enum_property(read), SEQUENCE,
-        Dry::Refused("dm.schema.constraint"), real: Some(1), launched: 1;
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     // Discovery binds no `seq`, so a static member reads `null` there too:
     // arithmetic on it stops the run before any task, though the preview,
     // with the step's position bound, composes it.
     a_frontmatter_value_failing_on_an_unbound_step_position_is_refused_by_discovery_in_every_spelling:
         spellings!("index").map(|read| format!("{read} + 1")), |read: &String| frontmatter_value(read), SEQUENCE,
-        Dry::RefusedEarlier("dm.expression.evaluation_failure", &[]), real: Some(1), launched: 0;
+        Dry::RefusedEarlier("expression/invalid-type", &[]), real: Some(1), launched: 0;
     // Discovery fails only what it evaluates: the body's arithmetic on the
     // unbound position is not one, so both runs pass.
     a_body_interpolation_on_the_step_position_passes_both_runs_in_every_spelling:
@@ -553,26 +578,26 @@ every_spelling! {
     // The scan does not open an included child, so any inclusion is walked.
     an_included_frontmatter_value_failing_on_an_unbound_step_position_matches_the_real_run_in_every_spelling:
         spellings!("index").map(|read| format!("{read} + 1")), |read: &String| included_frontmatter_value(read), SEQUENCE,
-        Dry::RefusedEarlier("dm.expression.evaluation_failure", &[]), real: Some(1), launched: 0;
+        Dry::RefusedEarlier("expression/invalid-type", &[]), real: Some(1), launched: 0;
     // R3-F1.4
     an_inline_prompt_on_later_outputs_is_conditional_in_every_spelling:
         OUTPUTS.map(has), |read: &String| inline_prompt(read), SEQUENCE,
         Dry::Unchecked(&["`::block` condition"]), real: None, launched: 0;
     an_inline_prompt_on_a_false_step_position_is_empty_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 1")), |read: &String| inline_prompt(read), SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: None, launched: 0;
+        Dry::Refused("body/empty"), real: None, launched: 0;
     // Phase 1c composes a root step before any task, with its position and
     // no outputs yet, so the body is empty there; the preview of the later
     // composition stays conditional.
     a_root_body_step_on_later_outputs_is_the_probes_empty_body_in_every_spelling:
         OUTPUTS.map(has), |read: &String| root_body(read), SEQUENCE,
-        Dry::RefusedEarlier("dm.compose.empty_body", &["`::block` condition"]), real: Some(1), launched: 0;
+        Dry::RefusedEarlier("body/empty", &["`::block` condition"]), real: Some(1), launched: 0;
     a_root_body_step_on_a_true_step_position_composes_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 2")), |read: &String| root_body(read), SEQUENCE,
         Dry::Proven, real: Some(0), launched: 2;
     a_root_body_step_on_a_false_step_position_is_empty_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 1")), |read: &String| root_body(read), SEQUENCE,
-        Dry::Refused("dm.compose.empty_body"), real: Some(1), launched: 0;
+        Dry::Refused("body/empty"), real: Some(1), launched: 0;
     // R3-F1.5
     a_with_input_on_later_outputs_is_known_at_the_tasks_turn_in_every_spelling:
         OUTPUTS.map(has), |read: &String| with_input(read), SEQUENCE,
@@ -587,10 +612,10 @@ every_spelling! {
     // R3-F1.7
     a_reference_on_later_outputs_is_checked_against_the_runs_first_state_in_every_spelling:
         OUTPUTS.map(has), |read: &String| conditional_reference(read), SEQUENCE,
-        Dry::RefusedLeaving("dm.reference.missing_transclusion", &["interpolation", "transclusion"]), real: Some(1), launched: 0;
+        Dry::RefusedLeaving("transclude/missing-file", &["interpolation", "transclusion"]), real: Some(1), launched: 0;
     a_reference_on_the_step_position_is_checked_against_the_runs_first_state_in_every_spelling:
         spellings!("index").map(|read| format!("{read} == 2")), |read: &String| conditional_reference(read), SEQUENCE,
-        Dry::RefusedLeaving("dm.reference.missing_transclusion", &[]), real: Some(1), launched: 0;
+        Dry::RefusedLeaving("transclude/missing-file", &[]), real: Some(1), launched: 0;
     // R3-F1.8
     an_authored_seq_property_stays_static_in_every_spelling:
         ["fm.seq.outputs", "fm['seq'].outputs", "fm.seq['outputs']"].map(has), |read: &String| authored_seq(read), SEQUENCE,

@@ -1108,14 +1108,14 @@ fn inline_composition_parses_interactive_hint() {
 
 #[test]
 fn lifecycle_err_span_survives_raw_in_effective_frontmatter() {
-    // C1: deferring the lifecycle keys leaves `{{err.msg}}` raw in
+    // C1: deferring the lifecycle keys leaves `{{err.message}}` raw in
     // `effective_frontmatter`, and `parse_lifecycle_config` reads it raw —
     // the span the original bug collapsed to empty now survives for
     // event-time interpolation.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        &[("failure", json!({"message": "❌️ {{err.msg}}"}))],
+        &[("failure", json!({"message": "❌️ {{err.message}}"}))],
         "Do the work.",
     );
 
@@ -1125,12 +1125,12 @@ fn lifecycle_err_span_survives_raw_in_effective_frontmatter() {
     let failure = fm.get("failure").unwrap();
     assert_eq!(
         failure.get("message").unwrap(),
-        &json!("❌️ {{err.msg}}"),
+        &json!("❌️ {{err.message}}"),
         "deferred lifecycle subtree retains its raw span"
     );
     assert_eq!(
         communication_text(&prepared.lifecycle, crate::composition::lifecycle::LifecycleSignal::Failure, "message").as_deref(),
-        Some("❌️ {{err.msg}}"),
+        Some("❌️ {{err.message}}"),
         "parse_lifecycle_config sees the raw span"
     );
 }
@@ -1177,7 +1177,7 @@ fn shell_command_early_binding_resolves_at_preflight() {
 
 #[test]
 fn shell_command_late_binding_reference_rejected_at_prepare() {
-    // `{"shell": "rm {{err.msg}}"}` references a late-binding global;
+    // `{"shell": "rm {{err.message}}"}` references a late-binding global;
     // shell is resolved at pre-flight (before any event fires), so it is
     // rejected with the property path.
     let dir = TempDir::new().unwrap();
@@ -1185,7 +1185,7 @@ fn shell_command_late_binding_reference_rejected_at_prepare() {
         &dir,
         &[(
             "failure",
-            json!([{ "shell": "rm {{err.msg}}" }]),
+            json!([{ "shell": "rm {{err.message}}" }]),
         )],
         "Do the work.",
     );
@@ -1199,7 +1199,7 @@ fn shell_command_late_binding_reference_rejected_at_prepare() {
             ..
         } => {
             assert_eq!(property, "failure[0].shell.command");
-            assert_eq!(raw, "rm {{err.msg}}");
+            assert_eq!(raw, "rm {{err.message}}");
             assert!(
                 message.contains("err"),
                 "message names the late-binding root: {message}"
@@ -1315,14 +1315,14 @@ fn lifecycle_shell_approval_refuses_group_in_any_branch_while_doc_group_reads_th
 
 #[test]
 fn shell_long_form_command_late_binding_rejected_at_prepare() {
-    // Long-form `command: "rm {{err.msg}}"` is rejected the same way as
+    // Long-form `command: "rm {{err.message}}"` is rejected the same way as
     // the positional `shell: ...` form.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &[(
             "failure",
-            json!([{ "shell": { "command": "rm {{err.msg}}" } }]),
+            json!([{ "shell": { "command": "rm {{err.message}}" } }]),
         )],
         "Do the work.",
     );
@@ -1331,7 +1331,7 @@ fn shell_long_form_command_late_binding_rejected_at_prepare() {
     match err {
         CompositionError::LifecycleShellResolution { property, raw, .. } => {
             assert_eq!(property, "failure[0].shell.command");
-            assert_eq!(raw, "rm {{err.msg}}");
+            assert_eq!(raw, "rm {{err.message}}");
         }
         other => panic!("expected LifecycleShellResolution, got: {other:?}"),
     }
@@ -1578,7 +1578,7 @@ fn sequence_lifecycle_byte_grammar_keeps_late_and_forbidden_reads() {
     use darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots;
     let dir = TempDir::new().unwrap();
     for command in ["{{ last(seq.outputs) }} probe", "tool {{ last(seq.outputs) }}; tool tail",
-        "{{ derived }} probe", "{{ tool }} {{ last(seq.outputs) }} {{ err.msg }}",
+        "{{ derived }} probe", "{{ tool }} {{ last(seq.outputs) }} {{ err.message }}",
         "{{ tool }} {{ current.branch }}"] {
         let source = make_source(&dir, &[("tool", json!("tool")),
             ("derived", json!("{{ last(seq.outputs) }}")),
@@ -1587,9 +1587,9 @@ fn sequence_lifecycle_byte_grammar_keeps_late_and_forbidden_reads() {
         options.deferred_shell_roots = DeferredShellRoots::new(["seq", "loop", "group"]);
         let error = validate_document_shell_late_values(&source, &options, CompositionMode::ChainedDocument).unwrap_err();
         let text = error.to_string();
-        if command.contains("err.msg") || command.contains("current.branch") {
+        if command.contains("err.message") || command.contains("current.branch") {
             assert!(!text.contains("invalid shell template grammar"), "forbidden reads retain their earlier typed diagnosis: {error}");
-            assert!(text.contains(if command.contains("err.msg") { "err" } else { "current" }), "{error}");
+            assert!(text.contains(if command.contains("err.message") { "err" } else { "current" }), "{error}");
         } else { assert!(text.contains("invalid shell template grammar"), "{error}"); }
     }
 }
@@ -1689,7 +1689,7 @@ fn direct_composition_parses_yolo_hint() {
 /// the caller supplied setters of its own, and a caller setter still outranks
 /// it, value and origin alike.
 #[test]
-fn an_anchored_overlay_file_value_resolves_from_its_authoring_file() {
+fn a_proxy_with_file_value_resolves_from_its_authoring_file() {
     let dir = TempDir::new().unwrap();
     let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
     for (folder, marker) in [("router", "authoring"), ("target", "target"), ("", "launch")] {
@@ -1701,59 +1701,43 @@ fn an_anchored_overlay_file_value_resolves_from_its_authoring_file() {
     fs::write(&target, "---\n$schema:\n  notes: 'file(required)'\n  choice: string\nmarker: \"{{ frontmatter(notes, 'marker') }}\"\n---\nROUTE={{ marker }}\n").unwrap();
     let launch = crate::test_support::context_at(&root);
     let router = launch.for_source(root.join("router/router.md"));
-    let values: indexmap::IndexMap<String, serde_json::Value> =
-        [("notes".to_string(), json!("./notes.md"))].into_iter().collect();
+    let with = serde_json::Map::from_iter([("notes".to_string(), json!("./notes.md"))]);
 
     let prepare = |setters: Option<serde_json::Value>| {
-        let mut source = crate::composition::resolve_fixture_source(target.to_str().unwrap()).unwrap();
-        for (key, value) in &values {
-            source.markdown.frontmatter_mut().as_map_mut().insert(key.clone(), value.clone());
-        }
-        let records = crate::composition::CallerInputLayers::from_caller_overrides(setters.clone(), launch.clone()).caller_input_records;
-        let options = PrepareOptions {
-            proxy_overlay: crate::composition::AnchoredOverlay::new(values.clone(), &router),
-            set_overrides: setters,
-            caller_input_records: records,
-            ..PrepareOptions::new(launch.for_source(&target))
-        };
-        prepare_direct(&source, options).unwrap().prompt
+        let source = crate::composition::resolve_fixture_source(target.to_str().unwrap()).unwrap();
+        let inputs = crate::composition::build_child_inputs(
+            &crate::composition::DocumentInputSnapshot::new(serde_json::Map::new(), router.clone()),
+            crate::composition::CallInputs::lifecycle("proxy", Some(&with), &router),
+            &crate::composition::InvocationInputLayers::from_setters(setters.as_ref(), launch.clone()),
+        );
+        prepare_direct(&source, inputs.apply_to(PrepareOptions::new(launch.for_source(&target)))).unwrap().prompt
     };
 
     assert!(prepare(None).contains("ROUTE=authoring"), "{}", prepare(None));
     let unrelated = prepare(Some(json!({ "choice": "caller" })));
-    assert!(unrelated.contains("ROUTE=authoring"), "an unrelated caller setter must not move the overlay's origin: {unrelated}");
+    assert!(unrelated.contains("ROUTE=authoring"), "an unrelated caller setter must not move the `with` value's origin: {unrelated}");
     let pinned = prepare(Some(json!({ "notes": "notes.md" })));
     assert!(pinned.contains("ROUTE=launch"), "the caller's setter outranks `with`, from the launch directory: {pinned}");
 }
 
-/// Layering keeps each key's origin with its value: a retry's value replaces
-/// the proxy's together with its origin, and a `null` removal carries none.
+/// A retry overlay keeps each value with the file that authored it, and a
+/// `null` removal carries none.
 #[test]
-fn anchored_overlays_layer_value_and_origin_together() {
+fn a_retry_overlay_anchors_its_values_and_names_only_its_keys() {
     let dir = TempDir::new().unwrap();
-    let source_origin = crate::test_support::context_at(dir.path()).for_source(dir.path().join("source/source.md"));
-    let retry_origin = crate::test_support::context_at(dir.path()).for_source(dir.path().join("target/target.md"));
-    let proxy = crate::composition::AnchoredOverlay::new(
-        [("kept", json!("./a.md")), ("replaced", json!("./b.md")), ("removed", json!("./c.md"))]
-            .into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        &source_origin,
-    );
-    let retry = crate::composition::AnchoredOverlay::new(
+    let origin = crate::test_support::context_at(dir.path()).for_source(dir.path().join("target/target.md"));
+    let retry = crate::composition::RetryOverlay::new(
         [("replaced", json!("./d.md")), ("removed", serde_json::Value::Null)]
             .into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
-        &retry_origin,
+        &origin,
     );
 
-    let layered = proxy.layered(&retry);
-    let records = layered.input_records();
-
-    assert_eq!(layered.values()["replaced"], json!("./d.md"));
-    assert_eq!(layered.values()["removed"], serde_json::Value::Null);
-    assert_eq!(records["kept"].origin(), &source_origin);
-    assert_eq!(records["replaced"].origin(), &retry_origin);
-    assert_eq!(records["replaced"].raw(), &json!("./d.md"));
-    assert!(!records.contains_key("removed"), "a removal has no value to anchor");
-    assert_eq!(format!("{layered:?}"), r#"["kept", "replaced", "removed"]"#, "debug output names keys, never values");
+    let record = retry.input_record("replaced").expect("a value is anchored");
+    assert_eq!(record.origin(), &origin);
+    assert_eq!(record.raw(), &json!("./d.md"));
+    assert!(retry.input_record("removed").is_none(), "a removal has no value to anchor");
+    assert!(retry.supplier("absent").is_none());
+    assert_eq!(format!("{retry:?}"), r#"["replaced", "removed"]"#, "debug output names keys, never values");
 }
 
 // -- inline baseline preflight ----------------------------------------------
@@ -1820,7 +1804,7 @@ fn inline_preparation_refuses_an_indented_baseline_before_composing() {
             panic!("{entry}: expected an unstampable baseline, got {error:?}");
         };
         assert_eq!(path, &source.resolved_path, "{entry}");
-        let MarkdownError::FrontmatterTextEdit { reason } = cause.as_ref() else {
+        let MarkdownError::FrontmatterTextEdit { reason, .. } = cause.as_ref() else {
             panic!("{entry}: expected a refused frontmatter edit, got {cause:?}");
         };
         assert!(reason.contains("indented by 4 spaces"), "{entry}: {reason}");
@@ -1904,6 +1888,7 @@ fn inline_shell_preflight_refuses_an_unpermitted_prompt_command_without_a_handle
 
     let error = approve_document_shell(&source, &options, &approval, CompositionMode::InlineFrontmatterPrompt)
         .expect_err("the prompt's command is not permitted");
+    let error = without_authored_site(error);
     let CompositionError::ShellApprovalUnavailable { command, failure, .. } = error else {
         panic!("expected a no-handler approval failure, got {error:?}");
     };
@@ -1953,11 +1938,22 @@ fn refused_location(dir: &TempDir, name: &str, text: &str, mode: CompositionMode
         ..Default::default()
     };
     let options = PrepareOptions::new(crate::test_support::context_for(&source.resolved_path));
-    let error = approve_document_shell(&source, &options, &approval, mode).expect_err("no rule permits the command");
+    let error = without_authored_site(
+        approve_document_shell(&source, &options, &approval, mode).expect_err("no rule permits the command"),
+    );
     let message = error.to_string();
     match error {
         CompositionError::ShellApprovalUnavailable { source_file, line, property, .. } => (source_file, line, property, message),
         other => panic!("expected an approval refusal, got {other:?}"),
+    }
+}
+
+/// The refusal itself: a refused frontmatter command arrives wrapped with
+/// the authored property it was written in.
+fn without_authored_site(error: CompositionError) -> CompositionError {
+    match error {
+        CompositionError::WithFrontmatter { inner, .. } => *inner,
+        other => other,
     }
 }
 
@@ -2658,3 +2654,5 @@ fn a_schema_template_deferral_counts_only_in_the_preparation_that_made_it() {
     assert!(dry_run_deferred_schema(Some(&later)), "the same template, deferred again by this preparation");
     assert!(!dry_run_deferred_schema(None), "a real run");
 }
+
+mod lifecycle_call_form_shell;

@@ -114,6 +114,11 @@ pub enum ObservationKind {
     /// A glob pattern was listed; the entry is the pattern as written and
     /// the hash is of the sorted matched paths.
     Glob,
+    /// A local source file's stored declarations were used, from the last
+    /// publication of the symbol index; the file itself was not read. The
+    /// answer is as old as that publication by design, so an edit of the file
+    /// does not make it stale.
+    Indexed,
 }
 
 /// One input an expression function observed.
@@ -584,6 +589,8 @@ struct DataRuntimeInner {
     /// them, so the enclosing slot's resolution depends on them as a cold
     /// preparation's does.
     contract_slot_inputs: Mutex<HashMap<String, Arc<ContractSlotInputs>>>,
+    /// The symbol calls' opened cache and memoized scope indexes.
+    symbols: crate::markdown::compose::expression::functions::blast_radius::SymbolMemo,
 }
 
 /// What a contract's own slots observed and consumed during its preparation.
@@ -688,6 +695,20 @@ impl DataRuntime {
         self.inner.observations.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The symbol calls' request-local memo.
+    pub(crate) fn symbol_memo(&self) -> &crate::markdown::compose::expression::functions::blast_radius::SymbolMemo {
+        &self.inner.symbols
+    }
+
+    /// The background analyses this runtime's stored-only symbol queries
+    /// (an editor's) found missing since the last call, each checkout,
+    /// selection, and database once. Running one
+    /// ([`SymbolRefresh::run`](crate::blast_radius::SymbolRefresh::run))
+    /// stores what a later stored-only query then serves.
+    pub fn take_symbol_refreshes(&self) -> Vec<crate::blast_radius::SymbolRefresh> {
+        self.inner.symbols.take_refreshes()
+    }
+
     /// The current end of the observation log.
     pub fn read_mark(&self) -> ReadMark {
         ReadMark(self.observations_guard().len())
@@ -786,7 +807,7 @@ impl DataRuntime {
         let prepared = self.inner.memo.contract(key.clone(), || {
             ran = true;
             let prepare = || super::contract::prepare_contract(written, document);
-            let (((((prepared, refusal), texts), observed), slot_observations), consumed) =
+            let (((((prepared, refusal), texts), observed), slot_observations), mut consumed) =
                 crate::markdown::schemas::slots::dependencies::collect(|| {
                     capture_observations(|| {
                         simplified_schema::resolve::observed::collect(|| {
@@ -801,6 +822,7 @@ impl DataRuntime {
             // observes the same inputs.
             self.contract_observations_guard().insert(key.clone(), Arc::new(contract_observations(&observed, &texts)));
             if in_slot {
+                consumed.volatile |= !observed.search_roots.is_empty();
                 let inputs = ContractSlotInputs { observations: slot_observations, dependencies: consumed };
                 self.contract_slot_inputs_guard().insert(key.clone(), Arc::new(inputs));
             }

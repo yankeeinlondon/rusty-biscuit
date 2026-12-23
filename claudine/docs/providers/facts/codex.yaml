@@ -319,7 +319,7 @@ unmapped_native_events: []
 # from lib/src/stream/providers/codex.rs::ERROR_KEYWORDS). Sequence order IS
 # the cascade order (first substring hit wins). The repeated api_remote bucket
 # is the "late ApiRemote" second pass after Interrupted.
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/mcp/codex.md`.
 # `CODEX_HOME` names the Codex directory itself (`$CODEX_HOME/config.toml`),
 # not a parent. Live SQLite state is relocated out of the overlay separately
 # by `CODEX_SQLITE_HOME`, which resolves from the pre-overlay environment.

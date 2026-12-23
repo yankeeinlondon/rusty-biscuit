@@ -1,9 +1,19 @@
 //! Schema-driven eager-`file` value rewrite (normalization).
 //!
-//! Walks a compiled JSON Schema and rewrites every present, non-null value
-//! under an eager `format: darkmatter-file` marker to its document-relative
-//! resolved path — the same projection `relative(value)` / `dirname(value)`
-//! already produce. Pure: builds a rewritten copy and never mutates inputs.
+//! Walks a compiled JSON Schema and finds every present, non-null value
+//! under an eager `format: darkmatter-file` marker. Two callers use the walk:
+//!
+//! - the public [`EffectiveSchema::normalize_frontmatter`] rewrites each such
+//!   value to portable text (the projection `relative(value)` /
+//!   `dirname(value)` produce) and keeps no file identity;
+//! - composition ([`eager_leaf_changes`]) hands each leaf to a callback that
+//!   selects or reuses the bound file and returns its launch spelling.
+//!
+//! Either way the walk judges union arms against the original instance, never
+//! a partly rewritten copy, so a supplied value keeps its caller origin.
+//! Pure: it returns the changes and never mutates inputs.
+//!
+//! [`EffectiveSchema::normalize_frontmatter`]: super::EffectiveSchema::normalize_frontmatter
 //!
 //! The trigger is the compiled-schema marker `format: darkmatter-file` (the
 //! eager `file(eager)` arm of [`super::simplified::SimplifiedType::File`]),
@@ -33,17 +43,18 @@
 //! [`ResolutionContext`]: crate::markdown::compose::expression::ResolutionContext
 //! [`make_portable_relative`]: crate::markdown::compose::expression::path_projection::make_portable_relative
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use biscuit_file::FileReference;
 use jsonschema::Validator;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use simplified_schema::format::DARKMATTER_FILE_FORMAT;
 use super::scope::SchemaScope;
 use super::validate::{self, CallerOrigins, ValidatorCache, error_top_level_key};
+use crate::markdown::compose::ValuePathSegment;
 use crate::markdown::compose::expression::path_projection::make_portable_relative_in_context;
 use crate::markdown::compose::expression::resolve_ctx::{
     is_remote_url, normalize_path_arg, resolve_document_file_ref,
@@ -92,11 +103,11 @@ pub fn rewrite_eager_file_values(
     composition_pending: &HashSet<String>,
     request_context: &biscuit_file::FileResolutionContext,
 ) -> NormalizationOutcome {
-    let mut cache = super::SHARED_VALIDATOR_CACHE.clone();
+    let mut cache = super::document_validator_cache();
     if let Some(fallback) = fallback {
         cache = cache.with_file_ref_fallback_dir(fallback);
     }
-    let mut arms = ArmValidators::new(&cache, None, base_dir, request_context);
+    let mut arms = ArmValidators::new(&cache, None, Some(base_dir), request_context);
     rewrite_with(json_schema, instance, base_dir, composition_pending, request_context, &mut arms)
 }
 
@@ -112,14 +123,222 @@ pub(super) fn rewrite_for_effective(
     base_dir: &Path,
     composition_pending: &HashSet<String>,
 ) -> NormalizationOutcome {
-    let mut cache = super::SHARED_VALIDATOR_CACHE.clone().with_caller_origins(effective.caller_origins.clone());
+    let context = &effective.file_resolution_context;
+    let changes = eager_leaf_changes(effective, instance, base_dir, composition_pending, &mut |_, value| {
+        rewrite_file_value(value, base_dir, context)
+    });
+    apply_changes(instance, changes)
+}
+
+/// The text `leaf` gives each eager-`file` leaf of `instance` that `effective`
+/// selects, keyed by the leaf's path from the instance root.
+///
+/// The walk is [`rewrite_eager_file_values`]'s: it chooses union arms and
+/// follows references exactly as that rewrite does, judging every value in
+/// place (never a rewritten copy), so a value a caller supplied is judged from
+/// the origin its [`CallerOrigins::judging`] scope bound. `leaf` receives
+/// each selected leaf's path and authored value, and returns its new value or
+/// `None` to leave it. A root union whose accepting arms would give a leaf
+/// different text changes nothing.
+pub(crate) fn eager_leaf_changes(
+    effective: &super::EffectiveSchema,
+    instance: &Value,
+    base_dir: &Path,
+    composition_pending: &HashSet<String>,
+    leaf: &mut dyn FnMut(&[ValuePathSegment], &Value) -> Option<Value>,
+) -> LeafChanges {
+    effective_leaf_changes(effective, instance, Some(base_dir), composition_pending, leaf)
+}
+
+/// A schema default's eager leaf written over with the entry it selects from
+/// the declaring file ([`retain_selected_defaults`]).
+pub(crate) struct SelectedDefault {
+    /// The leaf's path from the instance root.
+    pub(crate) path: Vec<ValuePathSegment>,
+    /// The default's text the entry replaced.
+    pub(crate) original: Value,
+    /// The declaring file's context, which judges the entry's `match()`.
+    pub(crate) context: biscuit_file::FileResolutionContext,
+}
+
+/// Keeps each of `selected` (already written into `instance`) that an eager
+/// `file` alternative of `effective` selects, and gives every other leaf
+/// its `original` text back.
+///
+/// A default leaf is chosen by path alone, through every union alternative,
+/// so a string that only an unselected file alternative types an eager file
+/// is written over too. The arm walk of [`eager_leaf_changes`] then judges
+/// the written instance, each kept entry's `match()` from its declaring
+/// file, and a leaf it reaches through no selected file alternative is an
+/// ordinary string again. Restoring one leaf can change which arm another
+/// leaf is judged under, so the walk repeats until it restores nothing.
+pub(crate) fn retain_selected_defaults(
+    effective: &super::EffectiveSchema,
+    instance: &mut Value,
+    base_dir: Option<&Path>,
+    selected: &mut Vec<SelectedDefault>,
+) {
+    let pending = HashSet::new();
+    while !selected.is_empty() {
+        let occurrences = selected.iter().map(|leaf| (crate::markdown::compose::file_values::pointer_of(&leaf.path), leaf.context.clone()));
+        let origins = CallerOrigins::default().with_supplied_occurrences(occurrences);
+        let mut reached = HashSet::new();
+        origins.judging(instance, || {
+            effective_leaf_changes(effective, instance, base_dir, &pending, &mut |path, _| {
+                reached.insert(path.to_vec());
+                None
+            })
+        });
+        let before = selected.len();
+        selected.retain(|leaf| {
+            if reached.contains(&leaf.path) {
+                return true;
+            }
+            let pointer = crate::markdown::compose::file_values::pointer_of(&leaf.path);
+            if let Some(slot) = instance.pointer_mut(&pointer) {
+                *slot = leaf.original.clone();
+            }
+            false
+        });
+        if selected.len() == before {
+            break;
+        }
+    }
+}
+
+/// [`eager_leaf_changes`], with arms judged without a document directory
+/// when `base_dir` is `None`.
+fn effective_leaf_changes(
+    effective: &super::EffectiveSchema,
+    instance: &Value,
+    base_dir: Option<&Path>,
+    composition_pending: &HashSet<String>,
+    leaf: &mut dyn FnMut(&[ValuePathSegment], &Value) -> Option<Value>,
+) -> LeafChanges {
+    let mut cache = super::document_validator_cache().with_caller_origins(effective.caller_origins.clone());
     if let Some(fallback) = effective.file_ref_fallback_dir.as_deref() {
         cache = cache.with_file_ref_fallback_dir(fallback);
     }
     let context = &effective.file_resolution_context;
     let wrapped = super::wrapped_root_arms(&effective.json_schema);
     let mut arms = ArmValidators::new(&cache, wrapped, base_dir, context);
-    rewrite_with(&effective.json_schema, instance, base_dir, composition_pending, context, &mut arms)
+    // A value a caller supplied below a property selects its arm from its own
+    // origin, as its validation judged it.
+    effective.caller_origins.judging(instance, || {
+        Walk::new(&mut arms, &effective.json_schema, leaf).instance(instance, composition_pending)
+    })
+}
+
+/// Whether the eager `format: darkmatter-file` marker appears anywhere in
+/// `schema`: without one, [`eager_leaf_changes`] can select no leaf.
+pub(crate) fn selects_eager_files(schema: &Value) -> bool {
+    contains_eager_file_fragment(schema, schema)
+}
+
+/// Whether `root` can type the value at `path` (from the instance root) an
+/// eager `file`: some fragment a path alone reaches there, through
+/// references and every union arm, carries the eager marker itself or
+/// through its references and arms. Which arm applies is not judged, so a
+/// file-or-literal union counts.
+///
+/// A default's leaf so typed is judged as the entry it selects from the
+/// schema file that declared it, and keeps that entry only where a
+/// selected eager `file` arm reaches it ([`retain_selected_defaults`]).
+pub(crate) fn declares_eager_file_at(root: &Value, path: &[ValuePathSegment]) -> bool {
+    let mut fragments = Vec::new();
+    crate::markdown::compose::schema_validation::fragments_below(root, root, path, &[], &mut fragments);
+    let scope = SchemaScope::new(root);
+    fragments.into_iter().any(|fragment| names_eager_file(fragment, scope, &mut Vec::new()))
+}
+
+/// The string leaves at or below `at` in `instance` that `root` can type an
+/// eager `file` ([`declares_eager_file_at`]), by path from the instance root.
+pub(crate) fn eager_leaves_below(root: &Value, instance: &Value, at: &[ValuePathSegment]) -> Vec<Vec<ValuePathSegment>> {
+    fn collect(root: &Value, value: &Value, path: &mut Vec<ValuePathSegment>, found: &mut Vec<Vec<ValuePathSegment>>) {
+        match value {
+            Value::String(_) if declares_eager_file_at(root, path) => found.push(path.clone()),
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    path.push(ValuePathSegment::Index(index));
+                    collect(root, item, path, found);
+                    path.pop();
+                }
+            }
+            Value::Object(members) => {
+                for (key, member) in members {
+                    path.push(ValuePathSegment::Key(key.clone()));
+                    collect(root, member, path, found);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let node = at.iter().try_fold(instance, |node, step| match step {
+        ValuePathSegment::Key(key) => node.get(key),
+        ValuePathSegment::Index(index) => node.get(index),
+    });
+    let mut found = Vec::new();
+    if let Some(node) = node {
+        collect(root, node, &mut at.to_vec(), &mut found);
+    }
+    found
+}
+
+/// Whether `schema`, its reference target, or one of its arms is an eager
+/// `file` fragment; members and items are not entered. Each definition is
+/// entered once.
+fn names_eager_file<'a>(schema: &'a Value, scope: SchemaScope<'a>, entered: &mut Vec<*const Value>) -> bool {
+    if is_eager_file_fragment(schema) {
+        return true;
+    }
+    if let Ok(Some(target)) = scope.resolve(schema, "")
+        && !entered.contains(&std::ptr::from_ref(target))
+    {
+        entered.push(std::ptr::from_ref(target));
+        if names_eager_file(target, scope, entered) {
+            return true;
+        }
+    }
+    ["anyOf", "oneOf", "allOf"]
+        .into_iter()
+        .filter_map(|combinator| schema.get(combinator).and_then(Value::as_array))
+        .flatten()
+        .any(|arm| names_eager_file(arm, scope, entered))
+}
+
+/// Whether `schema` declares a `default` keyword anywhere, so a document
+/// under it can have defaults to prepare. A property
+/// named `default` also counts; that only costs a preparation that finds
+/// nothing.
+pub(crate) fn declares_defaults(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => map.contains_key("default") || map.values().any(declares_defaults),
+        Value::Array(items) => items.iter().any(declares_defaults),
+        _ => false,
+    }
+}
+
+/// New text for eager-`file` leaves, keyed by path from the instance root.
+pub(crate) type LeafChanges = BTreeMap<Vec<ValuePathSegment>, Value>;
+
+/// `instance` with `changes` written at their paths.
+fn apply_changes(instance: &Value, changes: LeafChanges) -> NormalizationOutcome {
+    let mut value = instance.clone();
+    let mut changed = false;
+    for (path, text) in changes {
+        let slot = path.iter().try_fold(&mut value, |node, step| match step {
+            ValuePathSegment::Key(key) => node.get_mut(key),
+            ValuePathSegment::Index(index) => node.get_mut(index),
+        });
+        if let Some(slot) = slot
+            && *slot != text
+        {
+            *slot = text;
+            changed = true;
+        }
+    }
+    NormalizationOutcome { value, changed }
 }
 
 fn rewrite_with(
@@ -130,26 +349,9 @@ fn rewrite_with(
     request_context: &biscuit_file::FileResolutionContext,
     arms: &mut ArmValidators<'_>,
 ) -> NormalizationOutcome {
-    if let Some(root_arms) = json_schema.get("anyOf").and_then(Value::as_array) {
-        return rewrite_root_union(
-            root_arms,
-            json_schema,
-            instance,
-            base_dir,
-            arms,
-            composition_pending,
-            request_context,
-        );
-    }
-    rewrite_object(
-        json_schema,
-        instance,
-        base_dir,
-        arms,
-        composition_pending,
-        request_context,
-        json_schema,
-    )
+    let changes = Walk::new(arms, json_schema, &mut |_, value| rewrite_file_value(value, base_dir, request_context))
+        .instance(instance, composition_pending);
+    apply_changes(instance, changes)
 }
 
 /// The union-arm validators of one rewrite invocation.
@@ -178,7 +380,7 @@ struct ArmValidators<'a> {
     /// The root arms as the effective schema's validators were compiled from
     /// (shared allocations whose digests the cache already holds), if known.
     wrapped_root_arms: Option<Arc<[Arc<Value>]>>,
-    base_dir: &'a Path,
+    base_dir: Option<&'a Path>,
     context: &'a biscuit_file::FileResolutionContext,
     /// By arm address, then owning property's origin: the arm's validator,
     /// or `None` for an arm without the eager marker or one that does not
@@ -196,7 +398,7 @@ impl<'a> ArmValidators<'a> {
     fn new(
         cache: &ValidatorCache,
         wrapped_root_arms: Option<Arc<[Arc<Value>]>>,
-        base_dir: &'a Path,
+        base_dir: Option<&'a Path>,
         context: &'a biscuit_file::FileResolutionContext,
     ) -> Self {
         Self {
@@ -216,10 +418,10 @@ impl<'a> ArmValidators<'a> {
         let looked_up = match wrapped {
             Some(wrapped) => self
                 .root_cache
-                .validator_for_reporting_compile(wrapped, Some(self.base_dir), self.context),
+                .validator_for_reporting_compile(wrapped, self.base_dir, self.context),
             None => self.root_cache.validator_for_reporting_compile(
                 &validate::wrap_arm_as_root_schema(arm, root),
-                Some(self.base_dir),
+                self.base_dir,
                 self.context,
             ),
         };
@@ -245,7 +447,7 @@ impl<'a> ArmValidators<'a> {
                 let cache = self.root_cache.clone().with_caller_origins(self.owner.clone());
                 Self::note(cache.validator_for_reporting_compile(
                     &super::scope::with_root_definitions(arm, root),
-                    Some(self.base_dir),
+                    self.base_dir,
                     self.context,
                 ))
             })
@@ -263,66 +465,256 @@ impl<'a> ArmValidators<'a> {
     }
 }
 
-/// Root-union pass: rewrite through each arm that accepts the
-/// (already-converted) instance, and commit only when every accepting arm
-/// produces the same result. Arms that disagree leave the instance untouched
-/// (Decision #9: "no guessing"), whatever order they are written in.
+/// The `(definition, value)` pairs a walk is currently inside: the schema
+/// a reference was followed to and the address of the value it was applied
+/// to. Both are borrowed for as long as an entry is on the stack, so their
+/// addresses identify a location.
+type ActiveReferences = Vec<(*const Value, *const Value)>;
+
+/// One walk of an instance against a compiled schema, collecting the text
+/// `leaf` gives each eager-`file` leaf it selects.
 ///
-/// Rewriting against an arm the validator never accepted would normalize a
-/// value under the wrong declaration, so only accepting arms take part.
-///
-/// A raw schema's root may declare `properties` beside its `anyOf`; those
-/// apply whichever arm accepts, so they are rewritten first and each
-/// accepting arm then rewrites that result. A generated SimplifiedSchema
-/// union declares no root `properties`, so that first pass changes nothing.
-fn rewrite_root_union(
-    root_arms: &[Value],
-    root: &Value,
-    instance: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    composition_pending: &HashSet<String>,
-    request_context: &biscuit_file::FileResolutionContext,
-) -> NormalizationOutcome {
-    let mut agreed: Option<NormalizationOutcome> = None;
-    let mut beside_arms: Option<NormalizationOutcome> = None;
-    for (index, arm) in root_arms.iter().enumerate() {
-        // A schema that fails to build cannot be a valid arm; skip it. The
-        // surrounding validator already surfaces build failures elsewhere.
-        let Some(validator) = arms.root_arm(index, arm, root) else {
-            continue;
-        };
-        if !arm_accepts(&validator, instance, composition_pending) {
-            continue;
+/// Every judgment reads the instance's own nodes: a value is never replaced
+/// by a rewritten copy before a later union or reference step judges it, so
+/// an occurrence a [`CallerOrigins::judging`] scope bound keeps its origin
+/// however deep the walk reaches it.
+struct Walk<'s, 'a, 'l> {
+    arms: &'l mut ArmValidators<'a>,
+    root: &'s Value,
+    leaf: &'l mut dyn FnMut(&[ValuePathSegment], &Value) -> Option<Value>,
+    path: Vec<ValuePathSegment>,
+    active: ActiveReferences,
+}
+
+impl<'s, 'a, 'l> Walk<'s, 'a, 'l> {
+    fn new(
+        arms: &'l mut ArmValidators<'a>,
+        root: &'s Value,
+        leaf: &'l mut dyn FnMut(&[ValuePathSegment], &Value) -> Option<Value>,
+    ) -> Self {
+        Self { arms, root, leaf, path: Vec::new(), active: Vec::new() }
+    }
+
+    /// The changes for a whole frontmatter `instance`.
+    fn instance(mut self, instance: &Value, composition_pending: &HashSet<String>) -> LeafChanges {
+        let root = self.root;
+        if let Some(root_arms) = root.get("anyOf").and_then(Value::as_array) {
+            return self.root_union(root_arms, instance, composition_pending);
         }
-        let beside_arms = beside_arms.get_or_insert_with(|| {
-            rewrite_object(root, instance, base_dir, arms, composition_pending, request_context, root)
-        });
-        let mut outcome = rewrite_object(
-            arm,
-            &beside_arms.value,
-            base_dir,
-            arms,
-            composition_pending,
-            request_context,
-            root,
-        );
-        outcome.changed |= beside_arms.changed;
-        match &agreed {
-            None => agreed = Some(outcome),
-            Some(previous) if previous.value == outcome.value => {}
-            Some(_) => {
-                return NormalizationOutcome {
-                    value: instance.clone(),
-                    changed: false,
+        let mut changes = LeafChanges::new();
+        self.object(root, instance, composition_pending, &mut changes);
+        changes
+    }
+
+    /// Root-union pass: walk each arm that accepts the (already-converted)
+    /// instance, and commit only when every accepting arm gives the same
+    /// changes. Arms that disagree change nothing (Decision #9: "no
+    /// guessing"), whatever order they are written in.
+    ///
+    /// Rewriting against an arm the validator never accepted would normalize a
+    /// value under the wrong declaration, so only accepting arms take part.
+    ///
+    /// A raw schema's root may declare `properties` beside its `anyOf`; those
+    /// apply whichever arm accepts, so they are walked first and each
+    /// accepting arm's changes are laid over them. A generated SimplifiedSchema
+    /// union declares no root `properties`, so that first pass changes nothing.
+    fn root_union(&mut self, root_arms: &'s [Value], instance: &Value, composition_pending: &HashSet<String>) -> LeafChanges {
+        let root = self.root;
+        let mut agreed: Option<LeafChanges> = None;
+        let mut beside_arms: Option<LeafChanges> = None;
+        for (index, arm) in root_arms.iter().enumerate() {
+            // A schema that fails to build cannot be a valid arm; skip it. The
+            // surrounding validator already surfaces build failures elsewhere.
+            let Some(validator) = self.arms.root_arm(index, arm, root) else {
+                continue;
+            };
+            if !arm_accepts(&validator, instance, composition_pending) {
+                continue;
+            }
+            let mut changes = match &beside_arms {
+                Some(beside) => beside.clone(),
+                None => {
+                    let mut beside = LeafChanges::new();
+                    self.object(root, instance, composition_pending, &mut beside);
+                    beside_arms = Some(beside.clone());
+                    beside
+                }
+            };
+            self.object(arm, instance, composition_pending, &mut changes);
+            match &agreed {
+                None => agreed = Some(changes),
+                Some(previous) if *previous == changes => {}
+                Some(_) => return LeafChanges::new(),
+            }
+        }
+        agreed.unwrap_or_default()
+    }
+
+    /// Non-union object pass: walk each declared property and change any
+    /// present eager-file value under it. Properties absent from the schema or
+    /// the instance are untouched.
+    fn object(&mut self, schema: &'s Value, instance: &Value, composition_pending: &HashSet<String>, changes: &mut LeafChanges) {
+        let Some(obj) = instance.as_object() else {
+            return;
+        };
+        for (name, value) in obj {
+            // Skip top-level keys still holding a `$(...)` shell expression —
+            // the post-shell re-validation will rewrite them once they expand
+            // (Decision #4).
+            if composition_pending.contains(name) {
+                continue;
+            }
+            // A root pattern key or catch-all gives its value a schema too.
+            let member_schemas = member_schemas(schema, name);
+            if member_schemas.is_empty() {
+                continue;
+            }
+            self.arms.enter_property(name);
+            self.path.push(ValuePathSegment::Key(name.clone()));
+            for prop_schema in member_schemas {
+                self.property(prop_schema, value, changes);
+            }
+            self.path.pop();
+        }
+    }
+
+    /// Walks a single property's value (or array item), descending through
+    /// nullable wrappers, references, unions, objects, and arrays to reach
+    /// any eager-file markers. Absent / null / non-string scalars never match
+    /// the eager-file marker (Decision #7).
+    ///
+    /// A local `$ref` applies its sibling keywords, then its target. A chain
+    /// that cannot be resolved (missing target, reference-only loop) changes
+    /// nothing: the validator reports it, and an unresolvable schema is never
+    /// read as permission to rewrite. Re-entering a definition already active
+    /// for the same value descends nowhere, so it changes nothing.
+    fn property(&mut self, prop_schema: &'s Value, value: &Value, changes: &mut LeafChanges) {
+        if value.is_null() {
+            return;
+        }
+        // Look through the nullable `anyOf` wrapper so a `file(eager) | null`
+        // property still triggers on its present, non-null arm.
+        let effective = unwrap_nullable_arm(prop_schema).unwrap_or(prop_schema);
+        let Ok(hops) = SchemaScope::new(self.root).chain(effective, "") else {
+            return;
+        };
+        let [through @ .., target] = hops.as_slice() else {
+            return;
+        };
+        if through.is_empty() {
+            self.shape(effective, value, changes);
+            return;
+        }
+        let location = (std::ptr::from_ref::<Value>(target), std::ptr::from_ref(value));
+        if self.active.contains(&location) {
+            return;
+        }
+        self.active.push(location);
+        for hop in through {
+            self.shape(hop, value, changes);
+        }
+        self.property(target, value, changes);
+        self.active.pop();
+    }
+
+    /// Walks `value` through the keywords of `effective` alone, ignoring any
+    /// `$ref` on it ([`Self::property`] follows references).
+    fn shape(&mut self, effective: &'s Value, value: &Value, changes: &mut LeafChanges) {
+        // Union (property-level, item-level, or an arm's own sentinel wrapper).
+        // Walk only the one validating arm that carries the eager-file marker
+        // (Decision #9: "no guessing").
+        if let Some(union_arms) = effective.get("anyOf").and_then(Value::as_array) {
+            self.property_union(union_arms, value, changes);
+            return;
+        }
+        if is_eager_file_fragment(effective) {
+            if let Some(text) = (self.leaf)(&self.path, value) {
+                changes.insert(self.path.clone(), text);
+            }
+            return;
+        }
+        if effective.get("type").and_then(Value::as_str) == Some("array")
+            && let Value::Array(items) = value
+        {
+            // A tuple position has its own schema; `items` types the rest.
+            let positions = effective.get("prefixItems").and_then(Value::as_array);
+            let rest = effective.get("items");
+            for (index, item) in items.iter().enumerate() {
+                let Some(item_schema) = positions.and_then(|positions| positions.get(index)).or(rest) else {
+                    continue;
                 };
+                self.path.push(ValuePathSegment::Index(index));
+                self.property(item_schema, item, changes);
+                self.path.pop();
+            }
+            return;
+        }
+        if let Value::Object(members) = value
+            && effective.get("type").and_then(Value::as_str).is_none_or(|kind| kind == "object")
+        {
+            for (name, member) in members {
+                for sub_schema in member_schemas(effective, name) {
+                    self.path.push(ValuePathSegment::Key(name.clone()));
+                    self.property(sub_schema, member, changes);
+                    self.path.pop();
+                }
             }
         }
     }
-    agreed.unwrap_or_else(|| NormalizationOutcome {
-        value: instance.clone(),
-        changed: false,
-    })
+
+    /// Union pass, shared by property unions and union items (`items.anyOf`):
+    /// walk only the one validating arm that contains an eager-file marker.
+    /// Zero or multiple such arms change nothing (Decision #9: "no
+    /// guessing"); an arm that merely scores closest gains no file effects.
+    ///
+    /// An arm is eligible when its compiled fragment contains
+    /// `format: darkmatter-file` anywhere, including through the definitions it
+    /// references: a scalar `file(eager)` arm, the optional
+    /// `[{const: ""}, file(eager)]` sentinel wrapper, or an object arm (inline or
+    /// a recursive type) with a nested eager field. Arms without the marker are never counted, even
+    /// if they validate, because they do not identify the value as
+    /// eager-file-typed. The eligible arm is then walked by [`Self::property`],
+    /// so object arms change only their own eager fields.
+    fn property_union(&mut self, union_arms: &'s [Value], value: &Value, changes: &mut LeafChanges) {
+        let root = self.root;
+        let mut selected: Option<&'s Value> = None;
+        for arm in union_arms {
+            let Some(validator) = self.arms.property_arm(arm, root) else {
+                continue;
+            };
+            if validator.is_valid(value) {
+                if selected.is_some() {
+                    // Ambiguous: more than one validating eager-file arm.
+                    return;
+                }
+                selected = Some(arm);
+            }
+        }
+        if let Some(arm) = selected {
+            self.property(arm, value, changes);
+        }
+    }
+}
+
+/// The schemas an object `schema` gives member `name`: its declared property,
+/// else each `patternProperties` entry whose pattern matches, else an object
+/// `additionalProperties` (a dictionary's value type).
+fn member_schemas<'s>(schema: &'s Value, name: &str) -> Vec<&'s Value> {
+    if let Some(declared) = schema.get("properties").and_then(|properties| properties.get(name)) {
+        return vec![declared];
+    }
+    let patterned: Vec<&Value> = schema
+        .get("patternProperties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(pattern, _)| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(name).unwrap_or(false)))
+        .map(|(_, fragment)| fragment)
+        .collect();
+    if !patterned.is_empty() {
+        return patterned;
+    }
+    schema.get("additionalProperties").filter(|fragment| fragment.is_object()).into_iter().collect()
 }
 
 /// Whether a root-union arm accepts the (already-converted) instance.
@@ -356,62 +748,6 @@ fn arm_accepts(
     saw_problem
 }
 
-/// Non-union object pass: walk each declared property and rewrite any
-/// present eager-file value under it. Properties absent from the schema or
-/// the instance are untouched.
-fn rewrite_object(
-    schema: &Value,
-    instance: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    composition_pending: &HashSet<String>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-) -> NormalizationOutcome {
-    let (Some(props), Some(obj)) = (
-        schema.get("properties").and_then(Value::as_object),
-        instance.as_object(),
-    ) else {
-        return NormalizationOutcome {
-            value: instance.clone(),
-            changed: false,
-        };
-    };
-
-    let mut out: Map<String, Value> = obj.clone();
-    let mut changed = false;
-    let mut active = Vec::new();
-    for (name, value) in obj {
-        // Skip top-level keys still holding a `$(...)` shell expression —
-        // the post-shell re-validation will rewrite them once they expand
-        // (Decision #4).
-        if composition_pending.contains(name) {
-            continue;
-        }
-        let Some(prop_schema) = props.get(name) else {
-            continue;
-        };
-        arms.enter_property(name);
-        if let Some(rewritten) = rewrite_property(
-            prop_schema,
-            value,
-            base_dir,
-            arms,
-            request_context,
-            root,
-            &mut active,
-        ) {
-            out.insert(name.clone(), rewritten);
-            changed = true;
-        }
-    }
-
-    NormalizationOutcome {
-        value: Value::Object(out),
-        changed,
-    }
-}
-
 /// If `schema` is one of Darkmatter's optional-property wrappers, the typed
 /// inner arm: `{"anyOf":[{"type":"null"}, <typed>]}`, or the optional `file`
 /// form `{"anyOf":[{"type":"null"}, {"const":""}, <file-typed>]}`. Any other
@@ -424,161 +760,6 @@ fn unwrap_nullable_arm(schema: &Value) -> Option<&Value> {
         [_, empty, file] if null_first && empty.get("const").and_then(Value::as_str) == Some("") => Some(file),
         _ => None,
     }
-}
-
-/// The `(definition, value)` pairs a walk is currently inside: the schema
-/// a reference was followed to and the address of the value it was applied
-/// to. Both are borrowed for as long as an entry is on the stack, so their
-/// addresses identify a location.
-type ActiveReferences = Vec<(*const Value, *const Value)>;
-
-/// Rewrites a single property's value (or array item), descending through
-/// nullable wrappers, references, unions, inline objects, and arrays to reach
-/// any eager-file markers.
-///
-/// Returns `Some(new_value)` when the value (or a nested sub-value) was
-/// rewritten, `None` to leave it untouched. Absent / null / non-string
-/// scalars never match the eager-file marker (Decision #7).
-///
-/// A local `$ref` applies its sibling keywords, then its target. A chain
-/// that cannot be resolved (missing target, reference-only loop) leaves the
-/// value untouched: the validator reports it, and an unresolvable schema is
-/// never read as permission to rewrite. Re-entering a definition already
-/// `active` for the same value descends nowhere, so it rewrites nothing.
-fn rewrite_property(
-    prop_schema: &Value,
-    value: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-    active: &mut ActiveReferences,
-) -> Option<Value> {
-    if value.is_null() {
-        return None;
-    }
-
-    // Look through the nullable `anyOf` wrapper so a `file(eager) | null`
-    // property still triggers on its present, non-null arm.
-    let effective = unwrap_nullable_arm(prop_schema).unwrap_or(prop_schema);
-
-    let hops = SchemaScope::new(root).chain(effective, "").ok()?;
-    let [through @ .., target] = hops.as_slice() else {
-        return None;
-    };
-    if through.is_empty() {
-        return rewrite_shape(effective, value, base_dir, arms, request_context, root, active);
-    }
-    let location = (std::ptr::from_ref::<Value>(target), std::ptr::from_ref(value));
-    if active.contains(&location) {
-        return None;
-    }
-    active.push(location);
-    let mut current: Option<Value> = None;
-    for hop in through {
-        let next = rewrite_shape(
-            hop,
-            current.as_ref().unwrap_or(value),
-            base_dir,
-            arms,
-            request_context,
-            root,
-            active,
-        );
-        if next.is_some() {
-            current = next;
-        }
-    }
-    let next = rewrite_property(
-        target,
-        current.as_ref().unwrap_or(value),
-        base_dir,
-        arms,
-        request_context,
-        root,
-        active,
-    );
-    active.pop();
-    next.or(current)
-}
-
-/// Rewrites `value` through the keywords of `effective` alone, ignoring any
-/// `$ref` on it ([`rewrite_property`] follows references).
-fn rewrite_shape(
-    effective: &Value,
-    value: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-    active: &mut ActiveReferences,
-) -> Option<Value> {
-    // Union (property-level, item-level, or an arm's own sentinel wrapper).
-    // Rewrite only through the one validating arm that carries the eager-file
-    // marker (Decision #9: "no guessing").
-    if let Some(union_arms) = effective.get("anyOf").and_then(Value::as_array) {
-        return rewrite_property_union(union_arms, value, base_dir, arms, request_context, root, active);
-    }
-
-    // Direct eager-file marker on the effective schema.
-    if is_eager_file_fragment(effective) {
-        return rewrite_file_value(value, base_dir, request_context);
-    }
-
-    // Array of eager-file elements: descend through `items`.
-    if effective.get("type").and_then(Value::as_str) == Some("array")
-        && let Some(items_schema) = effective.get("items")
-    {
-        return rewrite_array_items(items_schema, value, base_dir, arms, request_context, root, active);
-    }
-
-    // Inline object with declared sub-properties: descend into each present
-    // sub-property (Decision #8).
-    if effective.get("type").and_then(Value::as_str) == Some("object")
-        && let Some(sub_props) = effective.get("properties").and_then(Value::as_object)
-    {
-        return rewrite_inline_object(sub_props, value, base_dir, arms, request_context, root, active);
-    }
-
-    None
-}
-
-/// Union pass, shared by property unions and union items (`items.anyOf`):
-/// rewrite only through the one validating arm that contains an eager-file
-/// marker. Zero or multiple such arms leave the value untouched (Decision #9:
-/// "no guessing"); an arm that merely scores closest gains no file effects.
-///
-/// An arm is eligible when its compiled fragment contains
-/// `format: darkmatter-file` anywhere, including through the definitions it
-/// references: a scalar `file(eager)` arm, the optional
-/// `[{const: ""}, file(eager)]` sentinel wrapper, or an object arm (inline or
-/// a recursive type) with a nested eager field. Arms without the marker are never counted, even
-/// if they validate, because they do not identify the value as
-/// eager-file-typed. The eligible arm is then walked by [`rewrite_property`],
-/// so object arms rewrite only their own eager fields.
-fn rewrite_property_union(
-    union_arms: &[Value],
-    value: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-    active: &mut ActiveReferences,
-) -> Option<Value> {
-    let mut selected: Option<&Value> = None;
-    for arm in union_arms {
-        let Some(validator) = arms.property_arm(arm, root) else {
-            continue;
-        };
-        if validator.is_valid(value) {
-            if selected.is_some() {
-                // Ambiguous: more than one validating eager-file arm.
-                return None;
-            }
-            selected = Some(arm);
-        }
-    }
-    rewrite_property(selected?, value, base_dir, arms, request_context, root, active)
 }
 
 /// Rewrites a single present eager-file value to its document-relative resolved
@@ -636,67 +817,6 @@ fn rewrite_file_value(
     Some(Value::String(portable))
 }
 
-/// Recurses into each item of an array value via the `items` fragment. The
-/// fragment may itself be an eager-file marker (for `file(eager)[]`), an
-/// inline object, an `anyOf` of union arms (for `U[]`, decided per item), or
-/// any other recursable shape `rewrite_property` handles.
-fn rewrite_array_items(
-    items_schema: &Value,
-    value: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-    active: &mut ActiveReferences,
-) -> Option<Value> {
-    let Value::Array(items) = value else {
-        return None;
-    };
-    let mut out = Vec::with_capacity(items.len());
-    let mut changed = false;
-    for item in items {
-        match rewrite_property(items_schema, item, base_dir, arms, request_context, root, active) {
-            Some(rewritten) => {
-                out.push(rewritten);
-                changed = true;
-            }
-            None => out.push(item.clone()),
-        }
-    }
-    changed.then_some(Value::Array(out))
-}
-
-/// Recurses into the declared sub-properties of an inline object value
-/// (Decision #8). Sub-properties not declared in the schema are passed
-/// through untouched.
-fn rewrite_inline_object(
-    sub_props: &Map<String, Value>,
-    value: &Value,
-    base_dir: &Path,
-    arms: &mut ArmValidators<'_>,
-    request_context: &biscuit_file::FileResolutionContext,
-    root: &Value,
-    active: &mut ActiveReferences,
-) -> Option<Value> {
-    let Value::Object(obj) = value else {
-        return None;
-    };
-    let mut out = obj.clone();
-    let mut changed = false;
-    for (name, sub_value) in obj {
-        let Some(sub_schema) = sub_props.get(name) else {
-            continue;
-        };
-        if let Some(rewritten) =
-            rewrite_property(sub_schema, sub_value, base_dir, arms, request_context, root, active)
-        {
-            out.insert(name.clone(), rewritten);
-            changed = true;
-        }
-    }
-    changed.then_some(Value::Object(out))
-}
-
 /// Whether a compiled schema fragment carries the eager
 /// `format: darkmatter-file` marker — the sole rewrite trigger (Decision
 /// #1). The lazy `darkmatter-file-reference` marker returns `false`.
@@ -748,6 +868,20 @@ mod tests {
     /// launch `@` scope to the request repository, never to the child
     /// repository's decoy. The external document has no repository of its own,
     /// so the rewritten value is not repository-relative.
+    #[test]
+    fn any_default_keyword_needs_preparing() {
+        let nested = json!({ "properties": { "paths": { "items": {
+            "properties": { "label": { "type": "string" } },
+            "default": { "label": "x" },
+        } } } });
+        let in_defs = json!({ "$defs": { "Label": { "type": "string", "default": "x" } } });
+        let none = json!({ "properties": { "label": { "type": "string" } } });
+
+        assert!(declares_defaults(&nested));
+        assert!(declares_defaults(&in_defs));
+        assert!(!declares_defaults(&none));
+    }
+
     #[test]
     fn eager_rewrite_uses_the_launch_scope_instead_of_rediscovering_from_child() {
         let request_repo = TempDir::new().unwrap();
@@ -1533,7 +1667,7 @@ mod tests {
             "spec".to_string(),
             biscuit_file::FileResolutionContext::new(&launch),
         )]));
-        let mut arms = ArmValidators::new(&cache, None, &root, &context);
+        let mut arms = ArmValidators::new(&cache, None, Some(&root), &context);
 
         let outcome = rewrite_with(&schema, &instance, &root, &HashSet::new(), &context, &mut arms);
 
@@ -1541,6 +1675,59 @@ mod tests {
         assert_eq!(outcome.value["spec"], json!("launch/a.md"));
         let retained = arms.property_arms.values().map(Vec::len).max();
         assert_eq!(retained, Some(2), "the file arm is retained once per origin");
+    }
+
+    /// A value a caller supplied below a property is judged from its own
+    /// origin when a union reached through a reference chooses its arm, even
+    /// after a step of that chain changed a sibling. `note` is rewritten by
+    /// the reference's sibling keywords first; judging `pick` in a rewritten
+    /// copy would lose its occurrence and judge it from the document's folder,
+    /// where `./*.md` does not admit `launch/a.md`.
+    #[test]
+    fn a_supplied_value_behind_a_reference_keeps_its_origin_after_a_sibling_is_rewritten() {
+        let repo = repo_fixture();
+        let root = biscuit_file::canonicalize_simplified(repo.path()).unwrap();
+        let launch = root.join("launch");
+        std::fs::create_dir_all(&launch).unwrap();
+        std::fs::write(root.join("n.md"), "# N\n").unwrap();
+        std::fs::write(launch.join("a.md"), "# launch A\n").unwrap();
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "item": {
+                    "$ref": "#/$defs/picked",
+                    "type": "object",
+                    "properties": {"note": {"type": "string", "format": DARKMATTER_FILE_FORMAT}}
+                }
+            },
+            "$defs": {
+                "picked": {
+                    "type": "object",
+                    "properties": {"pick": {"anyOf": [
+                        {
+                            "type": "string",
+                            "format": DARKMATTER_FILE_FORMAT,
+                            "x-darkmatter-match": ["./*.md"]
+                        },
+                        {"type": "number"}
+                    ]}}
+                }
+            }
+        });
+        let launch_file = biscuit_file::to_forward_slash_string(&launch.join("a.md"));
+        let instance = json!({"item": {"note": "./n.md", "pick": launch_file}});
+        let context = biscuit_file::FileResolutionContext::new(&root);
+        let origins = CallerOrigins::new([]).with_supplied_occurrences([(
+            "/item/pick".to_string(),
+            biscuit_file::FileResolutionContext::new(&launch),
+        )]);
+        let cache = ValidatorCache::new().with_caller_origins(origins.clone());
+        let mut arms = ArmValidators::new(&cache, None, Some(&root), &context);
+
+        let outcome = origins.judging(&instance, || rewrite_with(&schema, &instance, &root, &HashSet::new(), &context, &mut arms));
+
+        assert_eq!(outcome.value["item"]["note"], json!("n.md"));
+        assert_eq!(outcome.value["item"]["pick"], json!("launch/a.md"), "the supplied value selects the file arm");
     }
 
     /// Sanity: a non-object instance (e.g. a bare string at the root) is

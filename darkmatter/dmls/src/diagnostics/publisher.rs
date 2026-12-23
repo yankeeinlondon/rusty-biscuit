@@ -26,11 +26,12 @@ impl DiagnosticsPublisher {
     pub fn publish(&self, uri: Uri, version: Option<i32>, diagnostics: Vec<Diagnostic>) {
         let params = PublishDiagnosticsParams {
             uri,
-            diagnostics,
+            diagnostics: diagnostics.into_iter().map(super::user_events::publish).collect(),
             version,
         };
         if let Ok(value) = serde_json::to_value(params) {
             let notification = Notification::new(PublishDiagnostics::METHOD.to_string(), value);
+            crate::work_counters::record_publish();
             let _ = self.sender.send(Message::Notification(notification));
         }
     }

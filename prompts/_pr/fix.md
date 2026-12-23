@@ -7,8 +7,8 @@ description: |-
 
     It never commits. Every commit goes through `commit.md`, so a verified fix is handed to it by proxy. A proxy chain can visit a document only once, which has two consequences: when `commit.md` already ran in this invocation the fix is left staged for the caller to commit, and the flow cannot return to `_pr/push.md`, so the caller runs the PR prompt again to push the fix.
 $schema:
-    base: string(required) -> the branch the pull request targets
-    report: file(required) -> the report file shared by every stage of the PR flow
+    base: string(required; eager) -> the branch the pull request targets
+    report: file(required; eager) -> the report file shared by every stage of the PR flow
     committed: boolean -> whether `commit.md` already ran in this invocation (a proxy chain can visit it only once)
 committed: false
 branch: "{{ frontmatter(report, 'branch') }}"
@@ -63,7 +63,7 @@ success:
     - warn: "attempt {{ frontmatter(report, 'fix-attempts') }} of {{ max-attempts }} did not produce a verified fix; starting a fresh attempt"
     - retry: 2
 failure:
-    message: "❌  fixing the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
+    message: "❌  fixing the local test failures on `{{branch}}` failed ({{ctx.agent}}/{{ctx.model}}: {{err.message}})"
     say: "Fixing the local test failures failed."
 ---
 

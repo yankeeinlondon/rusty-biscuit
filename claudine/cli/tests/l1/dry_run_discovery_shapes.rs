@@ -3,7 +3,7 @@
 //! document's own frontmatter `topic: "{{ has_alias('zz') }}"` (a shell
 //! probe discovery answers `false`) read by `::file ./{{ topic }}.md`. The
 //! refusal depends on the document's shape, never on the value, so the dry
-//! run reports it as the run's error (`dm.shell.failure`, "dynamic command
+//! run reports it as the run's error (`shell/malformed`, "dynamic command
 //! shape") on every route: `compose`, `inline-compose`, a sequence's root
 //! body, and a `prompt:` task. A literal `topic` is the static control both
 //! runs pass. A value the caller supplies (a task's `with:`) is data for
@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::common::{CliProcessFixture, strip_ansi};
 
-const SHAPE: &str = "dm.shell.failure";
+const SHAPE: &str = "shell/malformed";
 const NOT_CHECKED: &str = "dm.check.not_checked";
 const PROBE: &str = "{{ has_alias('zz') }}";
 
@@ -73,7 +73,17 @@ fn dry_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, Vec<(
         .iter()
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
-            (text("code"), text("severity"), text("message"))
+            let reason = if row["code"] == SHAPE {
+                assert!(row["detail"]["command"].is_string(), "{row:#}");
+                // A shell probe's refusal names the value it reads as
+                // `dependency`, a frontmatter `$( … )`'s the key as `name`.
+                let operand = if row["detail"]["reason"] == "unevaluated_dependency_shape" { "dependency" } else {
+                    assert_eq!(row["detail"]["reason"], "dynamic_command_shape", "{row:#}");
+                    "name"
+                };
+                row["detail"][operand].as_str().unwrap().to_string()
+            } else { text("message") };
+            (text("code"), text("severity"), reason)
         })
         .collect();
     (output.status.code(), rows)
@@ -95,7 +105,23 @@ enum Dry {
 }
 
 fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dry, real: i32, launched: usize) {
+    assert_paired_approving(name, files, command, dry, real, launched, None);
+}
+
+/// [`assert_paired`] with `rules` as the user's `permissions.shell-commands`.
+fn assert_paired_approving(
+    name: &str,
+    files: &[(&str, String)],
+    command: &[&str],
+    dry: Dry,
+    real: i32,
+    launched: usize,
+    rules: Option<&str>,
+) {
     let fixture = staged(name, files);
+    if let Some(rules) = rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     let (code, rows) = dry_run(&fixture, command);
     let errors: Vec<&(String, String, String)> = rows.iter().filter(|(_, severity, _)| severity == "error").collect();
     match dry {
@@ -103,10 +129,8 @@ fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dr
             assert_eq!(code, Some(2), "{rows:#?}");
             assert_eq!(errors.len(), 1, "{rows:#?}");
             assert_eq!(errors[0].0, SHAPE, "{rows:#?}");
-            assert!(errors[0].2.starts_with("dynamic command shape"), "{rows:#?}");
-            // A shell probe's refusal names `frontmatter.topic`, a frontmatter
-            // `$( … )`'s the frontmatter key 'topic'.
-            assert!(errors[0].2.contains("frontmatter.topic") || errors[0].2.contains("key 'topic'"), "{rows:#?}");
+            // The value the command's shape depends on.
+            assert!(errors[0].2.contains("topic"), "{rows:#?}");
         }
         Dry::Unchecked(check) => {
             assert_eq!(code, Some(0), "{rows:#?}");
@@ -125,7 +149,7 @@ fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dr
     assert_eq!(code, Some(real), "{stderr}");
     assert_eq!(launches(&fixture), launched, "{stderr}");
     if matches!(dry, Dry::Refused) {
-        assert!(stderr.contains("dynamic command shape"), "{stderr}");
+        assert!(stderr.contains("Shell Command Shape Is Not Known Before the Run"), "{stderr}");
     }
 }
 
@@ -233,10 +257,18 @@ fn a_prompt_task_command_reading_its_own_shell_expansion_is_the_discovery_refusa
 
 #[test]
 fn a_prompt_task_command_reading_a_literal_runs() {
-    assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.yaml", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
+    assert_paired_approving(
+        "shape-prompt-task-shell-literal",
+        &prompt_task_command("hostname"),
+        &["sequence", "seq.yaml", "--yolo"],
+        Dry::Unchecked("`::shell` directive"),
+        0,
+        1,
+        Some(&format!("prefix {PRINT_ARGUMENT}\n")),
+    );
 }
 
-const SECTION_SHAPE: &str = "dm.transclusion.pending_section_target";
+const SECTION_SHAPE: &str = "transclude/not-ready";
 const SECTION_COMMAND: &str = "$(echo ./zz.md)";
 
 fn assert_section_dependency(
@@ -259,20 +291,22 @@ fn assert_section_dependency(
     let pending: Vec<_> = rows.iter().filter(|row| row["code"] == SECTION_SHAPE).collect();
     let [row] = pending.as_slice() else { panic!("{rows:#?}") };
     assert_eq!(row["severity"], "error", "{rows:#?}");
-    assert!(row["message"].as_str().unwrap().contains(&format!("`{key}:`")), "{row:#?}");
-    assert!(row["hint"].as_str().unwrap().contains("static file reference"), "{row:#?}");
-    assert!(row["source"]["file"].as_str().unwrap().ends_with(source_file), "{row:#?}");
-    assert_eq!(row["source"]["line"].as_u64(), expected_line, "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "pending_section_target", "{row:#?}");
+    assert_eq!(row["detail"]["property"], key, "{row:#?}");
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains(&format!("`{key}:`")) && message.contains("static file reference"), "{row:#?}");
+    assert!(row["location"]["file"].as_str().unwrap().ends_with(source_file), "{row:#?}");
+    assert_eq!(row["location"]["line"].as_u64(), expected_line, "{row:#?}");
     if task {
-        assert!(row["trail"].as_array().is_some_and(|trail| trail.iter().any(|frame| frame["host"] == "task")), "{row:#?}");
+        assert!(row["trail"].as_array().is_some_and(|trail| trail.iter().any(|frame| frame["frame"] == "task")), "{row:#?}");
     }
     assert!(rows.iter().any(|row| {
         row["code"] == NOT_CHECKED && row["message"].as_str().unwrap().starts_with("not checked: transclusion")
     }), "{rows:#?}");
-    let missing: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.reference.missing_transclusion").collect();
+    let missing: Vec<_> = rows.iter().filter(|row| row["code"] == "transclude/missing-file").collect();
     assert_eq!(missing.len(), usize::from(missing_sibling), "{rows:#?}");
     if let Some(row) = missing.first() {
-        assert_eq!(row["reference"], "./missing.md", "{row:#?}");
+        assert_eq!(row["detail"]["reference"], "./missing.md", "{row:#?}");
     }
     let (code, stderr) = real_run(&fixture, args);
     assert_eq!(code, Some(1), "{stderr}");

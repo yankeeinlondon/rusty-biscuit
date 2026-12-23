@@ -13,6 +13,7 @@ pub mod frontmatter;
 pub(crate) mod observed;
 pub(crate) mod named_types;
 pub(crate) mod nested_span;
+mod required_property;
 pub mod slots;
 pub(crate) mod yaml_document;
 mod publisher;
@@ -20,3 +21,7 @@ mod scheduler;
 
 pub use publisher::DiagnosticsPublisher;
 pub use scheduler::{DiagnosticTier, DiagnosticsScheduler};
+
+pub(crate) mod user_events;
+
+pub(crate) mod document_events;

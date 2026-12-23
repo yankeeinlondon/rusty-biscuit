@@ -7,7 +7,8 @@
 //! runs, so an include that the document's own `initialize` would create is a
 //! preflight failure. These rows pin that failure — typed, side-effect free,
 //! and carrying a note that tells the author to create the file first — and
-//! pin that a sequence whose include already exists runs unchanged.
+//! pin that a sequence whose include already exists runs, its step composed
+//! from the reread after that step's own `initialize`.
 //!
 //! Sequence preflight aborts before resolving a target. The direct compose
 //! control needs an installed provider to reach its document check. The
@@ -168,9 +169,11 @@ fn a_dry_run_reports_the_same_preflight_failure_without_side_effects() {
         .filter(|diagnostic| diagnostic["severity"] == "error")
         .collect();
     assert_eq!(errors.len(), 1, "{stdout}");
-    assert_eq!(errors[0]["code"], "dm.reference.missing_transclusion", "{stdout}");
-    assert_eq!(errors[0]["message"], "file not found in `::file`", "{stdout}");
-    assert_eq!(errors[0]["reference"], GENERATED, "{stdout}");
+    assert_eq!(errors[0]["code"], "transclude/missing-file", "{stdout}");
+    assert_eq!(errors[0]["detail"]["reason"], "missing_local_target", "{stdout}");
+    assert_eq!(errors[0]["detail"]["construct"], "::file", "{stdout}");
+    assert_eq!(errors[0]["detail"]["failure"], "no-match", "{stdout}");
+    assert_eq!(errors[0]["detail"]["reference"], GENERATED, "{stdout}");
     assert_eq!(errors[0]["trail"][0]["label"], "one", "{stdout}");
     case.assert_no_side_effects(&stdout);
 }
@@ -188,7 +191,7 @@ fn a_direct_compose_missing_include_carries_no_sequence_note() {
         case.run(&["compose", document.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains(&format!("File not found: {GENERATED}")), "{output}");
+    assert!(output.contains(&format!("■ Error: Missing File for Transclusion: {GENERATED} (transclude/missing-file)")), "{output}");
     assert!(!output.contains("note:"), "{output}");
     assert_eq!(code.as_deref(), Some("composition.failed"), "{output}");
 }
@@ -220,6 +223,7 @@ mod existing_include {
     #[test]
     fn a_sequence_whose_include_exists_runs_unchanged() {
         let case = Case::new("sequence-existing-include");
+        crate::common::write_shell_permissions(case.fixture.home(), "exact mkdir -p generated && echo made > step-ran.txt\n");
         let prompt = install_provider(&case);
         seed_include(&case);
 
@@ -236,10 +240,10 @@ mod existing_include {
         let prompt = fs::read_to_string(prompt).unwrap();
         assert!(prompt.contains("TARGET-BODY"), "{prompt}");
         assert!(prompt.contains("PRE-EXISTING"), "{prompt}");
-        // Option A keeps the sequence contract: the step's prompt is composed
-        // before its `initialize` runs, so what `initialize` appends is not in
-        // this prompt. Supporting that belongs to a separate feature (OQ1).
-        assert!(!prompt.contains(GENERATED_MARKER), "{prompt}");
+        // The static preflight still requires the include to exist, but the
+        // step composes from the reread after its own `initialize`, as
+        // `compose` does, so what that event appends is in this prompt.
+        assert!(prompt.contains(GENERATED_MARKER), "{prompt}");
     }
 
     #[test]

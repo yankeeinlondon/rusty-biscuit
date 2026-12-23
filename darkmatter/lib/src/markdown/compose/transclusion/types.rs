@@ -1,6 +1,7 @@
 //! Type definitions for the transclusion phase.
 
 use crate::markdown::compose::ComposeSource;
+use crate::markdown::compose::directive_failure::DirectiveFailure;
 use biscuit_terminal::errors::SourceContext;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -124,6 +125,13 @@ pub struct BlockOptions {
     /// equal. A `false` here can only disable the child's prose
     /// interpolation; `true` never re-enables what an ancestor disabled.
     pub interpolate: bool,
+
+    /// The files bound to the `set.NAME` values, and the object-form
+    /// members, that copy a bound value whole, keyed from the child's
+    /// frontmatter root
+    /// ([`bind_setter_files`](super::engine::bind_setter_files)). The child
+    /// binds one where the setter's value won the key.
+    pub(crate) set_files: crate::markdown::compose::FileValueBindings,
 }
 
 // Hand-written because `interpolate` defaults to `true`: the prologue and
@@ -143,6 +151,28 @@ impl Default for BlockOptions {
             deferred_set_errors: Vec::new(),
             values_origin: crate::markdown::compose::OverrideOrigin::default(),
             interpolate: true,
+            set_files: Default::default(),
+        }
+    }
+}
+
+/// Why a `set=<value>` assignment's value is not an object of properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentProblem {
+    /// The value does not parse as JSON5; `parser_message` is the parser's own words.
+    NotJson5 {
+        #[allow(missing_docs)]
+        parser_message: String,
+    },
+    /// The value parses, but not as an object.
+    NotAnObject,
+}
+
+impl std::fmt::Display for AssignmentProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotJson5 { parser_message } => write!(f, "failed to parse as JSON5: {parser_message}"),
+            Self::NotAnObject => f.write_str("expected JSON5 object"),
         }
     }
 }
@@ -160,8 +190,8 @@ pub enum DeferredSetError {
     InvalidAssignment {
         /// Raw RHS as seen on the directive line (with any stripped quotes re-wrapped).
         raw: String,
-        /// Human-readable reason (e.g., "expected JSON5 object").
-        reason: String,
+        /// Why the value is not an object of properties.
+        reason: AssignmentProblem,
         /// 1-based directive line number.
         line: usize,
     },
@@ -390,6 +420,10 @@ pub struct InclusionSite {
     /// not when the supplier's position is elsewhere; `None` when the
     /// document wrote the inclusion.
     filled: Option<PathBuf>,
+    /// The authored line at `authored`, copied from the text it was located
+    /// in; `None` for a supplied value or an unproven position. Not part of
+    /// the site's equality.
+    excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>,
 }
 
 impl InclusionSite {
@@ -411,7 +445,7 @@ impl InclusionSite {
         match site {
             DirectiveSite::Body => None,
             DirectiveSite::Authored(context, opener) => {
-                Some(Self::new(context.display.clone(), Some(opener.clone())))
+                Some(Self::new(context.display.clone(), Some(opener.clone())).with_authored_text(&context.content))
             }
             DirectiveSite::Unproven => file_of(markdown).map(|file| Self::new(file, None)),
         }
@@ -425,7 +459,36 @@ impl InclusionSite {
         construct: Option<crate::findings::AuthoredConstruct>,
         supplier: Option<crate::markdown::compose::Supplier>,
     ) -> Self {
-        Self { file, authored, construct, supplier, filled: None }
+        Self { file, authored, construct, supplier, filled: None, excerpt: None }
+    }
+
+    /// This site with the line of `text`, the text its authored position was
+    /// located in, at that position, and `text` retained around it.
+    #[must_use]
+    pub(super) fn with_authored_text(mut self, text: &std::sync::Arc<str>) -> Self {
+        self.excerpt = self.authored.as_ref().and_then(|at| {
+            crate::markdown::compose::expression::DiagnosticExcerpt::anchored(
+                Some(self.file.clone()),
+                text,
+                at.range(),
+                at.line(),
+                at.column(),
+            )
+        });
+        self
+    }
+
+    /// This site showing `excerpt`, the authored line at its position, which
+    /// its producer read when it proved that position.
+    #[must_use]
+    pub(crate) fn with_excerpt(mut self, excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>) -> Self {
+        self.excerpt = excerpt;
+        self
+    }
+
+    /// The authored line at [`Self::authored`], when the site captured it.
+    pub(crate) fn excerpt(&self) -> Option<&crate::markdown::compose::expression::DiagnosticExcerpt> {
+        self.excerpt.as_ref()
     }
 
     /// This supplied section's site, filling a key of `document`.
@@ -444,7 +507,7 @@ impl InclusionSite {
 
     /// `file`, at `authored` when it is proven.
     pub fn new(file: PathBuf, authored: Option<crate::markdown::types::AuthoredSpan>) -> Self {
-        Self { file, authored, construct: None, supplier: None, filled: None }
+        Self { file, authored, construct: None, supplier: None, filled: None, excerpt: None }
     }
 
     /// Who supplied the section value, when the document did not write it.
@@ -549,6 +612,9 @@ pub enum TransclusionError {
         ctx: Box<SourceContext>,
         line: usize,
         message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: DirectiveFailure,
         caret_col: Option<usize>,
         /// A body directive's opener when `ctx` is its loaded file, which
         /// makes `line` an authored line; `None` when `line` counts the
@@ -633,6 +699,9 @@ pub enum TransclusionError {
         /// The directive's line in `ctx`.
         line: usize,
         message: String,
+        /// The syntax rule the condition broke, which an event sends in
+        /// place of `message`.
+        failure: simplified_schema::expression::SyntaxFailure,
         /// As for [`Self::ConditionEval`].
         authored: Option<crate::markdown::types::AuthoredSpan>,
     },
@@ -644,7 +713,16 @@ pub enum TransclusionError {
     UrlExecutionDisabled { url: String },
 
     #[error("Remote fetch failed for {url}: {reason}")]
-    RemoteFetchFailed { url: String, reason: String },
+    RemoteFetchFailed {
+        url: String,
+        reason: String,
+        /// Whether `reason` is the HTTP client's words or the runtime's own
+        /// verdict; an event quotes only the former.
+        cause: crate::markdown::compose::expression::RemoteCause,
+        /// The invalid configuration that refused the fetch, which a report
+        /// shows as its own finding in place of this one.
+        config: Option<Box<crate::config::load::ConfigError>>,
+    },
 
     /// The URL's host needs an approval (`permissions.network: ask`) this
     /// run did not give; composition has no prompt for it, so nothing was
@@ -659,7 +737,7 @@ pub enum TransclusionError {
         ctx: Box<SourceContext>,
         line: usize,
         raw: String,
-        reason: String,
+        reason: AssignmentProblem,
     },
 
     #[error(
@@ -742,7 +820,7 @@ fn edit_or(construct: Option<crate::findings::AuthoredConstruct>, fallback: &str
 
 /// Whether `path` was read and is not UTF-8, the files `::code` refuses. An
 /// unreadable file is not proven binary.
-fn is_binary(path: &std::path::Path) -> bool {
+pub(crate) fn is_binary(path: &std::path::Path) -> bool {
     std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
@@ -1204,7 +1282,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     Prose::escape_text(url)
                 )),
 
-            TransclusionError::RemoteFetchFailed { url, reason } => StatusBlock::new(StatusState::Error)
+            TransclusionError::RemoteFetchFailed { url, reason, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "remote fetch failed"))
                 .body(format!(
                     "Fetching <cyan>{}</cyan> failed: {}",
@@ -1232,7 +1310,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "<dim>Value:</dim> <red>{}</red>",
                         Prose::escape_text(raw)
                     )),
-                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(reason))),
+                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(&reason.to_string()))),
                 ];
 
                 StatusBlock::new(StatusState::Error)

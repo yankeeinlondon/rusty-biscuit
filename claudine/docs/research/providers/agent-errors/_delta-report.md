@@ -1,9 +1,8 @@
 # Vocabulary Delta Report — live research vs. Phase-A seeds
 
-Increment **C1** of spec `2026-07-11-provider-errors-as-data`. This is the
-order-aware reconciliation of the live 2026-07-14 research against the
-immutable Phase-A baselines. Ken accepted the complete disposition on
-2026-07-14 and authorized C2/C3.
+This report compares the live 2026-07-14 research against the immutable
+Phase-A baselines, including the order of vocabulary entries. Ken accepted the
+complete disposition on 2026-07-14 and authorized C2/C3.
 
 ## Method
 

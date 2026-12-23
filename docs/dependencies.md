@@ -7,6 +7,15 @@
 
 ## Recent Dependency Notes
 
+- `darkmatter` adds a path dependency on `tree-hugger` with only the Core
+  grammar tier (2026-12-17), and `tree-hugger` makes each of its sixteen
+  `tree-sitter-<language>` grammar crates optional behind a `lang-<name>`
+  feature, grouped as `core` and `extended` (the library default).
+  `tree-hugger-cli` selects `extended` explicitly. Every crate was already in
+  the lockfile; `md`, DMLS, Claudine, and every other package that links
+  Darkmatter gain `tree-sitter`, the seven Core grammars, `zstd`, `postcard`,
+  and `rusqlite` 0.31 (`libsqlite3-sys` 0.28, already shared by DMLS,
+  Claudine, `biscuit-icon`, and `tree-hugger`).
 - `tools/test-toolkit` adds `syn` 2 (`full`, `parsing`, `visit`) and
   `proc-macro2` 1 with `span-locations` as regular dependencies (2026-11-20)
   for `serializer_guard`, which parses a package's production source once and
@@ -240,6 +249,19 @@
   lockfile; `zstd` adds `zstd`, `zstd-safe` and `zstd-sys` (bundled C
   library). See
   [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
+
+- `tree-hugger` adds a direct `regex-syntax = "0.8"` edge (2026-12-16) to
+  escape `rstest` family names in the nextest selectors blast radius emits
+  (already in the graph; no new package), and `nextest-filtering = "=0.21.3"`
+  as a **dev-dependency**, the filterset parser of nextest 0.9.140, to check
+  those selectors against a frozen nextest listing. The dev-dependency adds
+  `guppy`, `nextest-metadata`, `target-spec`, `miette` and their dependencies
+  to the lockfile, and raises the workspace's `regex` (1.12.4),
+  `regex-syntax` (0.8.11) and `winnow` (1.0.3) to the patch releases it
+  requires. Its tests also name `guppy` and `nextest-metadata` as
+  dev-dependencies (at the versions `nextest-filtering` already brings in;
+  no new package) to compile filtersets against a fixture package graph.
+  See `tree-hugger/docs/dependencies.md`.
 
 - `tree-hugger` adds a direct `unicode-normalization = "0.1"` edge for Rust
   identifier NFC comparison. It was already present in the workspace graph;

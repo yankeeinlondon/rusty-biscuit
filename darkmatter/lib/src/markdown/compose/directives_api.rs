@@ -415,7 +415,8 @@ fn read_rest_as_target(cursor: &Cursor<'_>, trimmed: &str, base: usize) -> Optio
 ///
 /// Keys are read permissively (up to `=` or whitespace) so dotted keys
 /// (`set.name`) and flag keys (`--dir`) round-trip. Values use the shared
-/// [`Cursor::read_value`] grammar (quoted, JSON-balanced, or bare), so an option
+/// [`Cursor::read_value`] grammar (quoted, JSON-balanced, or bare through any
+/// `{{ … }}` segments), so an option
 /// value's span covers its raw source including quotes. `trimmed` is the cursor's
 /// backing slice, used to recover raw key text by offset.
 fn read_options(

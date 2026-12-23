@@ -22,7 +22,7 @@ fields themselves are defined in
 ```json
 {
   "report_schema_version": 1,
-  "schema_version": { "major": 5, "minor": 1 },
+  "schema_version": { "major": 5, "minor": 4 },
   "root_dir": "/private/tmp/sample",
   "files": [
     {
@@ -32,7 +32,7 @@ fields themselves are defined in
       "completed_capabilities": ["declarations", "flags", "documentation"],
       "symbols": [
         {
-          "schema_version": { "major": 5, "minor": 1 },
+          "schema_version": { "major": 5, "minor": 4 },
           "id": "65e1e0ed…",
           "language": "Rust",
           "kind": "Method",
@@ -50,7 +50,7 @@ fields themselves are defined in
             "file_path": "src/shapes.rs",
             "signature_text": "pub fn norm(&self) -> f64"
           },
-          "visibility": { "level": "Public", "is_test": false, "is_deprecated": false },
+          "visibility": { "level": "Public", "is_test": false, "is_runnable_test": false, "is_deprecated": false },
           "docs": { "raw_doc": "Distance from the origin." }
         }
       ]
@@ -73,7 +73,7 @@ stored analysis stay the same.)
 | Field | Meaning |
 |---|---|
 | `report_schema_version` | version of this envelope (`1`) |
-| `schema_version` | version of the records inside (`5.1`); the record format is described in [Symbol Records](../symbol-records.md) |
+| `schema_version` | version of the records inside (`5.4`); the record format is described in [Symbol Records](../symbol-records.md) |
 | `root_dir` | the scan root; every path in the report is relative to it |
 | `files` | one entry per file with at least one listed record, in path order |
 | `files[].completed_passes`, `completed_capabilities` | the analysis that was actually done for this file |
@@ -162,14 +162,15 @@ One line per selected declaration, each a complete envelope, so a saved or
 piped line is usable without the rest of the output:
 
 ```json
-{"report_schema_version":1,"schema_version":{"major":5,"minor":1},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],"record":{…}}
+{"report_schema_version":1,"schema_version":{"major":5,"minor":4},"file":"src/shapes.rs","language":"Rust","completed_passes":["Parse"],"completed_capabilities":["declarations","flags","documentation"],"record":{…}}
 ```
 
 - `report_schema_version` and `schema_version` mean what they mean in the
   `--json` envelope; `file`, `language`, `completed_passes` and
   `completed_capabilities` repeat that file's values.
 - `record` is one record, trimmed like `--json` records (no source text).
-  Like `--json`, every line carries computed `is_test` and `is_deprecated`.
+  Like `--json`, every line carries computed `is_test`, `is_runnable_test`
+  and `is_deprecated`.
 - A `classes` line's `record` is a container, and the line adds `members`:
   a **list** of that container's displayed members. The `--json` class
   report keeps a `members` **map** keyed by container ID instead, because it

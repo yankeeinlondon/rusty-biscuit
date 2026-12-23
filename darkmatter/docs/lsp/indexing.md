@@ -200,6 +200,8 @@ job on the **registry worker**, a background thread
   prepares, first runs every document job queued meanwhile. A request
   therefore waits for at most the one scope in progress, never for a whole
   pass.
+- Last of all come [host presentations](architecture.md#how-a-hosts-types-first-appear),
+  which no request or diagnostic waits for.
 - The worker is the only thread that prepares registries and runs one job
   at a time, so no two preparations ever overlap.
 
@@ -343,8 +345,11 @@ the selected one. For example, `Fields@shared/types.yaml` in
 `schemas/payload.yaml` searches `schemas/shared/types.yaml` before
 `shared/types.yaml` at the repository root. Creating the nearer file, even
 together with its `schemas/shared/` folder, is noticed on the next lookup,
-as is a nearer folder of that name being replaced by a file. A recursive `%`
-reference's search is not tracked, so a file added below it is not noticed.
+as is a nearer folder of that name being replaced by a file.
+
+A payload that a recursive `%` reference helped resolve is never kept.
+Learning whether the search would still find the same file takes the search
+itself, so that payload is resolved each time.
 
 If a schema root, a folder, or a searched location cannot be read for any
 reason other than not existing, the payload is resolved again, so the
@@ -370,13 +375,14 @@ prepared and invalidated like the registry (see
 | `workspace/didChangeWatchedFiles` for a known file | re-read; its xxHash is compared with the recorded one, and only a changed file is reclassified and its scopes prepared again |
 | a file created or deleted in a searched root, or in a folder holding a payload, import, or example | the affected registries are prepared again (no hash to compare) |
 | a file or folder created, deleted, or replaced at a location payload resolution searched, or a folder created or deleted above one | the affected registries are prepared again, so a nearer file now wins (see the example below) |
-| `textDocument/didSave` of any `.yaml` or `.yml` file (any letter case), open in the editor or not | the same as a watched change for that path |
+| a schema file, or any folder, created, changed, or deleted below a folder a recursive `%` reference searched, or a folder above one | the affected registries are prepared again, so a nearer file now wins |
+| `textDocument/didSave` of any `.yaml`, `.yml`, or `.json` file (any letter case), open in the editor or not | the same as a watched change for that path |
 | `textDocument/didOpen`, `didChange`, or `didClose` of a YAML file a [kind registry](#yaml-document-kinds) read (a definition or an import), or of a new file inside one of its roots or at a location its imports searched | that kind registry is prepared again, reading the open buffer (or, once it closes, the file); trigger registries ignore unsaved text |
 | `textDocument/didOpen`, `didChange`, or `didClose` of a YAML or JSON file a [YAML document contract](#yaml-document-contracts) read, or at a location it probed | that contract is prepared again, reading the open buffer (or, once it closes, the file) |
 | a server rescan (see below) | every registry is marked stale; each file is re-hashed on next use and keeps its class if unchanged |
 | a configuration change, or a watched `.dmls.toml`, that changes the effective configuration | every registry is marked stale |
 | a configuration notification that leaves the effective configuration as it was | no registry is marked stale and no workspace pass runs; an open document whose file-resolution context rebuilds differently (a package declared with no manifest event) is prepared again when it next needs its registry |
-| a watched package manifest (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`) or `.git/config` | every registry is marked stale, since a root can move |
+| a changed file that can move a repository's packages (`Cargo.toml`, `pnpm-workspace.yaml`, `go.work`, `.gitignore`, ...; see [Invalidation](./architecture.md#invalidation)) or `.git/config` | every registry is marked stale, since a root can move |
 
 After each of these, the registry worker works the workspace scopes out
 again from the current contexts and their package catalogs and prepares
@@ -407,9 +413,21 @@ Both locations are recorded. When you later create
 `schemas/shared/` folder alone) marks the registry stale, and the next
 preparation selects the nearer file. Deleting it falls back to the root file
 the same way. An unrelated `elsewhere/shared/types.yaml` affects nothing.
-Locations under a recursive `%` reference are not recorded, so a new file
-deep below a recursive search root is noticed only by a rescan, a
-configuration change, or a restart.
+A recursive `%` reference tries no named location, so the folders it
+searched are recorded instead. Say `schemas/payload.yaml` imports
+`Fields@%types.yaml` and the search finds `schemas/lib/deep/types.yaml`.
+
+| What is reported next | Effect |
+| --- | --- |
+| `schemas/lib/types.yaml` is created | searched again: it is nearer, so it is now selected |
+| `schemas/lib/` changed, with no file named | searched again: the folder may hold a nearer file |
+| `schemas/lib/deep/` is deleted | searched again: the selected file was in it |
+| `schemas/lib/notes.txt` is created | nothing: no search for a `.yaml` file selects it |
+| `elsewhere.yaml`, outside the searched folders, is created | nothing |
+
+The same holds for a document's own `$schema`, a YAML document's contract, a
+schema template, and a host registration. A search reads the disk, so an
+unsaved editor buffer never changes what it finds.
 
 The same searched locations feed every step, from the first probe to the
 next preparation:
@@ -435,8 +453,9 @@ flowchart TD
     Prepare --> Nearer
 ```
 
-Unsaved edits to a schema file do not affect other documents. The registry
-reads disk, so a change applies after you save.
+Unsaved edits to a trigger file, or to a file its payload imports, do not
+affect other documents. The registry reads disk, so a change applies after
+you save.
 
 ### YAML document kinds
 
@@ -524,9 +543,15 @@ noticed whether the client reports the folder or only the file inside it.
 Once the folder exists, the next preparation records that, and the watch is
 registered again from the folder's parent.
 
+A folder a recursive `%` reference searched is watched for `.yaml`, `.yml`,
+and `.json` files at any depth, not for every file, so build output below it
+causes no traffic. A searched folder inside another one is covered by it,
+and the root of the file system is never watched this way.
+
 When the client lacks that support or rejects the registration, DMLS falls
 back to the save: **every save marks every registry stale**, and each is
-prepared again, re-checking its inputs, when it is next needed. In that mode an edit made outside the editor
+prepared again, re-checking its inputs, when it is next needed. Every
+recursive `%` search is made again too. In that mode an edit made outside the editor
 (say, `git pull` changing `~/schemas/prompt.trigger.yaml`) is noticed on the
 next save of any file, or on restart. DMLS never polls.
 
@@ -559,7 +584,7 @@ A scope here is one document's registry, logged under the document's folder.
   are refreshed, and one `info` line is logged.
 
 Each skipped trigger is published as a **warning** diagnostic
-(`dm.schema.invalid_trigger`) on its trigger file, whether or not the file is
+(the typed cause classification) on its trigger file, whether or not the file is
 open, inside the workspace, or used by an open document. The diagnostic is
 published once per trigger file, however many scopes skip it, and cleared
 only when no prepared scope reports it any more, so one healthy scope never
@@ -652,11 +677,11 @@ Some diagnostics depend on which paths exist. Publishing them before the list
 is ready could report a link broken that is not. While the list is pending,
 these codes are withheld:
 
-- `dm.links.broken_path` and `dm.links.missing_anchor`
-- `dm.transclusion.broken_path` and `dm.transclusion.cycle` (`::file` and
+- `link/missing-file` and `link/missing-anchor`
+- `transclude/missing-file` and `transclude/cycle` (`::file` and
   `::code`)
-- `wiki.unresolved-target`, `wiki.ambiguous-target`, and
-  `wiki.heading-missing-in-target`
+- `link/missing-file`, `link/malformed`, and
+  `link/missing-anchor`
 
 Every other diagnostic (syntax, frontmatter, schema) publishes at once. When
 the list is installed, the open documents' diagnostics are refreshed with
@@ -726,6 +751,54 @@ parsed document's nodes and references. Typing in an open buffer therefore
 costs no path work. See
 [Rebuilding the live snapshot](./architecture.md#rebuilding-the-live-snapshot)
 for exactly what is reused.
+
+### How a document's references are found
+
+Parsing a document also collects what it refers to: Markdown links and
+images, and the HTML tags that name a file or URL (`<a>`, `<img>`,
+`<script>`, `<style>`, and so on). Every feature that follows a reference,
+from missing-file diagnostics to rename, starts from these records.
+
+The HTML tags are all found by **one scan of the document's current text**,
+however many kinds of tag it looks for. Text with no `<` in it is not scanned.
+The scan produces two things:
+
+```mermaid
+flowchart LR
+    A[Document text] --> B["One scan:<br/>HTML tags"]
+    B --> C["HTML references,<br/>grouped by kind of tag"]
+    B --> D["Inactive ranges:<br/>text a browser shows as is"]
+    A --> E["Markdown link and<br/>image readers"]
+    D --> E
+    C --> F[Reference records]
+    E --> F
+```
+
+- **References**, one group per kind of tag.
+- **Inactive ranges**, the parts of the text that only look like references.
+  In this document, a browser shows the `[old](./old.md)` as plain text,
+  because it sits inside a `<textarea>`:
+
+    ```markdown
+    See <textarea>
+
+    [old](./old.md)
+
+    </textarea> and [new](./new.md).
+    ```
+
+  `./old.md` is therefore not a reference: it is never reported missing and
+  a rename leaves it alone. `./new.md` is a reference.
+
+Each record points at the exact bytes the author wrote. Inside a quote or a
+list, a tag's text can continue on a line that starts with `> ` or spaces,
+and a file may use Windows line endings. The record's position accounts for
+all of these, so go-to-definition and a rename land on the right characters.
+
+Only HTML is found in one scan. The Markdown readers still parse the text
+themselves, as do headings, directives, and frontmatter. The code is
+`extract_html_groups` in
+[`reference/html.rs`](darkmatter/lib/src/markdown/reference/html.rs).
 
 ### Targets outside the file list
 
@@ -1255,6 +1328,7 @@ each.
 | `workspace discovery incomplete` | `warn` | a listing walk hit an error |
 | `slow request` / `request complete` | `warn` / `debug` | every request, by elapsed time |
 | `slow notification` / `notification complete` | `warn` / `debug` | every notification, by elapsed time |
+| `diagnostics batch` | `warn` / `debug` | every time pending diagnostics are published, by elapsed time |
 | `slow schema validation` / `schema validation complete` | `warn` / `debug` | every diagnostics refresh of a document with frontmatter, by its schema work |
 
 Earlier versions logged `startup index complete documents=…` after parsing
@@ -1405,7 +1479,7 @@ first appears or its reason changes, and one `info` line when no prepared
 scope skips it any more:
 
 ```text
-2026-10-17T10:02:13.552018Z  WARN dmls::overlay::registry: ignoring invalid schema trigger /Users/me/repo/schemas/prompt.trigger.yaml: not valid YAML at line 17, column 93: mapping values are not allowed in this context trigger=/Users/me/repo/schemas/prompt.trigger.yaml code=dm.schema.invalid_trigger
+2026-10-17T10:02:13.552018Z  WARN dmls::overlay::registry: ignoring invalid schema trigger /Users/me/repo/schemas/prompt.trigger.yaml: not valid YAML at line 17, column 93: mapping values are not allowed in this context trigger=/Users/me/repo/schemas/prompt.trigger.yaml code=schema/malformed
 2026-10-17T10:04:40.008163Z  INFO dmls::overlay::registry: invalid schema trigger no longer reported trigger=/Users/me/repo/schemas/prompt.trigger.yaml
 ```
 
@@ -1474,8 +1548,14 @@ code is [`request_timing.rs`](../../dmls/src/request_timing.rs) and
   until its response is sent, including any wait for the index build, the
   file list, or its document's trigger registry.
 - A **notification** has no response; it is measured until its handler
-  returns. Work it hands off (debounced diagnostics publishing, the startup
-  walk) is not included.
+  returns. Work it hands off (the startup walk, a trigger-registry
+  preparation) or leaves for later (publishing diagnostics) is not included.
+- **Publishing diagnostics** is no message's work: a flush publishes for all
+  the edits before it (see
+  [When diagnostics are published](./architecture.md#when-diagnostics-are-published)).
+  Each flush logs its own `diagnostics batch` event, a `warn` at the same
+  500 ms, with `documents` (how many open documents it was asked to check),
+  `elapsed_ms`, and the stage times below.
 - At or above **500 ms** (a constant, `SLOW_THRESHOLD`), the event is a
   `warn`: `slow request` or `slow notification`. Below it, the event is a
   `debug`: `request complete` or `notification complete`. To see every
@@ -1495,7 +1575,7 @@ code is [`request_timing.rs`](../../dmls/src/request_timing.rs) and
 | `outcome` | `ok`, `error` (an error response, including `RequestFailed`), `panic`, or `cancelled` (`RequestCanceled` or `ServerCancelled`) |
 | `cancelled` | `true`, present only when `outcome` is `cancelled` |
 | `elapsed_ms` | the measured total described above |
-| `overlay_build_ms`, `schema_assembly_ms`, `trigger_registry_ms`, `provider_chain_ms` | time in each stage; omitted for a stage that did not run |
+| `overlay_build_ms`, `schema_assembly_ms`, `trigger_registry_ms`, `provider_chain_ms`, `index_ms` | time in each stage; omitted for a stage that did not run |
 | `waited_for_file_list` | the request waited for the startup file list (today, only an index build started before the list was ready) |
 | `waited_for_index` | the request waited for an index build (the index store revalidating) |
 | `waited_for_trigger_registry` | the request waited for the registry worker to prepare its document's trigger registry |
@@ -1508,13 +1588,20 @@ elapsed_ms                       dequeue to response sent, including waits
 ├── overlay_build_ms             building the document's frontmatter overlay
 │   └── schema_assembly_ms       assembling its effective schema
 │       └── trigger_registry_ms  looking up its trigger registry (never preparing it)
-└── provider_chain_ms            running the feature's providers
+├── provider_chain_ms            running the feature's providers
+└── index_ms                     applying an opened, edited, or closed document to the index
 ```
+
+An edit's `index_ms` is not on the edit's own line. It is on whatever first
+needed the new text: the next request or notification, or else the
+`diagnostics batch` that published it.
 
 When the document is itself a schema-trigger file being authored,
 `trigger_registry_ms` is timed directly under the overlay build. A stage that
-runs more than once in one message, such as a notification that refreshes
-every open document, reports the sum of its runs. In the hover sample above,
+runs more than once for one event, such as a batch that refreshes every open
+document, reports the sum of its runs. A request that
+[reuses the document's analysis](./architecture.md#reusing-a-documents-analysis)
+has no `overlay_build_ms`, `schema_assembly_ms`, or `trigger_registry_ms`. In the hover sample above,
 almost all the time is outside every stage, and `trigger_registry_wait_ms=571`
 says it was spent waiting for the document's registry to be prepared; in the
 references sample, almost all of it is the wait for the index build.
@@ -1527,9 +1614,9 @@ or an index wait between two intervals is not included.
 
 ### Schema validation timing lines
 
-Each time DMLS publishes diagnostics for a document with frontmatter, it
-logs one event with the time its schema validation took, split into
-stages. The code is
+Each time DMLS validates the frontmatter of a document and publishes the
+result, it logs one event with the time the validation took, split into
+stages. Publishing again what was already validated logs nothing. The code is
 [`validation_timing.rs`](../../dmls/src/validation_timing.rs) and
 `refresh_diagnostics` in [`router.rs`](../../dmls/src/router.rs).
 
@@ -1541,8 +1628,10 @@ stages. The code is
 - A refresh that waits for its document's trigger registry logs nothing
   until the registry is prepared and the refresh runs; preparing the
   registry is logged by the registry worker, not here.
+- When a request validates the document before its diagnostics are
+  published, the event is logged when they are published.
 - A schema that fails to resolve still logs its event, with the stages
-  that ran, beside its usual `dm.schema.prepare` diagnostic.
+  that ran, beside its usual the typed cause classification diagnostic.
 
 ```text
 2026-10-23T10:02:11.402116Z  WARN dmls::validation_timing: slow schema validation path="/Users/me/repo/.claude/agents/review.md" matched_triggers="agent.trigger.yaml" discover_ms=0 match_ms=3 resolve_ms=96 compile_ms=268 validate_ms=4 total_ms=372 unassigned_ms=1 compile_cache="miss"

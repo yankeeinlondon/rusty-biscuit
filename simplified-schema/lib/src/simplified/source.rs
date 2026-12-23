@@ -125,7 +125,7 @@ pub enum SchemaSourceId {
     /// A schema file, by the canonical path the resolver loaded it from.
     File(std::path::PathBuf),
     /// A schema document compiled into the binary, by its repository-relative
-    /// virtual path (`darkmatter/schemas/partials/fm.yaml`). It names no
+    /// virtual path (`darkmatter/registration/partials/fm.yaml`). It names no
     /// host file: never read, watched, or reported as one.
     Embedded(String),
 }
@@ -244,6 +244,7 @@ impl LocatedDefinitionFailure {
             message: format!("{context}: {}", self.error),
             span: self.authored_span.or(self.value_span),
             source: Some(self.error),
+            parser_message: None,
         }
     }
 }
@@ -735,10 +736,10 @@ fn quote_unquoted_slot(
     source: &str,
     source_offset: usize,
 ) -> LocatedDefinitionFailure {
-    let SchemaError::Grammar { property, message, .. } = &*failure.error else {
+    let SchemaError::Grammar { property, fault, .. } = &*failure.error else {
         return failure;
     };
-    if message != super::NON_STRING_PROPERTY_NAME {
+    if (fault.rule, fault.construct) != (crate::GrammarRule::WrongShape, Some(crate::GrammarConstruct::PropertyName)) {
         return failure;
     }
     let slots = crate::slots::unquoted_slot_spans(source);
@@ -760,6 +761,7 @@ fn quote_unquoted_slot(
         message: crate::slots::quote_the_slot_message(source, &slot),
         span: 0..0,
         related: Vec::new(),
+        fault: crate::GrammarRule::SlotPosition.at(crate::GrammarConstruct::Slot).position("unquoted"),
     });
     let located = offset_span(&slot, source_offset);
     failure.authored_span = Some(located.clone());
@@ -3341,6 +3343,7 @@ fn projection_error() -> SchemaError {
         message: "could not project SimplifiedSchema expression spans through YAML source".into(),
         span: 0..0,
         related: Vec::new(),
+        fault: crate::GrammarRule::InvalidValue.at(crate::GrammarConstruct::TypeExpression),
     }
 }
 
@@ -3511,8 +3514,8 @@ mod tests {
         assert_eq!(SchemaSourceId::InlineDocument.to_string(), "the inline `$schema`");
         let file = std::path::PathBuf::from("types.yaml");
         assert_eq!(SchemaSourceId::File(file).to_string(), "`types.yaml`");
-        let embedded = SchemaSourceId::Embedded("darkmatter/schemas/partials/fm.yaml".into());
-        assert_eq!(embedded.to_string(), "embedded `darkmatter/schemas/partials/fm.yaml`");
+        let embedded = SchemaSourceId::Embedded("darkmatter/registration/partials/fm.yaml".into());
+        assert_eq!(embedded.to_string(), "embedded `darkmatter/registration/partials/fm.yaml`");
     }
 
     #[test]

@@ -30,7 +30,7 @@
 //! the network, or the request's context, and record no dependency edges.
 //!
 //! A reference in the reserved form `Name@darkmatter:<stem>` names a type of
-//! the shipped partial `darkmatter/schemas/partials/<stem>.yaml` from any
+//! the shipped partial `darkmatter/registration/partials/<stem>.yaml` from any
 //! schema, on disk or embedded, and resolves only against the shipped table.
 
 use std::{
@@ -69,10 +69,77 @@ use super::{
 };
 
 /// The schema file that declares each default a named type imported from
-/// another file supplies, keyed by the object-property path (from the
-/// schema's root) of the property the default stands in for. See
-/// [`ResolvedSchema::default_files`].
+/// another file supplies, keyed by the path (from the schema's root) of the
+/// property the default stands in for: a property name, [`DEFAULT_FILES_ITEM`]
+/// for any item of a list, a tuple position's index, or `<pattern::RE>` for a key a pattern property
+/// matches (`RE` its lowered `patternProperties` expression, which excludes
+/// the object's literal keys). Look a value path up with
+/// [`default_file_at`]. See [`ResolvedSchema::default_files`].
 pub type DefaultFiles = std::collections::BTreeMap<Vec<String>, PathBuf>;
+
+use default_origins::Found;
+pub use default_origins::{ContestedDefaults, DefaultGuard, DefaultSite, contested_default_at};
+
+/// An expanded schema, the files its imports read, and where its defaults are
+/// declared.
+type Expansion = (SchemaRoot, Vec<PathBuf>, (DefaultFiles, ContestedDefaults));
+
+/// The [`DefaultFiles`] segment standing for any item of a list. A `<…>` key
+/// is always a pattern key, so no literal property is spelled this way.
+pub const DEFAULT_FILES_ITEM: &str = "<item>";
+
+/// The [`DefaultFiles`] segment of a pattern property in an object whose
+/// literal keys are `literal_names`: `<pattern::RE>`, or `<string::RE>` for
+/// the catch-all, which only a key no other pattern matches reaches.
+fn default_files_pattern_segment(key: &PatternKey, literal_names: &[&str]) -> String {
+    match crate::simplified::convert::emitted_pattern_key(key, literal_names) {
+        Some(pattern) => format!("<pattern::{pattern}>"),
+        None => format!("<string::{}>", crate::simplified::convert::catch_all_key_pattern(literal_names)),
+    }
+}
+
+/// The file that declares the default standing in for the value at `path`
+/// (one segment per mapping key or list index, from the schema's root), if
+/// a named type imported from another file supplies it. At each step a
+/// literal key is preferred over a pattern key, and a pattern key over the
+/// catch-all, as validation applies them.
+#[must_use]
+pub fn default_file_at<'f>(files: &'f DefaultFiles, path: &[String]) -> Option<&'f PathBuf> {
+    if let Some(file) = files.get(path) {
+        return Some(file);
+    }
+    files
+        .iter()
+        .filter_map(|(key, file)| default_segments_rank(key, path).map(|rank| (rank, file)))
+        .min_by(|(left, _), (right, _)| left.cmp(right))
+        .map(|(_, file)| file)
+}
+
+/// How closely the [`DefaultFiles`] key stands for the value path, segment
+/// by segment (lower is closer), or `None` when it does not.
+fn default_segments_rank(key: &[String], path: &[String]) -> Option<Vec<u8>> {
+    if key.len() != path.len() {
+        return None;
+    }
+    key.iter().zip(path).map(|(written, step)| default_segment_rank(written, step)).collect()
+}
+
+/// How closely the [`DefaultFiles`] segment `written` stands for the value
+/// step `step` (lower is closer), or `None` when it does not.
+fn default_segment_rank(written: &str, step: &str) -> Option<u8> {
+    let matches = |pattern: &str| fancy_regex::Regex::new(pattern).is_ok_and(|regex| regex.is_match(step).unwrap_or(false));
+    if written == step {
+        Some(0)
+    } else if written == DEFAULT_FILES_ITEM {
+        (!step.is_empty() && step.bytes().all(|byte| byte.is_ascii_digit())).then_some(0)
+    } else if let Some(pattern) = written.strip_prefix("<pattern::").and_then(|rest| rest.strip_suffix('>')) {
+        matches(pattern).then_some(1)
+    } else if let Some(pattern) = written.strip_prefix("<string::").and_then(|rest| rest.strip_suffix('>')) {
+        matches(pattern).then_some(2)
+    } else {
+        None
+    }
+}
 
 /// The product of resolving a document's `$schema`.
 ///
@@ -136,12 +203,19 @@ pub struct ResolvedSchema {
     /// [`ResolvedSchema::origin`] names, by the property path the default
     /// stands in for. Expansion inlines a named type without a trace of its
     /// file, so this is how a problem with an inserted default names the
-    /// file to repair. A default the schema itself declares is absent (its
-    /// file is `origin`'s), as is one inside a list's items, below a
-    /// pattern key, or in a shipped or embedded namespace, which no file
-    /// holds. Where union arms declare the same path, the first arm's file
-    /// is kept.
+    /// file to repair; a list's items and a pattern key's values are keyed as
+    /// [`DefaultFiles`] describes, so look a value path up with
+    /// [`default_file_at`]. A default the schema itself declares is absent
+    /// (its file is `origin`'s), as is one in a shipped or embedded
+    /// namespace, which no file holds. Where union arms declare the same
+    /// path, the first arm's file is kept, and
+    /// [`ResolvedSchema::contested_defaults`] says which arm's applies.
     pub default_files: DefaultFiles,
+
+    /// The paths union arms default from different files; consult
+    /// [`contested_default_at`] with the completed value before
+    /// [`ResolvedSchema::default_files`].
+    pub contested_defaults: ContestedDefaults,
 }
 
 /// Resolves a frontmatter `$schema` value into a JSON Schema.
@@ -405,8 +479,14 @@ pub fn resolve_namespace_payload(
     request_context: &biscuit_file::FileResolutionContext,
     shipped: ShippedSources,
 ) -> Result<ResolvedSchema, SchemaError> {
-    let refuse = |message: String| SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span: None };
-    let root: YamlValue = serde_yaml_ng::from_str(text).map_err(|error| refuse(error.to_string()))?;
+    let refuse = |message: String| SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span: None, parser_message: None };
+    let root: YamlValue = serde_yaml_ng::from_str(text).map_err(|error| SchemaError::SchemaDocument {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+        source: None,
+        span: None,
+        parser_message: Some(error.to_string()),
+    })?;
     let Some(payload) = root.get("$schema").filter(|value| value.is_mapping()) else {
         return Err(refuse("a namespace's `$schema` must be one mapping".into()));
     };
@@ -427,14 +507,22 @@ pub struct PreparedNamespaceDocument {
     pub resolved: ResolvedSchema,
 }
 
-/// Why [`prepare_namespace_document`] refused a namespace file.
+/// Why [`prepare_namespace_document`] or
+/// [`prepare_embedded_namespace_document`] refused a namespace file.
 #[derive(Debug)]
 pub enum NamespaceDocumentError {
     /// The envelope, a label, or the payload or `types` grammar is invalid
-    /// ([`crate::parse_namespace_schema_document`]); located by its span.
+    /// ([`crate::parse_namespace_schema_document`]); located by its span. A
+    /// `categories:` entry, or an annotation its effective schema or local
+    /// `types` carry that the list does not name, is a
+    /// [`SchemaError::NamespaceCategory`] located at its own sites.
     Invalid(SchemaError),
     /// `$schema` does not resolve.
     Unresolved(SchemaError),
+    /// A private `types` declaration does not resolve, though `$schema`
+    /// (which does) never uses it. [`resolve_namespace_document`] leaves
+    /// this unchecked.
+    UnresolvedTypes(SchemaError),
     /// `$schema` resolved to something other than one object.
     NotOneObject,
 }
@@ -444,16 +532,17 @@ impl std::fmt::Display for NamespaceDocumentError {
         match self {
             Self::Invalid(error) => write!(formatter, "the namespace schema is invalid: {error}"),
             Self::Unresolved(error) => write!(formatter, "the namespace's `$schema` does not resolve: {error}"),
+            Self::UnresolvedTypes(error) => write!(formatter, "the namespace's `types` do not resolve: {error}"),
             Self::NotOneObject => formatter.write_str("the namespace's `$schema` must be one object"),
         }
     }
 }
 
-/// Admits the `kind: namespace-schema` file at `path` (text `text`) and
-/// resolves its value: the one check every reader of a namespace file runs,
-/// so a host's registration and a direct check of the file (`md schema
-/// validate`, the editor) refuse the same files. Reserved-name checks on
-/// the namespace are the host's. `Ok(None)` when `text` does not claim
+/// The whole check of the `kind: namespace-schema` file at `path` (text
+/// `text`): [`resolve_namespace_document`], then [`check_declared_types`],
+/// so a direct check of the file (`md schema validate`, the editor) refuses
+/// what a host's registration does. Reserved-name checks on the namespace
+/// are the host's. `Ok(None)` when `text` does not claim
 /// `kind: namespace-schema`.
 ///
 /// ## Errors
@@ -465,15 +554,134 @@ pub fn prepare_namespace_document(
     request_context: &biscuit_file::FileResolutionContext,
     shipped: ShippedSources,
 ) -> Result<Option<PreparedNamespaceDocument>, NamespaceDocumentError> {
+    let prepared = resolve_namespace_document(text, path, request_context, shipped)?;
+    if prepared.as_ref().is_some_and(|prepared| prepared.document.local_types.is_some()) {
+        check_declared_types(text, path, request_context, shipped).map_err(NamespaceDocumentError::UnresolvedTypes)?;
+    }
+    Ok(prepared)
+}
+
+/// [`prepare_namespace_document`] without its check of unused `types`
+/// declarations, for a host that runs [`check_declared_types`] on every
+/// kind of member itself, at a time of its own choosing.
+///
+/// ## Errors
+///
+/// [`NamespaceDocumentError`], never
+/// [`UnresolvedTypes`](NamespaceDocumentError::UnresolvedTypes).
+pub fn resolve_namespace_document(
+    text: &str,
+    path: &Path,
+    request_context: &biscuit_file::FileResolutionContext,
+    shipped: ShippedSources,
+) -> Result<Option<PreparedNamespaceDocument>, NamespaceDocumentError> {
     let Some(document) = crate::parse_namespace_schema_document(text, path).map_err(NamespaceDocumentError::Invalid)? else {
         return Ok(None);
     };
-    let resolved =
-        resolve_namespace_payload(text, path, request_context, shipped).map_err(NamespaceDocumentError::Unresolved)?;
+    let own = SchemaSourceId::File(path.to_path_buf());
+    let resolve = || resolve_namespace_payload(text, path, request_context, shipped);
+    // With a list, the annotations are stamped and the texts resolution
+    // reads are kept, so a refusal is located without reading again.
+    let (resolved, reads) = if document.categories.is_some() {
+        buffers::recording(|| namespace_categories::stamping(own.clone(), resolve))
+    } else {
+        (resolve(), Vec::new())
+    };
+    let resolved = resolved.map_err(NamespaceDocumentError::Unresolved)?;
     let Some(SchemaRoot::Single(shape)) = resolved.simplified.clone() else {
         return Err(NamespaceDocumentError::NotOneObject);
     };
-    Ok(Some(PreparedNamespaceDocument { document, shape, resolved }))
+    let prepared = PreparedNamespaceDocument { document, shape, resolved };
+    let shipped_documents = shipped.documents();
+    let lookup = |source: &SchemaSourceId| match source {
+        SchemaSourceId::File(file) => reads
+            .iter()
+            .find(|(read, _)| read == file || canonical_path(read) == *file)
+            .map(|(_, text)| Arc::clone(text)),
+        // A `Name@<namespace>:stem` import is never recorded as a read.
+        SchemaSourceId::Embedded(virtual_path) => shipped_documents
+            .iter()
+            .find(|document| document.path == virtual_path)
+            .map(|document| Arc::from(document.text)),
+        SchemaSourceId::InlineDocument => None,
+    };
+    finish_namespace_categories(&prepared, &namespace_categories::PreparedTexts { own, own_file: path, own_text: text, lookup: &lookup })?;
+    Ok(Some(prepared))
+}
+
+/// The one category verdict of a prepared namespace, on every preparation
+/// path ([`namespace_categories`]).
+fn finish_namespace_categories(
+    prepared: &PreparedNamespaceDocument,
+    texts: &namespace_categories::PreparedTexts<'_>,
+) -> Result<(), NamespaceDocumentError> {
+    namespace_categories::verdict(&prepared.document, &prepared.shape, &prepared.resolved.definitions, texts)
+        .map_err(NamespaceDocumentError::Invalid)
+}
+
+/// [`prepare_namespace_document`] for a namespace compiled into a binary:
+/// the file at virtual path `path` (text `text`) admitted and resolved in
+/// `mode`, with its imports found among `documents` and expanded with
+/// `sharing`. Nothing is read from the disk. `path` need not be one of
+/// `documents`, so a host can keep its namespaces from being imported.
+///
+/// Every `types` declaration is resolved and lowered too, including one
+/// `$schema` never uses.
+///
+/// ## Errors
+///
+/// [`NamespaceDocumentError`]; text that does not claim
+/// `kind: namespace-schema` is [`NamespaceDocumentError::Invalid`].
+pub fn prepare_embedded_namespace_document(
+    text: &str,
+    path: &str,
+    documents: &[EmbeddedDocument<'_>],
+    sharing: Sharing,
+    shipped: ShippedSources,
+    mode: PreparationMode<'_>,
+) -> Result<PreparedNamespaceDocument, NamespaceDocumentError> {
+    let document = crate::simplified::parse_namespace_schema_document_with_mode(text, path, mode)
+        .map_err(NamespaceDocumentError::Invalid)?
+        .ok_or_else(|| {
+            NamespaceDocumentError::Invalid(SchemaError::SchemaDocument {
+                path: PathBuf::from(path),
+                message: "not a namespace schema (`kind: namespace-schema`)".into(),
+                source: None,
+                span: None,
+                parser_message: None,
+            })
+        })?;
+    let local_types = document.local_types.as_ref();
+    let payload = SchemaRoot::Single(document.schema.clone());
+    let own = SchemaSourceId::Embedded(path.to_string());
+    let lower = || lower_embedded_schema(payload, local_types, path, documents, "", sharing, shipped, mode);
+    let lowered = if document.categories.is_some() { namespace_categories::stamping(own.clone(), lower) } else { lower() };
+    let (resolved, _) = lowered.map_err(NamespaceDocumentError::Unresolved)?;
+    if let Some(types) = local_types {
+        let root = SchemaSourcePath::root().property("types");
+        let declared = SchemaRoot::Single(types.clone());
+        lower_embedded_at(declared, local_types, &root, path, documents, "", sharing, shipped, mode)
+            .map_err(NamespaceDocumentError::UnresolvedTypes)?;
+    }
+    let Some(SchemaRoot::Single(shape)) = resolved.simplified.clone() else {
+        return Err(NamespaceDocumentError::NotOneObject);
+    };
+    let prepared = PreparedNamespaceDocument { document, shape, resolved };
+    let shipped_documents = shipped.documents();
+    let lookup = |source: &SchemaSourceId| match source {
+        SchemaSourceId::Embedded(virtual_path) => documents
+            .iter()
+            .find(|document| document.path == virtual_path)
+            .map(|document| document.text)
+            .or_else(|| shipped_documents.iter().find(|document| document.path == virtual_path).map(|document| document.text))
+            .map(Arc::from),
+        _ => None,
+    };
+    finish_namespace_categories(
+        &prepared,
+        &namespace_categories::PreparedTexts { own, own_file: Path::new(path), own_text: text, lookup: &lookup },
+    )?;
+    Ok(prepared)
 }
 
 /// A trigger's `types` table as the named types its payload resolves with.
@@ -676,7 +884,7 @@ fn resolve_inline_mapping(
         context: Box::new(request_context.clone()),
     };
     let mut example_sites = ExampleSites::default();
-    let (mut schema, imports, default_files) = expand_imports(
+    let (mut schema, imports, (default_files, contested_defaults)) = expand_imports(
         schema,
         local_types,
         base_dir,
@@ -717,6 +925,7 @@ fn resolve_inline_mapping(
         searched: searched.into_iter().collect(),
         advisories: Vec::new(),
         default_files,
+        contested_defaults,
     })
 }
 
@@ -997,6 +1206,7 @@ pub fn check_declared_types(
         message: error.to_string(),
         source: None,
         span: None,
+        parser_message: Some(error.to_string()),
     })?;
     let Some(types) = root.get("types").filter(|types| !types.is_null()) else {
         return Ok(Vec::new());
@@ -1059,7 +1269,7 @@ pub(crate) fn resolve_root_union(
     let mut any_of: Vec<Value> = Vec::with_capacity(items.len());
     let mut all_simplified_arms: Option<Vec<SchemaArm>> = Some(Vec::with_capacity(items.len()));
     let mut imports: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut default_files = DefaultFiles::new();
+    let mut arm_defaults: Vec<default_origins::RootArm> = Vec::with_capacity(items.len());
     let mut examples: BTreeSet<PathBuf> = BTreeSet::new();
     let mut referenced_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut searched: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1087,7 +1297,7 @@ pub(crate) fn resolve_root_union(
                     schema_roots: schema_roots.to_vec(),
                     context: Box::new(request_context.clone()),
                 };
-                let (mut arm_schema, arm_imports, arm_default_files) = expand_imports(
+                let (mut arm_schema, arm_imports, (arm_files, arm_contested)) = expand_imports(
                     arm_schema,
                     local_types,
                     base_dir,
@@ -1101,9 +1311,7 @@ pub(crate) fn resolve_root_union(
                     shipped,
                 )?;
                 imports.extend(arm_imports);
-                for (path, file) in arm_default_files {
-                    default_files.entry(path).or_insert(file);
-                }
+                arm_defaults.push(default_origins::RootArm { own: None, files: arm_files, contested: arm_contested });
                 let site = crate::slots::ExpansionSite { base_dir, schema_roots, request_context, shipped };
                 match crate::slots::apply_active_to_arm(&mut arm_schema, &mut definitions, &site) {
                     Ok(late) => {
@@ -1161,6 +1369,11 @@ pub(crate) fn resolve_root_union(
                     }
                     Err(error) => return Err(error),
                 };
+                arm_defaults.push(default_origins::RootArm {
+                    own: resolved.origin.file().map(Path::to_path_buf),
+                    files: resolved.default_files.clone(),
+                    contested: resolved.contested_defaults.clone(),
+                });
                 imports.extend(resolved.imports.iter().cloned());
                 examples.extend(resolved.examples.iter().cloned());
                 referenced_files.extend(resolved.referenced_files.iter().cloned());
@@ -1211,6 +1424,7 @@ pub(crate) fn resolve_root_union(
     for index in deferred_arms {
         super::scope::fold_definitions(&mut root_defs, &mut any_of[index]);
     }
+    let (default_files, contested_defaults) = default_origins::join_root_union(arm_defaults, &any_of, &root_defs, None);
     let mut root = Map::new();
     root.insert(
         "$schema".into(),
@@ -1232,6 +1446,7 @@ pub(crate) fn resolve_root_union(
         searched: searched.into_iter().collect(),
         advisories: advisories.into_iter().collect(),
         default_files,
+        contested_defaults,
     })
 }
 
@@ -1493,6 +1708,10 @@ pub mod observed {
         pub read: BTreeSet<PathBuf>,
         /// Every location probed, present or absent.
         pub searched: BTreeSet<PathBuf>,
+        /// Every folder a recursive (`%`) reference searched. Any file
+        /// created below one may be selected the next time, though its
+        /// location is not in [`Self::searched`].
+        pub search_roots: BTreeSet<PathBuf>,
         /// One entry per schema source opened from the disk, in order and
         /// normalized like [`Self::read`]; a read served by an open buffer
         /// is not an open. Test instrumentation for read-once contracts.
@@ -1531,11 +1750,27 @@ pub mod observed {
         resolve()
     }
 
-    /// Records locations a schema-file selection probed.
-    pub(super) fn record_probes(probed: &[PathBuf]) {
+    /// Records locations a schema-file selection probed, and the folders it
+    /// searched.
+    pub(super) fn record_probes(probed: &[PathBuf], search_roots: &[PathBuf]) {
         FRAMES.with_borrow_mut(|frames| {
             for frame in frames.iter_mut() {
                 frame.searched.extend(probed.iter().cloned());
+            }
+        });
+        record_search_roots(search_roots.iter().cloned());
+    }
+
+    /// Records folders a recursive reference searched.
+    pub(crate) fn record_search_roots(roots: impl Iterator<Item = PathBuf>) {
+        FRAMES.with_borrow_mut(|frames| {
+            if frames.is_empty() {
+                return;
+            }
+            for root in roots {
+                for frame in frames.iter_mut() {
+                    frame.search_roots.insert(root.clone());
+                }
             }
         });
     }
@@ -1596,6 +1831,7 @@ fn load_schema_from_path_in_context(
         message: format!("not UTF-8 text: {error}"),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     if is_json_schema_path(path) {
         return parse_referenced_json_schema(path, text);
@@ -1692,6 +1928,7 @@ pub(crate) fn classify_yaml_schema_text(path: &Path, text: &str) -> Result<Stand
         message,
         source: None,
         span: None,
+        parser_message: None,
     })
 }
 
@@ -1765,6 +2002,17 @@ fn is_json_schema_dialect_uri(value: &str) -> bool {
         .any(|prefix| value.starts_with(prefix))
 }
 
+/// A schema document whose text the JSON parser refused, quoting it.
+fn json_syntax_error(path: &Path, parser: String) -> SchemaError {
+    SchemaError::SchemaDocument {
+        path: path.to_path_buf(),
+        message: format!("invalid JSON: {parser}"),
+        source: None,
+        span: None,
+        parser_message: Some(parser),
+    }
+}
+
 /// Classifies JSON text as a `$schema` target: one strict JSON object whose
 /// `$schema` is exactly [`DRAFT_2020_12_DIALECT`] and which satisfies that
 /// dialect's meta-schema (checked offline). Performs no I/O.
@@ -1788,11 +2036,12 @@ pub(crate) fn classify_json_schema_text(path: &Path, text: &str) -> Result<Value
         message,
         source: None,
         span: None,
+        parser_message: None,
     };
-    if let Some(message) = crate::coercion::content_error(crate::coercion::ContentFormat::Json, text) {
-        return Err(document_error(message));
+    if let Some(parser) = crate::coercion::content_parser_message(crate::coercion::ContentFormat::Json, text) {
+        return Err(json_syntax_error(path, parser));
     }
-    let value: Value = serde_json::from_str(text).map_err(|error| document_error(format!("invalid JSON: {error}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| json_syntax_error(path, error.to_string()))?;
     crate::numeric::admit_json_text_numbers(text).map_err(|error| document_error(error.to_string()))?;
     let not_schema = |reason| SchemaError::NotASchemaDocument {
         path: path.to_path_buf(),
@@ -1813,10 +2062,7 @@ pub(crate) fn classify_json_schema_text(path: &Path, text: &str) -> Result<Value
         });
     }
     if let Err(error) = jsonschema::draft202012::meta::validate(&value) {
-        return Err(SchemaError::InvalidJsonSchema {
-            path: path.to_path_buf(),
-            message: format!("at `{}`: {error}", error.instance_path()),
-        });
+        return Err(SchemaError::invalid_json_schema(path, error.instance_path().to_string(), &error.to_string()));
     }
     Ok(value)
 }
@@ -1835,6 +2081,7 @@ fn parse_referenced_json_schema(path: &Path, text: &str) -> Result<ResolvedSchem
         searched: Vec::new(),
         advisories: Vec::new(),
         default_files: DefaultFiles::new(),
+        contested_defaults: ContestedDefaults::new(),
     })
 }
 
@@ -1854,7 +2101,7 @@ fn resolve_standalone_schema(
             let mut searched = BTreeSet::new();
             let mut definitions = DefinitionTable::default();
             let mut example_sites = ExampleSites::default();
-            let (mut schema, imports, default_files) = expand_document_imports(
+            let (mut schema, imports, (default_files, contested_defaults)) = expand_document_imports(
                 schema,
                 local_types,
                 file_dir,
@@ -1892,6 +2139,7 @@ fn resolve_standalone_schema(
                 searched: searched.into_iter().collect(),
                 advisories: Vec::new(),
                 default_files,
+                contested_defaults,
             })
         }
         SchemaRoot::Union(arms) => {
@@ -1961,6 +2209,7 @@ pub fn prepare_embedded_schema_with_mode(
         message: message.to_string(),
         source: None,
         span: None,
+        parser_message: None,
     };
     let document = embedded::find(documents, path)
         .ok_or_else(|| unsupported("not a registered embedded schema document"))?;
@@ -2029,6 +2278,7 @@ pub fn prepare_embedded_yaml_schema_with_mode(
         message: "not a registered embedded schema document".into(),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     let standalone = parse_standalone_schema_document_with_mode(document.text, Path::new(path), mode)?
         .filter(|standalone| standalone.envelope == StandaloneSchemaEnvelope::YamlSchema)
@@ -2039,6 +2289,7 @@ pub fn prepare_embedded_yaml_schema_with_mode(
             message: "an embedded definition cannot be a whole-file reference".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     };
     lower_embedded_schema(schema, standalone.local_types.as_ref(), path, documents, "", Sharing::Automatic, shipped, mode)
@@ -2218,6 +2469,7 @@ pub(crate) fn prepare_embedded_inline_with_types(
             message: "an embedded inline schema cannot be a root union".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     lower_embedded_schema(schema, local_types, importer, documents, bundle, Sharing::Automatic, shipped, mode)
@@ -2256,6 +2508,7 @@ pub fn prepare_embedded_catalog_declaration_with_mode(
             message: "an embedded inline schema cannot be a root union".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     lower_embedded_schema(schema, None, importer, documents, "", sharing, shipped, mode)
@@ -2275,7 +2528,25 @@ fn lower_embedded_schema(
     shipped: ShippedSources,
     mode: PreparationMode<'_>,
 ) -> Result<(ResolvedSchema, Vec<PathBuf>), SchemaError> {
-    let lower = |schema| lower_embedded_schema_once(schema, local_types, path, documents, bundle, sharing, shipped, mode);
+    let root = if local_types.is_some() { SchemaSourcePath::root().property("$schema") } else { SchemaSourcePath::root() };
+    lower_embedded_at(schema, local_types, &root, path, documents, bundle, sharing, shipped, mode)
+}
+
+/// [`lower_embedded_schema`] for a declaration authored at `root` in the
+/// document at `path`.
+#[allow(clippy::too_many_arguments)]
+fn lower_embedded_at(
+    schema: SchemaRoot,
+    local_types: Option<&SchemaShape>,
+    root: &SchemaSourcePath,
+    path: &str,
+    documents: &[EmbeddedDocument<'_>],
+    bundle: &str,
+    sharing: Sharing,
+    shipped: ShippedSources,
+    mode: PreparationMode<'_>,
+) -> Result<(ResolvedSchema, Vec<PathBuf>), SchemaError> {
+    let lower = |schema| lower_embedded_schema_once(schema, local_types, root, path, documents, bundle, sharing, shipped, mode);
     // Without an import nothing is stored, so there is nothing to replay
     // and the schema is not copied for one.
     if !schema_has_imports(&schema) {
@@ -2284,11 +2555,12 @@ fn lower_embedded_schema(
     presentation::in_authored_order(|| lower(schema.clone()), is_preparation_failure)
 }
 
-/// [`lower_embedded_schema`] without the authored-order replay.
+/// [`lower_embedded_at`] without the authored-order replay.
 #[allow(clippy::too_many_arguments)]
 fn lower_embedded_schema_once(
     schema: SchemaRoot,
     local_types: Option<&SchemaShape>,
+    root: &SchemaSourcePath,
     path: &str,
     documents: &[EmbeddedDocument<'_>],
     bundle: &str,
@@ -2302,7 +2574,7 @@ fn lower_embedded_schema_once(
         local_types,
         Path::new(""),
         DefNamespace::Embedded(path.to_string()),
-        &if local_types.is_some() { SchemaSourcePath::root().property("$schema") } else { SchemaSourcePath::root() },
+        root,
         NamespaceSource::Embedded { documents, bundle, mode },
         sharing,
         // Embedded imports resolve lexically in the table and probe no disk.
@@ -2319,6 +2591,7 @@ fn lower_embedded_schema_once(
             message: "an embedded schema cannot contain `{{ … }}` slots".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     let json_schema = to_json_schema_with_definitions(&schema, &definitions)?;
@@ -2328,6 +2601,7 @@ fn lower_embedded_schema_once(
             message: "an embedded schema cannot reference `example(...)` artifacts".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     reads.push(PathBuf::from(path));
@@ -2342,6 +2616,7 @@ fn lower_embedded_schema_once(
         searched: Vec::new(),
         advisories: Vec::new(),
         default_files: DefaultFiles::new(),
+        contested_defaults: ContestedDefaults::new(),
     };
     Ok((resolved, reads))
 }
@@ -2467,7 +2742,7 @@ pub(crate) fn resolve_standalone_root_union(
 ) -> Result<ResolvedSchema, SchemaError> {
     let mut any_of = Vec::with_capacity(arms.len());
     let mut simplified_arms = Vec::with_capacity(arms.len());
-    let mut default_files = DefaultFiles::new();
+    let mut arm_defaults: Vec<default_origins::RootArm> = Vec::with_capacity(arms.len());
     let mut all_simplified = true;
     let mut imports = BTreeSet::new();
     let mut examples = BTreeSet::new();
@@ -2484,7 +2759,7 @@ pub(crate) fn resolve_standalone_root_union(
             SchemaArm::Inline(shape) => {
                 let schema = SchemaRoot::Single(shape.clone());
                 let mut example_sites = ExampleSites::default();
-                let (mut schema, arm_imports, arm_default_files) = expand_document_imports(
+                let (mut schema, arm_imports, (arm_files, arm_contested)) = expand_document_imports(
                     schema,
                     local_types,
                     base_dir,
@@ -2498,9 +2773,11 @@ pub(crate) fn resolve_standalone_root_union(
                     shipped,
                 )?;
                 imports.extend(arm_imports);
-                for (path, file) in arm_default_files {
-                    default_files.entry(path).or_insert(file);
-                }
+                arm_defaults.push(default_origins::RootArm {
+                    own: Some(canonical_path(path)),
+                    files: arm_files,
+                    contested: arm_contested,
+                });
                 let site = crate::slots::ExpansionSite { base_dir, schema_roots, request_context, shipped };
                 match crate::slots::apply_active_to_arm(&mut schema, &mut definitions, &site) {
                     Ok(late) => {
@@ -2557,6 +2834,11 @@ pub(crate) fn resolve_standalone_root_union(
                     }
                     Err(error) => return Err(error),
                 };
+                arm_defaults.push(default_origins::RootArm {
+                    own: resolved.origin.file().map(Path::to_path_buf),
+                    files: resolved.default_files.clone(),
+                    contested: resolved.contested_defaults.clone(),
+                });
                 imports.extend(resolved.imports.iter().cloned());
                 examples.extend(resolved.examples.iter().cloned());
                 referenced_files.extend(resolved.referenced_files.iter().cloned());
@@ -2592,6 +2874,7 @@ pub(crate) fn resolve_standalone_root_union(
     for index in deferred_arms {
         super::scope::fold_definitions(&mut root_defs, &mut any_of[index]);
     }
+    let (default_files, contested_defaults) = default_origins::join_root_union(arm_defaults, &any_of, &root_defs, Some(canonical_path(path).as_path()));
     let mut root = Map::new();
     root.insert(
         "$schema".into(),
@@ -2612,6 +2895,7 @@ pub(crate) fn resolve_standalone_root_union(
         searched: searched.into_iter().collect(),
         advisories: advisories.into_iter().collect(),
         default_files,
+        contested_defaults,
     })
 }
 
@@ -2633,14 +2917,13 @@ pub(crate) fn parse_raw_json_schema(path: &Path, bytes: &[u8]) -> Result<Resolve
         message,
         source: None,
         span: None,
+        parser_message: None,
     };
     let text = std::str::from_utf8(bytes).map_err(|error| document_error(format!("not UTF-8 text: {error}")))?;
-    if let Some(message) =
-        crate::coercion::content_error(crate::coercion::ContentFormat::Json, text)
-    {
-        return Err(document_error(message));
+    if let Some(parser) = crate::coercion::content_parser_message(crate::coercion::ContentFormat::Json, text) {
+        return Err(json_syntax_error(path, parser));
     }
-    let value: Value = serde_json::from_str(text).map_err(|error| document_error(format!("invalid JSON: {error}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| json_syntax_error(path, error.to_string()))?;
     crate::numeric::admit_json_text_numbers(text).map_err(|error| document_error(error.to_string()))?;
     if !value.is_object() {
         return Err(SchemaError::NotASchemaDocument {
@@ -2660,6 +2943,7 @@ pub(crate) fn parse_raw_json_schema(path: &Path, bytes: &[u8]) -> Result<Resolve
         searched: Vec::new(),
         advisories: Vec::new(),
         default_files: DefaultFiles::new(),
+        contested_defaults: ContestedDefaults::new(),
     })
 }
 
@@ -2719,7 +3003,7 @@ struct Namespace {
 #[derive(Default)]
 struct DefaultWalk {
     visiting: Vec<DefKey>,
-    memo: HashMap<DefKey, Vec<(Vec<String>, PathBuf)>>,
+    memo: HashMap<DefKey, Vec<Found>>,
 }
 
 /// Drives eager, bounded, cycle-checked expansion of `Name@file` imports over
@@ -2801,6 +3085,10 @@ struct ImportEngine<'a> {
     /// Each composition target's assembled members, by definition and the
     /// depth it was assembled at (a shallower assembly has more depth left).
     assembled_cache: HashMap<(DefKey, usize), Arc<composition::Assembled>>,
+    /// Whether each expanded atom's `category(...)` annotations are stamped
+    /// with the file that wrote them: only while a namespace with a
+    /// `categories:` list is prepared ([`namespace_categories`]).
+    stamp_categories: bool,
 }
 
 /// Where an expansion reads the namespaces its imports name. This is all that
@@ -2850,6 +3138,7 @@ impl<'a> ImportEngine<'a> {
             template_gate: crate::slots::reads::current_gate(),
             composition_stack: Vec::new(),
             assembled_cache: HashMap::new(),
+            stamp_categories: namespace_categories::stamped_namespace().is_some(),
         }
     }
 }
@@ -3076,7 +3365,7 @@ fn expand_document_imports(
     definitions: &mut DefinitionTable,
     example_sites: &mut ExampleSites,
     shipped: ShippedSources,
-) -> Result<(SchemaRoot, Vec<PathBuf>, DefaultFiles), SchemaError> {
+) -> Result<Expansion, SchemaError> {
     let source = NamespaceSource::Files {
         schema_roots: schema_roots.to_vec(),
         context: Box::new(request_context.clone()),
@@ -3247,11 +3536,28 @@ fn expand_imports(
     definitions: &mut DefinitionTable,
     example_sites: &mut ExampleSites,
     shipped: ShippedSources,
-) -> Result<(SchemaRoot, Vec<PathBuf>, DefaultFiles), SchemaError> {
+) -> Result<Expansion, SchemaError> {
     let mut schema = schema;
+    let types_root = SchemaSourcePath::root().property("types");
+    // A namespace being prepared stamps its own annotations, even when
+    // nothing is imported, under the carrier that wrote them.
+    let stamped_types;
+    let local_types = match namespace_categories::stamped_namespace() {
+        Some(own) if matches!(key, DefNamespace::TriggerPayload(_)) || key.source_id() == own => {
+            let payload_root = if root.segments().is_empty() { SchemaSourcePath::root().property("$schema") } else { root.clone() };
+            if let SchemaRoot::Single(shape) = &mut schema {
+                namespace_categories::stamp_shape(shape, &own, &payload_root);
+            }
+            stamped_types = local_types.cloned().map(|mut types| {
+                namespace_categories::stamp_shape(&mut types, &own, &types_root);
+                types
+            });
+            stamped_types.as_ref()
+        }
+        _ => local_types,
+    };
     // The document's own declarations keep their examples as written; a
     // definition inlined from a file records its own when it is rehomed.
-    let types_root = SchemaSourcePath::root().property("types");
     if let Some(types) = local_types {
         example_sites.read_shape(types, &key.source_id(), &types_root);
     }
@@ -3271,7 +3577,7 @@ fn expand_imports(
         crate::slots::stamp_root_origin(&mut schema, file);
     }
     if !schema_has_imports(&schema) {
-        return Ok((schema, Vec::new(), DefaultFiles::new()));
+        return Ok((schema, Vec::new(), Default::default()));
     }
     // `@this` resolves against the document's own (unexpanded) named types.
     // `schema` is consumed by expansion below, so this is the one copy.
@@ -3500,6 +3806,7 @@ impl ImportEngine<'_> {
                     .into(),
                 span: 0..0,
                 related: Vec::new(),
+                fault: crate::GrammarRule::Duplicate.at(crate::GrammarConstruct::Suggest),
             });
         }
         Ok(FlatUnion { arms: out, markers })
@@ -3507,10 +3814,15 @@ impl ImportEngine<'_> {
 
     fn expand_atom(
         &mut self,
-        atom: PropertyAtom,
+        mut atom: PropertyAtom,
         current: &Namespace,
         path: &SchemaSourcePath,
     ) -> Result<ExpandedDef, SchemaError> {
+        // Stamped before a use-site postfix merges into an imported
+        // definition, so each annotation keeps the file that wrote it.
+        if self.stamp_categories {
+            namespace_categories::stamp_atom(&mut atom, &current.key.source_id(), path);
+        }
         let PropertyAtom {
             ty,
             is_array,
@@ -3584,9 +3896,10 @@ impl ImportEngine<'_> {
 
     /// The schema file declaring each default of `schema` (authored, not
     /// yet expanded, in `current`) that a named type imported from another
-    /// file supplies; see [`ResolvedSchema::default_files`]. Runs after
-    /// expansion, so every namespace it names is already loaded and selected.
-    fn default_files(&mut self, schema: &SchemaRoot, current: &Namespace) -> DefaultFiles {
+    /// file supplies, and the paths union arms default from different files;
+    /// see [`ResolvedSchema::default_files`]. Runs after expansion, so every
+    /// namespace it names is already loaded and selected.
+    fn default_files(&mut self, schema: &SchemaRoot, current: &Namespace) -> (DefaultFiles, ContestedDefaults) {
         let shapes: Vec<&SchemaShape> = match schema {
             SchemaRoot::Single(shape) => vec![shape],
             SchemaRoot::Union(arms) => arms
@@ -3597,104 +3910,141 @@ impl ImportEngine<'_> {
                 })
                 .collect(),
         };
-        let mut found = Vec::new();
         let mut walk = DefaultWalk::default();
-        for shape in shapes {
-            self.shape_default_files(shape, current, &mut walk, &mut found);
-        }
-        let own = current.key.file();
-        let mut out = DefaultFiles::new();
-        // The first declaration of a path wins, as the first union arm's
-        // default does when candidates are compared.
-        for (path, file) in found {
-            if Some(file.as_path()) != own {
-                out.entry(path).or_insert(file);
-            }
-        }
-        out
+        let found = shapes.iter().flat_map(|shape| self.shape_default_files(shape, current, &mut walk)).collect();
+        default_origins::tables(found, current.key.file())
     }
 
-    /// Appends the defaults declared below `shape`, in `current`, to `out`,
-    /// each keyed by its object-property path relative to `shape`.
-    fn shape_default_files(
-        &mut self,
-        shape: &SchemaShape,
-        current: &Namespace,
-        walk: &mut DefaultWalk,
-        out: &mut Vec<(Vec<String>, PathBuf)>,
-    ) {
+    /// The defaults declared below `shape`, in `current`, each keyed by its
+    /// object-property path relative to `shape`.
+    fn shape_default_files(&mut self, shape: &SchemaShape, current: &Namespace, walk: &mut DefaultWalk) -> Vec<Found> {
         if shape.composition.is_some() {
             // The winners, each in the file that declared it, under the
             // receiving names.
             let assembled = self.walk_members(shape, current, &SchemaSourcePath::root());
-            for (name, member) in &assembled.literals {
-                let mut nested = Vec::new();
-                for atom in def_atoms(&member.def) {
-                    self.atom_default_files(atom, &member.namespace, walk, &mut nested);
+            let literal_names: Vec<&str> = assembled.literals.keys().map(String::as_str).collect();
+            let members = assembled
+                .literals
+                .iter()
+                .map(|(name, member)| (name.clone(), member))
+                .chain(assembled.patterns.iter().map(|(key, member)| (default_files_pattern_segment(key, &literal_names), member)))
+                .collect::<Vec<_>>();
+            let mut out = Vec::new();
+            for (name, member) in members {
+                let found = self.union_default_files(def_atoms(&member.def), &member.namespace, walk);
+                out.extend(found.into_iter().map(|found| found.under(&name)));
+            }
+            return out;
+        }
+        let literal_names: Vec<&str> = shape.properties.keys().map(String::as_str).collect();
+        let members = shape
+            .properties
+            .iter()
+            .map(|(name, def)| (name.clone(), def))
+            .chain(shape.pattern_keys.iter().map(|pattern| (default_files_pattern_segment(&pattern.key, &literal_names), &pattern.def)));
+        let mut out = Vec::new();
+        for (name, def) in members.collect::<Vec<_>>() {
+            let found = self.union_default_files(def_atoms(def), current, walk);
+            out.extend(found.into_iter().map(|found| found.under(&name)));
+        }
+        out
+    }
+
+    /// The defaults of the alternatives `atoms` of one value. Where they
+    /// declare a path from different files, each keeps its alternative's
+    /// schema.
+    fn union_default_files(&mut self, atoms: &[PropertyAtom], current: &Namespace, walk: &mut DefaultWalk) -> Vec<Found> {
+        let mut arms: Vec<Vec<Found>> = atoms.iter().map(|atom| self.atom_default_files(atom, current, walk)).collect();
+        let contested = default_origins::contested_paths(&arms);
+        if !contested.is_empty() {
+            for (atom, found) in atoms.iter().zip(&mut arms) {
+                // An alternative that cannot be lowered alone stays
+                // unguarded, which keeps arm order.
+                if let Some(schema) = self.arm_guard(atom, current) {
+                    default_origins::guard_arm(found, &contested, &schema, true);
                 }
-                out.extend(nested.into_iter().map(|(mut path, file)| {
-                    path.insert(0, name.clone());
-                    (path, file)
-                }));
             }
-            return;
         }
-        for (name, def) in &shape.properties {
-            let mut nested = Vec::new();
-            for atom in def_atoms(def) {
-                self.atom_default_files(atom, current, walk, &mut nested);
-            }
-            out.extend(nested.into_iter().map(|(mut path, file)| {
-                path.insert(0, name.clone());
-                (path, file)
-            }));
-        }
+        arms.into_iter().flatten().collect()
+    }
+
+    /// `atom`, written in `current`, lowered on its own as the guard of its
+    /// alternative.
+    fn arm_guard(&self, atom: &PropertyAtom, current: &Namespace) -> Option<Arc<Value>> {
+        let NamespaceSource::Files { schema_roots, context } = &self.source else {
+            return None;
+        };
+        let source = NamespaceSource::Files { schema_roots: schema_roots.clone(), context: context.clone() };
+        let types = SchemaShape { properties: current.named_types.properties.clone(), ..SchemaShape::default() };
+        let mut shape = SchemaShape::default();
+        shape.properties.insert(default_origins::GUARD_KEY.to_string(), PropertyDef::Single(atom.clone()));
+        let mut definitions = DefinitionTable::default();
+        let (schema, ..) = expand_imports(
+            SchemaRoot::Single(shape),
+            Some(&types),
+            &current.base_dir,
+            current.key.clone(),
+            &SchemaSourcePath::root(),
+            source,
+            Sharing::Off,
+            &mut BTreeSet::new(),
+            &mut definitions,
+            &mut ExampleSites::default(),
+            self.shipped,
+        )
+        .ok()?;
+        to_json_schema_with_definitions(&schema, &definitions).ok().map(Arc::new)
     }
 
     /// [`Self::shape_default_files`] for one atom: the empty path is the
     /// atom's own default. A definition's declarations come before the use
     /// site's, as merged constraints keep the inherited default's origin. A
-    /// list's items have no object-property path and are skipped, as is a
-    /// definition already being walked (a cycle).
-    fn atom_default_files(
-        &mut self,
-        atom: &PropertyAtom,
-        current: &Namespace,
-        walk: &mut DefaultWalk,
-        out: &mut Vec<(Vec<String>, PathBuf)>,
-    ) {
-        if atom.is_array {
-            return;
-        }
-        match &atom.ty {
-            TypeExpr::InlineObject(shape) => self.shape_default_files(shape, current, walk, out),
-            TypeExpr::Union(arms) => {
-                for arm in arms {
-                    self.atom_default_files(arm, current, walk, out);
+    /// list's items are under [`DEFAULT_FILES_ITEM`] (an item's own default
+    /// too; the list's is the empty path). A definition already being walked
+    /// (a cycle) is skipped.
+    fn atom_default_files(&mut self, atom: &PropertyAtom, current: &Namespace, walk: &mut DefaultWalk) -> Vec<Found> {
+        let mut value = match &atom.ty {
+            TypeExpr::InlineObject(shape) => self.shape_default_files(shape, current, walk),
+            TypeExpr::Union(arms) => self.union_default_files(arms, current, walk),
+            TypeExpr::Imported { name, reference } => match self.resolve_namespace(reference, current, &SchemaSourcePath::root()) {
+                Ok(target) => self.definition_default_files(&target, name, walk),
+                Err(_) => Vec::new(),
+            },
+            // A position's defaults are under its index.
+            TypeExpr::Tuple(tuple) => {
+                let mut value = Vec::new();
+                for (index, element) in tuple.elements.iter().enumerate() {
+                    let found = self.union_default_files(def_atoms(&element.def), current, walk);
+                    value.extend(found.into_iter().map(|found| found.under(&index.to_string())));
                 }
+                value
             }
-            TypeExpr::Imported { name, reference } => {
-                if let Ok(target) = self.resolve_namespace(reference, current, &SchemaSourcePath::root()) {
-                    out.extend(self.definition_default_files(&target, name, walk));
-                }
+            _ => Vec::new(),
+        };
+        let declares = |constraints: &[Constraint]| constraints.iter().any(|constraint| matches!(constraint, Constraint::Default(_)));
+        // One alternative declaring a path twice (inherited, then at the use
+        // site) keeps the inherited declaration.
+        let declare = |value: &mut Vec<Found>| {
+            if !value.iter().any(|found| found.path.is_empty()) {
+                value.push(Found::declared(current.key.file().map(Path::to_path_buf)));
             }
-            _ => {}
+        };
+        if declares(&atom.constraints) {
+            declare(&mut value);
         }
-        if let Some(file) = current.key.file()
-            && atom.constraints.iter().any(|constraint| matches!(constraint, Constraint::Default(_)))
-        {
-            out.push((Vec::new(), file.to_path_buf()));
+        if !atom.is_array {
+            return value;
         }
+        let mut out: Vec<Found> = value.into_iter().map(|found| found.under(DEFAULT_FILES_ITEM)).collect();
+        if declares(&atom.array_constraints) {
+            out.push(Found::declared(current.key.file().map(Path::to_path_buf)));
+        }
+        out
     }
 
     /// The defaults the named type `name` of `target` declares, relative to
     /// its value, found once per definition.
-    fn definition_default_files(
-        &mut self,
-        target: &Namespace,
-        name: &str,
-        walk: &mut DefaultWalk,
-    ) -> Vec<(Vec<String>, PathBuf)> {
+    fn definition_default_files(&mut self, target: &Namespace, name: &str, walk: &mut DefaultWalk) -> Vec<Found> {
         let frame = DefKey::new(target.key.clone(), name);
         if let Some(found) = walk.memo.get(&frame) {
             return found.clone();
@@ -3705,15 +4055,9 @@ impl ImportEngine<'_> {
         if walk.visiting.contains(&frame) {
             return Vec::new();
         }
-        let atoms: Vec<PropertyAtom> = match def {
-            PropertyDef::Single(atom) => vec![atom.clone()],
-            PropertyDef::Union(arms) => arms.clone(),
-        };
+        let atoms: Vec<PropertyAtom> = def_atoms(def).to_vec();
         walk.visiting.push(frame.clone());
-        let mut found = Vec::new();
-        for atom in &atoms {
-            self.atom_default_files(atom, target, walk, &mut found);
-        }
+        let found = self.union_default_files(&atoms, target, walk);
         walk.visiting.pop();
         walk.memo.insert(frame, found.clone());
         found
@@ -3960,12 +4304,14 @@ impl ImportEngine<'_> {
                 message: format!("embedded import `{trimmed}`: {reason}"),
                 source: None,
                 span: None,
+                parser_message: None,
             })?;
             let document = embedded::find(self.shipped.documents(), &target).ok_or_else(|| SchemaError::SchemaDocument {
                 path: PathBuf::from(importer),
                 message: format!("embedded import `{trimmed}`: `{target}` is not a shipped schema document"),
                 source: None,
                 span: None,
+                parser_message: None,
             })?;
             return self.shipped_namespace(document.path);
         }
@@ -4074,6 +4420,7 @@ impl ImportEngine<'_> {
             message: format!("embedded import `{}`: {reason}", reference.trim()),
             source: None,
             span: None,
+            parser_message: None,
         };
         let target = if bundle.is_empty() {
             embedded::resolve_path(importer, reference)
@@ -4432,6 +4779,7 @@ fn read_named_types(path: &Path, bytes: &[u8]) -> Result<Arc<NamedTypes>, Schema
         message: format!("not UTF-8 text: {error}"),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     let hash = biscuit_hash::xx_hash_bytes(bytes);
     if let Some(entry) = FILE_NAMED_TYPES.lock().expect("named-type file memo poisoned").get(path)
@@ -4634,6 +4982,7 @@ fn apply_import_postfix(
                  constraints after `[]` apply to the list",
                 first.keyword()
             ),
+            cause: None,
         });
     }
 
@@ -4643,6 +4992,7 @@ fn apply_import_postfix(
             message: "`suggest` is not valid at the array level".into(),
             span: array_constraints.iter().find_map(suggestion_list_span).unwrap_or(0..0),
             related: Vec::new(),
+            fault: crate::GrammarRule::OptionNotValid.option("suggest").list(true),
         });
     }
 
@@ -4658,6 +5008,7 @@ fn apply_import_postfix(
                 ),
                 span: constraints.iter().find_map(suggestion_list_span).unwrap_or(0..0),
                 related: Vec::new(),
+                fault: crate::GrammarRule::OptionNotValid.option("suggest").ty(format!("{name}@{reference}")),
             });
         };
         for constraint in &mut constraints {
@@ -4686,6 +5037,7 @@ fn apply_import_postfix(
             message: "a property definition may contain at most one `suggest` constraint".into(),
             span,
             related: Vec::new(),
+            fault: crate::GrammarRule::Duplicate.at(crate::GrammarConstruct::Suggest),
         });
     }
 
@@ -4721,6 +5073,7 @@ fn apply_import_postfix(
                 message: format!(
                     "cannot apply `[]` to the already-array named type `{name}@{reference}`"
                 ),
+                cause: None,
             });
         }
         // `Name[](c)`: the constraint list follows `[]`, was parsed at the array
@@ -5082,6 +5435,7 @@ fn bound_count(n: f64, keyword: &str, property: &str) -> Result<usize, SchemaErr
         return Err(SchemaError::Convert {
             property: property.to_string(),
             message: format!("`{keyword}` requires a non-negative integer, got `{n}`"),
+            cause: None,
         });
     }
     Ok(n as usize)
@@ -5175,6 +5529,7 @@ fn check_use_site_options(
                  `{name}@{reference}`, which is not `alphanumeric`",
                 written.keywords().collect::<Vec<_>>().join(", ")
             ),
+            cause: None,
         });
     };
     if written.canonical() == target {
@@ -6537,7 +6892,7 @@ mod tests {
     /// End-to-end: a baseline that models `ctx` as a nested object with a
     /// `generated; required` inner `today` property merges cleanly, and an
     /// authored document omitting `ctx` entirely validates. This mirrors the
-    /// motivating `darkmatter.yaml` baseline shape.
+    /// motivating shape: Darkmatter's `ctx` context variables.
     #[test]
     fn baseline_nested_ctx_generated_validates_when_ctx_absent() {
         use crate::validate::build_structural_validator;
@@ -8236,9 +8591,11 @@ mod searched_tests;
 pub mod buffers;
 pub mod bundle;
 mod composition;
+mod default_origins;
 mod example_sites;
 mod graph;
 mod inspect;
+mod namespace_categories;
 pub mod presentation;
 mod select;
 mod recursive;
@@ -8246,6 +8603,7 @@ mod recursive;
 pub use inspect::{SchemaTargetFormat, SchemaTargetInspection, inspect_schema_target};
 pub use select::{SchemaFileSelection, SelectionFailure, SelectionOutcome, is_bare_name, select_schema_file};
 pub use recursive::{same_resolved_value, substitute_acyclic_definitions};
+pub use namespace_categories::visit_category_annotations;
 
 #[cfg(test)]
 mod embedded_recursion {

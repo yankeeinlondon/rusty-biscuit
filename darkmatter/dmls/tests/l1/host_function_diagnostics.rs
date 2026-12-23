@@ -22,7 +22,7 @@ use crate::union_item_editor::initialize_params;
 
 const INCOMPATIBLE: &str = "dm.expression.incompatible_call";
 const UNCERTAIN: &str = "dm.expression.uncertain_call";
-const UNKNOWN_FUNCTION: &str = "dm.expression.unknown_function";
+const UNKNOWN_FUNCTION: &str = "expression/unknown";
 
 const CATALOG: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.yaml");
 const ARTIFACT: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.facts.json");
@@ -95,37 +95,37 @@ fn diagnostics(bundle: Option<&Bundle>) -> Vec<Value> {
     latest["diagnostics"].as_array().cloned().unwrap_or_default()
 }
 
-/// The call and unknown-function findings as sorted `(line, code)` pairs.
-fn findings(diagnostics: &[Value]) -> Vec<(u64, String)> {
-    let mut found: Vec<(u64, String)> = diagnostics
+/// The call and unknown-function findings as sorted `(line, code, severity)` rows.
+fn findings(diagnostics: &[Value]) -> Vec<(u64, String, u64)> {
+    let mut found: Vec<(u64, String, u64)> = diagnostics
         .iter()
         .filter_map(|diagnostic| {
             let code = diagnostic["code"].as_str()?;
             [INCOMPATIBLE, UNCERTAIN, UNKNOWN_FUNCTION]
-                .contains(&code)
-                .then(|| (diagnostic["range"]["start"]["line"].as_u64().unwrap(), code.to_string()))
+                .iter().any(|expected| crate::common::matches_event_code(diagnostic, expected))
+                .then(|| {
+                    assert_eq!(diagnostic["data"]["user_event"]["code"], code, "{diagnostic:#?}");
+                    (diagnostic["range"]["start"]["line"].as_u64().unwrap(), code.to_string(), diagnostic["severity"].as_u64().unwrap())
+                })
         })
         .collect();
     found.sort();
     found
 }
 
-fn expect(rows: &[(u64, &str)]) -> Vec<(u64, String)> {
-    rows.iter().map(|(line, code)| (*line, (*code).to_string())).collect()
-}
-
 /// The registered host's trusted facts: the guarded call is silent, the
 /// unguarded one warns, and `project_label(42)` is incompatible in body and
 /// frontmatter.
-fn complete() -> Vec<(u64, String)> {
-    expect(&[(4, INCOMPATIBLE), (8, UNCERTAIN), (9, INCOMPATIBLE)])
+fn complete() -> Vec<(u64, String, u64)> {
+    [(4, 1), (8, 2), (9, 1)].into_iter()
+        .map(|(line, severity)| (line, "expression/arguments/invalid-type".to_string(), severity)).collect()
 }
 
 /// No host: what an unregistered session reports, where both functions
 /// are unknown.
-fn unregistered() -> Vec<(u64, String)> {
+fn unregistered() -> Vec<(u64, String, u64)> {
     let found = findings(&diagnostics(None));
-    assert!(found.iter().any(|(_, code)| code == UNKNOWN_FUNCTION), "{found:#?}");
+    assert!(found.iter().any(|(_, code, _)| code == UNKNOWN_FUNCTION), "{found:#?}");
     found
 }
 
@@ -212,7 +212,7 @@ fn a_running_editor_recovers_and_withdraws_host_facts_after_watched_changes() {
             .collect();
         fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
     };
-    let has_unknown = |found: &[(u64, String)]| found.iter().any(|(_, code)| code == UNKNOWN_FUNCTION);
+    let has_unknown = |found: &[(u64, String, u64)]| found.iter().any(|(_, code, _)| code == UNKNOWN_FUNCTION);
     let found = findings(&latest(&mut fixture));
     assert!(has_unknown(&found), "the missing facts refuse the host: {found:#?}");
 

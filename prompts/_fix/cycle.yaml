@@ -1,0 +1,70 @@
+kind: sequence
+description: |-
+    One round of the review/fix cycle for an implemented spec. Each pass:
+
+    1. collects the author's rulings when the latest review waits on them
+    2. repairs the findings of the latest review, when it has not been repaired
+    3. reviews the implementation against the spec
+
+    The round ends when a review marks the spec production ready, or after
+    five passes. Ending without a ready review is not a failure here: the
+    caller (`../fix.yaml`) decides what follows.
+$schema:
+    spec: file(required;eager;match(**/*spec*.md)) -> the implemented specification the cycle reviews and repairs
+    implement-agent: string(required) -> the provider that repairs findings and hosts the rulings session
+    implement-model: string(required) -> the model that provider runs
+    review-agent: string(required) -> the provider that reviews
+    review-model: string(required) -> the model that provider runs
+    latest-review: string -> the newest `review-N.md` beside the spec, read again at the start of every pass
+
+# A property derived in frontmatter holds its value from the start of a pass
+# and is not what a task's `when:` reads, so the latest review is written as
+# runtime state. It is not `isolated`: the inline `rulings` sequence reads it.
+start:
+    - set:
+          latest-review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
+    - info: "review/fix pass **{{ loop.count }}** of 5 for `{{ parent_dir(spec) }}`"
+
+sequence:
+    - name: rulings
+      when: "latest-review && !is_empty(frontmatter(latest-review, 'human-in-the-loop')) && frontmatter(latest-review, 'human-resolved') != true"
+      sequence:
+          - name: collect-rulings
+            compose: ../_reviews/human-rulings.md
+            with:
+                review: "{{ latest-review }}"
+                agent: "{{ implement-agent }}"
+                model: "{{ implement-model }}"
+      success:
+          - when: "frontmatter(latest-review, 'human-resolved') != true"
+            then:
+                - error: "{{ basename(latest-review) }} of `{{ parent_dir(spec) }}` still has items without a ruling; rerun the review/fix cycle to finish them"
+
+    # A review without a boolean `ready` is an attempt that failed before it
+    # finished; the review step replaces it, so there is nothing to repair.
+    - name: repair
+      when: "latest-review && frontmatter(latest-review, 'ready') == false && frontmatter(latest-review, 'implemented') != true"
+      compose: ../_implement/implement-suggestions.md
+      with:
+          agent: "{{ implement-agent }}"
+          model: "{{ implement-model }}"
+
+    - name: review
+      compose: ../_reviews/feature-review.md
+      with:
+          agent: "{{ review-agent }}"
+          model: "{{ review-model }}"
+
+loop:
+    # The cap is part of the condition so that a fifth unready review ends the
+    # round normally instead of failing it with `LoopLimitExceeded`.
+    until: "frontmatter(spec, 'ready') == true || loop.count >= 5"
+    max: 5
+    gate:
+        - set:
+              latest-review: "{{ file_exists(dirname(absolute(spec)) + '/review-1.md') ? find_last_index(dirname(absolute(spec)) + '/review-1.md') : null }}"
+        # Every finding waits on the author, yet the review asks for no
+        # ruling: another pass would change nothing.
+        - when: "latest-review && frontmatter(latest-review, 'ready') != true && frontmatter(latest-review, 'blocked') == true && (is_empty(frontmatter(latest-review, 'human-in-the-loop')) || frontmatter(latest-review, 'human-resolved') == true)"
+          then:
+              - error: "{{ basename(latest-review) }} of `{{ parent_dir(spec) }}` marks every finding blocked but asks for no ruling (`human-in-the-loop` is empty), so another pass would change nothing"

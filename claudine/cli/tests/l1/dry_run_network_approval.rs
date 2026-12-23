@@ -132,7 +132,8 @@ pub(crate) fn rows(envelope: &Value) -> Vec<(String, String, String)> {
 /// The outcome every reader shares for `setting`: `allow` is clean having
 /// requested `fetched` distinct URLs (a preparation may read one more than
 /// once, as the real run does), `deny` is an error naming the refused host with
-/// none, and `ask` is one approval reason with none. An inline prompt
+/// none (its `denied` token, as `reason` or as `remote_failure`), and
+/// `ask` is one approval reason with none. An inline prompt
 /// is both a frontmatter value and the body composed from it, so its one
 /// read is two rows sharing that reason, listed together in the report.
 fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>, Value), fetched: usize, denied: &str) {
@@ -146,7 +147,12 @@ fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>
         }
         "deny" => {
             assert_eq!(code, Some(2), "{rows:#?}");
-            assert!(rows.iter().any(|(_, severity, message)| severity == "error" && message.contains(denied)), "{rows:#?}");
+            let denial = envelope["diagnostics"].as_array().unwrap().iter().find(|row| {
+                row["severity"] == "error"
+                    && ["reason", "remote_failure"].iter().any(|key| row["detail"][*key].as_str() == Some(denied))
+            });
+            let denial = denial.unwrap_or_else(|| panic!("{envelope:#}"));
+            assert!(denial["detail"].to_string().contains("127.0.0.1"), "the refused host: {denial:#}");
             assert!(approvals.is_empty(), "{rows:#?}");
             assert_eq!(server.requests(), 0, "{rows:#?}");
         }
@@ -162,7 +168,10 @@ fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>
     }
 }
 
-const DENIED_HOST: &str = "remote read denied for host '127.0.0.1'";
+/// The `remote_failure` token of a `::file`/`::code` fetch the policy refused.
+const TRANSCLUSION_DENIED: &str = "denied";
+/// The reason token of a `load_data()` read the network policy refused.
+const LOAD_DATA_DENIED: &str = "remote_denied";
 
 fn load_data_body(server: &Responder) -> String {
     format!("Data {{{{ load_data('{}', 'string[]') }}}}.\n", server.url("/data.json"))
@@ -172,7 +181,7 @@ fn compose_load_data(setting: &str) {
     let server = Responder::start();
     let fixture = fixture(setting);
     fs::write(fixture.cwd().join("doc.md"), format!("---\nagent: claude\n---\n{}", load_data_body(&server))).unwrap();
-    assert_cell(setting, &server, dry_run(&fixture, "compose", "doc.md"), 1, DENIED_HOST);
+    assert_cell(setting, &server, dry_run(&fixture, "compose", "doc.md"), 1, LOAD_DATA_DENIED);
 }
 
 fn inline_compose_load_data(setting: &str) {
@@ -183,7 +192,7 @@ fn inline_compose_load_data(setting: &str) {
         server.url("/data.json")
     );
     fs::write(fixture.cwd().join("doc.md"), &text).unwrap();
-    assert_cell(setting, &server, dry_run(&fixture, "inline-compose", "doc.md"), 1, DENIED_HOST);
+    assert_cell(setting, &server, dry_run(&fixture, "inline-compose", "doc.md"), 1, LOAD_DATA_DENIED);
     assert_eq!(fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), text, "the dry run left the file intact");
 }
 
@@ -192,7 +201,7 @@ fn sequence_load_data(setting: &str) {
     let fixture = fixture(setting);
     fs::write(fixture.cwd().join("ask.md"), format!("---\nagent: claude\n---\n{}", load_data_body(&server))).unwrap();
     fs::write(fixture.cwd().join("seq.yaml"), "kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n").unwrap();
-    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.yaml"), 1, DENIED_HOST);
+    assert_cell(setting, &server, dry_run(&fixture, "sequence", "seq.yaml"), 1, LOAD_DATA_DENIED);
 }
 
 /// A remote `::file` and `::code` in one prompt: two fetches under `allow`.
@@ -212,7 +221,7 @@ fn compose_transclusion(setting: &str) {
         assert_eq!(server.requests(), 0, "{rows:#?}");
         return;
     }
-    assert_cell(setting, &server, (code, envelope), 2, DENIED_HOST);
+    assert_cell(setting, &server, (code, envelope), 2, TRANSCLUSION_DENIED);
 }
 
 /// A schema slot whose enum reads the responder.
@@ -230,16 +239,16 @@ fn compose_schema_slot(setting: &str) {
         let rows = rows(&envelope);
         let errors: Vec<_> = rows.iter().filter(|(_, severity, _)| severity == "error")
             .map(|(code, _, _)| code.as_str()).collect();
-        assert_eq!(errors, ["dm.schema.slot_network_denied"], "{rows:#?}");
+        assert_eq!(errors, ["schema/not-approved/rejected"], "{rows:#?}");
         for check in ["launch controls", "timeouts"] {
             let prefix = format!("not checked: {check} (");
             assert!(rows.iter().any(|(code, severity, message)| {
                 code == "dm.check.not_checked" && severity == "info" && message.starts_with(&prefix)
             }), "{rows:#?}");
         }
-        assert!(!rows.iter().any(|(code, _, _)| code == "dm.schema.slot_approval_required"), "{rows:#?}");
+        assert!(!rows.iter().any(|(code, _, _)| code == "schema/not-approved/non-interactive"), "{rows:#?}");
     }
-    assert_cell(setting, &server, (code, envelope), 1, "`permissions.network` is `deny`");
+    assert_cell(setting, &server, (code, envelope), 1, "network_denied");
 }
 
 /// A sequence source expression reads local files only, whatever the

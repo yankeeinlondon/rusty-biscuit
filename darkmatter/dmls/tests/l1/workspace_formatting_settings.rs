@@ -21,12 +21,12 @@ use serde_json::{Value, json};
 
 use ConfigSeverity::{Error, Warning};
 
-/// Debounce the TOML fixture sets: proves the file's other settings loaded.
-const FILE_DEBOUNCE: u64 = 150;
-/// Debounce the editor fixture sets: proves the overlay's other settings applied.
-const EDITOR_DEBOUNCE: u64 = 300;
-/// The built-in debounce: nothing from the file applied.
-const DEFAULT_DEBOUNCE: u64 = 200;
+/// `schema.slow_validation_ms` in the TOML fixture: proves the file's other settings loaded.
+const FILE_SLOW_MS: u64 = 150;
+/// `schema.slow_validation_ms` in the editor fixture: proves the overlay's other settings applied.
+const EDITOR_SLOW_MS: u64 = 300;
+/// The built-in `schema.slow_validation_ms`: nothing from the file applied.
+const DEFAULT_SLOW_MS: u64 = 200;
 
 const RULES: [&str; 10] = [
     "frontmatter",
@@ -116,34 +116,34 @@ fn null_leaf(mut target: MarkdownRuleOverrides, rule: &str) -> MarkdownRuleOverr
 struct Expected {
     rules: MarkdownRuleOverrides,
     diagnostics: Vec<(ConfigSeverity, Option<String>)>,
-    debounce_ms: u64,
+    slow_validation_ms: u64,
 }
 
 impl Expected {
-    fn accepted(rules: MarkdownRuleOverrides, debounce_ms: u64) -> Self {
+    fn accepted(rules: MarkdownRuleOverrides, slow_validation_ms: u64) -> Self {
         Self {
             rules,
             diagnostics: Vec::new(),
-            debounce_ms,
+            slow_validation_ms,
         }
     }
 
-    fn migrated(rules: MarkdownRuleOverrides, keys: &[&str], debounce_ms: u64) -> Self {
+    fn migrated(rules: MarkdownRuleOverrides, keys: &[&str], slow_validation_ms: u64) -> Self {
         Self {
             rules,
             diagnostics: keys
                 .iter()
                 .map(|key| (Warning, Some((*key).to_string())))
                 .collect(),
-            debounce_ms,
+            slow_validation_ms,
         }
     }
 
-    fn rejected(rules: MarkdownRuleOverrides, key: &str, debounce_ms: u64) -> Self {
+    fn rejected(rules: MarkdownRuleOverrides, key: &str, slow_validation_ms: u64) -> Self {
         Self {
             rules,
             diagnostics: vec![(Error, Some(key.to_string()))],
-            debounce_ms,
+            slow_validation_ms,
         }
     }
 
@@ -151,7 +151,7 @@ impl Expected {
         Self {
             rules: none(),
             diagnostics: vec![(Error, None)],
-            debounce_ms: DEFAULT_DEBOUNCE,
+            slow_validation_ms: DEFAULT_SLOW_MS,
         }
     }
 }
@@ -191,10 +191,10 @@ fn check(
             problems.push(format!("diagnostic does not name {source}: {diagnostic}"));
         }
     }
-    if effective.diagnostics.debounce_ms != expected.debounce_ms {
+    if effective.schema.slow_validation_ms != expected.slow_validation_ms {
         problems.push(format!(
-            "debounce_ms: expected {}, found {}",
-            expected.debounce_ms, effective.diagnostics.debounce_ms
+            "slow_validation_ms: expected {}, found {}",
+            expected.slow_validation_ms, effective.schema.slow_validation_ms
         ));
     }
     if !problems.is_empty() {
@@ -268,7 +268,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     let mut cell = |label: String, text: String, expected: Expected| {
         cells.push((label, text, expected));
     };
-    let rejected = |key: &str| Expected::rejected(none(), key, FILE_DEBOUNCE);
+    let rejected = |key: &str| Expected::rejected(none(), key, FILE_SLOW_MS);
 
     // Leaf cells: one mutation of one rule line.
     for leaf in &TOML_LEAVES {
@@ -278,7 +278,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
         cell(
             format!("{rule}: absent"),
             with_rule_line(fixture, rule, None),
-            Expected::accepted(copy_leaf(control(), &none(), rule), FILE_DEBOUNCE),
+            Expected::accepted(copy_leaf(control(), &none(), rule), FILE_SLOW_MS),
         );
         cell(format!("{rule}: wrong whole type"), set(leaf.wrong_type), rejected(&key));
         cell(format!("{rule}: one wrong element"), set(leaf.one_wrong), rejected(&key));
@@ -286,7 +286,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
         let empty_string = if rule == "default-language" {
             let mut rules = control();
             rules.default_language = Leaf::Value(language(""));
-            Expected::accepted(rules, FILE_DEBOUNCE)
+            Expected::accepted(rules, FILE_SLOW_MS)
         } else {
             rejected(&key)
         };
@@ -332,7 +332,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     cell(
         "fixed-width: true means 120".to_string(),
         with_rule_line(fixture, "fixed-width", Some("fixed-width = true")),
-        Expected::accepted(true_width, FILE_DEBOUNCE),
+        Expected::accepted(true_width, FILE_SLOW_MS),
     );
     cell(
         "markdown: unknown rule".to_string(),
@@ -342,7 +342,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     cell(
         "unrelated section keeps its lenient policy".to_string(),
         format!("[wiki]\nmystery = true\n\n{fixture}"),
-        Expected::accepted(control(), FILE_DEBOUNCE),
+        Expected::accepted(control(), FILE_SLOW_MS),
     );
 
     // Object roots: `formatting` and `formatting.markdown`.
@@ -350,7 +350,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     let root = |snippet: &str| format!("{base}{snippet}\n");
     // A bare `formatting = …` key must precede every table header.
     let top = |snippet: &str| format!("{snippet}\n{base}");
-    cell("formatting: absent".into(), root(""), Expected::accepted(none(), FILE_DEBOUNCE));
+    cell("formatting: absent".into(), root(""), Expected::accepted(none(), FILE_SLOW_MS));
     for (label, value) in [
         ("wrong whole type", "5"),
         ("one wrong element", "[{ markdown = {} }, 1]"),
@@ -360,11 +360,11 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     ] {
         cell(format!("formatting: {label}"), top(&format!("formatting = {value}")), rejected("formatting"));
     }
-    cell("formatting: empty {}".into(), top("formatting = {}"), Expected::accepted(none(), FILE_DEBOUNCE));
+    cell("formatting: empty {}".into(), top("formatting = {}"), Expected::accepted(none(), FILE_SLOW_MS));
     cell("formatting: duplicate key".into(), root("[formatting]\n[formatting]"), Expected::invalid_file());
     cell("formatting: trailing garbage".into(), top("formatting = {} x"), Expected::invalid_file());
 
-    cell("markdown: absent".into(), root("[formatting]"), Expected::accepted(none(), FILE_DEBOUNCE));
+    cell("markdown: absent".into(), root("[formatting]"), Expected::accepted(none(), FILE_SLOW_MS));
     for (label, value) in [
         ("wrong whole type", "5"),
         ("one wrong element", "[{}, 1]"),
@@ -381,7 +381,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
     cell(
         "markdown: empty {}".into(),
         root("[formatting]\nmarkdown = {}"),
-        Expected::accepted(none(), FILE_DEBOUNCE),
+        Expected::accepted(none(), FILE_SLOW_MS),
     );
     cell(
         "markdown: duplicate key".into(),
@@ -418,7 +418,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
         cell(
             format!("cleanup: {value}"),
             root(&format!("[formatting]\ncleanup = {value}")),
-            Expected::migrated(rules, &legacy_cleanup, FILE_DEBOUNCE),
+            Expected::migrated(rules, &legacy_cleanup, FILE_SLOW_MS),
         );
     }
     for (label, value) in [
@@ -449,7 +449,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
         cell(
             format!("fixed_width: {value}"),
             root(&format!("[formatting]\nfixed_width = {value}")),
-            Expected::migrated(width(columns), &legacy_width, FILE_DEBOUNCE),
+            Expected::migrated(width(columns), &legacy_width, FILE_SLOW_MS),
         );
     }
     for (label, value) in [
@@ -489,7 +489,7 @@ fn toml_cells(fixture: &str) -> Vec<(String, String, Expected)> {
                 ..none()
             },
             &["formatting.cleanup", "formatting.fixed_width"],
-            FILE_DEBOUNCE,
+            FILE_SLOW_MS,
         ),
     );
     cell(
@@ -532,7 +532,7 @@ fn toml_formatting_matrix() {
     check(
         "control",
         &state,
-        &Expected::accepted(control(), FILE_DEBOUNCE),
+        &Expected::accepted(control(), FILE_SLOW_MS),
         &source,
         &mut failures,
     );
@@ -650,8 +650,8 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
     };
     // W: the editor's formatting is dropped, the file's survives, and the
     // editor's other settings still apply.
-    let rejected = |key: &str| Expected::rejected(json_base_file_rules(), key, EDITOR_DEBOUNCE);
-    let file_only = || Expected::accepted(json_base_file_rules(), EDITOR_DEBOUNCE);
+    let rejected = |key: &str| Expected::rejected(json_base_file_rules(), key, EDITOR_SLOW_MS);
+    let file_only = || Expected::accepted(json_base_file_rules(), EDITOR_SLOW_MS);
 
     for leaf in json_leaves() {
         let rule = leaf.rule;
@@ -660,7 +660,7 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
         cell(
             format!("{rule}: absent"),
             edit(settings, &["markdown", rule], None),
-            Expected::accepted(copy_leaf(control(), &file, rule), EDITOR_DEBOUNCE),
+            Expected::accepted(copy_leaf(control(), &file, rule), EDITOR_SLOW_MS),
         );
         // N releases to the file's value where it has one; otherwise the
         // explicit null stays recorded and never reads as false/preserve/"".
@@ -672,7 +672,7 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
         cell(
             format!("{rule}: explicit null"),
             set(Value::Null),
-            Expected::accepted(released, EDITOR_DEBOUNCE),
+            Expected::accepted(released, EDITOR_SLOW_MS),
         );
         cell(format!("{rule}: wrong whole type"), set(leaf.wrong_type.clone()), rejected(&key));
         cell(format!("{rule}: one wrong element"), set(leaf.one_wrong.clone()), rejected(&key));
@@ -680,7 +680,7 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
         let empty_string = if rule == "default-language" {
             let mut rules = control();
             rules.default_language = Leaf::Value(language(""));
-            Expected::accepted(rules, EDITOR_DEBOUNCE)
+            Expected::accepted(rules, EDITOR_SLOW_MS)
         } else {
             rejected(&key)
         };
@@ -757,7 +757,7 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
         cell(
             format!("cleanup: {value}"),
             legacy(json!({ "cleanup": value })),
-            Expected::migrated(rules, &["formatting.cleanup"], EDITOR_DEBOUNCE),
+            Expected::migrated(rules, &["formatting.cleanup"], EDITOR_SLOW_MS),
         );
     }
     for (label, value) in [
@@ -776,13 +776,13 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
         Expected::migrated(
             over_file(|rules| rules.fixed_width = Leaf::Value(FixedWidth::Columns(80))),
             &["formatting.fixed_width"],
-            EDITOR_DEBOUNCE,
+            EDITOR_SLOW_MS,
         ),
     );
     cell(
         "fixed_width: null".into(),
         legacy(json!({ "fixed_width": null })),
-        Expected::migrated(json_base_file_rules(), &["formatting.fixed_width"], EDITOR_DEBOUNCE),
+        Expected::migrated(json_base_file_rules(), &["formatting.fixed_width"], EDITOR_SLOW_MS),
     );
     for (label, value) in [
         ("wrong whole type", json!("80")),
@@ -810,7 +810,7 @@ fn json_cells(settings: &Value) -> Vec<(String, Value, Expected)> {
     cell(
         "envelope: bare section without the dmls wrapper".into(),
         settings["dmls"].clone(),
-        Expected::accepted(control(), EDITOR_DEBOUNCE),
+        Expected::accepted(control(), EDITOR_SLOW_MS),
     );
 
     cells
@@ -844,7 +844,7 @@ fn json_formatting_matrix() {
     check(
         "control",
         &state,
-        &Expected::accepted(control(), EDITOR_DEBOUNCE),
+        &Expected::accepted(control(), EDITOR_SLOW_MS),
         &source,
         &mut failures,
     );

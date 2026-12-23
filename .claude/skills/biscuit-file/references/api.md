@@ -223,6 +223,7 @@ Which to use:
 |----------|----------|-----|
 | Markdown link destination, generated URL-adjacent text | `try_forward_slash_string` | CommonMark eats backslash escapes; a native spelling does not survive a parse. Error or preserve on `None`. |
 | Diagnostics, completion candidates, YAML scalars | `to_forward_slash_string` | Native text is still correct output for these. |
+| A value that must name the same path when read back (a selected file's spelling, Git file lists) | `faithful_path_text` | Never renames: Unix text verbatim (`\` stays a filename character), Windows `/` only where `dunce` reduces the prefix; `None` only for non-Unicode. |
 
 Declined (`None` / native fallback) on Windows: UNC, device-namespace, and any
 verbatim path `dunce::simplified` will not reduce — reserved DOS names,
@@ -368,6 +369,53 @@ found.findings();    // &[Finding] about the returned reference
   `with_ctx(&source_ctx)`, reattach the suffix; keep the destination and warn
   on any error. Darkmatter writes an `EnvRootedPath` result as `{{{VAR}}}/…`
   so recomposing its output is stable.
+
+## Selected targets
+
+```rust
+use biscuit_file::{FileReference, ProbeDisposition, SelectedLocalTarget};
+
+let found: Option<SelectedLocalTarget> = FileReference::new("sub/mod.md")?.resolve_detailed(&ctx).selected_local_target();
+let planned: SelectedLocalTarget = FileReference::new("out/new.md")?.plan_local_target(&ctx)?; // no probe
+planned.check_containment()?;                                  // selecting context's rule, as the disk is now
+let kind: ProbeDisposition = planned.probe_file()?;            // Matched | Missing | NonFile
+```
+
+- Holds `path()` (absolute, lexically normalized, never canonicalized; a
+  symlink keeps its name), `provenance()`, `reference()` (as written), and the
+  selecting context's containment rule (private). Holding one grants no access.
+- `selected_local_target()`: `None` without a match; for `%` the provenance is
+  the search root holding the match.
+- `plan_local_target`: first `RootProvenance::Source` candidate, else the
+  first; lexical containment only. Errors: `InvalidSyntax` for `%`,
+  `RemoteNotLocal` for a URL, else `candidate_plan`'s errors.
+- `check_containment()` passes for a selection with no rule (absolute);
+  otherwise `RelativeTreeEscape` / `RepositoryEscape` / `Io`. `probe_file()`
+  runs it first.
+- Docs: `biscuit-file/docs/topics/file-references.md`
+  ("Keep the selected entry, not just its text").
+
+## Stored references
+
+```rust
+use biscuit_file::{reference_for_stored_file, StoredReferenceError};
+
+// selected: SelectedLocalTarget, destination: FileResolutionContext of the written file
+let text: String = reference_for_stored_file(&selected, &destination, /* planned_missing */ false)?;
+```
+
+- Candidates: inside `destination.repository_root()` → repo-relative text,
+  then `&/` + it, then faithful absolute (`faithful_path_text`); otherwise
+  absolute only.
+- Accepted when, read from `destination`: existing (`false`) → lookup
+  matches the entry; planned (`true`) → lookup finds nothing and
+  `plan_local_target` selects it. Compared with `PathIdentity` (lexical; a
+  symlink keeps its name). `selected.check_containment()` runs first.
+- `StoredReferenceError::Unrepresentable { reference, path }` (non-UTF-8 path,
+  or a `{{X}}` name in every candidate); `Resolution(FileReferenceError)` for
+  a containment failure or a non-absence lookup failure.
+- Separate from `PortablePath`, whose strategy and `&path` output are
+  unchanged. Tests: `biscuit-file/lib/tests/l1/stored_reference.rs`.
 
 ## File Detection
 Source: `biscuit-file/lib/src/detect.rs`

@@ -210,6 +210,34 @@ uses the launch directory. Other forms fall back to their first candidate.
 Planning returns the path, the base's provenance, and whether it existed.
 A recursive reference such as `%spec.md` has no single planned target.
 
+### Keep the selected entry, not just its text
+
+A caller that shows a resolved file as text but must open the same entry
+later keeps a `SelectedLocalTarget` beside the text. It holds the absolute,
+lexically normalized entry path (a symbolic link keeps its own name), the
+root provenance, the reference as written, and the containment rule of the
+context that selected it.
+
+```rust
+use biscuit_file::{FileReference, ProbeDisposition};
+
+// Found on disk: the winning candidate, never re-searched from its text.
+let found = FileReference::new("sub/mod.md")?.resolve_detailed(&ctx);
+let selected = found.selected_local_target().expect("matched");
+
+// Not probed: the authoring base's candidate, even if a later base has the file.
+let planned = FileReference::new("out/new.md")?.plan_local_target(&ctx)?;
+
+// Each use rechecks the selecting rule where the path leads now.
+assert_eq!(planned.probe_file()?, ProbeDisposition::Missing);
+selected.check_containment()?;
+```
+
+`plan_local_target` checks containment lexically only; a link that leads out
+is caught by `check_containment` or `probe_file` when the target is used. It
+rejects a recursive reference, which needs a search to select anything, and a
+URL. `probe_file` reports `Matched`, `Missing`, or `NonFile`.
+
 ### Absolute
 
 The path is used exactly as written — one candidate, no search. POSIX
@@ -801,6 +829,33 @@ docs/shared → /opt/team-docs (out-of-tree link)  ./shared/x.md   RelativeTreeE
   `OutsideRepository` even when `with_base_dir` is set.
 - A **fallback** tree root is not a boundary; `../x.md` resolves as it always
   did.
+- One exception: a derived context whose `cwd` names a directory inside the
+  request's boundary tree through another path is still bounded by that tree,
+  spelled from its `cwd`. This happens when a symlinked parent gives one
+  checkout two names, as macOS does for every temporary directory:
+
+  ```text
+  request tree: /var/folders/x/repo     cwd: /private/var/folders/x/repo/sub
+  (/var → /private/var)
+
+  ./mod.md                     → /private/var/folders/x/repo/sub/mod.md   allowed
+  ./escape.md → /var/folders/x/outside.md (link out of the checkout)  RelativeTreeEscape
+  ```
+
+- The same two names can reach a document. When `for_source` derives a
+  document whose folder lies inside the boundary tree only under another
+  name, the derived context spells that folder, and the document's path, the
+  way the tree does. It keeps the tree and validates. A document that is
+  really outside the tree still fails validation:
+
+  ```text
+  tree: /private/var/folders/x/repo
+  for_source(/var/folders/x/repo/seq/sequence.yaml)
+    → cwd /private/var/folders/x/repo/seq                  valid
+      ../../elsewhere/doc.md                               RelativeTreeEscape
+  for_source(/var/folders/x/elsewhere/doc.md)
+    → cwd /var/folders/x/elsewhere                         RepositoryRootNotContainingSource
+  ```
 
 **The reader opt-in.** `allow_external_relative()` lets relative references
 reach targets outside the tree, as written or through a symlink. It is off by
@@ -979,6 +1034,7 @@ process CWD or `cwd` respectively.
 | `resolve_detailed_with_presence(ctx, admit, present)` | `resolve_detailed_admitted`, also letting `present` declare a direct candidate with nothing on disk a match |
 | `candidate_plan(ctx)` | Build the complete ordered plan, no filesystem probes |
 | `candidate_plan_with_order(ctx, order)` | Build the unprobed plan using an explicit `CandidatePlanOrder` |
+| `plan_local_target(ctx)` | Select the authoring base's candidate without probing, as a `SelectedLocalTarget` (lexical checks only; rejects `%` and URLs) |
 | `validate_repository_candidate(candidate, repository_root)` | Apply the shared `&`/`^` containment check |
 | `validate_contained_candidate(candidate, boundary)` | Check any kind's candidate against a caller-chosen boundary, lexically and through symlinks |
 | `complete_partial(token, cwd)` | Expand an ambient completion token |
@@ -1018,9 +1074,21 @@ retains:
   cache that must notice a nearer file appearing records these: for
   `shared/types.yaml` from `repo/schemas/` it yields
   `repo/schemas/shared/types.yaml` before `repo/shared/types.yaml`;
+- `search_roots()` — the folders a recursive (`%`) reference searched, in the
+  same spelling, and nothing for any other reference. Such a search tries no
+  path by name, so a cache watches these folders instead: for `%types.yaml`
+  from `repo/`, a `types.yaml` created anywhere below `repo/` may become the
+  match. Leading `../` hops are applied (`%../types.yaml` from `repo/lib/`
+  yields `repo/`), and a search that failed still yields the folders it may
+  search, so the cache notices what would let it succeed;
 - `error()` — the underlying `FileReferenceError` (present for failures other
   than `NoMatch`; absent on success);
-- `matched_path()` — the winning path.
+- `matched_path()` — the winning path;
+- `selected_local_target()` — the winning entry as a `SelectedLocalTarget`
+  that keeps the containment rule this resolution applied (see
+  [Keep the selected entry](#keep-the-selected-entry-not-just-its-text));
+  `None` when nothing matched. For a `%` search its provenance is that of
+  the search root holding the match.
 
 Note that `candidate_plan()` and `candidates()` differ: the plan is the full
 ordered, *unprobed* list; a detailed result contains only the candidates
@@ -1977,6 +2045,73 @@ match PortablePath::from_path("/Users/me/notes/x.md").with_ctx(&ctx).file_refere
     Err(error) => eprintln!("{error}"),
 }
 ```
+
+## Stored References: `reference_for_stored_file`
+
+When a program writes a file value into another document's data (for
+example, a frontmatter property that names a spec), the stored text must
+select the same file when that document is read later.
+`reference_for_stored_file` returns that text. Give it the entry a reference
+already selected (a `SelectedLocalTarget`), the context a read of the
+destination uses, and whether the entry is a planned file that does not exist
+yet.
+
+```rust,no_run
+use biscuit_file::{FileReference, FileResolutionContext, reference_for_stored_file};
+
+let launch = FileResolutionContext::new("/work/repo").with_repository_root("/work/repo");
+let selected = FileReference::new("sub/mod.md")?
+    .resolve_detailed(&launch)
+    .selected_local_target()
+    .expect("sub/mod.md exists");
+
+// The value is written to /work/repo/docs/other.md.
+let destination = FileResolutionContext::new("/work/repo/docs").with_repository_root("/work/repo");
+let stored = reference_for_stored_file(&selected, &destination, false)?;
+// `sub/mod.md`, or `&/sub/mod.md` when docs/sub/mod.md shadows it.
+# let _ = stored;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The candidates, in order:
+
+| Destination | Candidates |
+| --- | --- |
+| The entry is inside the destination's repository root | its repository-relative text (`sub/mod.md`), then `&/sub/mod.md`, then its absolute text |
+| The entry is in another repository, or the destination has none | its absolute text |
+
+A candidate is kept only when, parsed as a `FileReference` and read from the
+destination context, it selects the same entry:
+
+- an existing file (`planned_missing == false`): ordinary lookup matches it;
+- a planned file (`planned_missing == true`): ordinary lookup finds no file
+  and `plan_local_target` selects the entry.
+
+Entries are compared with `PathIdentity` on their lexical paths, so an entry
+reached through a symbolic link keeps the link's name. The selection's own
+containment check (`SelectedLocalTarget::check_containment`) runs first.
+
+Errors (`StoredReferenceError`):
+
+- `Unrepresentable { reference, path }`: no candidate selects the entry. The
+  path is not valid Unicode, or every spelling of it is read as something
+  else, such as a folder literally named `{{UNDECLARED}}`, which a reference
+  reads as an environment variable.
+- `Resolution(FileReferenceError)`: the containment check failed, or a lookup
+  failed for a reason other than absence.
+
+Unlike `PortablePath`, no `@`, `^`, `./`, or `{{VAR}}` spelling is tried:
+the stored text names the entry from the repository or absolutely.
+
+Every candidate is written with `faithful_path_text`, an unfeatured helper
+that returns text naming exactly the same path when read back. Unlike
+`to_forward_slash_string`, it never renames anything: on Unix it returns the
+native text verbatim (so `my\report.md` stays one name), and on Windows it uses
+`/` only for a disk path, or a verbatim disk path `dunce` reduces faithfully
+(`C:/repo/docs/x.md`); a UNC or device path keeps its native text. It returns
+`None` only for a path that is not valid Unicode. Use it for any value that
+must select the same entry when it is read again, such as a selected file's
+visible spelling or a Git file list entry.
 
 ## Feature Flags
 

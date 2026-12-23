@@ -3,7 +3,7 @@
 use crate::{
     components::renderable::TerminalRenderable,
     render_tree::TerminalRenderOptions,
-    render_tree::render::render_terminal_node_keeping_unbreakable,
+    render_tree::render::{render_terminal_node_keeping_unbreakable, resolve_cells},
     terminal::Terminal,
     utils::block_constraint::{sanitize_wrapped_lines, strip_unbreakable_markers, wrap_lines},
     utils::layout::{Layout, WordWrap},
@@ -68,7 +68,8 @@ impl Prose {
                 // `split`, not `lines`: trailing empty rows are the bottom
                 // margin and must survive the wrap pass.
                 let lines = output.split('\n').map(String::from).collect();
-                let wrapped = wrap_lines(lines, strategy, width);
+                let right = resolve_cells(&self.layout.margin.right, width);
+                let wrapped = wrap_lines(lines, strategy, width.saturating_sub(right).max(1));
                 let sanitized = sanitize_wrapped_lines(wrapped);
                 sanitized.join("\n")
             }

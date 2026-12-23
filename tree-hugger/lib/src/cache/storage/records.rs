@@ -561,6 +561,7 @@ struct StoredVisibility {
     is_deprecated: bool,
     is_experimental: bool,
     is_test: bool,
+    is_runnable_test: bool,
 }
 
 impl From<&VisibilityFacet> for StoredVisibility {
@@ -577,6 +578,7 @@ impl From<&VisibilityFacet> for StoredVisibility {
             is_deprecated: visibility.is_deprecated,
             is_experimental: visibility.is_experimental,
             is_test: visibility.is_test,
+            is_runnable_test: visibility.is_runnable_test,
         }
     }
 }
@@ -595,6 +597,7 @@ impl From<StoredVisibility> for VisibilityFacet {
             is_deprecated: visibility.is_deprecated,
             is_experimental: visibility.is_experimental,
             is_test: visibility.is_test,
+            is_runnable_test: visibility.is_runnable_test,
         }
     }
 }
@@ -1829,6 +1832,10 @@ mod tests {
         // Stored in every analysis row's coverage; new capabilities are
         // appended.
         pin!(Capability: Declarations, Containment, References, Occurrences, Semantics, StructuredDocs, Diagnostics,
-            Flags, Metrics, Reexports, Comparison, Documentation, Imports);
+            Flags, Metrics, Reexports, Comparison, Documentation, Imports, InputReads);
+        // The input reads section's; a change bumps `INPUT_READS_REVISION`.
+        use crate::package::references::input_reads::{ReadAnchor, ReadKind};
+        pin!(ReadAnchor: DeclaringFile, ManifestRoot, RepositoryRoot, Listed);
+        pin!(ReadKind: Embed, Read);
     }
 }

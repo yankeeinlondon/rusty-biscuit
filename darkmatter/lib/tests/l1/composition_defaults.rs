@@ -170,6 +170,69 @@ fn a_nested_default_fills_a_present_parent_only() {
     assert!(!absent.frontmatter().as_map().contains_key("server"), "{:?}", absent.frontmatter().as_map());
 }
 
+/// A frontmatter template resolved in interpolation pass 1 reads a default:
+/// every default is in place before any reader, not only after the schema
+/// stage.
+mod first_pass_readers {
+    use super::*;
+
+    #[track_caller]
+    fn value<'m>(composed: &'m Markdown, key: &str) -> &'m Value {
+        composed.frontmatter().as_map().get(key).unwrap_or_else(|| panic!("no {key}: {:?}", composed.frontmatter().as_map()))
+    }
+
+    #[test]
+    fn a_first_pass_template_reads_a_string_default_and_the_body_sees_both() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\ny: \"{{ x }}\"\n---\n{{ x }}/{{ y }}\n");
+
+        assert_eq!(value(&composed, "y"), &json!("hello"));
+        assert!(composed.content().contains("hello/hello"), "{}", composed.content());
+    }
+
+    #[test]
+    fn a_first_pass_template_reads_a_default_inside_a_list_item() {
+        let dir = TempDir::new().unwrap();
+        let document = "---\n$schema:\n  items: \"{ name: string, kind: string(default(plain)) }[]\"\nitems:\n  - name: a\n  - name: b\n    kind: fancy\nfirst: \"{{ items[0].kind }}\"\nsecond: \"{{ items[1].kind }}\"\n---\nBody\n";
+
+        let composed = compose(dir.path(), document);
+
+        assert_eq!(value(&composed, "first"), &json!("plain"));
+        assert_eq!(value(&composed, "second"), &json!("fancy"));
+    }
+
+    #[test]
+    fn a_default_under_a_key_an_expression_produces_is_read_by_a_later_key() {
+        let dir = TempDir::new().unwrap();
+        let document = "---\n$schema:\n  server: \"{ name: string, port: number(default(80)) }\"\nserver: \"{{ { name: 'web' } }}\"\nport: \"{{ server.port }}\"\n---\nBody\n";
+
+        let composed = compose(dir.path(), document);
+
+        assert_eq!(value(&composed, "server"), &json!({ "name": "web", "port": 80 }));
+        assert_eq!(value(&composed, "port"), &json!(80));
+    }
+
+    #[test]
+    fn a_written_value_wins_over_the_default_for_a_first_pass_reader() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\nx: written\ny: \"{{ x }}\"\n---\nBody\n");
+
+        assert_eq!(value(&composed, "y"), &json!("written"));
+    }
+
+    #[test]
+    fn a_written_null_takes_the_default_for_a_first_pass_reader() {
+        let dir = TempDir::new().unwrap();
+
+        let composed = compose(dir.path(), "---\n$schema:\n  x: string(default(hello))\nx: null\ny: \"{{ x }}\"\n---\nBody\n");
+
+        assert_eq!(value(&composed, "x"), &json!("hello"));
+        assert_eq!(value(&composed, "y"), &json!("hello"));
+    }
+}
+
 /// Composes `content` as `doc.md` in `dir` under the Darkmatter baseline.
 fn compose_with_baseline(dir: &Path, content: &str) -> Markdown {
     try_compose_at(dir, "doc.md", content, ComposeOptions::with_darkmatter_baseline_schema)

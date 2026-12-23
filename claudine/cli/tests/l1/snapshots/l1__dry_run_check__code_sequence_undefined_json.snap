@@ -7,20 +7,26 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.sequence_undefined",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "the file does not define a `sequence` property, so it is not a sequence document",
-      "source": {
-        "file": "/work/prompt.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/prompt.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Add a `sequence:` list of tasks, or run the document with `claudine compose`."
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "sequence_undefined",
+        "property": "sequence",
+        "certain": true
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "This file has no `sequence` property, so it is not a sequence document. Add a `sequence:` list of tasks, or run the document with `claudine compose`."
     },
     {
       "code": "dm.check.not_checked",
@@ -33,7 +39,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the file does not define a `sequence` property, so it is not a sequence document",
+          "message": "This file has no `sequence` property, so it is not a sequence document. Add a `sequence:` list of tasks, or run the document with `claudine compose`.",
           "source": {
             "file": "/work/prompt.md",
             "line": null,

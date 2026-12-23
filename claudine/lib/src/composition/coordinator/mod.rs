@@ -35,9 +35,10 @@ pub use commit::{ProxyCommitError, commit_proxy};
 
 pub use active::{
     ActiveDocumentState, AttemptOutcome, ControlBudget, ControlBudgetKind, DocumentIteration,
-    ProviderAttempt, SessionCompatibilityKey,
+    ProviderAttempt, SessionCompatibilityChange, SessionCompatibilityKey,
+    SessionCompatibilityProperty,
 };
-pub use document::{DocumentOverlay, PreparedDocument};
+pub use document::PreparedDocument;
 pub use handoff::{
     ActionLocation, EvaluatedProxyRequest, HopApproval, ProxyHandoff, ProxyProvenance,
     ResolvedProxyTarget, SurfacedHandoff,

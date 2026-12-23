@@ -28,3 +28,12 @@ boxed = "CompositionError"
 tag = "retained"
 reason = """
 The box is required by recursion: `LoopEvaluationFailed` locates a loop condition or action failure (the loop block's property and the pass) around the condition parser's or action stager's own `CompositionError`, and an enum cannot hold itself unboxed. The wrapper is the registered diagnostic the run reports — its `Display` carries the inner error's text and its fields carry the location the inner variants lack — so nothing is lost when `as_diagnostic` stops at it. A retired `_loop_*` read is deliberately not wrapped (`LoopFrame::evaluation_failed` returns `RemovedGrammar` as is), so that typed hint stays reachable. Locked by `looping::frame::tests::condition_and_action_failures_are_located_at_the_block_and_pass` (the boxed source is the original `InvalidIncrementType`) and `loop_primitives::a_failed_container_action_commits_nothing_and_names_the_pass` (the rendered block names the block, the pass, and the cause)."""
+
+[[allow]]
+site = "source_field"
+file = "lib/src/composition/error/mod.rs"
+symbol = "CompositionError::Captured"
+boxed = "CompositionError"
+tag = "retained"
+reason = """
+The box is required by recursion: Captured retains the original CompositionError beside its once-captured report records. Its Diagnostic implementation delegates code, detail, role, diagnostic_source, and status_block to the inner typed error; public reports select the retained occurrence, and native snapshot selection uses presented() to reach the original variant. The box does not participate in downcast discovery. unknown_member_identity::direct_start_action::a_typo_keeps_its_code_and_path proves that the captured action error still reaches both handlers with expression/unknown and the full member name; lifecycle_wrapper_identity::a_failed_prep_call_reaches_failure_with_its_targets_code proves the captured wrapper retains the target's classification."""

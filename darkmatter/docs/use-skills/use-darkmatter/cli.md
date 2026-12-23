@@ -52,6 +52,47 @@ These commands read stdin when no file is given (or the file is `-`):
 `render`, `compose`, `clean`, `toc`, `get`, `set`, and `hash`. Example:
 `md compose doc.md | md`.
 
+`md schema about` lists every `ctx.*` variable. A formatted output shows that
+list only with `-v`, as one `###` heading per category over a flat list. A
+data output always includes it: the `sections` entry with `id`
+`context_variables`, whose flat `entries` each have `name` (`ctx.branch`),
+`description`, and `details` (`type`, `category`, `required`), ordered by
+category and then declaration. The order can grow, so find an entry by
+`name`:
+
+```sh
+md schema about --output json \
+  | jq '.sections[] | select(.id == "context_variables") | .entries[] | select(.name == "ctx.branch")'
+```
+
+### Validating a Claudine prompt
+
+When the registered `claudine` host selects a Markdown file as a prompt
+(`claudine compose` or `claudine inline-compose`, not a sequence, task, or
+group), `md schema validate` checks it as a caller launches it:
+
+- a missing `required; eager` input is a `parameters/missing` **warning**;
+- a missing `required` property that is not `eager` is due only at
+  completion, so it is never "missing"; when nothing in the document
+  (a `start` `set`, a frontmatter mutation, or, inline, the agent asked by
+  the `prompt` text) supplies it, it is an `output/required-property`
+  **warning** at its `$schema` declaration, with `detail` `property`,
+  `problem` (`missing`/`invalid`), and `certainty` (`certain`/`possible`).
+
+Warnings never change exit 0; in JSON they are in the file record's
+`warnings`. `--composed` instead validates a finished prompt: every
+`required` property must be present and valid in the stored frontmatter
+(exit 1 otherwise). `--composed` with `key=value` assignments on a prompt is
+refused with exit 2 (`parameters/invalid-value`, `detail.reason`
+`composed_setter`). Ordinary Markdown, YAML files, and other hosts'
+documents validate as before, with or without `--composed`.
+
+```sh
+md schema validate prompt.md                 # launch view: warnings, exit 0
+md schema validate prompt.md spec=./spec.md  # supply an input as a caller would
+md schema validate --composed prompt.md      # finished artifact: every required present
+```
+
 ## Output, streams, and exit status
 
 `--output` takes a **formatted** target (`terminal`, `plain`, `markdown`,
@@ -66,23 +107,41 @@ These commands read stdin when no file is given (or the file is `-`):
 The reports from `validate refs`, `graph --validate`, `schema validate`, and
 `hash --diff` are the deliverable, so they go to stdout.
 
-Host registration conflicts in `diagnostics` include `related` entries with
-the other declaration's `message` and `source`. Read
-`.related[]?.source` to extract those positions from a data report.
+In a formatted output each finding is one log entry: a
+`■ <Severity>: <Title> (<code>)` header, then, beside a `┃` bar, the message
+(what happened and how to fix it, with no separate `hint:` line), any
+evidence, and the location. Where the message shows the authored lines of
+the problem, they follow their location with each line of the site flagged
+`▶`, up to two lines of context around them, no line numbers, and a caret
+under the column when it is known. A report groups entries under the document they are about and closes with a
+tally. The text is for people; scripts read a data output.
 
-Every record in `diagnostics` (from `md`, DMLS, or Claudine's `--dry-run
---json`) has `code`, `severity` (`error`, `warning`, `info`), `message`, and
-`source` (`file`, one-based `line` and `column`, `null` when no authored
-position is proven). Optional fields, omitted when empty: `hint` (the next
-step), `related` (other locations, as `message` + `source`), `notes`
-(supporting lines with no location), and `trail` (how the problem was
-reached, outermost first: transclusions, `::map`/`::filter` items, and host
-constructs; `md compose` and Claudine write it, while `md validate refs`,
-`md graph`, and other commands keep their older records without it). `iteration_path` and
-`included_via` are kept for compatibility and are projections of the same
-trail. Match on `code`, never on `message` text. A `--deny` or `--allow`
-changes whether a run fails, not a record's `severity` (except that a
-`style` key `--deny` made blocking on `md render` is reported as `error`).
+```text
+$ md compose g.md
+Broken references in g.md
+
+g.md
+  ■ Error: Missing File for Transclusion: ./gone.md (transclude/missing-file)
+  ┃ No file exists at `./gone.md`, which `::file` names. Create the file, or correct the reference.
+  ┃
+  ┃ g.md:5:1
+  ┃ ▶ ::file ./gone.md
+  ┃   ^
+
+Checked 1 reference across 1 document: 0 ok, 1 broken
+```
+
+Classified entries in `diagnostics` have a slash-separated `code`, derived
+`type` and `subtype`, optional `kind`, `title`, `message`, UTC `at`, and a
+`severity` of `error`, `warn`, `info`, or `debug`. `message` is Markdown
+prose only: it never contains the source lines a terminal entry shows, so
+read `location` for the site and `detail` for the facts. `detail.reason`,
+where a code has one, is a snake_case token to compare, never a sentence;
+no record carries `hint` or `notes`. Read `location` for the
+authored file and any proven coordinates. A record's `trail` and `related`
+are always arrays. A related item has a `file`, any proven coordinates, and
+a `note`. Read classification-specific facts in `detail`. Routine notices
+and native validator rows use their command's own record shape.
 
 | Exit | Meaning |
 |---|---|
@@ -93,48 +152,57 @@ changes whether a run fails, not a record's `severity` (except that a
 
 ```sh
 if out=$(md compose doc.md --output json); then
-  jq -r .document <<<"$out"
+  printf '%s\n' "$out" | jq -r .document
 elif [ $? -eq 2 ]; then
   echo "bad command line" >&2
 else
-  jq -r '.diagnostics[] | "\(.code) \(.source.file):\(.source.line) \(.message)"' <<<"$out"
+  printf '%s\n' "$out" | jq -r '.diagnostics[] |
+    [.code, (.location | [.file, .line, .column] | map(select(. != null) | tostring) | join(":")), .message]
+    | join(" ")'
 fi
 ```
 
 ### The compose/render envelope
 
+For example, the diagnostic in a failed compose of `[Guide](./gone.md)`
+contains the following fields:
+
 ```json
 {
-  "file": "doc.md", "outcome": "success|failure",
-  "document": "…composed markdown… or null",
-  "diagnostics": [ { "code": "dm.reference.missing_hyperlink", "severity": "error",
-                     "message": "…", "source": { "file": "…", "line": 3, "column": 5,
-                     "section": "slug", "inserted": false }, "span": {"start":14,"end":39},
-                     "reason": "…", "construct": "hyperlink", "reference": "./x.md",
-                     "failure": "no-match", "included_via": [] } ],
-  "summary": { "references": 3, "documents": 1, "ok": 3, "broken": 0 },
-  "lifecycle_output": [], "read_set": [], "perf": { … only with --perf … }
+  "code": "link/missing-file",
+  "type": "link",
+  "subtype": "missing-file",
+  "severity": "error",
+  "location": { "file": "/work/doc.md", "line": 3, "column": 1 },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "missing_local_target",
+    "reference": "./gone.md",
+    "construct": "hyperlink",
+    "failure": "no-match"
+  }
 }
 ```
 
-- `code` is a stable `dm.<family>.<kind>` identifier. DMLS (the editor
-  language server) uses the same codes. Match on `code`, never on `message`.
-- `severity` describes the problem and `outcome` describes the run. A
-  problem recovered with `--allow` keeps `severity: "error"` while the run
-  succeeds.
-- `source.line` and `source.column` are 1-based positions in the **authored**
-  file, including transcluded children. Either can be `null` when no position
-  is known, for example for a setter value given on the command line.
-- A `load_data` failure on a malformed file, an `as` mismatch, or a list
-  also carries `data_location`
-  (`{ file, pointer, line, column }`) inside the data file. For a list
-  document (`kind: list`) the code is `dm.list.*`, the pointer names the
-  row, field, or template default at fault (`/list/1`, `/template/slug`),
-  and a row failure adds the note `row N of the list`. A failure inside a
-  schema file the list's `$state` or `$schema` names points into that file
-  (`/$schema/name`), with the list's reference under `related`. `md schema validate`
-  on a list file reports the same codes, with `code` and `detail` on each
-  problem.
+- The envelope carries `file`, `outcome`, `document`, `diagnostics`,
+  `summary`, `lifecycle_output`, and `read_set`. A failed run has a null
+  `document`. `--perf` adds `perf`.
+- Match on `code`. `severity` describes the event and `outcome` describes
+  the run. For an exact `--deny style/unknown`, a refused render still
+  reports `warn`. The `style` group and `--deny all` make an unknown style
+  key an `error` during style preparation.
+- `location.line` and `location.column` are 1-based authored positions and
+  appear when proven. A caller setter with no authored position can point
+  to the receiving file alone.
+- A malformed data file, data contract mismatch, or list problem can also
+  carry `detail.data_location`. On a list event, that pointer identifies
+  the row, field, or template default at fault (`/list/1` or
+  `/template/slug`). A row failure can carry `detail.row` and
+  `detail.id`. When a failure occurs inside a schema file named by a
+  list, `detail.data_location` points there and `related` names the list's
+  reference. `md schema validate` reports native list problem codes such as
+  `dm.list.invalid_row` with their own `detail` shape.
 - `md get` and `md schema detect` use a bare shape,
   `{ outcome, diagnostics, value }`.
 - Each command's JSON Schema is in `darkmatter/cli/schemas/output/<cmd>.yaml`.
@@ -238,7 +306,7 @@ schema, or a provably empty body also finds a problem, it prints one combined
 report for the document instead, every finding in it, closing with
 `Checked <file>: N errors, N warnings`; `--output json` puts all of them in
 `diagnostics` (a check that could not be decided is a `dm.check.not_checked`
-record). A body that composes empty warns `dm.compose.empty_body`, with a
+record). A body that composes empty warns `body/empty`, with a
 suggested edit and the file and position when known. For a generic
 rendered-empty warning, add text to the body, `prologue:`, or `epilogue:`.
 The `missing-*` recoveries
@@ -255,7 +323,7 @@ check fails.
 |---|---|
 | `--allow <recovery\|all>` | recover past a known problem: `missing-hyperlinks`, `missing-image-refs`, `missing-transclusions`, `shell-timeout`, `ctx-override`, `invalid-frontmatter-assignment`, `reassigned-frontmatter-property`, `untyped-map-variables`, `untyped-filter-variables` |
 | `--allow host=HOST` | allow network reads from a hostname, `*.wildcard`, or IP. An IP or CIDR also grants `ping` probes. `all` never grants a host |
-| `--deny <id\|code\|all>` | make diagnostics blocking, e.g. `--deny all`, `--deny dm.expression.undeclared_property`, `--deny style` (render) |
+| `--deny <id\|code\|all>` | make diagnostics blocking, e.g. `--deny all`, `--deny condition/undefined-untyped --deny interpolate/undefined-untyped`, `--deny style` (render) |
 | `--disable <feature>` | `baseline-schema`, `schema-triggers`, `collection-blocks` (compose only) |
 
 The usual CI invocation is `md compose doc.md --deny all --output json`.
@@ -308,3 +376,10 @@ Put render options **after** `render` (or anywhere on a bare `md FILE`).
 They are never allowed before another subcommand. `--width`, `-v`, and
 `--debug` may go anywhere. `--magic-root` and `--completions` go before the
 subcommand.
+
+`--timestamps` adds local occurrence time to human diagnostic headers,
+including entries on stderr beside Markdown stdout. JSON, JSON5, YAML and
+TOML already carry UTC `at` and keep one stdout value with empty stderr.
+Classified diagnostic rows use `code`, `type`, `subtype`, optional `kind`,
+`title`, `message`, `location`, `detail`, `trail` and `related`. Optional
+unknown fields are omitted; event severity spells warnings `warn`.

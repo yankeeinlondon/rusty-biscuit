@@ -59,7 +59,7 @@ flowchart TD
 | `triggers` | Schema triggers: the `match` grammar, the `kind: schema-trigger` envelope parser and lint, the matcher, discovery in the schema roots (`scan`, `scan_with_embedded`, `scan_with_source`, `TriggerRegistry`), payload assembly, prepared bundles (`prepare_trigger_bundle`), the `dm.schema.invalid_trigger` finding (`SCHEMA_INVALID_TRIGGER_CODE`), and identifying triggers (`admit_identifying_trigger`, `identifies`; see [Identifying Triggers](#identifying-triggers)) |
 | `embedded` | Documents compiled into a binary: `EmbeddedDocument`, a host's reserved namespace (`ShippedSources`), and `EmbeddedSchemaBundle`, a host's trigger bundle |
 | `yaml_documents` | Whole YAML documents: the one loader (`load_yaml_document`, `LoadedYamlDocument`), the kinds a context can select (`KindRegistry`, `KindHost`, `ShippedDefinition`), registered hosts' definitions (`RegisteredDefinition`, `RegisteredKinds`), selection by `kind` or root `$schema` (`select`, `select_with_registered`, `Selection`), and the checks of the language's own kinds (`CHECKED_KINDS`) |
-| `validation`, `positions` | `ValidationProblem` and its codes, JSON Pointers, and where a problem sits in its source text (`PositionMap::byte_range`) |
+| `validation`, `positions` | `ValidationProblem` and its codes, JSON Pointers, and where a problem sits in its source text (`PositionMap::byte_range`), or where a key or value at a known path was written (`PositionMap::exact_range`) |
 | `completion`, `frontmatter_shape` | Which definition governs a frontmatter path, and union-aware completion choices |
 | `slots` | Finding the `{{ … }}` slots of a template without evaluating them (`collect_slots`, `has_dynamic`, `reachable_slots`), and the `SLOT_NOT_ALLOWED_IN_KIND_CODE` finding for a slot in a kinded document; see [Slots](./language/slots.md) |
 | `errors` | `SchemaError`, `UnresolvedSlots` |
@@ -180,6 +180,27 @@ Everything else keeps its ordinary meaning: a guard on a wrongly typed value
 defeats the trigger, a condition a `none:` negates keeps its type test, and
 `$path` is judged against the document path in `subject` (a detached subject
 admits no `$path`). Neither function reads a file.
+
+### Additive triggers
+
+A trigger that writes `registration-mode: additive` never identifies a host,
+so it is not admitted with `admit_identifying_trigger`: a host layers its
+payload under whichever host the document belongs to. The envelope parser
+holds such a trigger to rules of its own, so the payload can only type what a
+document writes: it must be an inline `$schema` mapping with an open root,
+and no property may be `required`, carry a `default`, or be written by
+composition (`file(eager)`, `generated`). A refusal is
+`SchemaError::TriggerMatch` with `TriggerMatchRule::AdditivePayload` (its
+`AdditiveFault` says which rule, with the property), or
+`TriggerMatchRule::InvalidValue` for a mode other than `additive`.
+
+```rust
+use simplified_schema::triggers::{RegistrationMode, parse_trigger_envelope_from_str};
+
+let source = "kind: schema-trigger\nregistration-mode: additive\nmatch:\n  tags: unknown(required)\n$schema:\n  tags: string[]\n";
+let envelope = parse_trigger_envelope_from_str(source).unwrap().unwrap();
+assert_eq!(envelope.registration_mode, RegistrationMode::Additive);
+```
 
 ## Supplied Sources
 

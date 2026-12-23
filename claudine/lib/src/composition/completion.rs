@@ -18,8 +18,9 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
+use darkmatter::markdown::compose::{FileValueBindings, ValuePathSegment};
 use darkmatter::markdown::hash::{FrontmatterDelta, FrontmatterDeltaEntry};
-use simplified_schema::{SchemaPhase, ValidationProblem, ValidationProblemKind};
+use simplified_schema::{SchemaPhase, ValidationEvidence, ValidationProblem, ValidationProblemCode, ValidationProblemKind};
 
 use super::closure::{
     BodyRejection, CLOSURE_OWNED_PROPERTIES, InlineArtifact, InlineReconciliation,
@@ -66,6 +67,12 @@ pub struct CompletionProblem {
     pub message: String,
     /// Whether the property was absent or present-but-wrong.
     pub kind: CompletionProblemKind,
+    /// The validator's fine-grained category.
+    pub code: ValidationProblemCode,
+    /// The validator's operands for the broken rule, when it established them.
+    pub evidence: Option<ValidationEvidence>,
+    /// The schema author's `removed(…)` text, for a removed key.
+    pub replacement: Option<String>,
 }
 
 /// Coarse classification of a [`CompletionProblem`].
@@ -78,7 +85,7 @@ pub enum CompletionProblemKind {
 }
 
 impl CompletionProblemKind {
-    /// The stable snake_case slug projected to `err.detail.properties[].kind`.
+    /// The stable slug in an event's `detail.problems[].kind`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Missing => "missing",
@@ -149,6 +156,10 @@ pub struct CompletionContext<'a> {
     pub launch_schema: Option<&'a LaunchSchema>,
     /// The attempt's live effective frontmatter.
     pub live_frontmatter: &'a serde_json::Value,
+    /// The files bound to [`Self::live_frontmatter`]'s leaves, keyed from its
+    /// root: each is judged as its selected entry, from the context that
+    /// selected it, as the launch judged it.
+    pub file_values: &'a FileValueBindings,
     /// The inline guard captured when the document was invoked or adopted.
     /// Required for [`CompositionMode::InlineFrontmatterPrompt`].
     pub inline_guard: Option<&'a InlineClosurePlan>,
@@ -194,6 +205,7 @@ pub fn complete_active_document(
             let verdict = evaluate_completion(
                 context.launch_schema,
                 context.live_frontmatter,
+                context.file_values,
                 BodyEvidence::NotApplicable,
                 context.active_path,
             )?;
@@ -217,6 +229,7 @@ pub fn complete_active_document(
                     verdict: evaluate_completion(
                         context.launch_schema,
                         context.live_frontmatter,
+                        context.file_values,
                         BodyEvidence::Rejected(reason),
                         context.active_path,
                     )?,
@@ -225,9 +238,14 @@ pub fn complete_active_document(
                 InlineReconciliation::Written(artifact) => {
                     let instance =
                         inline_completion_instance(context.live_frontmatter, guard, artifact.as_ref());
+                    // A leaf the agent's artifact rewrote is its new text,
+                    // no longer the file the launch selected.
+                    let mut files = context.file_values.clone();
+                    files.retain(|path, _| leaf_at(context.live_frontmatter, path) == leaf_at(&instance, path));
                     let verdict = evaluate_completion(
                         context.launch_schema,
                         &instance,
+                        &files,
                         BodyEvidence::Changed,
                         context.active_path,
                     )?;
@@ -241,7 +259,22 @@ pub fn complete_active_document(
     }
 }
 
+/// The value at `path` below `value`, if any.
+fn leaf_at<'v>(value: &'v serde_json::Value, path: &[ValuePathSegment]) -> Option<&'v serde_json::Value> {
+    path.iter().try_fold(value, |value, segment| match (value, segment) {
+        (serde_json::Value::Object(map), ValuePathSegment::Key(key)) => map.get(key),
+        (serde_json::Value::Array(items), ValuePathSegment::Index(index)) => items.get(*index),
+        _ => None,
+    })
+}
+
 /// Judge `instance` against the retained schema at [`SchemaPhase::Completion`].
+///
+/// Each leaf `files` binds is judged as its selected entry, from the context
+/// that selected it ([`EffectiveSchema::with_file_values`]), so an imported
+/// default's `match()` reads its declaring file's folder here too.
+///
+/// [`EffectiveSchema::with_file_values`]: darkmatter::markdown::schemas::EffectiveSchema::with_file_values
 ///
 /// Pure and passive: no composition, coercion, expression or shell execution,
 /// schema re-resolution, or filesystem work happens here. A document with no
@@ -254,6 +287,7 @@ pub fn complete_active_document(
 pub fn evaluate_completion(
     schema: Option<&LaunchSchema>,
     instance: &serde_json::Value,
+    files: &FileValueBindings,
     body: BodyEvidence,
     source_path: &Path,
 ) -> Result<CompletionVerdict, CompositionError> {
@@ -268,8 +302,11 @@ pub fn evaluate_completion(
 
     // The live frontmatter is completed, and its lifecycle was judged when
     // the run launched: no flag in it is taken for an authored placement.
-    let report = effective
-        .validate_completed(instance, &serde_json::Value::Null, Some(SchemaPhase::Completion))
+    let bound = (!files.is_empty()).then(|| effective.clone().with_file_values(files));
+    let report = bound
+        .as_ref()
+        .unwrap_or(effective)
+        .validate_completed(&files.operands(instance), &serde_json::Value::Null, Some(SchemaPhase::Completion))
         .map_err(|error| {
             schema_error_to_composition_error(
                 source_path,
@@ -360,15 +397,23 @@ fn declaration_ordered_problems(
 ) -> Vec<CompletionProblem> {
     let mut collected: Vec<CompletionProblem> = problems
         .iter()
-        .map(|problem| CompletionProblem {
-            property: problem_property(problem),
-            message: problem.message.clone(),
-            kind: match problem.kind {
-                ValidationProblemKind::Missing => CompletionProblemKind::Missing,
-                ValidationProblemKind::Type | ValidationProblemKind::Invalid => {
-                    CompletionProblemKind::Invalid
-                }
-            },
+        .flat_map(|problem| {
+            // One problem can hold several undeclared keys; each is its own row.
+            let keys: Vec<Option<&str>> = match problem.offending_properties.as_slice() {
+                [] => vec![problem.property.as_deref()],
+                keys => keys.iter().map(|key| Some(key.as_str())).collect(),
+            };
+            keys.into_iter().map(move |key| CompletionProblem {
+                property: problem_property(&problem.path, key),
+                message: problem.message.clone(),
+                kind: match problem.kind {
+                    ValidationProblemKind::Missing => CompletionProblemKind::Missing,
+                    ValidationProblemKind::Type | ValidationProblemKind::Invalid => CompletionProblemKind::Invalid,
+                },
+                code: problem.code,
+                evidence: problem.evidence.clone(),
+                replacement: (problem.code == ValidationProblemCode::RemovedKey).then(|| problem.hint.clone()).flatten(),
+            })
         })
         .collect();
     collected.dedup_by(|a, b| a.property == b.property && a.message == b.message);
@@ -407,15 +452,16 @@ fn declaration_order(status: Option<&SchemaStatusReport>) -> Option<Vec<String>>
 
 /// The dotted property path a problem names.
 ///
-/// A missing property's pointer addresses its *parent*, so the property name
-/// is appended; every other pointer already addresses the failing value.
-fn problem_property(problem: &ValidationProblem) -> String {
-    let base = dotted_pointer(&problem.path);
-    match (&problem.property, problem.kind) {
-        (Some(name), ValidationProblemKind::Missing) if base.is_empty() => name.clone(),
-        (Some(name), ValidationProblemKind::Missing) => format!("{base}.{name}"),
-        _ if base.is_empty() => "<root>".to_string(),
-        _ => base,
+/// A missing, undeclared, or removed key is reported at the object that owns
+/// it (`pointer`), so `key` is appended; every other pointer already
+/// addresses the failing value.
+fn problem_property(pointer: &str, key: Option<&str>) -> String {
+    let base = dotted_pointer(pointer);
+    match key {
+        Some(name) if base.is_empty() => name.to_string(),
+        Some(name) => format!("{base}.{name}"),
+        None if base.is_empty() => "<root>".to_string(),
+        None => base,
     }
 }
 

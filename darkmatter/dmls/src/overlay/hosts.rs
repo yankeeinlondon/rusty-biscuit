@@ -19,6 +19,11 @@
 //! completes ([`HostRegistrations::expire`]). An explicit reload
 //! ([`HostRegistrations::invalidate_all`]) is immediate.
 //!
+//! What hover and completion text show of a registered host is prepared
+//! apart from the load, as a [`PresentationJob`] no request or diagnostic
+//! waits for ([`HostPresentation`]). Until it is installed they show the
+//! load's own view.
+//!
 //! User-facing guide: `darkmatter/docs/topics/host-registration.md`
 //! ("DMLS").
 
@@ -35,6 +40,7 @@ use darkmatter::config::registration::{
     HostClaim, HostSelection, LoadedRegistrations, MarkdownSequenceStates, RegisteredHosts, RegistrationDiagnostic, md_owned_names, select,
 };
 use darkmatter::lifecycle::md_host;
+use darkmatter::lifecycle::prompt_completion::{PromptMode, registered_prompt_mode};
 use darkmatter::lifecycle::registry::KeyResolution;
 use darkmatter::markdown::compose::expression::HostFunctions;
 use darkmatter::markdown::schemas::catalog::GlobalCatalog;
@@ -82,18 +88,44 @@ impl HostsKey {
     }
 }
 
+/// The editor's view of one configuration's registrations: the same
+/// registrations prepared under the compatibility projection
+/// ([`with_legacy_sharing`]) from the verified snapshots the load holds
+/// ([`LoadedRegistrations::reprepared`]), so of the same release.
+#[derive(Clone, Debug)]
+pub enum HostPresentation {
+    /// Not prepared yet, or nothing is registered. The ordinary view serves.
+    Pending,
+    /// Prepared.
+    Ready(Arc<RegisteredHosts>),
+    /// It could not be prepared. The ordinary view serves, and nothing
+    /// tries again for this version.
+    Failed,
+}
+
+impl HostPresentation {
+    /// The prepared view, if there is one.
+    pub fn ready(&self) -> Option<&Arc<RegisteredHosts>> {
+        match self {
+            Self::Ready(hosts) => Some(hosts),
+            Self::Pending | Self::Failed => None,
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
+
 /// One configuration's installed registrations.
 #[derive(Clone, Debug)]
 pub struct InstalledHosts {
     /// The registrations, grouped for selection. Empty when nothing is
     /// registered or the configuration could not be loaded.
     pub hosts: Arc<RegisteredHosts>,
-    /// The same registrations prepared under the editor's compatibility
-    /// projection ([`with_legacy_sharing`]), which hover reads, from the
-    /// verified snapshots `hosts` loaded
-    /// ([`LoadedRegistrations::reprepared`]): the same release, with the
-    /// same dependencies. `None` when nothing is registered.
-    pub presentation: Option<Arc<RegisteredHosts>>,
+    /// What hover and completion text read of `hosts`.
+    pub presentation: HostPresentation,
     /// Distinct for every install whose result differs from the one it
     /// replaced; a reload that finds the same profiles and warnings keeps
     /// the version, so no document's schema reassembles.
@@ -142,6 +174,9 @@ struct HostDependencies {
     /// Manifest and member folders, where a new entry can change the load
     /// (a missing member created, a manifest moved in).
     folders: BTreeSet<PathBuf>,
+    /// [`super::keyed_roots`] of the folders a recursive (`%`) `register`
+    /// entry searched.
+    search_roots: Vec<PathBuf>,
     /// Each absent watched folder's nearest existing ancestor.
     absent_bases: BTreeMap<PathBuf, PathBuf>,
     /// The repository's `HEAD` and the branch ref it names, with the BLAKE3
@@ -188,17 +223,18 @@ impl HostDependencies {
     }
 
     /// Whether a change at `path` can change the load: a recorded file or
-    /// ref, a new entry in a manifest or member folder, or a directory at or
+    /// ref, a new entry in a manifest or member folder, a directory at or
     /// above a recorded file or searched folder (a missing folder created, a
-    /// moved one). Judged by path alone, so the dispatch thread reads
-    /// nothing; the reload hashes, and an unchanged result keeps its
-    /// version.
+    /// moved one), or what could move a recursive search. Judged by path
+    /// alone, so the dispatch thread reads no file; the reload hashes, and
+    /// an unchanged result keeps its version.
     fn touches(&self, path: &Path) -> bool {
         self.files.contains_key(path)
             || self.heads.contains_key(path)
             || path.parent().is_some_and(|folder| self.folders.contains(folder))
             || self.files.keys().any(|file| file.starts_with(path))
             || self.folders.iter().any(|folder| folder.starts_with(path))
+            || super::found_by_search(path, &self.search_roots, self.files.keys().map(PathBuf::as_path))
     }
 
     fn watched_folders(&self) -> impl Iterator<Item = WatchedFolder> + '_ {
@@ -231,6 +267,10 @@ struct Scope {
     generation: u64,
     /// The [`HostPreparation`] sequence number that installed this scope.
     seq: u64,
+    /// The context the load ran in, which its presentation is prepared in.
+    context: FileResolutionContext,
+    /// The [`InstalledHosts::version`] a presentation was last asked for.
+    presentation_requested: Option<u64>,
 }
 
 impl Scope {
@@ -265,14 +305,74 @@ pub struct HostPreparation {
 /// A finished [`HostPreparation`], ready for [`HostRegistrations::install`].
 pub struct PreparedHosts {
     key: HostsKey,
+    context: FileResolutionContext,
     epoch: u64,
     seq: u64,
     generation: u64,
     hosts: RegisteredHosts,
-    presentation: Option<RegisteredHosts>,
     load_error: Option<Arc<str>>,
     deps: HostDependencies,
     notices: Vec<ConfigNotice>,
+}
+
+/// The preparation of one installed configuration's [`HostPresentation`],
+/// taken by [`HostRegistrations::take_presentation_jobs`] and run by
+/// [`PresentationJob::run`] without the cache's lock.
+pub struct PresentationJob {
+    key: HostsKey,
+    version: u64,
+    hosts: Arc<RegisteredHosts>,
+    context: FileResolutionContext,
+}
+
+/// A finished [`PresentationJob`], for
+/// [`HostRegistrations::install_presentation`].
+pub struct PreparedPresentation {
+    key: HostsKey,
+    version: u64,
+    /// `None` when it could not be prepared.
+    hosts: Option<RegisteredHosts>,
+}
+
+impl PresentationJob {
+    /// Whether this and `other` present the same configuration, so only the
+    /// later of the two is worth running.
+    pub(crate) fn same_configuration(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
+    /// A job over no registration, for a test of the queue.
+    #[cfg(test)]
+    pub(crate) fn sample(context: &FileResolutionContext, version: u64) -> Self {
+        let hosts = Arc::new(RegisteredHosts::new(Arc::new(LoadedRegistrations::default())));
+        Self { key: HostsKey::of(context), version, hosts, context: context.clone() }
+    }
+
+    /// The last component of the configuration's base folder, and the
+    /// version, for a test of the queue.
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> String {
+        let folder = self.key.base.file_name().unwrap_or_default().to_string_lossy();
+        format!("{folder} {}", self.version)
+    }
+
+    /// Prepares the presentation from the load's verified snapshots, reading
+    /// no manifest and no member.
+    ///
+    /// WHY not a second load: it would verify the files on disk anew, so a
+    /// publish between the two could give hover and diagnostics different
+    /// releases.
+    pub fn run(self) -> PreparedPresentation {
+        work_counters::record_host_presentation();
+        let Self { key, version, hosts, context } = self;
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_legacy_sharing(|| RegisteredHosts::new(Arc::new(hosts.loaded().reprepared(&context, md_owned_names()))))
+        }));
+        if prepared.is_err() {
+            tracing::error!("preparing a registered host's presentation panicked");
+        }
+        PreparedPresentation { key, version, hosts: prepared.ok() }
+    }
 }
 
 /// A session-level notice of a passive configuration load: the missing user
@@ -312,8 +412,12 @@ impl HostPreparation {
         if let Some(repository) = self.key.repository.as_deref() {
             deps.record_heads(repository);
         }
-        let (hosts, presentation, load_error) = match loaded {
+        let (hosts, load_error) = match loaded {
             Ok(snapshot) => {
+                let entries = snapshot.registrations().entries.iter();
+                deps.search_roots = super::keyed_roots(
+                    entries.flat_map(|entry| entry_search_roots(&entry.reference, &entry.declared_in, &self.context)).collect(),
+                );
                 // Only an absent user file at a known home is reported as
                 // missing; a repository without a configuration is normal.
                 let missing = snapshot.user_config_missing();
@@ -326,23 +430,11 @@ impl HostPreparation {
                     })
                     .map(|notice| ConfigNotice { code: notice.code, file: notice.file.clone(), message: notice.message.clone() })
                     .collect();
-                let hosts = RegisteredHosts::load(&snapshot, &self.context);
-                // WHY prepared again from the ordinary load's verified
-                // snapshots rather than loaded again: a second load verifies
-                // the manifests and members from disk anew, so a publish
-                // between the two could give the views different releases.
-                // Reusing the snapshots keeps one release and one set of
-                // dependencies, the ordinary load's, for both.
-                let presentation = (!hosts.is_empty()).then(|| {
-                    with_legacy_sharing(|| {
-                        RegisteredHosts::new(Arc::new(hosts.loaded().reprepared(&self.context, md_owned_names())))
-                    })
-                });
-                (hosts, presentation, None)
+                (RegisteredHosts::load(&snapshot, &self.context), None)
             }
             Err(error) => {
                 tracing::debug!(%error, "configuration not loaded; no host is registered for it");
-                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), None, Some(Arc::from(error.to_string())))
+                (RegisteredHosts::new(Arc::new(LoadedRegistrations::default())), Some(Arc::from(error.to_string())))
             }
         };
         for profile in &hosts.loaded().profiles {
@@ -380,15 +472,27 @@ impl HostPreparation {
         deps.record_absences();
         PreparedHosts {
             key: self.key,
+            context: self.context,
             epoch: self.epoch,
             seq: self.seq,
             generation: self.generation,
             hosts,
-            presentation,
             load_error,
             deps,
             notices,
         }
+    }
+}
+
+/// Every folder the recursive `reference`, declared in `declared_in`,
+/// searches; none for any other reference.
+fn entry_search_roots(reference: &str, declared_in: &Path, context: &FileResolutionContext) -> Vec<PathBuf> {
+    match FileReference::new(reference) {
+        Ok(parsed) if parsed.class().recursive => {
+            let context = context.for_trusted_external_source(declared_in).allow_external_relative();
+            parsed.resolve_detailed(&context).search_roots().collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -416,6 +520,8 @@ pub struct HostRegistrations {
     settle: Duration,
     /// A configuration became due since [`Self::take_expired`] last ran.
     expired: bool,
+    /// Advances with every installed presentation.
+    presentation_revision: u64,
 }
 
 impl Default for HostRegistrations {
@@ -438,6 +544,7 @@ impl HostRegistrations {
             changes: Vec::new(),
             settle,
             expired: false,
+            presentation_revision: 0,
         }
     }
 
@@ -487,8 +594,8 @@ impl HostRegistrations {
     /// installs nothing; with no installed view yet, only the result's
     /// dependencies are kept, to watch and schedule that reload from. A result
     /// with the same profiles and failure keeps its version, so no
-    /// document's analysis changes; one whose warnings alone differ replaces
-    /// them under the same version.
+    /// document's analysis changes, and its presentation; one whose warnings
+    /// alone differ replaces them under the same version.
     ///
     /// ## Returns
     ///
@@ -505,7 +612,7 @@ impl HostRegistrations {
             Some(oldest) => self.changes.retain(|(epoch, _)| epoch > oldest),
             None => self.changes.clear(),
         }
-        let PreparedHosts { key, seq, generation, hosts, presentation, load_error, deps, notices, .. } = prepared;
+        let PreparedHosts { key, context, seq, generation, hosts, load_error, deps, notices, .. } = prepared;
         if let Some(scope) = self.scopes.get(&key)
             && (scope.seq > seq || scope.generation > generation)
         {
@@ -516,9 +623,10 @@ impl HostRegistrations {
             Change::Path(path) => deps.touches(path),
         });
         let mut installed =
-            InstalledHosts { hosts: Arc::new(hosts), presentation: presentation.map(Arc::new), version: 0, load_error };
+            InstalledHosts { hosts: Arc::new(hosts), presentation: HostPresentation::Pending, version: 0, load_error };
         let previous = self.scopes.get(&key);
         let generation = previous.map_or(generation, |scope| scope.generation);
+        let presentation_requested = previous.and_then(|scope| scope.presentation_requested);
         if touched {
             let due = Some(now + self.settle);
             match self.scopes.get_mut(&key) {
@@ -531,7 +639,17 @@ impl HostRegistrations {
                 // warnings, and notices are withheld, but what it read is
                 // where the next change will show.
                 _ => {
-                    let scope = Scope { installed: None, deps, notices: Vec::new(), stale: false, due, generation, seq };
+                    let scope = Scope {
+                        installed: None,
+                        deps,
+                        notices: Vec::new(),
+                        stale: false,
+                        due,
+                        generation,
+                        seq,
+                        context,
+                        presentation_requested,
+                    };
                     self.scopes.insert(key, scope);
                 }
             }
@@ -543,6 +661,7 @@ impl HostRegistrations {
                     installed = previous.clone();
                 } else {
                     installed.version = previous.version;
+                    installed.presentation = previous.presentation.clone();
                 }
             }
             _ => {
@@ -550,19 +669,101 @@ impl HostRegistrations {
                 installed.version = self.next_version;
             }
         }
-        self.scopes.insert(key, Scope { installed: Some(installed), deps, notices, stale: false, due: None, generation, seq });
+        let scope = Scope {
+            installed: Some(installed),
+            deps,
+            notices,
+            stale: false,
+            due: None,
+            generation,
+            seq,
+            context,
+            presentation_requested,
+        };
+        self.scopes.insert(key, scope);
         true
     }
 
+    /// The preparation of every installed presentation that is pending,
+    /// each handed out once per version. Reads nothing.
+    pub fn take_presentation_jobs(&mut self) -> Vec<PresentationJob> {
+        let mut jobs = Vec::new();
+        for (key, scope) in &mut self.scopes {
+            let Some(installed) = &scope.installed else { continue };
+            if !installed.presentation.is_pending()
+                || installed.hosts.is_empty()
+                || scope.presentation_requested == Some(installed.version)
+            {
+                continue;
+            }
+            scope.presentation_requested = Some(installed.version);
+            jobs.push(PresentationJob {
+                key: key.clone(),
+                version: installed.version,
+                hosts: Arc::clone(&installed.hosts),
+                context: scope.context.clone(),
+            });
+        }
+        jobs
+    }
+
+    /// Whether `job` still presents what is installed.
+    pub fn presents_installed(&self, job: &PresentationJob) -> bool {
+        self.installed_version(&job.key) == Some(job.version)
+    }
+
+    /// Installs a finished presentation, unless the registrations it
+    /// presents have been replaced since. Neither the registrations' version
+    /// nor [`Self::generation`] changes, so no document is analyzed again.
+    ///
+    /// ## Returns
+    ///
+    /// Whether the editor's view changed.
+    pub fn install_presentation(&mut self, prepared: PreparedPresentation) -> bool {
+        let PreparedPresentation { key, version, hosts } = prepared;
+        if self.installed_version(&key) != Some(version) {
+            return false;
+        }
+        let Some(installed) = self.scopes.get_mut(&key).and_then(|scope| scope.installed.as_mut()) else {
+            return false;
+        };
+        installed.presentation = match hosts {
+            Some(hosts) => HostPresentation::Ready(Arc::new(hosts)),
+            None => HostPresentation::Failed,
+        };
+        let ready = installed.presentation.ready().is_some();
+        self.presentation_revision += u64::from(ready);
+        ready
+    }
+
+    fn installed_version(&self, key: &HostsKey) -> Option<u64> {
+        self.scopes.get(key)?.installed.as_ref().map(|installed| installed.version)
+    }
+
+    /// Advances with every installed presentation, of any configuration.
+    pub fn presentation_revision(&self) -> u64 {
+        self.presentation_revision
+    }
+
+    /// Runs and installs every pending presentation on the calling thread,
+    /// for a caller with no worker.
+    pub fn prepare_presentations(&mut self) {
+        for job in self.take_presentation_jobs() {
+            let prepared = job.run();
+            self.install_presentation(prepared);
+        }
+    }
+
     /// Prepares `context`'s configuration on the calling thread, at `now`,
-    /// when it is due ([`Self::expire`] first), for a caller that owns the
-    /// cache outright.
+    /// when it is due ([`Self::expire`] first), and its presentation, for a
+    /// caller that owns the cache outright.
     pub fn prepare(&mut self, context: &FileResolutionContext, now: Instant) {
         self.expire(now);
         if let Some(preparation) = self.begin(context) {
             let prepared = preparation.run();
             self.install(prepared, now);
         }
+        self.prepare_presentations();
     }
 
     fn record_change(&mut self, change: Change) {
@@ -576,8 +777,13 @@ impl HostRegistrations {
     /// configuration a change at one of `paths` can affect (see
     /// [`HostDependencies::touches`]), resetting the deadline of one already
     /// waiting and superseding a preparation in flight. Reads nothing.
-    pub fn invalidate_paths(&mut self, paths: &[PathBuf], now: Instant) {
+    ///
+    /// ## Returns
+    ///
+    /// Whether any reload was scheduled.
+    pub fn invalidate_paths(&mut self, paths: &[PathBuf], now: Instant) -> bool {
         let due = now + self.settle;
+        let mut scheduled = false;
         for path in paths {
             let path = normalized(path);
             self.record_change(Change::Path(path.clone()));
@@ -586,9 +792,11 @@ impl HostRegistrations {
                     scope.stale = false;
                     scope.due = Some(due);
                     scope.generation += 1;
+                    scheduled = true;
                 }
             }
         }
+        scheduled
     }
 
     /// Schedules a reload of every configuration one settle window after
@@ -651,6 +859,11 @@ impl HostRegistrations {
         self.scopes.values().flat_map(|scope| scope.deps.watched_folders()).collect()
     }
 
+    /// Every folder a configuration's load searched recursively.
+    pub fn search_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.scopes.values().flat_map(|scope| &scope.deps.search_roots)
+    }
+
     /// Advances with every install whose result differs from the one it
     /// replaced (each new [`InstalledHosts::version`]).
     pub fn generation(&self) -> u64 {
@@ -705,6 +918,10 @@ pub struct HostView {
     functions: Vec<HostFunctions>,
     diagnostics: Vec<RegistrationDiagnostic>,
     unknown_events: Vec<UnknownHostEvent>,
+    /// How the selected host runs the document as an agent prompt, judged
+    /// from the triggers that matched at selection, which the view does not
+    /// keep.
+    prompt_mode: Option<PromptMode>,
 }
 
 /// A root key that is a host-only lifecycle event of a registered host that
@@ -748,7 +965,9 @@ impl HostView {
     ) -> Self {
         let hosts = installed.map(|installed| installed.hosts.as_ref());
         let selected = select(hosts, frontmatter, Some(path), context);
+        let prompt_mode = registered_prompt_mode(&selected);
         let mut view = Self::of(selected.selection, selected.diagnostics);
+        view.prompt_mode = prompt_mode;
         if let Some(hosts) = hosts {
             view.unknown_events = unknown_host_events(&view, hosts, frontmatter);
         }
@@ -766,9 +985,18 @@ impl HostView {
         Some(Self::of(HostSelection::Registered(Arc::clone(profile)), Vec::new()).with_presentation(Some(installed)))
     }
 
+    /// This view with the presentation installed since it was selected. It
+    /// selects no host again.
+    pub(crate) fn presented_by(self: &Arc<Self>, installed: &InstalledHosts) -> Arc<Self> {
+        match (&self.selection, installed.presentation.ready()) {
+            (HostSelection::Registered(_), Some(_)) => Arc::new(Self::clone(self).with_presentation(Some(installed))),
+            _ => Arc::clone(self),
+        }
+    }
+
     fn with_presentation(mut self, installed: Option<&InstalledHosts>) -> Self {
         if let (HostSelection::Registered(profile), Some(presentation)) =
-            (&self.selection, installed.and_then(|installed| installed.presentation.as_deref()))
+            (&self.selection, installed.and_then(|installed| installed.presentation.ready()))
         {
             // The projection was prepared from the same verified snapshots,
             // so the selected manifest names its profile there.
@@ -792,7 +1020,7 @@ impl HostView {
             ),
             HostSelection::Md | HostSelection::Ambiguous(_) => (LifecycleHost::md(), Vec::new(), Vec::new()),
         };
-        Self { selection, lifecycle, catalogs, presented: None, functions, diagnostics, unknown_events: Vec::new() }
+        Self { selection, lifecycle, catalogs, presented: None, functions, diagnostics, unknown_events: Vec::new(), prompt_mode: None }
     }
 
     /// This view as completion and hover text present it: its catalogs
@@ -850,6 +1078,14 @@ impl HostView {
     /// did not identify the document.
     pub fn unknown_events(&self) -> &[UnknownHostEvent] {
         &self.unknown_events
+    }
+
+    /// How the selected `claudine` host runs the document as an agent
+    /// prompt; `None` for a container, another host, an ambiguous
+    /// selection, and ordinary Markdown
+    /// ([`registered_prompt_mode`]).
+    pub fn prompt_mode(&self) -> Option<PromptMode> {
+        self.prompt_mode
     }
 }
 
@@ -970,6 +1206,87 @@ mod tests {
         std::fs::write(&manifest, "kind: darkmatter-host\n").unwrap();
         registrations.invalidate_paths(&[manifest], Instant::now());
         assert!(!registrations.is_fresh(&fixture.context()), "the manifest appeared");
+    }
+
+    /// A `register` entry that searches is loaded again when a nearer
+    /// manifest appears, whether it or only its folder is reported.
+    #[test]
+    fn a_searched_manifest_is_watched_below_the_searched_folder() {
+        let fixture = Fixture::new();
+        let found = fixture.root.join("home/shared/deep");
+        std::fs::create_dir_all(&found).unwrap();
+        std::fs::write(found.join("darkmatter-host.yaml"), "kind: darkmatter-host\n").unwrap();
+        std::fs::write(fixture.config(), "register:\n  - \"%darkmatter-host.yaml\"\n").unwrap();
+        let shared = fixture.root.join("home/shared");
+        std::fs::create_dir_all(fixture.root.join("home/elsewhere")).unwrap();
+        for report in [shared.join("darkmatter-host.yaml"), shared] {
+            let mut registrations = HostRegistrations::default();
+            registrations.prepare(&fixture.context(), Instant::now());
+            assert_eq!(registrations.search_roots().cloned().collect::<Vec<_>>(), [fixture.root.join("home")]);
+            registrations.invalidate_paths(std::slice::from_ref(&fixture.root.join("work/darkmatter-host.yaml")), Instant::now());
+            assert!(registrations.is_fresh(&fixture.context()), "not below the searched folder");
+            registrations.invalidate_paths(std::slice::from_ref(&report), Instant::now());
+            assert!(!registrations.is_fresh(&fixture.context()), "{}", report.display());
+        }
+    }
+
+    /// The presentation job of what is installed. Asked for directly: these
+    /// configurations register no host, so none is handed out for them.
+    fn presentation_job(registrations: &HostRegistrations, context: &FileResolutionContext) -> PresentationJob {
+        let installed = registrations.lookup(context).expect("installed");
+        PresentationJob {
+            key: HostsKey::of(context),
+            version: installed.version,
+            hosts: installed.hosts,
+            context: context.clone(),
+        }
+    }
+
+    /// A presentation of replaced registrations is refused. Installing one
+    /// leaves the registrations' own version and generation alone, and a
+    /// reload to the same registrations keeps it.
+    #[test]
+    fn a_presentation_is_installed_for_the_registrations_it_presents_alone() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let mut registrations = HostRegistrations::default();
+        let first = fixture.version(&mut registrations);
+        let older = presentation_job(&registrations, &context);
+
+        std::fs::write(fixture.config(), "register: [\n").unwrap();
+        registrations.invalidate_paths(&[fixture.config()], Instant::now());
+        let second = fixture.version(&mut registrations);
+        assert_ne!(second, first, "a configuration that cannot load replaces the registrations");
+        let generation = registrations.generation();
+        assert!(!registrations.presents_installed(&older));
+        assert!(!registrations.install_presentation(older.run()));
+        assert!(registrations.lookup(&context).unwrap().presentation.is_pending());
+        assert_eq!(registrations.presentation_revision(), 0);
+
+        let newer = presentation_job(&registrations, &context);
+        assert!(registrations.presents_installed(&newer));
+        assert!(registrations.install_presentation(newer.run()));
+        assert!(registrations.lookup(&context).unwrap().presentation.ready().is_some());
+        assert_eq!((registrations.presentation_revision(), registrations.generation()), (1, generation));
+
+        registrations.invalidate_paths(&[fixture.config()], Instant::now());
+        assert_eq!(fixture.version(&mut registrations), second);
+        assert!(registrations.lookup(&context).unwrap().presentation.ready().is_some());
+    }
+
+    /// One that could not be prepared leaves the ordinary view for good:
+    /// nothing waits for it, and no view is told to change.
+    #[test]
+    fn a_failed_presentation_is_settled_and_changes_no_revision() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let mut registrations = HostRegistrations::default();
+        fixture.version(&mut registrations);
+        let PresentationJob { key, version, .. } = presentation_job(&registrations, &context);
+        assert!(!registrations.install_presentation(PreparedPresentation { key, version, hosts: None }));
+        let installed = registrations.lookup(&context).unwrap();
+        assert!(!installed.presentation.is_pending() && installed.presentation.ready().is_none());
+        assert_eq!(registrations.presentation_revision(), 0);
     }
 
     /// The repository configuration is read as committed at `HEAD`, so a

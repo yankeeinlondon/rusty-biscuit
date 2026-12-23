@@ -191,6 +191,39 @@ composed:
   - |      # offers `info`, `warn`, `shell`, `set`, `stop`, ...; not `say`
 ```
 
+#### Actions written as calls
+
+An item or a stack root written as one call (`- info('done')`,
+`finalize: info('done')`, a `loop:` block's `gate: say('again')`) completes
+in two parts:
+
+- **On the name**, the verbs the host runs in that event, each with its
+  positional signatures as the detail (`set_frontmatter` shows
+  `set_frontmatter(file, prop, value)`). The same policy as above applies:
+  `md` does not offer `say` or `proxy`, and `shell` is not offered in
+  `initialize`. A pure expression function (`length`, `snake_case`) is a
+  valid action but changes nothing, so it is not offered. Accepting an item
+  inserts the name only; type `(` yourself.
+- **After `(`**, the operands complete like any expression of that event:
+  document properties, namespaces, functions, and the event's globals
+  (`err` in `failed`, not in `composed`).
+
+```yaml
+initialize:
+  - set_fr|                     # offers set_frontmatter
+  - set_frontmatter(sp|         # offers spec, a document property
+finalize:
+  - info(er|                    # offers err
+```
+
+A value still being typed completes the same way: a double-quoted value
+whose closing quote is not there yet (`- "info('a' + len|`), and a literal
+block (`- |-` followed by `info(sp|`). No verb is offered where a call cannot
+stand: as a whole `then:` or `else:` value, as a key beside `when:`, in a
+mapping item's key (`- wa|rn: …` completes the key), or in a sequence's
+`side_effect:` task, which keeps its one-verb mapping. Hovering a call's
+name shows the verb, the event, and its signatures.
+
 Inside a `{{ … }}` span or a `when` condition in such a stack, the
 interpolation candidates (described below) also include the globals that
 event may read: `err` and its members in `failed`, but not in `composed`.
@@ -199,25 +232,43 @@ Under a host with a
 host's events are stacks for this purpose too: under Claudine, `err` is
 offered in `blocked` and `failure` and not in `start` or `success`.
 
-When the host's artifact also publishes its error codes (Claudine's does),
-a string compared with `err.code` completes the registered codes, and under
-a guard that proves a code, `err.detail.` completes that code's declared
-fields:
+Built-in `md` and Claudine complete the active classifications available on
+that host. A string compared with `err.code` completes exact codes. Once a
+condition proves a code, `err.detail.` offers the fields declared by its
+embedded message template:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.unk|'"   # offers composition.unknown_current_member
+  - when: "err.code == 'interpolate/undefined-untyped'"
     then:
-      - append_line: [events.log, "{{ err.detail.| }}"]   # offers err.detail.path
+      - append_line: [events.log, "{{ err.detail.name }}"]
 ```
 
-The same completion works in a `{{ … }}` span of any action operand (a
-ternary such as `{{ err.code == '…' ? err.detail.| : '' }}` proves the code
-in its `then` branch), for `err.cause.code` and `err.cause.detail.` under a
-guard on `err.cause.code`, and inside a string compared with a bracket read
-such as `err['code']`.
+While typing the code, `interpolate/und|` offers
+`interpolate/undefined-untyped`; after `err.detail.|`, `name` is among the
+available fields. Use `failed:` for the same handler in `md`.
 
-Without such a guard `err.detail` offers no fields. See
+A partial classification narrows to the fields shared by every reachable
+code. In a Claudine handler, `err.type == 'agent'` offers the intersection of
+all active agent templates. Adding `err.subtype == 'plan-capped'` narrows to
+plan-limit events, including the five-hour and weekly windows. An exact
+`err.code == 'agent/plan-capped/weekly'` can expose fields exclusive to that
+child template. The editor also completes the values of `type`, `subtype`,
+and `kind` on the selected host's surface.
+
+The same rules apply in an action operand's ternary then branch and to
+literal bracket selectors such as `err['code']`. A condition on
+`err.cause.code` narrows `err.cause.detail` independently: proving the outer
+error's code says nothing about the cause's fields. Inequality and an else
+branch establish no positive classification proof.
+
+Claudine also completes its retained routine context code
+`composition.cancelled`. An exact guard exposes `group`, `leg`, and `cause` in
+its detail. This routine context has no derived `type`, `subtype`, or `kind`.
+
+Without a proof, built-in `err.detail` is open and offers no class-specific
+fields. External hosts retain their published code/detail metadata, including
+the open fallback for hosts that publish none. See
 [Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
 
 ### Schema definitions

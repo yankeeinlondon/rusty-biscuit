@@ -529,7 +529,7 @@ fn a_callable_in_a_shared_body_is_rejected_at_a_use() {
     .expect("write types");
     let error = resolve(&root, "a: holder@./types.yaml\nb: holder@./types.yaml\n")
         .expect_err("a function type cannot type a value");
-    let SchemaError::Convert { property, message } = &error else {
+    let SchemaError::Convert { property, message, .. } = &error else {
         panic!("expected a conversion error, got {error:?}");
     };
     assert!(message.contains("function"), "{message}");

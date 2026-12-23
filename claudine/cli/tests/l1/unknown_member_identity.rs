@@ -1,11 +1,11 @@
 //! A misspelled `current` member (`current.claudine_pidd`) reaches every
-//! lifecycle handler that runs for it as `composition.unknown_current_member`
-//! with the full dotted path in `err.detail.path`, whichever site read it:
+//! lifecycle handler that runs for it as `expression/unknown`
+//! with the full dotted path in `err.detail.name`, whichever site read it:
 //! a guard, an action, a `with:` value, a loop control, a `prep` target's
 //! body, directive condition, or collection callback.
 //!
 //! Each site has a typo case and a valid control. The handlers record
-//! `<event> <err.code> <err.detail.path>` with `append_line`, and `finalize`
+//! `<event> <err.code> <err.detail.name>` with `append_line`, and `finalize`
 //! records the same when it has an `err`, so the trace also pins which events
 //! ran for the failure, and that each ran once. The provider is the compiled
 //! `claudine-fake-goose`, installed as `goose`; a shell task runs the compiled
@@ -20,9 +20,9 @@ const VALID: &str = "current.claudine_pid";
 
 /// The handler events every document carries: both failure routes record
 /// what they saw, and `finalize` marks the end.
-const HANDLERS: &str = "failure:\n  - append_line: [trace.log, \"failure {{ err.code }} {{ err.detail.path }}\"]\n\
-blocked:\n  - append_line: [trace.log, \"blocked {{ err.code }} {{ err.detail.path }}\"]\n\
-finalize:\n  - when: err\n    then:\n      - append_line: [trace.log, \"finalize {{ err.code }} {{ err.detail.path }}\"]\n    else:\n      - append_line: [trace.log, finalize]\n";
+const HANDLERS: &str = "failure:\n  - append_line: [trace.log, \"failure {{ err.code }} {{ err.detail.name }}\"]\n\
+blocked:\n  - append_line: [trace.log, \"blocked {{ err.code }} {{ err.detail.name }}\"]\n\
+finalize:\n  - when: err\n    then:\n      - append_line: [trace.log, \"finalize {{ err.code }} {{ err.detail.name }}\"]\n    else:\n      - append_line: [trace.log, finalize]\n";
 
 /// How `claudine` runs a site's first file.
 #[derive(Clone, Copy)]
@@ -42,6 +42,7 @@ struct Outcome {
 fn run(name: &str, route: Route, files: &[(&str, String)]) -> Outcome {
     let fixture = CliProcessFixture::named(name);
     fixture.install_fake_provider("goose");
+    crate::common::write_shell_permissions(fixture.home(), "exact argv-recorder ran\n");
     fs::copy(
         biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
         fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
@@ -91,7 +92,7 @@ enum Reaches {
 fn assert_typo(name: &str, route: Route, files: Vec<(&str, String)>, reaches: Reaches) {
     let outcome = run(name, route, &files);
     assert_ne!(outcome.status, Some(0), "{name}: the typo fails the run\n{}", outcome.stderr);
-    let seen = |event: &str| format!("{event} composition.unknown_current_member {TYPO}");
+    let seen = |event: &str| format!("{event} expression/unknown {TYPO}");
     let expected: Vec<String> = match reaches {
         Reaches::Handler(event) => vec![seen(event), seen("finalize")],
         Reaches::Finalize => vec![seen("finalize")],

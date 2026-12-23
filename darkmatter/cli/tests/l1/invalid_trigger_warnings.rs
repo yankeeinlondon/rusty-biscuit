@@ -1,5 +1,5 @@
 //! `md` delivery of the schema triggers discovery skips as invalid
-//! (`dm.schema.invalid_trigger`) through each command's normal invocation
+//! (`schema/malformed`) through each command's normal invocation
 //! path: `md compose`, `md schema validate`, `md schema triggers`, and
 //! `md clean`, in ordinary and report modes.
 //!
@@ -15,9 +15,9 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-const CODE: &str = "dm.schema.invalid_trigger";
+const CODE: &str = "schema/malformed";
 /// The warning's opening words, without whitespace (see [`stderr_of`]).
-const WARNING: &str = "ignoringinvalidschematrigger";
+const WARNING: &str = "■Warning:";
 const INCIDENT: &str =
     "kind: schema-trigger\ntitle: memory\nnotes: Memory notes\nmatch:\n$schema: memory-payload.yaml\n";
 const VALID_TRIGGER: &str = "kind: schema-trigger\nmatch:\n  kind: enum(prompt; required)\n$schema: prompt.yaml\n";
@@ -77,11 +77,15 @@ fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && *c != '-').collect()
 }
 
+/// The `schema/malformed` template's account of a trigger envelope with
+/// keys it does not declare.
+const ENVELOPE_KEYS: &str = "holds keys the trigger grammar does not declare";
+
 /// The stderr warning names the trigger, says it was ignored, and gives the
 /// envelope's reason, never blaming a document's `$schema`.
 fn assert_incident_warning(stderr: &str) {
-    assert_eq!(stderr.matches(WARNING).count(), 1, "exactly one warning: {stderr}");
-    for fragment in ["memory.yaml", "found unknown keys: title, notes"] {
+    assert_eq!(stderr.matches(&compact(&format!("({CODE})"))).count(), 1, "exactly one trigger warning: {stderr}");
+    for fragment in ["memory.yaml", ENVELOPE_KEYS] {
         assert!(stderr.contains(&compact(fragment)), "`{fragment}` not in {stderr}");
     }
     assert!(!stderr.contains("CompositionError"), "{stderr}");
@@ -92,7 +96,7 @@ fn assert_incident_row(row: &Value, trigger: &Path) {
     let mut keys: Vec<&str> = row.as_object().expect("a row object").keys().map(String::as_str).collect();
     keys.sort_unstable();
     assert_eq!(keys, ["code", "message", "path", "source"], "{row:#}");
-    assert_eq!(row["code"], CODE, "{row:#}");
+    assert_eq!(row["code"], "dm.schema.invalid_trigger", "{row:#}");
     assert_eq!(row["source"], "darkmatter.schema", "{row:#}");
     let path = PathBuf::from(row["path"].as_str().expect("a disk trigger has a path"));
     assert_eq!(
@@ -192,12 +196,12 @@ fn compose_json_output_carries_the_warning_as_a_diagnostic_and_not_on_stderr() {
     let rows: Vec<&Value> =
         report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == CODE).collect();
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["severity"], "warning", "{report:#}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("memory.yaml"), "{report:#}");
+    assert_eq!(rows[0]["severity"], "warn", "{report:#}");
+    assert_eq!(rows[0]["detail"]["reason"], "trigger_match", "{report:#}");
     // Unsupported keys have no position, and the file is still known.
-    assert!(rows[0]["source"]["file"].as_str().unwrap().ends_with("memory.yaml"), "{report:#}");
-    assert_eq!(rows[0]["source"]["line"], Value::Null, "{report:#}");
-    assert_eq!(rows[0]["source"]["column"], Value::Null, "{report:#}");
+    assert!(rows[0]["location"]["file"].as_str().unwrap().ends_with("memory.yaml"), "{report:#}");
+    assert_eq!(rows[0]["location"]["line"], Value::Null, "{report:#}");
+    assert_eq!(rows[0]["location"]["column"], Value::Null, "{report:#}");
     assert!(report["document"].as_str().unwrap().contains("Prompt body"), "{report:#}");
 }
 
@@ -216,20 +220,20 @@ fn compose_json_output_places_a_malformed_envelope_at_its_yaml_error() {
     let rows: Vec<&Value> =
         report["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == CODE).collect();
     let [row] = rows[..] else { panic!("one trigger row: {report:#}") };
-    let file = PathBuf::from(row["source"]["file"].as_str().expect("the trigger file: {report:#}"));
+    let file = PathBuf::from(row["location"]["file"].as_str().expect("the trigger file: {report:#}"));
     assert_eq!(
         biscuit_file::canonicalize_simplified(&file).unwrap(),
         biscuit_file::canonicalize_simplified(&trigger).unwrap(),
         "{report:#}"
     );
-    assert_eq!(row["source"]["line"], 3, "{report:#}");
-    assert_eq!(row["source"]["column"], 1, "{report:#}");
+    assert_eq!(row["location"]["line"], 3, "{report:#}");
+    assert_eq!(row["location"]["column"], 1, "{report:#}");
 
     let ordinary = run(&process, &["compose", document.to_str().unwrap()]);
     assert!(ordinary.status.success(), "{ordinary:?}");
     let stderr = stderr_of(&ordinary);
     assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
-    assert!(stderr.contains(&compact("broken.yaml: not valid YAML at line 3, column 1")), "{stderr}");
+    assert!(stderr.contains(&compact("The schema-trigger file is not valid YAML.")) && stderr.contains(&compact("schemas/broken.yaml:3:1")), "{stderr}");
 }
 
 /// A validation failure under a valid neighboring trigger still fails, and
@@ -276,7 +280,7 @@ fn compose_deny_of_the_code_or_all_stops_before_writing_the_document() {
         assert!(!stdout_of(&output).contains("Prompt body"), "--deny {deny}: {output:?}");
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")),
+            stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact(ENVELOPE_KEYS)),
             "--deny {deny}: {stderr}"
         );
         assert!(!stderr.contains(&compact("schema load failed")), "--deny {deny}: {stderr}");
@@ -286,7 +290,7 @@ fn compose_deny_of_the_code_or_all_stops_before_writing_the_document() {
         let report: Value = serde_json::from_slice(&report.stdout).expect("one JSON report");
         assert!(report["document"].is_null(), "--deny {deny}: {report:#}");
         let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE);
-        assert_eq!(row.map(|row| &row["severity"]), Some(&Value::from("warning")), "--deny {deny}: {report:#}");
+        assert_eq!(row.map(|row| &row["severity"]), Some(&Value::from("warn")), "--deny {deny}: {report:#}");
     }
 }
 
@@ -318,7 +322,7 @@ fn compose_of_a_document_referencing_the_ignored_trigger_still_fails() {
     assert!(stderr_of(&output).contains(&compact("schema-trigger file")), "{output:?}");
 }
 
-/// The `dm.schema.invalid_trigger` rows of a `--output json` run,
+/// The `schema/malformed` rows of a `--output json` run,
 /// after checking that stderr carries no warning row.
 fn report_trigger_rows(output: &Output) -> (Value, usize) {
     assert!(!stderr_of(output).contains(WARNING), "the report carries the warning: {output:?}");
@@ -429,7 +433,9 @@ fn compose_lifecycle_call_rejection_keeps_the_warning() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = stderr_of(&output);
     assert_incident_warning(&stderr);
-    assert!(stderr.contains(&compact("can never bind")), "{stderr}");
+    assert!(stderr.contains(&compact("Error: Wrong Argument Type: min")), "{stderr}");
+    assert!(stderr.contains(&compact("so the call can never succeed")), "{stderr}");
+    assert!(!stderr.contains(&compact("can never bind")), "{stderr}");
 
     let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
     let (report, rows) = report_trigger_rows(&output);
@@ -448,7 +454,7 @@ fn compose_lifecycle_blocked_call_warning_keeps_the_warning() {
         "docs/prompt.md",
         "---\ncomposed:\n  - stdout: '{{ file_exists(\"\") }}'\n---\nPrompt body\n",
     );
-    let deny = ["compose", "--deny", "dm.expression.always_false_call"];
+    let deny = ["compose", "--deny", "expression/arguments/invalid-value"];
 
     let output = run(&process, &[&deny[..], &[document.to_str().unwrap()]].concat());
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -536,9 +542,8 @@ fn compose_reference_refusal_keeps_a_child_only_warning(lifecycle: &str, mode: C
             let (report, rows) = report_trigger_rows(&output);
             assert_eq!(rows, 1, "{lifecycle:?}: {report:#}");
             let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
-            assert_eq!(row["severity"], "warning", "{report:#}");
-            let message = row["message"].as_str().unwrap();
-            assert!(message.contains(&trigger.display().to_string()), "names alpha's trigger: {report:#}");
+            assert_eq!(row["severity"], "warn", "{report:#}");
+            assert!(row["location"]["file"].as_str().is_some_and(|file| biscuit_file::canonicalize_simplified(std::path::Path::new(file)).unwrap() == biscuit_file::canonicalize_simplified(&trigger).unwrap()), "names alpha's trigger: {report:#}");
         }
     }
 }
@@ -633,8 +638,8 @@ fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning(co
 }
 compose_output_cases! {
     compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning;
-    missing_value: ("echo {{ nope }}", "reads `nope`, which is missing"),
-    approval_required: ("echo lifecycle-shell-ran", "Approval required"),
+    missing_value: ("echo {{ nope }}", "A shell command reads `nope`, which has no value when the command runs"),
+    approval_required: ("echo lifecycle-shell-ran", "needs approval"),
 }
 
 /// A composed document that cannot be delivered fails after composition,
@@ -663,7 +668,10 @@ fn compose_show_failure_keeps_the_warning() {
         assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
         let stderr = stderr_of(&output);
         assert_incident_warning(&stderr);
-        assert!(stderr.contains(&compact("Failed to open markdown output")), "{lifecycle:?}: {stderr}");
+        // A lifecycle run reports the failed `write` as a classified event,
+        // which words the cause itself.
+        let expected = if lifecycle.is_empty() { "Failed to open markdown output" } else { "The composed document could not be opened for viewing." };
+        assert!(stderr.contains(&compact(expected)), "{lifecycle:?}: {stderr}");
     }
 }
 
@@ -973,7 +981,7 @@ fn compose_approval_failure_keeps_the_root_warning(mode: ComposeOutput) {
     incident_repository(&process);
     let document = write(process.cwd(), "docs/prompt.md", "---\ntitle: prompt\n---\nPrompt body\n\n::shell echo review-probe\n");
 
-    let output = assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
+    let output = assert_compose_warns_once(&process, &document, 1, "needs approval", mode);
     if matches!(mode, ComposeOutput::Text) {
         assert!(!stdout_of(&output).contains("review-probe"));
     }
@@ -1005,7 +1013,7 @@ fn compose_approval_failure_keeps_a_child_only_warning(lifecycle: &str, mode: Co
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
     let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-    assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
+    assert_compose_warns_once(&process, &document, 1, "needs approval", mode);
 }
 compose_lifecycle_cases!(compose_approval_failure_keeps_a_child_only_warning);
 
@@ -1015,7 +1023,7 @@ fn compose_exclusion_keeps_a_child_only_warning(lifecycle: &str, mode: ComposeOu
     child_only_trigger_repository(&process);
     process.shell_permissions(&["prefix echo", "!exact echo review-probe"]);
     let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-    assert_compose_warns_once(&process, &document, 1, "excluded by", mode);
+    assert_compose_warns_once(&process, &document, 1, "removes this command's approval", mode);
 }
 compose_lifecycle_cases!(compose_exclusion_keeps_a_child_only_warning);
 
@@ -1076,8 +1084,9 @@ fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
     match mode {
         ComposeOutput::Text => {
             let stderr = stderr_of(&output);
-            assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact("found unknown keys")), "{stderr}");
-            assert!(stderr.contains(&compact("blocking")), "the policy stop: {stderr}");
+            assert!(stderr.contains(&compact("memory.yaml")) && stderr.contains(&compact(ENVELOPE_KEYS)), "{stderr}");
+            // A denied warning stops the run (exit 1) and keeps its grade.
+            assert!(stderr.contains(&format!("({CODE})")) && !stderr.contains("■Error"), "the policy stop: {stderr}");
             assert_eq!(stderr.matches(WARNING).count(), 1, "shown once: {stderr}");
             assert!(!stderr.contains(&compact("schema load failed")), "{stderr}");
         }
@@ -1087,9 +1096,9 @@ fn compose_deny_of_a_childs_warning_stops_before_an_approved_shell(
             assert_eq!(report["outcome"], "failure", "{report:#}");
             assert!(report["document"].is_null(), "{report:#}");
             let row = report["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == CODE).unwrap();
-            assert_eq!(row["severity"], "warning", "{report:#}");
-            let message = row["message"].as_str().unwrap();
-            assert!(message.contains(&trigger.display().to_string()) && message.contains("found unknown keys"), "{report:#}");
+            assert_eq!(row["severity"], "warn", "{report:#}");
+            let message = row["detail"]["reason"].as_str().unwrap();
+            assert!(row["location"]["file"].as_str().is_some_and(|file| biscuit_file::canonicalize_simplified(std::path::Path::new(file)).unwrap() == biscuit_file::canonicalize_simplified(&trigger).unwrap()) && message == "trigger_match", "{report:#}");
         }
     }
     assert!(!marker.exists(), "the approved shell ran before the stop");

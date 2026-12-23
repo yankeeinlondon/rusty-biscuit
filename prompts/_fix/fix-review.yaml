@@ -7,10 +7,10 @@ $schema:
     spec-name: string -> a unique identifier for the spec
     iteration: number -> the number of reviews that have taken place in the fix/review cycle
 
-plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
+plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 iteration: "{{ file_exists(spec) ? (frontmatter(spec, 'review-iterations') || 0) + 1  : 1   }}"
 spec-name: "{{ parent_dir(spec) }}"
-review: "{{ dirname(spec) + '/review-' + iteration + '.md' }}"
+review: "{{ dirname(absolute(spec)) + '/review-' + iteration + '.md' }}"
 
 sequence:
     - when: "file_exists(review) && frontmatter(review,'implemented')"
@@ -31,4 +31,4 @@ loop:
 success:
     - message: "the fix/review cycle for `{{spec-name}}` has completed and the spec is considered production ready! [{{ctx.repo}},{{ctx.branch}}]"
 failure:
-    - message: "the fix/review cycle for `{{spec-name}}` failed: {{err.msg}}"
+    - message: "the fix/review cycle for `{{spec-name}}` failed: {{err.message}}"

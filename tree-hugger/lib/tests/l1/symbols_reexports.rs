@@ -45,11 +45,17 @@ fn only_entry(dir: &TempDir) -> PathBuf {
 
 #[test]
 fn capability_closure_and_order_are_pinned() {
-    // Appended after the earlier capabilities; `Comparison`, `Documentation`
-    // and `Imports` follow.
+    // Appended after the earlier capabilities; `Comparison`, `Documentation`,
+    // `Imports` and `InputReads` follow.
     assert_eq!(
-        Capability::ALL[Capability::ALL.len() - 4..],
-        [Capability::Reexports, Capability::Comparison, Capability::Documentation, Capability::Imports]
+        Capability::ALL[Capability::ALL.len() - 5..],
+        [
+            Capability::Reexports,
+            Capability::Comparison,
+            Capability::Documentation,
+            Capability::Imports,
+            Capability::InputReads
+        ]
     );
     assert_eq!(serde_json::to_value(Capability::Reexports).unwrap(), json!("reexports"));
 

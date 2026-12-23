@@ -10,7 +10,7 @@
 //! [`Provider`] variant exists for them — which is the path the
 //! fixture-replay `signals check` uses.
 
-mod bespoke;
+pub(crate) mod bespoke;
 mod engine;
 mod event_builder;
 mod generated;

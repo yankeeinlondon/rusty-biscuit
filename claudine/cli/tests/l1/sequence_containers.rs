@@ -15,6 +15,7 @@ fn install_windows_goose(fixture: &CliProcessFixture, output: &str, action: &str
 
 fn run(name: &str, document: &str) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-containers");
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\nexact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'body-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "body-result", "exit 0");
@@ -76,7 +77,7 @@ ready: false
 initialize: [{ stdout: initialize }]
 start: [{ stdout: start }]
 failure:
-  - stderr: "{{ err.msg }}"
+  - stderr: "{{ err.message }}"
   - stdout: failure
   - retry:
       max_attempts: 1
@@ -197,14 +198,15 @@ fn empty_root_sequence_runs_one_lifecycle_with_empty_outputs() {
 fn root_resume_reports_typed_no_session_error_and_cleans_up() {
     let (stdout, stderr, code) = run("sequence.yaml", "kind: sequence\nfailure: [{ resume: try-again }]\nfinalize: [{ stdout: cleaned }]\nsequence: [{ name: fail, shell: exit 9 }]\n");
     assert_eq!(code, 1, "{stderr}\n{stdout}");
-    assert!(stderr.contains("requires a live provider session"), "{stderr}");
+    let words = crate::common::report_words(&stderr);
+    assert!(words.contains("(lifecycle/not-allowed)") && words.contains("`resume` needs a live provider session"), "{stderr}");
     assert_eq!(stdout.lines().filter(|line| *line == "cleaned").count(), 1, "{stdout}");
 }
 
 
 #[test]
 fn body_only_steps_run_root_success_once() {
-    let (stdout, stderr, code) = run("sequence.md", "---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.msg }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n");
+    let (stdout, stderr, code) = run("sequence.md", "---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.message }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n");
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.matches("root-success").count(), 1, "{stdout}");
     assert_eq!(stdout.matches("root-cleanup").count(), 1, "{stdout}");
@@ -223,6 +225,7 @@ fn blocked_cleanup_cannot_run_shell_commands() {
 #[test]
 fn root_failure_proxy_runs_target_cleanup_without_source_cleanup() {
     let fixture = CliProcessFixture::named("sequence-container-proxy");
+    crate::common::write_shell_permissions(fixture.home(), "exact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'target-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "target-result", "exit 0");
@@ -310,6 +313,7 @@ fn invalid_root_retry_state_still_finalizes_once() {
 fn sibling_failure_terminates_an_opted_prompt_and_refuses_its_finalize_retry() {
     use std::time::Duration;
     let fixture = CliProcessFixture::named("sibling-provider-cancellation");
+    crate::common::write_shell_permissions(fixture.home(), "exact ./fail.sh\nexact echo forbidden\n");
     fs::write(fixture.cwd().join("prompt.md"), r#"---
 start: [{ append_line: [events.log, prompt-start] }]
 failure: [{ append_line: [events.log, forbidden-failure] }]
@@ -363,7 +367,7 @@ sequence:
     assert!(!fixture.cwd().join("provider.completed").exists());
     assert!(!fixture.audio_spool().exists());
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("cannot recover a cancelled"), "{stderr}");
+    assert!(stderr.contains("the `retry` action would start it again"), "{stderr}");
     assert!(!stderr.contains("User interrupted"), "{stderr}");
 }
 
@@ -371,6 +375,7 @@ sequence:
 fn container_shells_use_event_time_values_and_lexical_group_outcomes() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
     let fixture = CliProcessFixture::named("container-event-arguments");
+    crate::common::write_shell_permissions(fixture.home(), "prefix argv-recorder\nexact echo child\n");
     fs::copy(biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
         fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX))).unwrap();
     let source = fixture.cwd().join("source.yaml");
@@ -423,6 +428,9 @@ fn nested_event_command_is_rejected_before_any_child_effect() {
 #[test]
 fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
     let fixture = CliProcessFixture::named("container-proxy-approval");
+    // Only the failing step is approved: the proxy target's shell must still
+    // be refused as late.
+    crate::common::write_shell_permissions(fixture.home(), "exact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf should-not-launch > provider-ran\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "", "echo should-not-launch > provider-ran");
@@ -432,7 +440,7 @@ fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("approval closed"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("The shell command `echo forbidden > shell-ran` first appeared after sequence approval closed"), "{stderr}");
     assert!(!fixture.cwd().join("shell-ran").exists());
     assert!(!fixture.cwd().join("provider-ran").exists());
     assert!(!fixture.audio_spool().exists());
@@ -448,6 +456,7 @@ fn container_outcome_collection_cannot_be_used_as_one_shell_argument() {
 #[test]
 fn root_retry_keeps_approval_closed_when_a_referenced_task_changes() {
     let fixture = CliProcessFixture::named("container-retry-approval");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo approved\nexact exit 9\n");
     let source = fixture.cwd().join("source.yaml");
     let task = fixture.cwd().join("task.md");
     fs::write(&task, "---\nkind: task\nshell: echo approved\n---\n").unwrap();
@@ -462,7 +471,7 @@ sequence:
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("approval closed"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("The shell command `echo forbidden > shell-ran` first appeared after sequence approval closed"), "{stderr}");
     assert!(!fixture.cwd().join("shell-ran").exists());
     let changed = fs::read_to_string(&task).unwrap();
     assert!(changed.contains("echo forbidden > shell-ran"), "the source mutation must have occurred: {changed}");

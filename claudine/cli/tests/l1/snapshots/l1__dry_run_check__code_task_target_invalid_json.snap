@@ -7,28 +7,36 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.task_target_invalid",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "invalid `prompt:` target `./ask.md -> rows`: takes no suffix, but has an `->` offset; only `sequence:` selects from a file",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 4,
-        "column": 13,
-        "inserted": false
+        "column": 13
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Write `prompt:` as a plain file reference; select rows with `sequence:` and its `-> offset` or `::operator`.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].prompt"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "task_target_invalid",
+        "executable": "prompt",
+        "reference": "./ask.md -> rows",
+        "property": "sequence[0].prompt",
+        "certain": true
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target."
     },
     {
       "code": "dm.check.not_checked",
@@ -41,7 +49,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `prompt:` target `./ask.md -> rows`: takes no suffix, but has an `->` offset; only `sequence:` selects from a file",
+          "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,
@@ -70,7 +78,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `prompt:` target `./ask.md -> rows`: takes no suffix, but has an `->` offset; only `sequence:` selects from a file",
+          "message": "`prompt:` takes a plain file reference, not `./ask.md -> rows`. Select rows with `sequence:` and its `-> offset` or `::operator`; a shell expansion is not a task target.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,

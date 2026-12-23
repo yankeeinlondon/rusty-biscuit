@@ -48,7 +48,7 @@ fn compose_non_tty_unapproved_shell_is_gated_and_the_dry_run_runs_nothing() {
     let collapsed = collapse(&run.stderr);
     assert!(!run.status.success(), "the unapproved command must stop the run; stderr was:\n{collapsed}");
     assert!(
-        collapsed.contains("requires approval but no approval handler is available"),
+        collapsed.contains("needs approval, and this run could not ask for it, so the command did not run."),
         "expected the gate message; stderr was:\n{collapsed}"
     );
     assert!(
@@ -68,9 +68,9 @@ fn compose_non_tty_unapproved_shell_is_gated_and_the_dry_run_runs_nothing() {
     assert!(!marker.exists(), "neither run may execute the command");
 }
 
-/// `--dry-run --yolo` still runs no shell command: `--yolo` approves
-/// commands for a real run, and the dry run runs none, so the directive is
-/// previewed unevaluated.
+/// `--dry-run --yolo` still runs no shell command: `--yolo` requests the
+/// provider's permission bypass and approves no command, and the dry run runs
+/// none, so the directive is previewed unevaluated.
 #[cfg(unix)]
 #[test]
 fn compose_dry_run_yolo_runs_no_shell_command() {
@@ -162,7 +162,7 @@ fn compose_non_tty_uses_cwd_config_when_source_outside_git() {
     assert_eq!(output.status.code(), Some(2), "{envelope}");
     let codes: Vec<&str> =
         envelope["diagnostics"].as_array().unwrap().iter().filter_map(|finding| finding["code"].as_str()).collect();
-    assert!(codes.contains(&"composition.provider_unresolved"), "{envelope}");
+    assert!(codes.contains(&"agent/missing"), "{envelope}");
 }
 
 /// Proves `--interactive` flag is wired up for compose preflight with a

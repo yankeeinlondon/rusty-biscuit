@@ -28,6 +28,13 @@ fn assert_runs(fixture: &CliProcessFixture, output: &Output, trace: &[&str]) {
     assert_eq!(fs::read_to_string(fixture.cwd().join("ran.trace")).unwrap().lines().collect::<Vec<_>>(), trace);
 }
 
+/// A selected row's implicit relative write lands beside the selected file.
+fn assert_runs_beside(fixture: &CliProcessFixture, output: &Output, dir: &str) {
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
+    assert_eq!(fs::read_to_string(fixture.cwd().join(dir).join("ran.trace")).unwrap().trim(), "ran");
+    assert!(!fixture.cwd().join("ran.trace").exists());
+}
+
 fn append() -> Value {
     json!({"name": "inner", "side_effect": {"append_line": ["ran.trace", "ran"]}})
 }
@@ -138,25 +145,25 @@ fn selected_declaration_is_read_before_initialize() {
     let output = run(&fixture, "root.yaml");
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let diagnostic = stderr(&output);
-    assert!(diagnostic.contains("failed its `$schema` check"), "{diagnostic}");
+    assert!(diagnostic.contains("parameters/invalid-value") && diagnostic.contains("greater than the maximum of 0"), "{diagnostic}");
     assert!(diagnostic.contains("items[1]") && diagnostic.contains("tasks.yaml"), "{diagnostic}");
     assert!(!fixture.cwd().join("initialized.trace").exists());
     assert!(!fixture.cwd().join("ran.trace").exists());
 }
 
 #[test]
-fn selected_schema_reference_uses_the_consumers_directory() {
+fn selected_schema_reference_uses_the_selected_files_directory() {
     let fixture = CliProcessFixture::named("selected-schema-relative-resolution");
     write(&fixture, "root.yaml", "sequence: './data/tasks.yaml -> items'\n");
-    write(&fixture, "schema.yaml", "$schema: {rank: 'number(min(1))'}\n");
-    write(&fixture, "data/schema.yaml", "$schema: {rank: 'number(max(0))'}\n");
+    write(&fixture, "schema.yaml", "$schema: {rank: 'number(max(0))'}\n");
+    write(&fixture, "data/schema.yaml", "$schema: {rank: 'number(min(1))'}\n");
     write(&fixture, "data/tasks.yaml", format!(r#"items:
   - name: fan
     with: {{rank: 1}}
     $schema: ./schema.yaml
     sequence: [{}]
 "#, append()));
-    assert_runs(&fixture, &run(&fixture, "root.yaml"), &["ran"]);
+    assert_runs_beside(&fixture, &run(&fixture, "root.yaml"), "data");
 }
 
 #[test]
@@ -187,8 +194,7 @@ fn selected_reread_refuses_a_new_shell() {
     let output = run(&fixture, "root.yaml");
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let diagnostic = stderr(&output);
-    assert!(diagnostic.contains("introduced a command after sequence approval closed"), "{diagnostic}");
-    assert!(diagnostic.contains("new shell"), "{diagnostic}");
+    assert!(diagnostic.replace("┃ ", "").contains("The shell command `echo new shell` first appeared after sequence approval closed"), "{diagnostic}");
     assert!(!fixture.cwd().join("ran.trace").exists());
 }
 
@@ -202,13 +208,13 @@ fn projection_maps_the_executable_at_each_depth() {
 }
 
 #[test]
-fn selected_reference_uses_the_consumers_directory() {
+fn selected_reference_uses_the_selected_files_directory() {
     let fixture = CliProcessFixture::named("selected-sequence-relative-resolution");
     write(&fixture, "root.yaml", "sequence: './data/tasks.yaml -> items'\n");
     write(&fixture, "data/tasks.yaml", "items:\n  - {name: fan, sequence: './child.yaml'}\n");
-    write(&fixture, "child.yaml", json!({"kind": "sequence", "sequence": [append()]}).to_string());
-    write(&fixture, "data/child.yaml", json!({"kind": "sequence", "sequence": []}).to_string());
-    assert_runs(&fixture, &run(&fixture, "root.yaml"), &["ran"]);
+    write(&fixture, "child.yaml", json!({"kind": "sequence", "sequence": []}).to_string());
+    write(&fixture, "data/child.yaml", json!({"kind": "sequence", "sequence": [append()]}).to_string());
+    assert_runs_beside(&fixture, &run(&fixture, "root.yaml"), "data");
 }
 
 #[test]

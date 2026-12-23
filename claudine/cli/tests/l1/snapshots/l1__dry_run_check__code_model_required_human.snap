@@ -1,14 +1,22 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ✗ OpenCode needs a model in a non-interactive run, and none was found
-      at doc.md:2:1
-      hint: pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to
-            the prompt's frontmatter
+  ■ Error: Model Selection Is Missing (agent/missing)            [TIME]
+  ┃ OpenCode needs a model in a non-interactive run, and none was given. Pass `-
+  ┃ m <model>`, add `model:` to the prompt's frontmatter, or configure a
+  ┃ default model in the provider's own settings.
+  ┃
+  ┃ These environment variables can also name the model:
+  ┃
+  ┃ - `OPENCODE_MODEL`
+  ┃
+  ┃ doc.md:2:1
+  ┃
+  ┃ doc.md:2:1: provider: from `agent`
 
 doc.md uses OpenCode model default (provider default)
 

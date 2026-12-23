@@ -26,13 +26,13 @@ prepared on every run:
 
 | Kind | Definition | Validates |
 |---|---|---|
-| `schema` | [`simplified-schema/schemas/schema.yaml`](../../../../simplified-schema/schemas/schema.yaml) | standalone schema documents, such as [`darkmatter.yaml`](../../../schemas/darkmatter.yaml) |
+| `schema` | [`simplified-schema/schemas/schema.yaml`](../../../../simplified-schema/schemas/schema.yaml) | standalone schema documents, such as [`error.yaml`](darkmatter/registration/partials/error.yaml) |
 | `yaml-schema` | [`simplified-schema/schemas/yaml-schema.yaml`](../../../../simplified-schema/schemas/yaml-schema.yaml) | kind definitions, itself included |
 | `schema-trigger` | [`simplified-schema/schemas/schema-trigger.yaml`](../../../../simplified-schema/schemas/schema-trigger.yaml) | [trigger files](./schema-triggers.md) |
-| `namespace-schema` | `simplified-schema/schemas/namespace-schema.yaml` | a host's namespace declarations |
+| `namespace-schema` | `simplified-schema/schemas/namespace-schema.yaml` | namespace declarations, such as [`ctx.yaml`](darkmatter/registration/ctx.yaml): Darkmatter's own globals and a host's |
 | `expression-schema` | `simplified-schema/schemas/expression-schema.yaml` | expression-function catalogs |
 | `mutation-schema` | `simplified-schema/schemas/mutation-schema.yaml` | side-effect catalogs |
-| `list` | `darkmatter/schemas/list.yaml` | the root of a list document: `kind`, `list`, `template`, `$state`, `$schema`, and the descriptive keys `title`, `description`, `tags`, `metadata`; any other root key is reported. Rows, `template` values, and the declarations are typed openly, so this definition does not judge a row's shape |
+| `list` | `darkmatter/registration/list.yaml` | the root of a list document: `kind`, `list`, `template`, `$state`, `$schema`, and the descriptive keys `title`, `description`, `tags`, `metadata`; any other root key is reported. Rows, `template` values, and the declarations are typed openly, so this definition does not judge a row's shape |
 
 For a document inside a repository, Darkmatter also reads the definitions in
 the document's five [schema roots](./definition.md#schema-roots):

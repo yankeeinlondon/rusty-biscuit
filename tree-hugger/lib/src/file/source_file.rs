@@ -232,11 +232,15 @@ impl SourceFile {
     ///
     /// ## Errors
     ///
-    /// Returns [`TreeHuggerError::UnsupportedLanguage`] when the grammar
-    /// cannot be loaded and [`TreeHuggerError::ParseFailed`] when parsing
-    /// does not produce a tree.
+    /// Returns [`TreeHuggerError::GrammarUnavailable`] when the build omits
+    /// the language's grammar, [`TreeHuggerError::UnsupportedLanguage`] when
+    /// the grammar cannot be loaded and [`TreeHuggerError::ParseFailed`] when
+    /// parsing does not produce a tree.
     pub fn parse(self) -> Result<TreeFile, TreeHuggerError> {
-        let (grammar, grammar_id) = self.language.grammar_for_path(&self.path);
+        let (grammar, grammar_id) = self
+            .language
+            .grammar_for_path(&self.path)
+            .map_err(|source| TreeHuggerError::GrammarUnavailable { path: self.path.clone(), source })?;
 
         count_parser_construction();
         let mut parser = Parser::new();

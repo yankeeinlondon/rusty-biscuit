@@ -87,6 +87,15 @@ pub enum SchemaTarget {
         #[arg(long)]
         quiet: bool,
 
+        /// Validate a recognized Claudine prompt as a finished artifact: every
+        /// `required` property must be present and valid in the stored
+        /// frontmatter. Without it, a prompt is checked as a caller launches it,
+        /// and a property due only at completion is at most a warning.
+        /// `<prop>=<value>` assignments cannot be used with a recognized prompt.
+        /// Other documents validate as they do without it
+        #[arg(long)]
+        composed: bool,
+
         /// Stop a feature from running (repeatable): `baseline-schema` validates without any baseline, ignoring `BASELINE_SCHEMA`; the document's `$schema` and trigger schemas still apply
         #[arg(
             long = "disable",

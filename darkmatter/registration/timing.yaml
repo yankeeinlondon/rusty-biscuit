@@ -1,0 +1,5 @@
+kind: namespace-schema
+namespace: timing
+description: observed durations
+$schema:
+    $extends: timing@./partials/timing.yaml

@@ -50,7 +50,7 @@ const STYLE_FILE: &str = "page:\n  margin-top: 1\n";
 
 /// Shared controls: `global` on the root, so either spelling accepts them in
 /// any position.
-const SHARED: &[&str] = &["width", "verbose", "debug_level"];
+const SHARED: &[&str] = &["width", "verbose", "debug_level", "timestamps"];
 
 /// Root-only launch configuration and early actions: never render arguments,
 /// so `md render` does not take them (`root_only_arguments_are_not_render_arguments`).

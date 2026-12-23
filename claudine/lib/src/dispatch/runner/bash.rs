@@ -166,9 +166,9 @@ pub(super) async fn run_command_blocking(
     args: Option<&[String]>,
 ) -> Result<super::CommandOutput> {
     if sniff::programs::find_program(command).is_none() {
-        return Err(crate::error::ClaudineError::LinkingError(format!(
+        return Err(crate::error::ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkCommandNotOnPath).value(command.to_string()).text(format!(
             "command not found on PATH: {command}"
-        )));
+        ))));
     }
 
     let mut cmd = crate::child_environment::tokio_command(command)

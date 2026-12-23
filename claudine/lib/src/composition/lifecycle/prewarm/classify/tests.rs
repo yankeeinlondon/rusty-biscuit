@@ -140,13 +140,13 @@ fn late_roots_are_skipped_even_in_untaken_branches() {
         LifecycleSignal::Failure,
         &inputs,
         &[
-            (json!("failed: {{ err.msg }}"), late("err")),
+            (json!("failed: {{ err.message }}"), late("err")),
             (json!("{{ timing.total }}"), late("timing")),
             (json!("{{ current.branch }}"), late("current")),
             (json!("{{ loop.count }}"), late("loop")),
             (json!("{{ group.name }}"), late("group")),
-            (json!("{{ flag ? title : err.msg }}"), late("err")),
-            (json!("{{ title || err.msg }}"), late("err")),
+            (json!("{{ flag ? title : err.message }}"), late("err")),
+            (json!("{{ title || err.message }}"), late("err")),
             (json!("{{ items[timing.total] }}"), late("timing")),
         ],
     );
@@ -285,7 +285,7 @@ fn task_stacks_classify_against_their_own_scope() {
     for scope in [LifecycleScope::TaskSetup, LifecycleScope::TaskTeardown] {
         assert_eq!(classify(scope, &text, &inputs()), early("setting up Widget"));
     }
-    let late_text = phrase_in(LifecycleSignal::Failure, json!("{{ err.msg }}"));
+    let late_text = phrase_in(LifecycleSignal::Failure, json!("{{ err.message }}"));
     for scope in [LifecycleScope::TaskSetup, LifecycleScope::TaskTeardown] {
         assert_eq!(classify(scope, &late_text, &inputs()), late("err"));
     }
@@ -385,7 +385,7 @@ fn object_spread_operand_reads_are_classified_even_when_overwritten() {
             (json!("{{ { ...task_input, k: 1 } }}"), injected()),
             (json!("{{ { ...{ k: fm.task_input }, k: 1 } }}"), injected()),
             (json!("{{ { ...fm, k: 1 } }}"), skip(SkipReason::TaskDependentRead)),
-            (json!("{{ { ...{ k: err.msg }, k: 1 } }}"), late("err")),
+            (json!("{{ { ...{ k: err.message }, k: 1 } }}"), late("err")),
             (json!("{{ { ...err, k: 1 } }}"), late("err")),
         ],
     );

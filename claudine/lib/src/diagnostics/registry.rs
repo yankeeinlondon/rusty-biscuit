@@ -1,28 +1,19 @@
-//! The single-source registry of locked diagnostic codes.
+//! The internal diagnostic catalog retained by snapshots and persisted reports.
 //!
-//! This is the ratified code catalog from
-//! `claudine/features/_completed/2026-06-28-real-errors/error-catalog.md` §3,
-//! encoded as data: every dotted `code`, its
-//! [`Category`]/[`Disposition`]/[`Origin`] facets, an optional severity
-//! override, and the field names its `detail` payload carries. It is the contract that `claudine errors` introspects and
-//! that a `Diagnostic` implementation must agree with.
-//!
-//! Evolution is **additive-only**: adding a new [`CodeSpec`] or a new
-//! `detail` field name is non-breaking; renaming or removing one breaks any
-//! author `when:` clause matching it (error-catalog §2.8 / §7.8).
+//! Public user events and lifecycle handlers use the active classification
+//! catalog and its template detail schemas. These rows preserve the typed
+//! diagnostic selection and existing snapshot wire contract.
 
 use super::facets::{Category, Disposition, Origin, Severity};
 
-/// One row of the locked code catalog.
+/// One row of the snapshot diagnostic catalog.
 #[derive(Debug, Clone, Copy)]
 pub struct CodeSpec {
-    /// The stable dotted code, always prefixed by its category slug
-    /// (`cap.plan_limit`). This is the public API contract.
+    /// The dotted identity retained in persisted diagnostic snapshots.
     pub code: &'static str,
     /// Coarse domain. Always equals the prefix of `code`.
     pub category: Category,
-    /// Generic-strategy facet. Stable per code (the `code → disposition`
-    /// invariant handlers rely on — error-catalog §7.5).
+    /// Stable strategy facet retained in stored diagnostic snapshots.
     pub disposition: Disposition,
     /// Who remediates.
     pub origin: Origin,
@@ -37,9 +28,7 @@ pub struct CodeSpec {
     /// Severity override; `None` derives from
     /// [`Disposition::default_severity`].
     pub severity_override: Option<Severity>,
-    /// Field names this code's `detail` payload carries, projected to
-    /// `err.detail.<field>`. The shared field vocabulary (error-catalog §2.5)
-    /// keeps the same concept under the same name across codes.
+    /// Field names retained in this diagnostic's snapshot payload.
     pub detail: &'static [&'static str],
 }
 
@@ -283,8 +272,9 @@ mod tests {
         // plus a `current` read naming no member
         // (`composition.unknown_current_member`) → 74, plus the three
         // Markdown-sequence and list dispatch refusals → 77, plus the two agent-availability advisories → 79,
-        // plus `composition.task_with_reserved` → 80.
+        // plus `composition.task_with_reserved` → 80, plus the pre-launch
+        // completion refusal `composition.required_property` → 81.
         // This pins the count so an accidental drop or duplicate is caught.
-        assert_eq!(CODES.len(), 80);
+        assert_eq!(CODES.len(), 81);
     }
 }

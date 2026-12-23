@@ -36,7 +36,7 @@ fn compose_reports_an_unknown_root_once_per_source_document() {
     assert_eq!(stdout.lines().filter(|line| line.trim_end() == "A").count(), 2, "{stdout}");
     assert_eq!(stdout.lines().filter(|line| line.trim_end() == "B").count(), 1, "{stdout}");
     assert_eq!(
-        warning_count(&output.stderr, "unknown context variable 'ctx.toady'"),
+        warning_count(&output.stderr, "■ Warning: Unknown Name: ctx.toady (expression/unknown)"),
         3,
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -58,7 +58,7 @@ fn compose_reports_a_bad_expression_beside_a_replacement_once() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(warning_count(&output.stderr, "MarkdownError:"), 1, "{stderr}");
-    assert_eq!(warning_count(&output.stderr, "`> invalid`"), 1, "{stderr}");
-    assert!(stderr.contains("Expression at line: 4"), "{stderr}");
+    assert_eq!(warning_count(&output.stderr, "■ Error: "), 1, "{stderr}");
+    assert_eq!(warning_count(&output.stderr, "The parser expected expression here and found `>`."), 1, "{stderr}");
+    assert!(stderr.contains("doc.md:4:13"), "{stderr}");
 }

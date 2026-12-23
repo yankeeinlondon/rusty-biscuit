@@ -111,7 +111,7 @@ pub fn request(start: &Path, depth: usize) -> BlastRadiusRequest<'_> {
         changes: BTreeSet::new(),
         classes: BTreeSet::new(),
         include_formatting: false,
-        dependents: DependentSearch::Search { depth: NonZeroUsize::new(depth).unwrap(), include_name_only: true },
+        dependents: DependentSearch::Search { depth: NonZeroUsize::new(depth).unwrap(), include_name_only: true, include_name_only_test_paths: false },
     }
 }
 
@@ -145,7 +145,7 @@ pub fn changes(report: &BlastRadiusReport) -> Vec<String> {
         .iter()
         .map(|entry| match entry {
             BlastEntry::Symbol(symbol) => format!("{:?} {}", symbol.change.kind, symbol.change.qualified_name),
-            BlastEntry::FileLevel(file) => format!(
+            BlastEntry::FileLevel(tree_hugger::FileBlast { change: file, .. }) => format!(
                 "file-level {}",
                 file.current_path.as_deref().or(file.base_path.as_deref()).map_or(String::new(), |path| {
                     portable_relative(path, &report.root)

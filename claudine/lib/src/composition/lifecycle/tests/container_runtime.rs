@@ -16,7 +16,7 @@ fn exercise(frontmatter: serde_json::Value, run: impl FnOnce(&mut ContainerRunne
     };
     let engine = darkmatter::effects::EffectEngine::builder().mutation_root(dir.path()).auto_rehash(false).build();
     let map = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.as_object().unwrap().clone());
-    let stack = StackExecutionContext {
+    let stack = StackExecutionContext { sender: None,
         seq: None, signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &map, live_frontmatter: None, runtime_state: None,
         err: None, timing: None, current: None, group: None, loop_values: None,
@@ -36,13 +36,13 @@ fn container_retry_keeps_initialize_once_and_finalizes_only_exhausted_attempt() 
     exercise(json!({
         "initialize": {"stderr": "initialize"},
         "start": {"stderr": "start"},
-        "failure": [{"stderr": "failure"}, {"retry": {"max_attempts": 1, "delay": "0s", "with": {"note": "second"}}}],
+        "failure": [{"stderr": "failure"}, {"retry": {"max_attempts": 1, "with": {"note": "second"}}}],
         "finalize": {"stderr": "finalize"}
     }), |runner, stack, emitter| {
         assert_eq!(runner.execute_event(LifecycleSignal::Initialize, stack).decision, Decision::Continue);
         assert_eq!(runner.execute_event(LifecycleSignal::Start, stack).decision, Decision::Continue);
         let first = runner.execute_event(LifecycleSignal::Failure, stack);
-        let Decision::Retry { delay, overlay } = first.decision else { panic!("{first:?}") };
+        let Decision::Retry { delay, overlay, .. } = first.decision else { panic!("{first:?}") };
         assert!(delay.is_zero());
         assert_eq!(overlay.get("note"), Some(&json!("second")));
         assert_eq!(runner.attempt(), 2);
@@ -80,7 +80,7 @@ fn container_skip_has_no_cleanup_and_resume_has_no_session() {
         assert!(!runner.guard_mut().finalize_emitted());
     });
     exercise(json!({}), |runner, _, _| {
-        let outcome = LifecycleEventOutcome { control: Some(StackControl::Resume { message: "again".into(), max_attempts: 1 }), ..Default::default() };
+        let outcome = LifecycleEventOutcome { control: Some(StackControl::Resume { message: "again".into(), max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed }), ..Default::default() };
         assert_eq!(runner.record_outcome(LifecycleSignal::Failure, &outcome), Decision::Abort(crate::composition::lifecycle::runtime::LifecycleTransitionAbort::ResumeWithoutSession));
     });
 }
@@ -88,7 +88,7 @@ fn container_skip_has_no_cleanup_and_resume_has_no_session() {
 #[test]
 fn container_preflight_retry_is_refused_and_initialize_proxy_skips_cleanup() {
     exercise(json!({}), |runner, _, _| {
-        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: "0s".into(), overlay: Default::default() }), ..Default::default() };
+        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: Default::default(), overlay_files: Default::default() }), ..Default::default() };
         assert_eq!(runner.record_outcome(LifecycleSignal::Blocked, &outcome), Decision::SetupRecoveryUnsupported { event: LifecycleSignal::Blocked, action: "retry" });
     });
     exercise(json!({"initialize": [{"proxy": "@target.md"}], "finalize": {"stderr": "must not run"}}), |runner, stack, emitter| {
@@ -143,9 +143,9 @@ fn cancellation_refuses_every_recovery_and_retains_cleanup_timeout() {
     use crate::composition::lifecycle::cancellation::CancellationCause;
     let controls = [
         StackControl::Retry { max_attempts:1, backoff:crate::composition::lifecycle::actions::RetryBackoff::Fixed,
-            delay:"0s".into(), overlay:Default::default() },
-        StackControl::Resume {message:"again".into(), max_attempts:1},
-        StackControl::Proxy {target:"must-not-load.md".into(), overlay:Default::default(),
+            delay: std::time::Duration::ZERO, overlay:Default::default(), overlay_files: Default::default() },
+        StackControl::Resume {message:"again".into(), max_attempts:1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed},
+        StackControl::Proxy {target:"must-not-load.md".into(), target_file: None, overlay: Default::default(), overlay_files: Default::default(),
             location:crate::composition::ActionLocation::new(LifecycleSignal::Finalize,
                 crate::composition::lifecycle::actions::LifecyclePath::root("finalize"))},
         StackControl::Defer {delay:"1s".into(), reason:None},
@@ -191,7 +191,11 @@ fn cancellation_scope_inherits_first_cause_and_restores_its_caller() {
         assert_eq!(actual, declared);
         assert_eq!(err["detail"]["group"], "checks");
         assert_eq!(err["detail"]["leg"], "lint");
-        assert_eq!(err["detail"]["cause"]["msg"], "lint failed");
+        assert_eq!(err["detail"]["cause"]["code"], "lifecycle/failed");
+        assert_eq!(err["detail"]["cause"]["detail"]["reason"], "action_failed");
+        assert_eq!(err["detail"]["cause"]["detail"]["action"], "shell");
+        assert!(err["detail"]["cause"]["detail"].get("description").is_none(), "the sibling's native message is not a fact");
+        assert!(err["detail"]["cause"].get("msg").is_none());
         {
             let _cleanup = cancellation::CleanupScope::enter();
             assert!(!cancellation::requested());
@@ -226,5 +230,68 @@ fn container_break_before_its_children_fires_only_finalize_once() {
             assert_eq!(fired.len(), 1, "{event}: finalize runs exactly once");
             assert!(!emitter.signals().contains(&LifecycleSignal::Success), "{event}");
         });
+    }
+}
+
+mod cancellation_records {
+    use super::*;
+    use crate::composition::lifecycle::cancellation::{CancellationCause, CancellationToken};
+    use crate::test_support::assert_cancellation_record;
+
+    fn sibling(group: &str, leg: &str, error: LifecycleErrorInfo) -> CancellationCause {
+        CancellationCause::SiblingFailure { group: group.into(), leg: leg.into(), error }
+    }
+
+    fn lifecycle_failure() -> LifecycleErrorInfo {
+        LifecycleErrorInfo::from_explicit_error(None, Some("no release notes"), "unused")
+    }
+
+    /// The record a cancelled container exposes, whatever failure began it.
+    #[test]
+    fn a_cancelled_container_holds_a_public_record() {
+        for (error, code) in [
+            (LifecycleErrorInfo::from_action_failure("shell", "lint failed"), "lifecycle/failed"),
+            (lifecycle_failure(), "lifecycle/failed"),
+            (sibling("inner", "first", lifecycle_failure()).error(), "composition.cancelled"),
+        ] {
+            exercise(json!({}), |runner, stack, _| {
+                runner.execute_event(LifecycleSignal::Initialize, stack);
+                assert!(runner.cancel(sibling("checks", "lint", error)));
+                let record = runner.primary_error().unwrap().to_value();
+                assert_cancellation_record(&record, "checks", "lint", code);
+                if code == "composition.cancelled" {
+                    assert_cancellation_record(&record["detail"]["cause"], "inner", "first", "lifecycle/failed");
+                }
+            });
+        }
+    }
+
+    /// The run guard hands `cancelled` and `finalize` the same record.
+    #[test]
+    fn a_cancelled_runs_cleanup_reads_the_public_record() {
+        exercise(json!({"cancelled": [{"stderr": "{{ err }}"}], "finalize": [{"stderr": "{{ err }}"}]}), |runner, stack, emitter| {
+            runner.execute_event(LifecycleSignal::Initialize, stack);
+            runner.execute_event(LifecycleSignal::Start, stack);
+            let token = CancellationToken::default();
+            token.cancel(sibling("checks", "lint", LifecycleErrorInfo::from_action_failure("shell", "lint failed")));
+            let _scope = token.enter();
+            assert!(runner.guard_mut().cancel_if_requested(stack));
+            let emitted: Vec<(LifecycleSignal, String)> = emitter.actions().into_iter().filter_map(|action| match action {
+                EmittedAction::Stderr { signal, text } => Some((signal, text)),
+                _ => None,
+            }).collect();
+            assert_eq!(emitted.iter().map(|(signal, _)| *signal).collect::<Vec<_>>(), [LifecycleSignal::Cancelled, LifecycleSignal::Finalize]);
+            for (_, text) in emitted {
+                assert_cancellation_record(&serde_json::from_str(&text).unwrap(), "checks", "lint", "lifecycle/failed");
+            }
+        });
+    }
+
+    /// An interrupt is an event of its own, not a cancellation record.
+    #[test]
+    fn an_interrupt_is_not_a_cancellation_record() {
+        let record = CancellationCause::Interrupt.error().to_value();
+        assert_eq!(record["code"], "session/interrupted");
+        assert_eq!(record["type"], "session");
     }
 }

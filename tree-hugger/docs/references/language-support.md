@@ -519,7 +519,7 @@ precedence.
 | Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types; fields in struct literals and patterns | Proven when the written type identifies a concrete declaration |
 | Traits | A positive `impl Shape<u8> for Circle` contributes one `implements` site at `Shape` with the written `Shape<u8>`. A direct or renamed import of the self type can identify a same-file owner. An empty impl for a type in another file has an ownerless site. A supertrait such as `Shape<Item = u8>` keeps its own header site. | Proven when the trait path resolves |
 | Shadowing | a local that hides an import | Excluded |
-| Outside | `std::`, `core::`, `alloc::`, or a route through another crate | A known outside path is excluded from current package targets. A surviving outside binding can limit a historical match. |
+| Outside | `std::`, `core::`, `alloc::`, or a route through another crate | A known outside path is excluded from current package targets. A surviving outside binding can limit a historical match. The path written below another crate's name is kept, so a workspace search can follow it into that package (planned for reports; see [Blast Radius](../blast-radius.md#dependents-in-other-packages-of-a-workspace-planned)). |
 
 | Form | Limit |
 |---|---|

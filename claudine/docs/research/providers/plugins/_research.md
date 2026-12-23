@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Plugins** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Plugins research on **{{seq.name}}** failed to complete!"
-    warn: "The Plugins research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Plugins research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Plugin Research on {{seq.name}}
 

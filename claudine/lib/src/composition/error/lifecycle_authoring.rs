@@ -24,12 +24,14 @@ impl From<LifecycleError> for CompositionError {
                 source_file,
                 unknown_field,
                 expected_fields,
+                fault,
             } => Self::LifecycleInvalid {
                 property,
                 message,
                 source_file,
                 unknown_field,
                 expected_fields,
+                fault,
             },
             LifecycleError::LifecycleSayConflict(path) => Self::LifecycleSayConflict(path),
             LifecycleError::LifecycleUnknownEffect(path, name) => Self::LifecycleUnknownEffect(path, name),
@@ -67,21 +69,26 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 removed,
                 replacement,
+                rule,
+                action,
             } => Self::RemovedGrammar {
                 source_path,
                 path,
                 removed,
                 replacement,
+                spelling: Box::new(super::RemovedSpelling::Lifecycle { rule, action }),
                 site: None,
             },
             LifecycleError::LifecycleStackInvalidShape {
                 source_path,
                 property,
                 message,
+                fault,
             } => Self::LifecycleStackInvalidShape {
                 source_path,
                 property,
                 message,
+                fault,
             },
             LifecycleError::LifecycleWhenExpressionInvalid {
                 source_path,
@@ -111,12 +118,14 @@ impl From<LifecycleError> for CompositionError {
                 action,
                 message,
                 source,
+                fault,
             } => Self::LifecycleActionInvalidLongForm {
                 source_path,
                 property,
                 action,
                 message,
                 source,
+                fault,
             },
             LifecycleError::LifecycleUnknownVerb {
                 source_path,
@@ -229,23 +238,15 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 verb,
                 message,
+                fault,
             } => Self::LifecycleWrongArity {
                 source_path,
                 property,
                 verb,
                 message,
+                fault,
             },
-            LifecycleError::LifecycleShortFormRemoved {
-                source_path,
-                property,
-                raw,
-                rewrite,
-            } => Self::LifecycleShortFormRemoved {
-                source_path,
-                property,
-                raw,
-                rewrite,
-            },
+            LifecycleError::Call(failure) => Self::LifecycleCall(failure),
             LifecycleError::LifecycleExpressionFunctionKeyValueUnsupported {
                 source_path,
                 property,
@@ -294,11 +295,24 @@ impl From<LifecycleError> for CompositionError {
                 property,
                 action,
                 message,
+                fault,
             } => Self::LifecycleInvalidArgs {
                 source_path,
                 property,
                 action,
                 message,
+                fault,
+            },
+            LifecycleError::LifecycleInvalidDuration {
+                source_path,
+                property,
+                event,
+                source,
+            } => Self::LifecycleInvalidDuration {
+                source_path,
+                property,
+                event,
+                source,
             },
         }
     }

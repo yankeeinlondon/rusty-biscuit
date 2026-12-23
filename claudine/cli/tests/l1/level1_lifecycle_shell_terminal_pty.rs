@@ -41,6 +41,8 @@ fn level1_pty_lifecycle_shell_using_the_terminal_completes() {
         "---\ntitle: t\nsuccess:\n    - {shell: \"stty -echo && stty echo && echo ok > terminal-ok.txt\"}\n---\nBody.\n",
     )
     .unwrap();
+    // `--yolo` approves no command, and an approval prompt would hold the PTY.
+    crate::common::write_shell_permissions(fixture.home(), "exact stty -echo && stty echo && echo ok > terminal-ok.txt\n");
 
     let mut cmd = fixture.command_std();
     cmd.args(["compose", "--goose", "--yolo", md.to_str().unwrap()]);
@@ -88,6 +90,14 @@ fn level1_pty_lifecycle_shell_interrupted_in_the_foreground_cancels_the_run() {
         "---\ntitle: t\nstart:\n    - shell:\n        command: \"sleep 30 & echo $! > bg.pid; kill -INT $$\"\n        no_error: true\n    - {shell: \"echo later > later.txt\"}\ncancelled:\n    - {shell: \"stty -echo && stty echo && echo c > cancelled.txt\"}\nfinalize:\n    - {shell: \"echo f > finalize.txt\"}\n---\nBody.\n",
     )
     .unwrap();
+    // `--yolo` approves no command, and an approval prompt would hold the PTY.
+    crate::common::write_shell_permissions(
+        fixture.home(),
+        "exact sleep 30 & echo $! > bg.pid; kill -INT $$\n\
+         exact echo later > later.txt\n\
+         exact stty -echo && stty echo && echo c > cancelled.txt\n\
+         exact echo f > finalize.txt\n",
+    );
 
     let mut cmd = fixture.command_std();
     cmd.args(["compose", "--goose", "--yolo", md.to_str().unwrap()]);

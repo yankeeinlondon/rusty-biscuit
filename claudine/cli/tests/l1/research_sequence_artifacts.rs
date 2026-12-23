@@ -684,7 +684,7 @@ fn shipped_research_fleet_refuses_zero_exit_without_a_research_document() {
     let rejected = fixture.command().args(["sequence", "--claude", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let errors = strip_ansi(&String::from_utf8_lossy(&rejected.stderr));
-    assert!(errors.contains("invalid file path"), "{errors}");
+    assert!(errors.contains("(transclude/missing-file)") && errors.contains("No file exists at"), "{errors}");
     assert!(!directory.join("claude.md").exists(), "a provider exit zero must not manufacture research");
     assert_eq!(crate::common::launch_recorder::prompts(&recordings).len(), 1);
     assert!(!fixture.audio_spool().exists());

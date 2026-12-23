@@ -34,8 +34,8 @@ fn located(text: &str, error: &SchemaError) -> (String, Option<String>, Vec<Rela
     let related = related
         .iter()
         .map(|related| {
-            let source = if related.file == Path::new("darkmatter/schemas/partials/functions.yaml") {
-                include_str!("../../../schemas/partials/functions.yaml").to_string()
+            let source = if related.file == Path::new("darkmatter/registration/partials/functions.yaml") {
+                include_str!("../../../registration/partials/functions.yaml").to_string()
             } else {
                 text.to_string()
             };
@@ -81,7 +81,7 @@ fn a_built_in_name_is_refused_with_the_built_in_declaration_related() {
     let (message, span, related) = located(&text, &error);
     assert!(message.contains("built-in function `kebab_case`"), "{message}");
     assert_eq!(span.as_deref(), Some("kebab_case"));
-    assert_eq!(related, [(PathBuf::from("darkmatter/schemas/partials/functions.yaml"), Some("kebab_case".to_string()))]);
+    assert_eq!(related, [(PathBuf::from("darkmatter/registration/partials/functions.yaml"), Some("kebab_case".to_string()))]);
 }
 
 #[test]
@@ -117,10 +117,10 @@ fn a_mutation_catalog_with_narrowing_is_refused() {
 #[test]
 fn the_built_in_catalogs_are_recognized_by_path_identity_only() {
     let dir = tempfile::tempdir().expect("a temp dir");
-    let functions = include_str!("../../../schemas/partials/functions.yaml");
-    let mutations = include_str!("../../../schemas/partials/mutations.yaml");
+    let functions = include_str!("../../../registration/partials/functions.yaml");
+    let mutations = include_str!("../../../registration/partials/mutations.yaml");
     for (relative, text) in
-        [("darkmatter/schemas/partials/functions.yaml", functions), ("darkmatter/schemas/partials/mutations.yaml", mutations)]
+        [("darkmatter/registration/partials/functions.yaml", functions), ("darkmatter/registration/partials/mutations.yaml", mutations)]
     {
         match judge(dir.path(), relative, text) {
             Ok(YamlOutcome::Validated(validation)) => assert!(validation.report.valid, "{relative}: {:?}", validation.report.problems),

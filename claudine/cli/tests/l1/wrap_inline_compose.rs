@@ -102,7 +102,7 @@ fn inline_compose_rejects_a_document_the_agent_never_updated() {
 
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        plain.contains("did not update"),
+        plain.contains("(output/unchanged)") && plain.contains("The agent did not change the body"),
         "should report the untouched document; stderr was: {plain}"
     );
     assert_eq!(
@@ -319,7 +319,7 @@ fn inline_compose_keeps_agent_frontmatter_and_refuses_a_malformed_document() {
             "---\nprompt: [\n---\nReplacement body\n",
             // Malformed YAML is refused before restoring, attributed to the
             // agent's edit.
-            Err("agent frontmatter rejected"),
+            Err("output/invalid-value"),
         ),
     ] {
         let fixture = CliProcessFixture::named("inline-compose-frontmatter-drift");
@@ -653,7 +653,7 @@ fn inline_compose_dry_run_missing_input_reports_on_stderr_and_marks_the_preview(
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "composition.missing_properties", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "parameters/missing", "{envelope}");
     assert_eq!(
         fs::read_to_string(&md_file).unwrap(),
         original,
@@ -670,7 +670,7 @@ mod opencode_model_integration {
     use super::*;
 
     #[test]
-    fn no_model_provided_renders_blockquote_without_text_above() {
+    fn no_model_provided_renders_one_classified_entry_with_advice() {
         let fixture = CliProcessFixture::named("opencode-no-model");
 
         write_executable(
@@ -689,18 +689,15 @@ exit 0
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
         let plain = strip_ansi(&stderr);
 
-        assert!(plain.contains("No model specified!"));
+        assert!(plain.contains("needs a model in a non-interactive run"), "{plain}");
         assert!(plain.contains("OPENCODE_MODEL"));
-        assert!(plain.contains("--model"));
-        assert!(plain.contains("opencode models"));
+        assert!(plain.contains("`model:`"));
 
         let block_quote_start = plain.find("┃").unwrap();
         let before_block = &plain[..block_quote_start];
         let trimmed_before = before_block.trim();
-        assert!(
-            trimmed_before.is_empty(),
-            "no text should appear above the BlockQuote; got: '{trimmed_before}'"
-        );
+        assert!(trimmed_before.contains("Model Selection Is Missing (agent/missing)"), "{plain}");
+        assert_eq!(plain.matches("(agent/missing)").count(), 1, "{plain}");
     }
 
     #[test]
@@ -972,8 +969,11 @@ fn inline_compose_without_an_eager_prompt_fails_before_launch_naming_it() {
         .failure();
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(stderr.contains("prompt"), "must name the missing eager property: {stderr}");
+    // `products` is declared on the line after `prompt`, so it appears once,
+    // unmarked, as that declaration's context, and never as a finding.
+    assert_eq!(stderr.matches("(parameters/missing)").count(), 1, "one launch gap: {stderr}");
     assert!(
-        !stderr.contains("products"),
+        !stderr.contains("Missing Parameter: products") && !stderr.contains("`products`") && !stderr.contains("▶     products"),
         "a required-but-not-eager property is never a launch gap for inline-compose: {stderr}"
     );
     assert!(
@@ -1001,7 +1001,7 @@ fn inline_compose_refuses_an_explicit_write_deny_before_spawn() {
         .failure();
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(stderr.contains("GOOSE_MODE=chat"), "must name the denial: {stderr}");
-    assert!(stderr.contains("explicitly denies file edits"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("explicitly denies file edits"), "{stderr}");
     assert!(
         !fixture.cwd().join("captured_args.txt").exists(),
         "the provider must not launch under a denied posture"

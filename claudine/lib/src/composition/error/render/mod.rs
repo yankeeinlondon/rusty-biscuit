@@ -26,7 +26,7 @@ impl BlockError for CompositionError {
         match self {
             // Transparent wrappers render their inner error directly, so the
             // deepest typed block survives (see the CLI error walker).
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 inner.status_block(term)
             }
@@ -53,6 +53,7 @@ impl BlockError for CompositionError {
             CompositionError::LifecycleInvalid { .. }
             | CompositionError::LifecycleNestedSpanInLiteral { .. }
             | CompositionError::LifecycleCallRejected { .. }
+            | CompositionError::LifecycleCall(_)
             | CompositionError::LifecycleEvaluationError { .. }
             | CompositionError::RemovedValidationKey { .. }
             | CompositionError::RemovedGrammar { .. }
@@ -67,12 +68,12 @@ impl BlockError for CompositionError {
             | CompositionError::LifecycleSetNotMapping { .. }
             | CompositionError::LifecycleSetInvalidKey { .. }
             | CompositionError::LifecycleWrongArity { .. }
-            | CompositionError::LifecycleShortFormRemoved { .. }
             | CompositionError::LifecycleActionPlacement { .. }
             | CompositionError::LifecycleRenamedEvent { .. }
             | CompositionError::LifecycleMultipleLifecycleActions { .. }
             | CompositionError::LifecycleActionOrder { .. }
             | CompositionError::LifecycleInvalidArgs { .. }
+            | CompositionError::LifecycleInvalidDuration { .. }
             | CompositionError::LifecycleErrNotAvailable { .. }
             | CompositionError::InvalidFileReference { .. } => lifecycle::status_block(self),
             | CompositionError::LifecycleWithNotMapping { .. }
@@ -84,6 +85,7 @@ impl BlockError for CompositionError {
             | CompositionError::LifecycleProxyTargetBootstrapFailed { .. }
             | CompositionError::LifecycleProxyWithoutOwningCoordinator { .. }
             | CompositionError::LifecycleResumeIncompatible { .. }
+            | CompositionError::LifecycleResumeSettingUnsupported { .. }
             | CompositionError::LifecycleTransitionUnownedAtStage { .. } => {
                 lifecycle::status_block(self)
             }
@@ -96,6 +98,7 @@ impl BlockError for CompositionError {
             | CompositionError::MissingProperties { .. }
             | CompositionError::CompletionBodyUnchanged { .. }
             | CompositionError::CompletionSchemaFailed { .. }
+            | CompositionError::RequiredProperty { .. }
             | CompositionError::InlineAgentFrontmatterRejected { .. }
             | CompositionError::InlineBaselineUnstampable { .. }
             | CompositionError::UnsupportedInteractiveSchema { .. } => schema::status_block(self),
@@ -224,7 +227,7 @@ impl BlockError for CompositionError {
 /// [`locate_property_line`](super::frontmatter_excerpt::locate_property_line)
 /// expects. A leading `/` and any pointer escaping (`~1` → `/`, `~0` → `~`) are
 /// normalized; a value without a leading `/` is treated as already-dotted.
-pub(super) fn pointer_to_dotted(pointer: &str) -> String {
+pub(crate) fn pointer_to_dotted(pointer: &str) -> String {
     let trimmed = pointer.trim_start_matches('/');
     if pointer.starts_with('/') {
         trimmed
@@ -235,6 +238,18 @@ pub(super) fn pointer_to_dotted(pointer: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// The JSON pointer of the key `problem` is about. An undeclared or removed
+/// key is reported at the object that owns it (`""` at the root), so the key
+/// is appended (`/settings/keeep`); any other problem's path is its value.
+pub(crate) fn offending_pointer(problem: &simplified_schema::ValidationProblem) -> String {
+    let mut pointer = problem.path.clone();
+    if let Some(key) = &problem.offending_property {
+        pointer.push('/');
+        pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
+    }
+    pointer
 }
 
 /// Render an absolute OSC8 file hyperlink to `path` showing its portable form.
@@ -299,7 +314,7 @@ fn site_detail(base: &mut Value, site: &SequenceSite) {
 }
 
 /// The class a `composition.operation_mismatch` detail names.
-fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
+pub(super) fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
     use crate::composition::DocumentClass as C;
     match class {
         C::Compose => "compose",
@@ -525,9 +540,9 @@ fn caller_root_provenance_slug(provenance: biscuit_file::RootProvenance) -> &'st
 impl Diagnostic for CompositionError {
     fn role(&self) -> DiagnosticRole {
         match self {
-            // The only two variants that forward `code`, `detail`, *and*
-            // `status_block` to `inner` — they add a render appendix and an
-            // emission marker respectively, never an identity of their own.
+            // Capturing a report must not promote a transparent wrapper to a semantic cause.
+            CompositionError::Captured { inner, .. } => inner.role(),
+            // These wrappers change presentation without introducing an error identity.
             CompositionError::WithFrontmatter { .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { .. } => {
                 DiagnosticRole::Transparent
@@ -541,6 +556,7 @@ impl Diagnostic for CompositionError {
 
     fn diagnostic_source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            CompositionError::Captured { inner, .. } => inner.diagnostic_source(),
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => Some(inner.as_ref()),
             // Below the cause, not the cause: the wrapper speaks with the
@@ -558,7 +574,7 @@ impl Diagnostic for CompositionError {
         match self {
             // Transparent wrappers: classify by the cause they carry (§6), the
             // same delegation their `status_block` and `Display` already do.
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.code(),
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).code(),
             // A list a sequence read speaks with Darkmatter's shared
@@ -585,6 +601,7 @@ impl Diagnostic for CompositionError {
                 "composition.invalid_file_reference"
             }
             CompositionError::CompletionBodyUnchanged { .. } => "composition.body_unchanged",
+            CompositionError::RequiredProperty { .. } => "composition.required_property",
             CompositionError::LifecycleEditFailed { .. } => "composition.lifecycle_edit_failed",
             CompositionError::MarkdownRowAction { .. } => "composition.markdown_row_action",
             CompositionError::MarkdownSequenceWithoutAction { .. } => "composition.markdown_sequence_without_action",
@@ -649,6 +666,7 @@ impl Diagnostic for CompositionError {
             | CompositionError::LifecycleUnknownEffect(..)
             | CompositionError::LifecycleNestedSpanInLiteral { .. }
             | CompositionError::LifecycleCallRejected { .. }
+            | CompositionError::LifecycleCall(_)
             | CompositionError::LifecycleStackInvalidShape { .. }
             | CompositionError::LifecycleWhenExpressionInvalid { .. }
             | CompositionError::LifecycleActionInvalidShortForm { .. }
@@ -660,6 +678,7 @@ impl Diagnostic for CompositionError {
             | CompositionError::LifecycleActionOrder { .. }
             | CompositionError::LifecycleMultipleLifecycleActions { .. }
             | CompositionError::LifecycleInvalidArgs { .. }
+            | CompositionError::LifecycleInvalidDuration { .. }
             | CompositionError::LifecycleErrNotAvailable { .. }
             | CompositionError::LifecycleWithNotMapping { .. }
             | CompositionError::LifecycleWithWholeMapping { .. }
@@ -717,7 +736,7 @@ impl Diagnostic for CompositionError {
         // overwrite the keys they can populate; variants with no extractable
         // specifics keep the all-`null` base.
         match self {
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 return inner.detail();
             }
@@ -868,6 +887,7 @@ impl Diagnostic for CompositionError {
             CompositionError::SchemaLoad {
                 source_path,
                 message,
+                ..
             } => {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
                 base["message"] = json!(message);
@@ -1005,6 +1025,14 @@ impl Diagnostic for CompositionError {
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
                 base["reason"] = json!(reason.as_str());
             }
+            // `composition.required_property` declares `source_path` and the
+            // registered finding's `property`, `problem`, `certainty`.
+            CompositionError::RequiredProperty { source_path, finding } => {
+                base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_path));
+                base["property"] = json!(finding.detail.property);
+                base["problem"] = json!(finding.detail.problem);
+                base["certainty"] = json!(finding.detail.certainty);
+            }
             // `composition.completion_schema` declares `source_path`,
             // `properties`.
             CompositionError::CompletionSchemaFailed {
@@ -1032,6 +1060,7 @@ impl Diagnostic for CompositionError {
                 source_file,
                 line,
                 property,
+                ..
             } => {
                 base["command"] = json!(command);
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_file));
@@ -1045,6 +1074,7 @@ impl Diagnostic for CompositionError {
                 line,
                 property,
                 failure,
+                ..
             } => {
                 base["command"] = json!(command);
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_file));
@@ -1084,6 +1114,12 @@ impl Diagnostic for CompositionError {
             } => {
                 base["property"] = json!(property);
                 base["message"] = json!(message);
+            }
+            CompositionError::LifecycleInvalidDuration {
+                property, source, ..
+            } => {
+                base["property"] = json!(property);
+                base["message"] = json!(source.to_string());
             }
             CompositionError::LifecycleUnknownVerb {
                 property, verb, ..
@@ -1192,6 +1228,10 @@ impl Diagnostic for CompositionError {
                 base["property"] = json!(property.as_deref().unwrap_or(event));
                 base["message"] = json!(message);
             }
+            CompositionError::LifecycleCall(failure) => {
+                base["property"] = json!(failure.property);
+                base["message"] = json!(self.to_string());
+            }
             CompositionError::LifecycleSayConflict(property)
             | CompositionError::LifecycleUnknownEffect(property, _)
             | CompositionError::LifecycleNestedSpanInLiteral { property, .. }
@@ -1246,6 +1286,7 @@ fn carried_identity(err: &CompositionError) -> Option<(&'static str, Carried<'_>
         CompositionError::SequenceTaskPromptLaunch { snapshot: Some(snapshot), .. }
         | CompositionError::LoopIterationFailed { snapshot: Some(snapshot), .. }
         | CompositionError::LifecyclePrepFailed { snapshot: Some(snapshot), .. } => Carried::Snapshot(snapshot),
+        CompositionError::LifecycleActionFailed { info, .. } => Carried::Snapshot(info.snapshot.as_deref()?),
         CompositionError::PreFlightShellAuditFailed { source }
         | CompositionError::SequenceTaskTimeoutInvalid { source, .. } => Carried::Typed(effective(source)),
         CompositionError::LoopEvaluationFailed { source, .. } => Carried::Typed(effective(source.as_ref())),

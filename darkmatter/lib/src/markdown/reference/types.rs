@@ -264,7 +264,68 @@ pub struct AuthoredReferenceLocation {
     /// reference's first character, so this location names that construct
     /// rather than the reference.
     pub inserted: bool,
+    /// The line `span` starts on, as the locator read it. Never serialized
+    /// and not part of the location's equality.
+    #[serde(skip)]
+    pub line_text: AuthoredLine,
 }
+
+/// The text of one authored line and the byte in it a location starts at,
+/// copied from the loaded file when the location was proven: what a terminal
+/// shows under the location. Never serialized; every value is equal to every
+/// other, so it never tells two locations apart.
+#[derive(Debug, Clone, Default)]
+pub struct AuthoredLine {
+    line: Option<(String, usize)>,
+    /// The loaded file the line was copied from, shared with its locator.
+    source: Option<std::sync::Arc<str>>,
+}
+
+impl AuthoredLine {
+    /// `text`, without its line ending, with the location at byte `caret`.
+    pub fn new(text: impl Into<String>, caret: usize) -> Self {
+        Self { line: Some((text.into(), caret)), source: None }
+    }
+
+    /// This line retaining `source`, the whole loaded file its locator read
+    /// it from, so a report can show the lines around it.
+    #[must_use]
+    pub fn retaining(mut self, source: &std::sync::Arc<str>) -> Self {
+        self.source = Some(std::sync::Arc::clone(source));
+        self
+    }
+
+    /// The line's text and the location's byte in it, when captured.
+    pub fn get(&self) -> Option<(&str, usize)> {
+        self.line.as_ref().map(|(text, caret)| (text.as_str(), *caret))
+    }
+}
+
+impl AuthoredReferenceLocation {
+    /// The authored line of this location in `file`, with the loaded file
+    /// around it when its locator retained that. `None` when no line was
+    /// captured, and for an inserted location, which names the construct
+    /// that wrote the reference.
+    pub fn excerpt(&self, file: Option<PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
+        if self.inserted {
+            return None;
+        }
+        let (text, caret) = self.line_text.get()?;
+        let excerpt = crate::markdown::compose::expression::DiagnosticExcerpt::of_line(file, text, self.line, Some(self.column), Some(caret));
+        Some(match &self.line_text.source {
+            Some(source) => excerpt.retaining(source, self.span.clone()),
+            None => excerpt,
+        })
+    }
+}
+
+impl PartialEq for AuthoredLine {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AuthoredLine {}
 
 /// Records where a reference was found.
 ///

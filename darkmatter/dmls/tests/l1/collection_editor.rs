@@ -171,7 +171,7 @@ impl<'w> Session<'w> {
         let mut ranges: Vec<_> = self
             .diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"] == json!(code))
+            .filter(|diagnostic| crate::common::matches_event_code(diagnostic, code))
             .map(|diagnostic| {
                 let at = |edge: &str| {
                     (
@@ -477,15 +477,15 @@ fn semantic_tokens_classify_the_four_markers_and_header_parts() {
 /// `(name, region text, code, the authored text the finding points at)`: one
 /// static defect per document, so each is the first strict defect of its own.
 const STATIC_DEFECTS: &[(&str, &str, &str, &str)] = &[
-    ("untyped_map", "::map nope \"é => é\"\nx\n::end-map\n", "dm.collection.untyped_map_source", "nope"),
-    ("untyped_filter", "::filter nope\nx\n::end-filter\n", "dm.collection.untyped_filter_source", "nope"),
-    ("scalar_source", "::filter note\nx\n::end-filter\n", "dm.collection.invalid_source", "note"),
-    ("protected_name", "::map team \"ctx => ctx\"\nx\n::end-map\n", "dm.expression.invalid_callback", "ctx"),
-    ("pattern", "::map team \"{ nope } => nope\"\nx\n::end-map\n", "dm.collection.pattern_mismatch", "nope"),
-    ("unknown_option", "::map team bogus=\"x\"\nx\n::end-map\n", "dm.collection.malformed", "bogus"),
-    ("unclosed", "::map team\nx\n", "dm.collection.malformed", "::map team"),
-    ("sort_key", "::map team sort=\"p => p.active\"\nx\n::end-map\n", "dm.collection.invalid_sort_key", "p.active"),
-    ("escaped_callback", "::map team \"é => é.name == \\\"ü\\\" )\"\nx\n::end-map\n", "dm.expression.invalid_callback", ")"),
+    ("untyped_map", "::map nope \"é => é\"\nx\n::end-map\n", "collection/untyped-source", "nope"),
+    ("untyped_filter", "::filter nope\nx\n::end-filter\n", "collection/untyped-source", "nope"),
+    ("scalar_source", "::filter note\nx\n::end-filter\n", "collection/not-iterable", "note"),
+    ("protected_name", "::map team \"ctx => ctx\"\nx\n::end-map\n", "expression/malformed", "ctx"),
+    ("pattern", "::map team \"{ nope } => nope\"\nx\n::end-map\n", "collection/invalid-type", "nope"),
+    ("unknown_option", "::map team bogus=\"x\"\nx\n::end-map\n", "directive/malformed", "bogus"),
+    ("unclosed", "::map team\nx\n", "directive/malformed", "::map team"),
+    ("sort_key", "::map team sort=\"p => p.active\"\nx\n::end-map\n", "directive/invalid-option", "p.active"),
+    ("escaped_callback", "::map team \"é => é.name == \\\"ü\\\" )\"\nx\n::end-map\n", "expression/malformed", ")"),
 ];
 
 /// Opens every `(name, text)` in one session and returns each document's
@@ -529,7 +529,8 @@ fn composed(workspace: &LspWorkspace, path: &std::path::Path) -> Option<(String,
     let request = ComposeRequest::prepare(options, &snapshot).expect("request");
     let error = Markdown::try_from(path).expect("document loads").compose_with(&request).err()?;
     let first = error_diagnostics(&error).into_iter().next()?;
-    Some((first.code, first.source.and_then(|source| source.line.zip(source.column))))
+    let code = first.user_event().expect("the composition verdict is classified").facts().classification.as_str().to_string();
+    Some((code, first.source.and_then(|source| source.line.zip(source.column))))
 }
 
 /// Library and editor agree on every static defect: the same code, at the
@@ -547,9 +548,16 @@ fn static_defects_agree(eol: &str) {
         let collection: Vec<&Value> = diagnostics
             .iter()
             .filter(|diagnostic| {
-                diagnostic["code"].as_str().is_some_and(|found| found.starts_with("dm.collection.") || found == "dm.expression.invalid_callback")
+                diagnostic["data"]["user_event"]["detail"]["directive"] != "block"
+                    && diagnostic["code"].as_str().is_some_and(|found| crate::common::matches_event_prefix(found, "dm.collection.")
+                        || crate::common::matches_event_code(diagnostic, "dm.expression.invalid_callback"))
             })
             .collect();
+        if *name == "unclosed" {
+            let pairing: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["data"]["user_event"]["detail"]["directive"] == "block").collect();
+            assert_eq!(pairing.len(), 1, "the independent block-pair finding remains: {diagnostics:#?}");
+            assert_eq!(pairing[0]["code"], "directive/unclosed");
+        }
         let library = composed(&workspace, &workspace.path().join(format!("{name}.md")));
         let editor: Vec<(String, (usize, usize))> = collection
             .iter()
@@ -639,13 +647,13 @@ fn guard_facts_cross_destructured_and_object_spellings_in_editor_diagnostics() {
         diagnostics
             .iter()
             .filter_map(|diagnostic| diagnostic["code"].as_str())
-            .filter(|code| code.starts_with("dm.collection."))
+            .filter(|code| crate::common::matches_event_prefix(code, "dm.collection."))
             .map(str::to_string)
             .collect()
     };
     assert!(collection_codes(&found[0]).is_empty(), "{:#?}", found[0]);
     assert!(collection_codes(&found[1]).is_empty(), "{:#?}", found[1]);
-    assert_eq!(collection_codes(&found[2]), ["dm.collection.untyped_map_source"], "{:#?}", found[2]);
+    assert_eq!(collection_codes(&found[2]), ["collection/untyped-source"], "{:#?}", found[2]);
 }
 
 #[test]
@@ -784,7 +792,7 @@ fn stored_named_types_are_narrowed_and_sorted_like_inline_ones() {
     let collection = |diagnostics: &[Value]| -> Vec<(String, u64, u64)> {
         diagnostics
             .iter()
-            .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.collection.")))
+            .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.collection.")))
             .map(|diagnostic| {
                 (
                     diagnostic["code"].as_str().unwrap().to_string(),
@@ -795,9 +803,9 @@ fn stored_named_types_are_narrowed_and_sorted_like_inline_ones() {
             .collect()
     };
     assert_eq!(collection(&found[0]), [], "the object guard leaves an iterable source");
-    assert_eq!(collection(&found[1]), [("dm.collection.invalid_source".to_string(), 5, 6)]);
+    assert_eq!(collection(&found[1]), [("collection/not-iterable".to_string(), 5, 6)]);
     let column = sorted.lines().nth(5).unwrap().find("p.contact").unwrap() as u64;
-    assert_eq!(collection(&found[2]), [("dm.collection.invalid_sort_key".to_string(), 5, column)]);
+    assert_eq!(collection(&found[2]), [("directive/invalid-option".to_string(), 5, column)]);
 }
 
 /// A callback local whose type is stored offers the members its definition

@@ -427,7 +427,7 @@ If parent context is unknown (no heading before directive):
 - keep child heading root unchanged
 
 A child heading that re-leveling would push past H6 is written as bold text,
-with a `dm.transclusion.heading_overflow` warning naming its line; the other
+with a `heading/invalid-value` warning naming its line; the other
 headings are re-leveled as usual.
 
 `::code` transclusions are fenced blocks and skip heading re-leveling.

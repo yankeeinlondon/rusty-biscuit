@@ -88,7 +88,7 @@ fn reported(repo: &Repo, cache: CachePolicy<'_>, tests: Tests) -> Vec<(ChangeKin
         changes: BTreeSet::new(),
         classes: BTreeSet::new(),
         include_formatting: false,
-        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+        dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false, include_name_only_test_paths: false },
     })
     .unwrap();
     report

@@ -242,7 +242,7 @@ fn context() -> Box<SourceContext> {
 }
 
 fn expression_failure() -> Box<ExpressionError> {
-    Box::new(ExpressionError::Other { function: "f".into(), message: "m".into() })
+    Box::new(ExpressionError::Other { function: "f".into(), message: "m".into(), fault: None })
 }
 
 fn frontmatter() -> ShellCommandOrigin {
@@ -284,6 +284,7 @@ macro_rules! shell_variants {
 shell_variants! {
     shell_parse_directive: "dm.directive.parse_failure", |origin| ShellExpansionError::ParseDirective {
         ctx: context(), origin, message: "m".into(),
+        syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
     };
     shell_expression_evaluation: "dm.shell.failure", |origin| ShellExpansionError::ExpressionEvaluation {
         ctx: context(), origin, message: "m".into(), cause: expression_failure(),
@@ -336,10 +337,15 @@ shell_variants! {
 #[test]
 fn a_policy_failure_names_the_policy_file() {
     let error = ShellExpansionError::PolicyIo {
-        path: work("whitelist"),
+        target: darkmatter::markdown::compose::shell_expansion::PolicyIoTarget::ReadFile(work("whitelist")),
         source: std::io::Error::other("denied"),
     };
-    assert_eq!(error_diagnostics(&error)[0].source, file_only(work("whitelist").as_path()));
+    let records = error_diagnostics(&error);
+    assert_eq!(records[0].source, file_only(work("whitelist").as_path()));
+    let event = records[0].user_event().unwrap();
+    assert_eq!(event.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(event.facts().detail()["operation"], "read");
+    assert!(event.facts().detail().get("stream").is_none());
 }
 
 /// R1-F2.28: a frontmatter value's own context is named after its key; the key
@@ -350,6 +356,7 @@ fn a_context_named_after_a_key_is_no_file() {
         ctx: Box::new(SourceContext::new(PathBuf::from("x"), PathBuf::from("x"), "$(echo)")),
         origin: ShellCommandOrigin::Frontmatter { key: "x".into(), line: None },
         message: "m".into(),
+        syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
     };
     assert_eq!(error_diagnostics(&error)[0].source, None);
 }
@@ -363,7 +370,7 @@ fn excerpt() -> SourceExcerpt {
 fn a_shell_block_failure_names_its_file() {
     let file = work("block.md");
     for error in [
-        ShellBlockError::Parse { line: 40, message: "m".into(), excerpt: excerpt(), source_file: Some(file.clone()), note: None, authored: None },
+        ShellBlockError::Parse { line: 40, message: "m".into(), excerpt: excerpt(), source_file: Some(file.clone()), note: None, authored: None, syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed) },
         ShellBlockError::Unterminated { line: 40, opening_text: "o".into(), excerpt: excerpt(), source_file: Some(file.clone()), authored: None },
     ] {
         let error: MarkdownError = error.into();
@@ -431,6 +438,7 @@ fn a_frontmatter_error_with_no_position_names_its_file() {
     let error = MarkdownError::FrontmatterParse {
         ctx: document_context(),
         source: <biscuit_file::YamlParseError as serde::de::Error>::custom("no position"),
+        fault: None,
     };
     let records = error_diagnostics(&error);
     assert_eq!(records[0].code, "dm.frontmatter.yaml_parse");
@@ -452,7 +460,7 @@ fn an_unproven_interpolation_keeps_its_file() {
     assert_eq!(on_disk[0].source, file_only(work("doc.md").as_path()));
     assert_eq!(on_disk[0].span, None);
 
-    let supplied = error(SourceRef::Supplied { supplier: "a flag".into() });
+    let supplied = error(SourceRef::Supplied { supplier: Box::new(darkmatter::markdown::compose::SupplyFacts::caller("a flag")) });
     assert_eq!(error_diagnostics(&supplied)[0].source, None);
     let effective = error(SourceRef::Effective { rendered: "e".into(), origin_key: None });
     assert_eq!(error_diagnostics(&effective)[0].source, None);
@@ -461,7 +469,7 @@ fn an_unproven_interpolation_keeps_its_file() {
 /// R1-F2.24: the parser's line counts the current body, so the file alone.
 #[test]
 fn a_page_block_directive_failure_publishes_no_body_line() {
-    let error: MarkdownError = PageBlockError::ParseDirective { ctx: context(), line: 40, message: "m".into(), note: None, authored: None }.into();
+    let error: MarkdownError = PageBlockError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), ctx: context(), line: 40, message: "m".into(), note: None, authored: None }.into();
     let records = error_diagnostics(&error);
     assert_eq!(records[0].code, "dm.directive.parse_failure");
     assert_eq!(records[0].source, file_only(work("doc.md").as_path()));
@@ -471,10 +479,10 @@ fn a_page_block_directive_failure_publishes_no_body_line() {
 #[test]
 fn a_transclusion_failure_with_a_context_names_its_file() {
     for error in [
-        TransclusionError::ParseDirective { ctx: context(), line: 40, message: "m".into(), caret_col: None, authored: None },
-        TransclusionError::InvalidFrontmatterAssignment { ctx: context(), line: 40, raw: "r".into(), reason: "m".into() },
+        TransclusionError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), ctx: context(), line: 40, message: "m".into(), caret_col: None, authored: None },
+        TransclusionError::InvalidFrontmatterAssignment { ctx: context(), line: 40, raw: "r".into(), reason: darkmatter::markdown::compose::transclusion::AssignmentProblem::NotAnObject },
         TransclusionError::InvalidReassignedFrontmatterProperty { ctx: context(), line: 40, name: "n".into() },
-        TransclusionError::ConditionParse { ctx: context(), expr: "e".into(), line: 40, message: "m".into(), authored: None },
+        TransclusionError::ConditionParse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken), ctx: context(), expr: "e".into(), line: 40, message: "m".into(), authored: None },
         TransclusionError::ConditionEval { ctx: context(), expr: "e".into(), line: 40, authored: None, cause: expression_failure() },
     ] {
         let error: MarkdownError = error.into();
@@ -487,7 +495,7 @@ fn a_transclusion_failure_with_a_context_names_its_file() {
 /// holds none, and the composed document is its fallback.
 #[test]
 fn a_reference_failure_keeps_what_it_holds() {
-    let directive: MarkdownError = ReferenceError::ParseDirective {
+    let directive: MarkdownError = ReferenceError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         ctx: context(),
         line: 40,
         message: "m".into(),
@@ -581,9 +589,25 @@ warning_sources! {
     a_body_context_warning_names_its_document:
         "# Doc\n\n{{ ctx.toady }}\n",
         Some(ComposeWarning::UNKNOWN_CONTEXT_VARIABLE_CODE), file_only;
-    an_uncoded_warning_counted_in_the_body_names_only_its_document:
+    an_unknown_block_option_names_its_authored_opener_past_a_rewritten_body:
         format!("{REWRITES_BODY}::block when=\"true\" bogus=\"1\"\nhi\n::end-block\n"),
-        None, file_only;
+        None, |file| at(file, 6, 1);
+}
+
+/// An unknown directive option is reported with the loaded file retained
+/// around its directive line, for a block and for a transclusion.
+#[test]
+fn an_unknown_directive_option_retains_the_text_around_its_directive() {
+    for directive in ["::block when=\"true\" bogus=\"1\"\nhi\n::end-block", "::file ./x.md bogus=1"] {
+        let content = format!("---\ntitle: T\n---\nBefore.\n{directive}\nAfter.\n");
+        let (path, record) = warned_record(&content, None);
+        assert_eq!(record.source, at(&path, 5, 1), "{record:#?}");
+
+        let site = record.excerpt().and_then(|excerpt| excerpt.site()).unwrap_or_else(|| panic!("no retained site: {record:#?}"));
+        assert_eq!(&**site.source(), content);
+        assert_eq!(&content[site.region()], &content["---\ntitle: T\n---\n".len()..]);
+        assert_eq!(site.marked().start, content.find(directive).unwrap());
+    }
 }
 
 /// R1-F2.13: the warning's `span` indexes the loaded file too.
@@ -661,7 +685,7 @@ fn a_policy_stop_keeps_every_warning_located() {
 
     let records = error_diagnostics(&failure.error);
     let sources: Vec<_> = records.iter().map(|record| record.source.clone()).collect();
-    assert_eq!(sources, [file_only(&path), at(&path, 5, 1)], "{records:#?}");
+    assert_eq!(sources, [at(&path, 1, 1), at(&path, 5, 1)], "{records:#?}");
 }
 
 /// A stage's warnings not yet added to the report keep their document at a stop.
@@ -729,7 +753,7 @@ fn toc_linking_and_file_links_failures_take_their_own_codes() {
     let doc = || Some(std::env::temp_dir().join("doc.md"));
     let io = || std::io::Error::other("denied");
     let cases: Vec<(MarkdownError, &str)> = vec![
-        (TocLinkingError::ParseDirective { line: 3, message: "m".into(), document: doc(), authored: None }.into(), DIRECTIVE_PARSE_CODE),
+        (TocLinkingError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), line: 3, message: "m".into(), document: doc(), authored: None }.into(), DIRECTIVE_PARSE_CODE),
         (TocLinkingError::InvalidLevel { level: "h9".into(), line: 3, document: doc(), authored: None }.into(), TOC_LINKING_INVALID_LEVEL_CODE),
         (
             TocLinkingError::InvalidCleanupService { service: "s".into(), line: 3, document: doc(), authored: None }.into(),
@@ -745,7 +769,7 @@ fn toc_linking_and_file_links_failures_take_their_own_codes() {
             REFERENCE_FAILURE_CODE,
         ),
         (TocLinkingError::Io(io()).into(), INPUT_READ_CODE),
-        (FileLinksError::ParseDirective { line: 3, message: "m".into(), document: doc(), authored: None }.into(), DIRECTIVE_PARSE_CODE),
+        (FileLinksError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), line: 3, message: "m".into(), document: doc(), authored: None }.into(), DIRECTIVE_PARSE_CODE),
         (FileLinksError::InvalidDepth { value: "two".into(), line: 3, document: doc(), authored: None }.into(), FILE_LINKS_INVALID_DEPTH_CODE),
         (FileLinksError::MissingSourceContext { line: 3, document: doc(), authored: None }.into(), FILE_LINKS_MISSING_SOURCE_CODE),
         (FileLinksError::TargetNotFound { path: "d".into(), line: 3, document: doc(), authored: None }.into(), REFERENCE_FAILURE_CODE),

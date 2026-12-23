@@ -353,17 +353,19 @@ fn answer(run: &mut Run, reply: Reply) {
 }
 
 fn retry(max_attempts: u32) -> StackControl {
-    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay: "0s".to_string(), overlay: IndexMap::new() }
+    StackControl::Retry { max_attempts, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new(), overlay_files: Default::default() }
 }
 
 fn resume(max_attempts: u32) -> StackControl {
-    StackControl::Resume { message: String::new(), max_attempts }
+    StackControl::Resume { message: String::new(), max_attempts, delay: std::time::Duration::ZERO, backoff: RetryBackoff::Fixed }
 }
 
 fn proxy(signal: LifecycleSignal, target: &str) -> StackControl {
     StackControl::Proxy {
         target: target.to_string(),
+        target_file: None,
         overlay: IndexMap::new(),
+        overlay_files: Default::default(),
         location: ActionLocation::new(signal, LifecyclePath::root(signal.property_name())),
     }
 }

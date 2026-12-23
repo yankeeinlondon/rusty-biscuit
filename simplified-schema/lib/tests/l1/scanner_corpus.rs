@@ -205,16 +205,16 @@ fn scanner_corpus_changes_only_spans_that_did_not_parse() {
 
     for (name, text) in [
         (
-            "darkmatter/schemas/partials/lifecycle.yaml",
-            include_str!("../../../../darkmatter/schemas/partials/lifecycle.yaml"),
+            "darkmatter/registration/partials/lifecycle.yaml",
+            include_str!("../../../../darkmatter/registration/partials/lifecycle.yaml"),
         ),
         (
-            "darkmatter/schemas/partials/functions.yaml",
-            include_str!("../../../../darkmatter/schemas/partials/functions.yaml"),
+            "darkmatter/registration/partials/functions.yaml",
+            include_str!("../../../../darkmatter/registration/partials/functions.yaml"),
         ),
         (
-            "darkmatter/schemas/darkmatter.yaml",
-            include_str!("../../../../darkmatter/schemas/darkmatter.yaml"),
+            "darkmatter/registration/fm.yaml",
+            include_str!("../../../../darkmatter/registration/fm.yaml"),
         ),
         (
             "simplified-schema/schemas/schema.yaml",

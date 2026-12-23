@@ -67,13 +67,16 @@ pub(crate) const INVALID_ARGUMENTS: &str = "composition.invalid_arguments";
 /// A file reference that names no file but matches files a real run on
 /// this terminal would ask the caller to choose from.
 pub(crate) const FILE_CHOICE_PENDING: &str = "composition.file_choice_pending";
-/// An optional schema property whose value fails its schema, which the real
-/// run drops with a warning and runs without.
-pub(crate) const OPTIONAL_DROPPED: &str = "composition.optional_dropped";
-/// An error no projector classifies: a defect in Claudine.
-pub(crate) const INTERNAL_BUG: &str = "internal.bug";
+/// An error no projector classifies is a defect in Claudine.
+pub(crate) use claudine::composition::report_diagnostics::{BUG_HINT, INTERNAL_BUG};
+#[cfg(test)]
+pub(crate) use claudine::composition::report_diagnostics::OPTIONAL_DROPPED;
 
-const BUG_HINT: &str = "this is a defect in Claudine; please report it with the command you ran";
+fn classified(mut finding: Diagnostic, code: &str, mut detail: Value) -> Diagnostic {
+    detail.as_object_mut().expect("typed check detail").entry("reason").or_insert_with(|| finding.message.clone().into());
+    darkmatter::user_events::document::attach(&mut finding, code, detail, false);
+    finding
+}
 
 /// Which report the passive check writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,12 +150,12 @@ pub(crate) fn run_unprepared(mode: Mode, shared: &SharedComposeArgs, error: &(dy
     let subject = check.root_subject();
     check.sink.push(
         subject,
-        Diagnostic::actionable(
+        classified(Diagnostic::actionable(
             "io.read_failed",
             Severity::Error,
             error.to_string(),
             "run the command from a directory that exists and can be read",
-        ),
+        ), "system/file/not-readable", serde_json::json!({"reason":"launch_directory_unreadable", "operation":"capture launch directory"})),
     );
     emit(check, format, stderr_is_tty)
 }
@@ -225,6 +228,12 @@ struct PromptTask<'a> {
     /// whatever they hold now, a read of one is known only at launch, and a
     /// schema problem with one is not judged.
     written: Vec<String>,
+    /// Keys the prompt's own `initialize` rewrites in its file
+    /// ([`initialized::own_rewrites`]). Its schema inputs, composition, and
+    /// completion read the reread after that event, so each is known only at
+    /// launch there; its launch controls keep what the task loaded, so they
+    /// do not read these.
+    own_rewritten: Vec<String>,
     /// Whether the task runs inside a looping container, whose `loop`
     /// values only its pass knows.
     in_loop: bool,
@@ -254,6 +263,26 @@ struct PromptTask<'a> {
     /// A `prompt:` task's `operation`, which its document reads as
     /// `env.OPERATION` when it runs its own `loop:`.
     operation: TaskOperation,
+    /// Where the occurrence's completion analysis reads its facts.
+    completion: CompletionRead<'a>,
+}
+
+/// Where a prompt occurrence's completion analysis
+/// ([`Check::completion_rows`]) reads the facts of its invocation besides
+/// the schema its preview prepared.
+#[derive(Clone, Copy)]
+enum CompletionRead<'a> {
+    /// No provider completion is judged here (a probe of the invocation
+    /// document, or a prompt the walk could not analyze).
+    None,
+    /// `compose` or `inline-compose`: the preview's own values and
+    /// lifecycle.
+    Direct,
+    /// A sequence occurrence the walk analyzed in run order.
+    Checked(&'a composition::CheckedCompletion),
+    /// A nested body step: the preview's values with the document's events
+    /// masked, which its container runs around the step.
+    MaskedBody,
 }
 
 /// A `prompt:` task's effective `operation`.
@@ -276,17 +305,21 @@ enum TaskOperation {
 #[derive(Clone)]
 enum LaunchStage {
     /// `compose` or `inline-compose` (`compose/prep.rs`): the chosen
-    /// target, and `YOLO` from `--yolo` or the document's `yolo:`.
+    /// target.
     Direct,
     /// A root step composing the invocation document, at its turn and at
     /// Phase 1c's probe of its position (`wrap/sequence::root_step_env`):
-    /// its own target, and the `--yolo` flag.
+    /// its own target.
     RootStep,
     /// A `prompt:` task, or a nested body step, at its turn
-    /// (`wrap/sequence::task_env`): its own target, and the `--yolo` flag.
+    /// (`wrap/sequence::task_env`): its own target.
     Task,
     /// Phase 1c's probe at a root step naming another executable: that
-    /// step's planned target, and the `--yolo` flag.
+    /// step's planned target.
+    ///
+    /// Every stage also binds `YOLO` to the bypass the launch requests: the
+    /// `--yolo` flag or the document's effective `yolo:` under its caller's
+    /// layers (`preview.rs::launch_env`).
     Probe(LaunchIdentity),
 }
 
@@ -427,6 +460,9 @@ struct Check {
     /// The keys of `setters` a real run's lifecycle `set` wrote
     /// ([`RunState::assigned`]); empty in a dry run.
     assigned_at_run: Vec<String>,
+    /// The setters as the command captured them, before a runtime write
+    /// replaced one ([`RunState::caller`]); in a dry run, `setters`.
+    caller_setters: Map<String, Value>,
     invocation: Option<InvocationContext>,
     /// The user configuration, read passively; `None` when it is invalid
     /// (the finding is recorded) or not yet read.
@@ -458,6 +494,8 @@ struct Check {
     /// Every key the sequence graph's lifecycle may write before a task
     /// launches ([`SequenceCheck::runtime_written`]).
     runtime_written: Vec<String>,
+    /// [`SequenceCheck::written_beyond_root_entry`].
+    written_beyond_root_entry: Vec<String>,
     /// The identity of each task that runs inside a looping container.
     looping: std::collections::HashSet<String>,
     /// The missing inputs of each referenced sequence document, by its
@@ -520,9 +558,9 @@ struct Check {
     /// problem in one of them (a `permissions` reference to Claudine's file)
     /// is the Claudine finding's cause, judged by the same schema.
     claudine_config_files: std::collections::HashSet<biscuit_file::PathIdentity>,
-    /// The captured permission verdict's error and its finding, when the
-    /// verdict is invalid: a refusal that error caused relates to it.
-    permission_error: Option<(String, FindingId)>,
+    /// The invalid permission verdict's finding: a refusal that verdict
+    /// caused relates to it.
+    permission_error: Option<FindingId>,
     /// The invocation's observations of external sources: every pass's
     /// session ([`Self::session`]) shares them, so a file or URL the input
     /// check, the reference walk, the preview, its retry, and every task
@@ -557,6 +595,7 @@ impl Check {
             locations: positions::Locations::default(),
             setters: Map::new(),
             assigned_at_run: Vec::new(),
+            caller_setters: Map::new(),
             invocation: None,
             config: None,
             selection_env: None,
@@ -571,6 +610,7 @@ impl Check {
             waiting_prompts: std::collections::HashMap::new(),
             root_absent: Vec::new(),
             runtime_written: Vec::new(),
+            written_beyond_root_entry: Vec::new(),
             looping: std::collections::HashSet::new(),
             owner_missing: std::collections::HashMap::new(),
             root_positions: RootPositions::default(),
@@ -603,7 +643,14 @@ impl Check {
     /// invocation's shared observations, in the state the root's
     /// `initialize` leaves ([`Self::after_root_initialize`]).
     fn session(&self) -> PassiveSession {
-        self.after_root_initialize(self.observations.sharing_observations())
+        self.after_root_initialize(self.observations.sharing_observations(), None)
+    }
+
+    /// [`Self::session`] for a pass that composes `task`'s prompt: a key the
+    /// root's `initialize` assigns stays known now when that document's
+    /// values decide it ([`Self::root_write_reaches`]).
+    fn task_session(&self, task: &PromptTask<'_>) -> PassiveSession {
+        self.after_root_initialize(self.observations.sharing_observations(), Some(task))
     }
 
     /// `session` reading what the root's `initialize` leaves: in a sequence,
@@ -614,24 +661,77 @@ impl Check {
     /// looping root's assigned keys, on the shared observations instead
     /// ([`initialized::RootInitialize::composed_with_run_state`]); without a
     /// loop its `set` writes never reach its composition.
-    fn after_root_initialize(&self, session: PassiveSession) -> PassiveSession {
+    ///
+    /// A pass composing `task`'s prompt defers only the keys whose write
+    /// reaches that document ([`Self::root_write_reaches`]).
+    fn after_root_initialize(&self, session: PassiveSession, task: Option<&PromptTask<'_>>) -> PassiveSession {
         if self.mode == Mode::Sequence {
             for name in self.root_initialize.assigned() {
-                session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+                if task.is_none_or(|task| self.root_write_reaches(task, name)) {
+                    session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+                }
             }
         }
         session
+    }
+
+    /// Whether the value the root's `initialize` (or `start`) writes to
+    /// `key` is the one `task`'s prompt document reads. The root reads its writes over its
+    /// own values. Every document it calls receives them as inherited state,
+    /// beneath the invocation's setters, the call's `with:`, its own
+    /// frontmatter, and the values of each document between it and the
+    /// root, so one of those that holds `key` decides it at check time.
+    fn root_write_reaches(&self, task: &PromptTask<'_>, key: &str) -> bool {
+        self.root_write_reaches_call(task.prompt, &task.with_evaluated, &task.with_late, task.caller_inputs, key)
+    }
+
+    /// [`Self::root_write_reaches`] for a call of `prompt` with these
+    /// `with:` values and `call` inputs.
+    fn root_write_reaches_call(
+        &self, prompt: &ResolvedCompositionSource, with_evaluated: &Map<String, Value>, with_late: &[String],
+        call: Option<&composition::sequence::preflight::PromptCallInputs>, key: &str,
+    ) -> bool {
+        let Some(root) = self.root.as_ref() else { return true };
+        // A supplier records the spelling it read the root by, which is not
+        // the root's resolved one where the temp directory is a symlink
+        // (`/var` for `/private/var` on macOS).
+        let canonical = |path: &Path| biscuit_file::canonicalize_simplified(path).unwrap_or_else(|_| path.to_path_buf());
+        let root_path = canonical(&root.resolved_path);
+        if canonical(&prompt.resolved_path) == root_path {
+            return true;
+        }
+        // An authored mapping is still filled by the written one.
+        let decides = |value: &Value| !value.is_null() && !value.is_object();
+        if self.setters.contains_key(key) {
+            return false;
+        }
+        if with_late.iter().any(|late| late == key) {
+            return true;
+        }
+        if with_evaluated.contains_key(key) || prompt.markdown.frontmatter().as_map().get(key).is_some_and(decides) {
+            return false;
+        }
+        // An inherited value another document wrote is that document's own,
+        // which outranks the root's write it inherited in turn.
+        !call.and_then(|call| call.inherited.as_ref()).is_some_and(|inherited| {
+            inherited.values.get(key).is_some_and(decides)
+                && inherited.sources.source_of(key).and_then(|source| source.context().source_path())
+                    .is_some_and(|writer| canonical(writer) != root_path)
+        })
     }
 
     /// The observation at the prompt's reread, including earlier task
     /// writes and the sequence root's own initializer when it is the
     /// prompt document.
     fn turn_session(&self, task: &PromptTask<'_>) -> PassiveSession {
-        self.prompt_turn_session(&task.prompt.resolved_path, task.turn_writes.as_ref())
+        self.prompt_turn_session(&task.prompt.resolved_path, task.turn_writes.as_ref(), Some(task))
     }
 
-    fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>) -> PassiveSession {
-        let session = turn_writes.map_or_else(|| self.session(), |writes| self.after_root_initialize(writes.sharing_observations()));
+    fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>, task: Option<&PromptTask<'_>>) -> PassiveSession {
+        let session = turn_writes.map_or_else(
+            || self.after_root_initialize(self.observations.sharing_observations(), task),
+            |writes| self.after_root_initialize(writes.sharing_observations(), task),
+        );
         if self.mode == Mode::Sequence && !self.root_initialize.rewrites().is_empty()
             && self.root.as_ref().is_some_and(|root| root.resolved_path == path)
         {
@@ -854,7 +954,8 @@ impl Check {
     }
 
     fn finish(self) -> Outcome {
-        let report = self.sink.finish();
+        let locations = &self.locations;
+        let report = self.sink.finish().filling_excerpts(|finding| locations.proven_excerpt(finding));
         let models = self.identities.into_iter().collect::<std::collections::BTreeMap<_, _>>()
             .into_iter().filter_map(|(subject, identity)| {
                 let LaunchIdentity::Known(target) = identity else { return None };
@@ -889,10 +990,25 @@ impl Check {
 
     /// Records the caller's arguments as unreadable and every document
     /// check as `not checked`, since each one reads the caller's values.
-    fn invalid_arguments(&mut self, message: String, hint: &str) {
-        self.refuse_arguments(Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, message, hint));
+    fn invalid_arguments(&mut self, error: &color_eyre::eyre::Report, hint: &str) {
+        let mut finding = Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, error.to_string(), hint);
+        let typed = error.downcast_ref::<super::compose::CallerSetterError>().map(super::compose::CallerSetterError::event_detail)
+            .or_else(|| error.downcast_ref::<claudine::composition::OwnershipError>()
+                .map(|error| ("command/invalid-value", crate::output::error_walker::ownership_detail(error))));
+        if let Some((code, detail)) = typed {
+            // The template gives both readers the same remedy.
+            finding.hint = None;
+            darkmatter::user_events::document::attach_with_origin(&mut finding, code, detail, true,
+                Some(darkmatter::user_events::EventOrigin::Caller));
+        } else if let Some(occurrence) = claudine::diagnostics::user_events::selected(error.as_ref()) {
+            finding.event = occurrence.into();
+            darkmatter::user_events::document::refresh(&mut finding);
+        }
+        self.refuse_arguments(finding);
     }
 
+    /// Reports `finding`, which its producer has classified, as the blocker
+    /// of every document check.
     fn refuse_arguments(&mut self, finding: Diagnostic) {
         let subject = self.root_subject();
         let blocker = self.sink.push(subject, finding);
@@ -903,7 +1019,7 @@ impl Check {
         let parsed = match super::compose::parse_composition_positionals(args) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.invalid_arguments(error.to_string(), "write each setter as `key=value` after the file");
+                self.invalid_arguments(&error, "write each setter as `key=value` after the file");
                 return;
             }
         };
@@ -911,12 +1027,12 @@ impl Check {
             let subject = self.root_subject();
             self.sink.push(
                 subject,
-                Diagnostic::actionable(
+                classified(Diagnostic::actionable(
                     INVALID_ARGUMENTS,
                     Severity::Error,
                     "no file reference was given",
                     "name the document to check, such as `claudine sequence plan.md --dry-run`",
-                ),
+                ), "command/invalid-value", serde_json::json!({"reason":"missing_file"})),
             );
             return;
         };
@@ -955,13 +1071,17 @@ impl Check {
         {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.invalid_arguments(error.to_string(), "write each setter as `key=value`");
+                self.invalid_arguments(&error, "write each setter as `key=value`");
                 return;
             }
         };
-        match super::compose::project_caller_flags(&self.shared, parsed, &mut root, self.mode == Mode::Sequence) {
-            Ok(Some(Value::Object(values))) => self.setters = values,
-            Ok(_) => {}
+        match super::compose::project_caller_flags(&self.shared, parsed, &root, self.mode == Mode::Sequence) {
+            Ok(projection) => {
+                projection.apply_to_root(&mut root);
+                if let Some(Value::Object(values)) = projection.setters {
+                    self.setters = values;
+                }
+            }
             Err(error) => {
                 if let Some(conflict) = error.downcast_ref::<claudine::diagnostics::RestoredDiagnostic>() {
                     let snapshot = conflict.snapshot();
@@ -970,9 +1090,12 @@ impl Check {
                         "choose a flag or a setter for each selection input",
                     );
                     finding.detail = Some(snapshot.detail.clone());
+                    if let Some(occurrence) = conflict.occurrence() {
+                        finding.event = occurrence.clone().into();
+                    }
                     self.refuse_arguments(finding);
                 } else {
-                    self.invalid_arguments(error.to_string(), "pass a JSON object to --set and write setters as key=value");
+                    self.invalid_arguments(&error, "pass a JSON object to --set and write setters as key=value");
                 }
                 return;
             }
@@ -1067,9 +1190,21 @@ impl Check {
         &mut self, subject: SubjectId, error: &(dyn std::error::Error + 'static), trail: Trail,
         document: Option<&Path>, task: Option<&composition::CheckedTask>,
     ) -> Option<FindingId> {
-        use darkmatter::markdown::compose::report_diagnostics::{
-            COMPOSE_FAILURE_CODE, error_diagnostics, with_document_fallback,
-        };
+        use claudine::composition::report_diagnostics;
+        // A lifecycle call failure the walk located in the file that wrote it
+        // carries its position only in that wrapper's excerpt, so it is
+        // published from the wrapper.
+        if let Some(composition) = error.downcast_ref::<CompositionError>()
+            && composition.frontmatter_excerpt().is_some()
+            && matches!(composition.presented(), CompositionError::LifecycleCall(_))
+        {
+            let mut first = None;
+            for diagnostic in report_diagnostics::failure_diagnostics(composition, &report_diagnostics::ReportContext::default()) {
+                let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail.clone()) };
+                first.get_or_insert(self.push_row(subject, diagnostic));
+            }
+            return first;
+        }
         // A display wrapper changes how an error is shown, not what it is:
         // its class, code, and site are the error's it presents.
         if let Some(composition) = error.downcast_ref::<CompositionError>()
@@ -1102,8 +1237,9 @@ impl Check {
             let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
             let source = self.authored_read_source(site);
             let hint = error.downcast_ref::<CompositionError>().and_then(CompositionError::remedy);
-            let row = Diagnostic::projected(code, Severity::Error, error.to_string(), hint)
+            let mut row = Diagnostic::projected(code, Severity::Error, error.to_string(), hint)
                 .with_source(source).with_trail(trail);
+            error.downcast_ref::<CompositionError>().expect("the removed grammar error was matched").attach_user_event(&mut row);
             let id = self.push_row(subject, row);
             self.retired_read_rows.push(RetiredReadRow { subject, site: *site.clone(), removed: removed.clone(), id });
             return Some(id);
@@ -1128,18 +1264,22 @@ impl Check {
             source_file,
             line,
             property,
+            authored,
             failure: claudine::composition::ShellApprovalFailure::Blacklisted(reason),
+            ..
         }) = error.downcast_ref::<CompositionError>()
         {
             // The live message names the document by its absolute path; the
-            // row's source already says where, so the message says what.
-            let source = match property {
-                _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
+            // row's source already says where, so the record says what.
+            let source = match (authored, property) {
+                (Some(at), _) if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), at.line(), at.column()),
+                // The refusal proves the command's line and no column.
+                (None, _) if *line > 0 => DiagnosticSource { line: Some(*line), ..DiagnosticSource::file_only(Some(source_file.clone())) },
                 // A supplied value has no line in the document.
-                Some(property) if self.supplied_value_source(source_file, property, None).is_some() => {
+                (_, Some(property)) if self.supplied_value_source(source_file, property, None).is_some() => {
                     DiagnosticSource::file_only(Some(source_file.clone()))
                 }
-                Some(property) => {
+                (_, Some(property)) => {
                     let (file, field) = tasks::authored_task_path(source_file, property, task);
                     if field.is_empty() {
                         DiagnosticSource::file_only(Some(file.to_path_buf()))
@@ -1147,33 +1287,36 @@ impl Check {
                         self.locate_path(file, &field, true)
                     }
                 }
-                None => DiagnosticSource::file_only(Some(source_file.clone())),
+                (_, None) => DiagnosticSource::file_only(Some(source_file.clone())),
             };
-            let diagnostic = Diagnostic::actionable(
-                "composition.shell_approval",
-                Severity::Error,
-                format!("shell command `{command}` is refused by the built-in blacklist: {reason}"),
-                "remove the command or run another; no approval or `--yolo` runs a blacklisted command",
-            )
-            .with_source(source);
+            // The refusal cut the command's line from the text it scanned.
+            let excerpt = authored.as_ref().filter(|_| *line > 0).and_then(|at| at.excerpt(Some(source_file.clone())));
+            let mut diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source).with_excerpt(excerpt);
+            error.downcast_ref::<CompositionError>().expect("typed shell refusal").attach_user_event(&mut diagnostic);
             let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
             return Some(self.push_row(subject, diagnostic));
         }
-        // A slot refusal is reported by each slot's own typed, located
-        // record, as the preview's preparation reports it; the launch-time
-        // wrapper names neither.
-        let mut projected = match error.downcast_ref::<CompositionError>() {
-            Some(CompositionError::SchemaSlotFailed { slots, .. }) if !slots.is_empty() => slots.clone(),
-            _ => error_diagnostics(error),
-        };
-        with_document_fallback(&mut projected, document);
-        let unclassified = matches!(projected.as_slice(), [only] if only.code == COMPOSE_FAILURE_CODE);
-        // Darkmatter's catch-all is never the answer: Claudine's own code
+        // Darkmatter's records speak for a failure it types (a slot refusal
+        // by each slot's own); its catch-all never does: Claudine's own code
         // speaks for an error it types, and an error neither crate types is
         // `internal.bug`.
-        if !projected.is_empty() && !unclassified {
+        // The invalid permission verdict is already this invocation's own
+        // row, so a read it refused stays that read's refusal and relates
+        // to it; otherwise the refusal is the configuration finding.
+        let refused = {
+            use darkmatter::markdown::compose::report_diagnostics::document_events::RefusedRead;
+            if self.permission_error.is_some() { RefusedRead::Refusal } else { RefusedRead::ConfigurationFinding }
+        };
+        if let Some(projected) = report_diagnostics::darkmatter_diagnostics_as(error, document, refused) {
+            let authored = error.downcast_ref::<CompositionError>().and_then(|error| self.task_error_source(error, task));
             let mut first = None;
-            for diagnostic in projected {
+            for mut diagnostic in projected {
+                if let Some(source) = authored.as_ref().filter(|source| source.line.is_some())
+                    && diagnostic.source.as_ref().is_none_or(|inner| inner.line.is_none() && (inner.file.is_none() || inner.file == source.file))
+                {
+                    diagnostic.source = Some(source.clone());
+                    darkmatter::user_events::document::refresh(&mut diagnostic);
+                }
                 // The invocation's configuration is reported once, under the
                 // root; a task meeting it again is that finding.
                 if let Some(held) = self.held_config_row(&diagnostic) {
@@ -1194,48 +1337,34 @@ impl Check {
         {
             return Some(*id);
         }
-        let mut diagnostic = match claudine::diagnostics::as_diagnostic(error) {
-            // The typed cause supplies the meaning and hint. The report
-            // carries the authored address separately.
-            Some(known) => {
-                let hint = composition.and_then(CompositionError::remedy);
-                let message = task.filter(|task| task.site.row.is_some() || task.template_source.is_some())
-                    .and(composition).and_then(Self::task_grammar_message)
-                    .unwrap_or_else(|| error.to_string());
-                let mut diagnostic = Diagnostic::projected(known.code(), Severity::Error, message, hint);
-                if matches!(composition, Some(CompositionError::MarkdownRowAction { .. }
-                    | CompositionError::MarkdownSequenceWithoutAction { .. } | CompositionError::ListNotRunnable { .. }
-                    | CompositionError::SequenceTaskWithReserved { .. } | CompositionError::SequenceDefaultValuesInvalid { .. }))
-                {
-                    diagnostic.detail = Some(known.detail());
-                }
-                if let Some(CompositionError::SequenceSourceShape { actual_type, .. }) = composition {
-                    diagnostic.actual_type = Some((*actual_type).to_string());
-                }
-                match composition.and_then(|composition| self.task_error_source(composition, task)) {
-                    Some(source) => diagnostic.with_source(source),
-                    None => diagnostic,
-                }
-            }
-            None => Diagnostic::actionable(INTERNAL_BUG, Severity::Error, error.to_string(), BUG_HINT),
-        };
-        if let Some(related) = composition.and_then(CompositionError::sequence_related_site)
-            && let Some(file) = &related.file
-        {
-            let source = if let Some((line, column)) = related.position {
+        // The typed cause supplies the meaning and hint; the check supplies
+        // the authored address it located.
+        let related = composition.and_then(CompositionError::sequence_related_site).and_then(|related| {
+            let file = related.file.as_ref()?;
+            Some(if let Some((line, column)) = related.position {
                 DiagnosticSource::at(Some(file.clone()), line, column)
             } else if let Some(property) = &related.property {
                 self.locate_path(file, &tasks::authored_task_path(file, property, None).1, false)
             } else {
                 DiagnosticSource::file_only(Some(file.clone()))
-            };
-            diagnostic.related.push(darkmatter::findings::DiagnosticRelated { message: "referenced here".into(), source });
-        }
-        if let Some(failure) = error.downcast_ref::<CompositionError>().and_then(CompositionError::resolution_failure) {
-            diagnostic.reference_details = Some(darkmatter::findings::ReferenceDetails {
-                failure: Some(darkmatter::markdown::errors::resolution_failure_name(failure).to_string()),
-                ..Default::default()
-            });
+            })
+        });
+        let context = report_diagnostics::ReportContext {
+            source: composition.and_then(|composition| self.task_error_source(composition, task)),
+            related,
+            selected_task: task.is_some_and(|task| task.site.row.is_some() || task.template_source.is_some()),
+            ..report_diagnostics::ReportContext::default()
+        };
+        let mut diagnostic = report_diagnostics::typed_failure_diagnostic(error, &context);
+        // A selected task's guard carries its effective path, which the author
+        // never wrote; the message names the trail's authored address instead.
+        if context.selected_task
+            && matches!(composition.map(CompositionError::presented), Some(CompositionError::TaskWhenInvalid { .. }))
+            && let Some(darkmatter::findings::TrailFrame::Host { property, .. }) = trail.frames().last()
+            && let Some(occurrence) = diagnostic.event.occurrence()
+        {
+            let authored = Map::from_iter([("property".to_string(), Value::from(property.clone()))]);
+            diagnostic.event = occurrence.with_detail_fields(authored).into();
         }
         let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
         let id = self.push_row(subject, diagnostic);
@@ -1318,67 +1447,34 @@ impl Check {
         }
     }
 
-    /// Grammar messages use the effective construct name. Its where is
-    /// carried by the diagnostic source and authored trail.
-    fn task_grammar_message(error: &CompositionError) -> Option<String> {
-        fn field_name(property: &str) -> &str {
-            property.rsplit('.').next().unwrap_or(property)
-        }
+    /// Whether `error` refuses the mapping at `path` for a key it does not
+    /// write (a group with no `tasks`, a `loop` with no condition). The
+    /// mapping's own position is its first key, which is not at fault.
+    fn lacks_required_key(error: &CompositionError, path: &[YamlPathSegment]) -> bool {
+        use claudine::composition::{LoopRule, SequenceRule};
         match error.presented() {
-            CompositionError::TaskWhenInvalid { message, .. } => Some(format!("invalid task guard: {message}")),
-            CompositionError::LifecycleWithNotMapping { path, actual, .. } => {
-                Some(format!("`{path}` must be a mapping, got {actual}"))
+            CompositionError::SequenceGroupInvalid { fault, .. } => {
+                fault.rule == SequenceRule::GroupTasksEmpty
+                    && !matches!(path.last(), Some(YamlPathSegment::Key(key)) if key == "tasks")
             }
-            CompositionError::LifecycleWithWholeMapping { path, raw, .. } => {
-                Some(format!("`{path}` cannot be supplied as a whole-mapping interpolation `{raw}`"))
-            }
-            CompositionError::LifecycleWithDynamicKey { key, .. } => {
-                Some(format!("`with:` has a dynamic key `{key}`; keys must be static strings"))
-            }
-            CompositionError::LifecycleWithEvaluationFailed { path, message, .. } => {
-                Some(format!("`{path}` could not be resolved: {message}"))
-            }
-            CompositionError::LifecycleStackInvalidShape { property, message, .. } => {
-                Some(format!("invalid lifecycle stack item in `{}`: {message}", field_name(property)))
-            }
-            CompositionError::LoopInvalid { property, message, .. } => {
-                let message = match property.rsplit_once(".loop") {
-                    Some((owner, _)) => message.replace(&format!("`{owner}.loop"), "`loop"),
-                    None => message.clone(),
-                };
-                Some(format!("invalid loop definition: {message}"))
-            }
-            CompositionError::WhenMisplaced { property, hint, .. }
-            | CompositionError::SequenceDeclarationMisplaced { property, hint, .. } => {
-                Some(format!("`{}` is not accepted here: {hint}", field_name(property)))
-            }
-            CompositionError::SequenceDeclarationShape { property, message, .. } => {
-                Some(format!("invalid sequence declaration `{}`: {message}", field_name(property)))
-            }
-            CompositionError::SequenceDeclarationLoad { property, source, .. } => {
-                Some(format!("sequence declaration `{}` could not be loaded: {source}", field_name(property)))
-            }
-            CompositionError::SequenceReferenceInvalid { path, problem, site, .. }
-                if site.file.as_ref() == Some(path) => {
-                    let field = site.property.as_deref()?.rsplit('.').next()?;
-                    claudine::composition::ExecutableField::from_key(field)
-                        .map(|field| format!("`{}:` {problem}", field.key()))
-                }
-            _ => None,
+            CompositionError::LoopInvalid { fault, .. } => fault.rule == LoopRule::ConditionMissing,
+            _ => false,
         }
     }
 
     /// A parser's proven position, the authored field's token, or the file
-    /// alone when neither position can be established.
+    /// alone when neither position can be established. A mapping refused for
+    /// a key it lacks is published at the property that holds it.
     fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
-        if let Some(site) = error.sequence_site()
-            && let Some((line, column)) = site.position
-        {
-            return Some(DiagnosticSource::at(site.file.clone(), line, column));
+        if let Some(source) = error.sequence_site().and_then(|site| self.carried_position(site)) {
+            return Some(source);
         }
         if let Some((file, path, value)) = Self::task_error_address(error, task) {
             if path.is_empty() {
                 return Some(DiagnosticSource::file_only(Some(file.to_path_buf())));
+            }
+            if Self::lacks_required_key(error, &path) {
+                return Some(self.locate_path(file, &path, false));
             }
             let located = self.locate_path(file, &path, value);
             if located.line.is_none() && matches!(error.presented(), CompositionError::SequenceSourceShape { .. }) {
@@ -1414,7 +1510,7 @@ impl Check {
             claudine::composition::MarkdownLoadCause::Yaml(biscuit_file::YamlError::Parse(yaml))
                 if composition::is_yaml_source(path) =>
             {
-                yaml.location().map(|at| DiagnosticSource::at(Some(path.clone()), at.line(), at.column()))
+                yaml.location().and_then(|at| self.carried_position(&claudine::composition::SequenceSite::file(path).at_position(at.line(), at.column())))
             }
             _ => None,
         };
@@ -1422,8 +1518,8 @@ impl Check {
     }
 
     fn authored_read_source(&self, site: &claudine::composition::SequenceSite) -> DiagnosticSource {
-        if let Some((line, column)) = site.position {
-            return DiagnosticSource::at(site.file.clone(), line, column);
+        if let Some(source) = self.carried_position(site) {
+            return source;
         }
         if let (Some(file), Some(property)) = (&site.file, &site.property)
             && let Some((line, column)) = self.locate_read_path(file, &tasks::property_segments(property))
@@ -1445,6 +1541,16 @@ impl Check {
             Some(Value::Object(self.setters.clone())),
             launch.clone(),
         );
+        // A write replaces a setter in the root's own view only; every
+        // document the root calls takes the setters as captured and inherits
+        // the writes beneath its own values (`phase1c::RootPlanRequest`).
+        if !self.assigned_at_run.is_empty() {
+            let captured = composition::CallerInputLayers::from_caller_overrides(
+                Some(Value::Object(self.caller_setters.clone())),
+                launch.clone(),
+            );
+            layers.invocation = Some(composition::InvocationInputLayers::from_layers(&captured));
+        }
         for key in &self.assigned_at_run {
             layers.caller_input_records.remove(key);
             layers.data_override_keys.insert(key.clone());
@@ -1459,42 +1565,20 @@ impl Check {
         &mut self, subject: SubjectId, error: &CompositionError, file: &Path,
         supplied: Option<DiagnosticSource>, trail: Trail,
     ) -> Option<FindingId> {
-        use simplified_schema::ValidationProblemCode;
-
-        let (row, source) = match error {
-            CompositionError::PromptPropertyWrongType(actual) => {
-                let mut row = Diagnostic::actionable(
-                    ValidationProblemCode::TypeMismatch.diagnostic_code(), Severity::Error, error.to_string(),
-                    "write a string such as `prompt: Review this draft.`",
-                );
-                row.expected_type = Some("string".into());
-                row.actual_type = Some(actual.clone());
-                let source = supplied.unwrap_or_else(|| {
-                    let value = self.locate_in(file, "prompt", None, true);
-                    if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) }
-                });
-                (row, source)
-            }
-            CompositionError::PromptPropertyMissing => (
-                Diagnostic::actionable(
-                    ValidationProblemCode::MissingRequired.diagnostic_code(), Severity::Error, error.to_string(),
-                    "add a `prompt:` string to frontmatter or pass `prompt=<text>` after the file",
-                ),
-                DiagnosticSource::file_only(Some(file.to_path_buf())),
-            ),
-            CompositionError::InlineComposeSequenceMismatch { .. } => (
-                Diagnostic::actionable(
-                    "composition.inline_sequence_mismatch", Severity::Error, error.to_string(),
-                    "run the document with `claudine sequence <file>`",
-                ),
-                self.locate_in(file, "sequence", None, true),
-            ),
+        let source = match error {
+            CompositionError::PromptPropertyWrongType(_) => supplied.unwrap_or_else(|| {
+                let value = self.locate_in(file, "prompt", None, true);
+                if value.line.is_some() { value } else { self.locate_in(file, "prompt", None, false) }
+            }),
+            CompositionError::PromptPropertyMissing => DiagnosticSource::file_only(Some(file.to_path_buf())),
+            CompositionError::InlineComposeSequenceMismatch { .. } => self.locate_in(file, "sequence", None, true),
             _ => return None,
         };
+        let row = claudine::composition::report_diagnostics::prompt_property_diagnostic(error, source)?;
         if !matches!(error, CompositionError::PromptPropertyMissing) {
             self.hint_refused.insert((subject, "prompt"));
         }
-        Some(self.push_row(subject, row.with_source(source).with_trail(trail)))
+        Some(self.push_row(subject, row.with_trail(trail)))
     }
 
     /// Only the invocation's own input and body checks depend on its mode.
@@ -1539,6 +1623,7 @@ impl Check {
             // rewriting the document changes the values the composition
             // rereads, and a looping document composes its `set` values too.
             written: self.root_initialize.rewrites().keys.iter().cloned().collect(),
+            own_rewritten: Vec::new(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,
@@ -1547,6 +1632,7 @@ impl Check {
             allow_empty_body: false,
             launch: LaunchStage::Direct,
             operation: TaskOperation::None,
+            completion: CompletionRead::Direct,
         };
         let mut rows = Vec::new();
         self.check_task_prompt(&task, &mut rows);
@@ -1624,7 +1710,7 @@ impl Check {
         if let Some(error) = self.config_error.take() {
             let subject = self.root_subject();
             let source = config_source(&error);
-            let finding = match claudine::diagnostics::as_diagnostic(&error) {
+            let mut finding = match claudine::diagnostics::as_diagnostic(&error) {
                 Some(known) => Diagnostic::actionable(
                     known.code(),
                     Severity::Error,
@@ -1639,6 +1725,7 @@ impl Check {
                 self.claudine_config_files
                     .extend(problems.iter().filter_map(|problem| problem.file.as_deref().map(biscuit_file::PathIdentity::new)));
             }
+            finding.event = claudine::diagnostics::user_events::from_claudine_error(&error).into();
             let id = self.sink.push(subject, finding.with_source(source.clone()));
             self.config_rows.push(((source.file, source.line, source.column), id));
         }
@@ -1662,6 +1749,14 @@ impl Check {
             let diagnostics = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(&error);
             for (problem, mut diagnostic) in error.problems().iter().zip(diagnostics) {
                 diagnostic.hint.get_or_insert_with(|| hint.to_string());
+                // The template writes the remedy from this token; a code
+                // whose template does not declare it says nothing more.
+                if let Some(event) = diagnostic.event.occurrence()
+                    && darkmatter::user_events::document::declares_detail(event.facts().classification.as_str(), "real_run")
+                {
+                    let fields = serde_json::json!({"real_run": if verdict { "refuses_permission" } else { "refuses_file" }});
+                    diagnostic.event = event.with_detail_fields(fields.as_object().expect("typed configuration remedy").clone()).into();
+                }
                 // A problem in Claudine's own file, or a reference to it,
                 // is what Claudine's load, judging that file by the same
                 // schema, already reported.
@@ -1681,7 +1776,7 @@ impl Check {
                 first = first.or(id);
             }
             if verdict && let Some(id) = first {
-                self.permission_error = Some((error.to_string(), id));
+                self.permission_error = Some(id);
             }
         }
         if self.purpose == Purpose::DryRun
@@ -1696,7 +1791,9 @@ impl Check {
             && let Some(error) = self.shared.invalid_duration_flag()
         {
             let subject = self.root_subject();
-            self.push_error(subject, &error, Trail::default());
+            let mut row = Diagnostic::projected("composition.lifecycle_invalid", Severity::Error, error.to_string(), None);
+            row.event = crate::output::error_walker::selected_occurrence(&error).expect("a typed caller duration refusal").into();
+            self.sink.push(subject, row);
         }
     }
 
@@ -1707,15 +1804,7 @@ impl Check {
         let Some(invocation) = self.invocation.clone() else { return };
         for warning in invocation.trigger_findings().warnings() {
             let subject = self.root_subject();
-            let mut finding = Diagnostic::actionable(
-                darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE,
-                Severity::Warning,
-                warning.message,
-                "fix or remove the trigger file; a real run skips it with this warning",
-            );
-            if let Some(path) = warning.source.path() {
-                finding = finding.with_source(DiagnosticSource::file_only(Some(path.to_path_buf())));
-            }
+            let finding = claudine::composition::report_diagnostics::trigger_warning_diagnostic(&warning);
             self.sink.push(subject, finding);
         }
     }
@@ -1733,20 +1822,38 @@ impl Check {
             return None;
         }
         let source = diagnostic.source.as_ref()?;
-        if source.file.as_deref().is_some_and(|file| self.is_claudine_config(file)) {
-            return self.config_rows.first().map(|(_, id)| *id);
-        }
-        let location = (source.file.clone(), source.line, source.column);
-        self.config_rows.iter().find(|(held, _)| *held == location).map(|(_, id)| *id)
+        self.config_row_at(source.file.as_deref()?, source.line, source.column)
     }
 
-    /// `diagnostic`, relating it to the invalid permission verdict's finding
-    /// when it is a refusal that verdict caused: Darkmatter words every such
-    /// refusal with the configuration error it holds.
+    /// The configuration finding reported at this location, or the first
+    /// one when `file` is a Claudine configuration file its load reported.
+    fn config_row_at(&self, file: &Path, line: Option<usize>, column: Option<usize>) -> Option<FindingId> {
+        if self.is_claudine_config(file) {
+            return self.config_rows.first().map(|(_, id)| *id);
+        }
+        self.config_rows
+            .iter()
+            .find(|((held, held_line, held_column), _)| held.as_deref() == Some(file) && (*held_line, *held_column) == (line, column))
+            .map(|(_, id)| *id)
+    }
+
+    /// `diagnostic`, related to the configuration finding that refused it.
+    /// A read is such a refusal by its typed `remote_failure` token, never
+    /// its message; it relates to the finding at its cause's location, or to
+    /// the invalid verdict's first finding when that location holds none
+    /// (a problem Claudine's own load already reported elsewhere).
     fn relate_to_permissions(&self, mut diagnostic: Diagnostic) -> Diagnostic {
-        if let Some((error, id)) = &self.permission_error
-            && diagnostic.message.contains(error.as_str())
-            && let Some(held) = self.sink.get(*id)
+        let Some(verdict) = self.permission_error else { return diagnostic };
+        let Some(event) = diagnostic.event.occurrence() else { return diagnostic };
+        let refused = darkmatter::markdown::compose::expression::RemoteCause::InvalidConfiguration.token();
+        if event.facts().detail().get("remote_failure").and_then(Value::as_str) != refused {
+            return diagnostic;
+        }
+        let cause = event.cause().and_then(|cause| cause.facts().location.as_ref()).and_then(|location| {
+            let position = |value: Option<std::num::NonZeroUsize>| value.map(std::num::NonZeroUsize::get);
+            self.config_row_at(Path::new(&location.file), position(location.line), position(location.column))
+        });
+        if let Some(held) = self.sink.get(cause.unwrap_or(verdict))
             && let Some(source) = held.source.clone()
             && !diagnostic.related.iter().any(|related| related.source == source)
         {
@@ -1791,6 +1898,9 @@ pub(crate) struct RunState<'a> {
     pub(crate) root_yaml: Option<&'a std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
     pub(crate) invocation: &'a InvocationContext,
     pub(crate) shared: &'a SharedComposeArgs,
+    /// The caller's values (and those collected for it), as every document
+    /// the root calls receives them.
+    pub(crate) caller: Map<String, Value>,
     /// The caller's values, then every runtime write so far (the root's
     /// `initialize` included), as the run's next preparation reads them.
     pub(crate) values: Map<String, Value>,
@@ -1827,12 +1937,14 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     check.root_yaml = state.root_yaml.cloned();
     check.report_configuration();
     check.setters = state.values.clone();
+    check.caller_setters = state.caller.clone();
     check.assigned_at_run = state.assigned.clone();
     // The run stopped after the root's `initialize`: what it assigned is
     // among `values` and what it wrote is on disk.
     check.root_initialize = initialized::RootInitialize::ran();
     check.check_sequence();
-    check.sink.finish()
+    let locations = &check.locations;
+    check.sink.finish().filling_excerpts(|finding| locations.proven_excerpt(finding))
 }
 
 
@@ -1854,7 +1966,7 @@ pub(crate) fn render_preflight_report(
         None => format!("Sequence preflight found {found}; the sequence runs"),
     };
     let mut out = format!("{title}\n\n");
-    let body = report.render_human(term, &layout);
+    let body = report.render_human_with_timestamps(term, &layout, true);
     if !body.is_empty() {
         out.push_str(&body);
         out.push('\n');
@@ -1883,9 +1995,9 @@ fn config_source(error: &claudine::error::ClaudineError) -> DiagnosticSource {
     match error {
         ClaudineError::ConfigInvalid { problems } | ClaudineError::ConfigConversion { problems } => {
             match problems.first() {
-                Some(problem) => match problem.line {
-                    Some(line) => DiagnosticSource::at(problem.file.clone(), line, problem.column.unwrap_or(1)),
-                    None => DiagnosticSource::file_only(problem.file.clone()),
+                Some(problem) => match (problem.line, problem.column) {
+                    (Some(line), Some(column)) => DiagnosticSource::at(problem.file.clone(), line, column),
+                    (line, _) => DiagnosticSource { line, ..DiagnosticSource::file_only(problem.file.clone()) },
                 },
                 None => DiagnosticSource::file_only(None),
             }

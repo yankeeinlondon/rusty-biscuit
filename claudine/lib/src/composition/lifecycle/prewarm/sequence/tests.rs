@@ -99,7 +99,7 @@ async fn every_early_phrase_of_three_prompts_is_queued_before_any_step_runs() {
             &json!({
                 "title": title,
                 "success": [{ "say": "{{ title }} is done" }],
-                "failure": [{ "say": "{{ title }} failed: {{ err.msg }}" }],
+                "failure": [{ "say": "{{ title }} failed: {{ err.message }}" }],
             }),
             "Do the work.\n",
         );
@@ -264,13 +264,15 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
     let fake = FakePreparer::recording();
     let worker = PrewarmWorker::deferred_with(false, Arc::new(fake.clone()));
 
-    assert_eq!(submit(&worker.handle(), &source, &graph), 7);
-    fake.wait_for_calls(7).await;
+    // A document's own `topic` wins over its caller's, and is what its own
+    // children inherit: the prompt under `nested.yaml` reads the child's.
+    assert_eq!(submit(&worker.handle(), &source, &graph), 8);
+    fake.wait_for_calls(8).await;
     drop(worker);
     assert_eq!(sorted(fake.texts()), strings(&[
         "root Root", "group Root", "inline title [] topic [Root topic]",
-        "referenced Child topic [Root topic]", "markdown Markdown topic [Root topic]",
-        "prompt", "prompt title [] topic [Root topic]",
+        "referenced Child topic [Child topic]", "markdown Markdown topic [Root topic]",
+        "prompt", "prompt title [] topic [Root topic]", "prompt title [] topic [Child topic]",
     ]));
 
     let fake = FakePreparer::recording();
@@ -278,12 +280,13 @@ async fn container_events_are_collected_with_their_lexical_frontmatter() {
     assert_eq!(submit_sequence_preflight(
         &worker.handle(), &GlobalSettings::default(), &graph, &source,
         ["title".to_string()], &ComposeContext::capture_minimal(),
-    ), 5, "isolation stops both the caller value and its pending write at the call edge");
-    fake.wait_for_calls(5).await;
+    ), 6, "isolation stops both the caller value and its pending write at the call edge");
+    fake.wait_for_calls(6).await;
     drop(worker);
     assert_eq!(sorted(fake.texts()), strings(&[
         "inline title [] topic [Root topic]", "prompt", "prompt title [] topic [Root topic]",
-        "referenced Child topic [Root topic]", "markdown Markdown topic [Root topic]",
+        "prompt title [] topic [Child topic]",
+        "referenced Child topic [Child topic]", "markdown Markdown topic [Root topic]",
     ]));
 
     let fake = FakePreparer::recording();

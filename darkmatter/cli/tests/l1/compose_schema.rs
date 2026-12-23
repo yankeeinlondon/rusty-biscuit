@@ -134,17 +134,18 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     assert!(
-        stderr.contains("schema validation failed"),
-        "expected schema-validation header on stderr, got stderr:\n{stderr}\nstdout:\n{stdout}",
+        stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(parameters/invalid-value)")),
+        "expected the schema violation's entry on stderr, got stderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(
         stderr.contains("spec"),
         "expected failing property `spec` to appear on stderr, got:\n{stderr}",
     );
     // Shell expansion must not have run — the rendered block must not contain
-    // any `dirname` message and the sentinel file must not exist.
+    // any `dirname` message and the sentinel file must not exist. The
+    // entry's source excerpt quotes the authored command itself.
     assert!(
-        !stderr.contains("dirname") && !stdout.contains("dirname"),
+        !stderr.lines().any(|line| line.contains("dirname") && !line.contains("$(touch")) && !stdout.contains("dirname"),
         "expected shell expansion to never run, but `dirname` leaked into output:\nstderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(
@@ -153,7 +154,7 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
         sentinel.display(),
     );
 
-    // The styled block lists the source path so authors can jump to it.
+    // The entry's location names the source path so authors can jump to it.
     assert!(
         stderr.contains("planner.md"),
         "expected source path on stderr, got:\n{stderr}",
@@ -284,18 +285,13 @@ fn compose_renders_summary_for_schema_preparation_failure() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
 
     assert!(
-        stderr.contains("schema validation failed"),
-        "expected schema-validation header on stderr, got:\n{stderr}",
+        stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(schema/missing-file)")),
+        "expected the schema preparation entry on stderr, got:\n{stderr}",
     );
-    // The underlying diagnostic must be visible — not just the path.
+    // The typed failure must be visible — not just the path.
     assert!(
-        stderr
-            .to_lowercase()
-            .contains("schema could not be prepared")
-            || stderr.to_lowercase().contains("could not")
-            || stderr.to_lowercase().contains("resolve")
-            || stderr.to_lowercase().contains("not found"),
-        "expected preparation diagnostic on stderr (e.g. resolution failure), got:\n{stderr}",
+        stderr.contains("No file matches the schema reference `./does-not-exist.yaml`"),
+        "expected the template's resolution failure on stderr, got:\n{stderr}",
     );
 }
 
@@ -471,7 +467,8 @@ fn compose_reports_the_engine_reason_for_a_failed_conversion() {
         .replace('┃', " ");
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("the number cannot be represented exactly"), "{stderr}");
-    assert!(!words.contains("flag"), "only the failing value is reported: {stderr}");
+    // The source excerpt shows neighboring lines; no entry names `/flag`.
+    assert!(!words.contains("/flag"), "only the failing value is reported: {stderr}");
     assert_eq!(read_to_string(&doc), source);
 }
 
@@ -731,7 +728,7 @@ fn defaults_fill_missing_and_null_values_without_editing_the_source() {
 }
 
 /// A missing eager-file target a schema default supplied has no frontmatter
-/// text to correct: the block's hint names the default, in the type file a
+/// text to correct: the entry names the default, in the type file a
 /// `Name@file` import read it from, instead of the frontmatter.
 #[test]
 fn compose_hint_directs_a_default_problem_to_the_importing_types_file() {
@@ -748,7 +745,7 @@ fn compose_hint_directs_a_default_problem_to_the_importing_types_file() {
 
     // A color terminal styles the backticked spans; plain output keeps them.
     let words = words.replace('`', "");
-    assert!(words.contains("Repair the schema default at schema location /properties/doc/default in"), "{stderr}");
-    assert!(words.contains("types.yaml, or set doc in the frontmatter"), "{stderr}");
-    assert!(!words.contains("Correct the frontmatter"), "{stderr}");
+    assert!(words.contains("The value is the schema default declared at /properties/doc/default in"), "{stderr}");
+    assert!(words.contains("types.yaml. Fix the default in the schema, or supply a value that replaces it."), "{stderr}");
+    assert!(!words.to_lowercase().contains("correct the frontmatter"), "{stderr}");
 }

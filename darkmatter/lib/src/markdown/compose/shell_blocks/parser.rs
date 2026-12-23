@@ -1,5 +1,6 @@
 //! Parameter parsing for `::shell-block` opener lines.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use super::types::{ShellBlockError, ShellBlockRegion, SourceExcerpt};
 use crate::markdown::compose::parse_utils::directive_prefix_len;
 use crate::markdown::compose::shell_expansion::types::ErrorHandling;
@@ -80,6 +81,7 @@ fn parse_opener_params(
                 source_file: None,
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(ShellSyntaxRule::BlockFlagSyntax).with("option", flag.to_string()),
             });
         }
 
@@ -94,6 +96,7 @@ fn parse_opener_params(
                     source_file: None,
                     note: None,
                     authored: None,
+                    syntax: ShellSyntax::of(ShellSyntaxRule::BlockIdentifierExpected),
                 });
             }
         };
@@ -113,6 +116,7 @@ fn parse_opener_params(
                     source_file: None,
                     note: None,
                     authored: None,
+                    syntax: ShellSyntax::of(ShellSyntaxRule::BlockColonForEquals).with("option", key.to_string()),
                 });
             }
             let hint = wrong_style_hint(&key);
@@ -123,6 +127,7 @@ fn parse_opener_params(
                 source_file: None,
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(ShellSyntaxRule::BlockMissingEquals).with("option", key.to_string()),
             });
         }
 
@@ -139,6 +144,7 @@ fn parse_opener_params(
                     source_file: None,
                     note: None,
                     authored: None,
+                    syntax: ShellSyntax::of(ShellSyntaxRule::BlockOptionValue).with("option", key.to_string()),
                 });
             }
         };
@@ -155,6 +161,7 @@ fn parse_opener_params(
                 source_file: None,
                 note: None,
                 authored: None,
+                syntax: ShellSyntax::of(ShellSyntaxRule::BlockUnknownOption).with("option", key.to_string()).with("suggestion", underscore_version.to_string()),
             });
         }
 
@@ -205,6 +212,7 @@ fn parse_opener_params(
                         source_file: None,
                         note: None,
                         authored: None,
+                        syntax: ShellSyntax::of(ShellSyntaxRule::TimeoutNotInteger).with("value", value.to_string()),
                     });
                 }
             },
@@ -221,6 +229,7 @@ fn parse_opener_params(
                         source_file: None,
                         note: None,
                         authored: None,
+                        syntax: ShellSyntax::of(ShellSyntaxRule::NoCacheNotBoolean).with("value", value.to_string()),
                     });
                 }
             },
@@ -232,6 +241,7 @@ fn parse_opener_params(
                     source_file: None,
                     note: None,
                     authored: None,
+                    syntax: ShellSyntax::of(ShellSyntaxRule::BlockUnknownOption).with("option", key.to_string()),
                 });
             }
         }
@@ -283,6 +293,7 @@ fn parse_code_pair(
             source_file: None,
             note: None,
             authored: None,
+            syntax: ShellSyntax::of(ShellSyntaxRule::BlockPairExpected).with("option", key.to_string()).with("pair", "exit_code"),
         });
     };
 
@@ -298,6 +309,7 @@ fn parse_code_pair(
             source_file: None,
             note: None,
             authored: None,
+            syntax: ShellSyntax::of(ShellSyntaxRule::ExitCodeNotInteger).with("option", key.to_string()).with("value", code_str.to_string()),
         }),
     }
 }
@@ -317,6 +329,7 @@ fn parse_string_pair(
             source_file: None,
             note: None,
             authored: None,
+            syntax: ShellSyntax::of(ShellSyntaxRule::BlockPairExpected).with("option", key.to_string()).with("pair", "find"),
         });
     };
 

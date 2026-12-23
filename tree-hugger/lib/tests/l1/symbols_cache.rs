@@ -4703,3 +4703,18 @@ fn revision_sixty_three_stores_and_serves_the_terminal_base_span() {
     revision_sixty_two.tree_hugger_version = format!("{}+rev.62", env!("CARGO_PKG_VERSION"));
     assert_ne!(revision_sixty_two.digest(), inputs.records_fingerprint().digest(), "revision 62 is keyed apart");
 }
+
+/// `configured_from` applies the configured-path rule to captured inputs:
+/// a relative `TREE_HUGGER_DB` resolves from the given directory, and with
+/// no variable the database is `.tree-hugger.db` in the given home.
+#[test]
+fn a_cache_configured_from_captured_inputs_follows_the_configured_rule() {
+    let dir = TempDir::new().unwrap();
+    let launch = dir.path().join("launch");
+    let home = dir.path().join("home");
+    let relative = SymbolCache::configured_from(Some("rel/th.db".into()), Some(&launch), Some(&home)).expect("relative");
+    assert_eq!(relative.path(), launch.join("rel/th.db"));
+    let default = SymbolCache::configured_from(None, Some(&launch), Some(&home)).expect("default");
+    assert_eq!(default.path(), home.join(".tree-hugger.db"));
+    assert!(SymbolCache::configured_from(None, Some(&launch), None).is_err(), "no home and no variable");
+}

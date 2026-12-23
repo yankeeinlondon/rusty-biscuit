@@ -92,6 +92,7 @@ mod tests {
             first_seen: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
             occurrences: 1,
             context: Default::default(),
+            event_attachment: Default::default(),
         }
     }
 

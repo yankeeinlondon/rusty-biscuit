@@ -113,6 +113,7 @@ impl Probe {
         let graph = WorkspaceGraph::build(&BTreeMap::new(), 1, &NoContexts);
         let profile = ClientProfile::from_initialize(&InitializeParams::default(), PositionEncoding::Utf16);
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: &path,
             text,
@@ -389,6 +390,68 @@ fn a_namespace_file_is_judged_as_registration_prepares_it() {
     assert_eq!(code_of(diagnostic), "dm.schema.kind_check", "{diagnostic:#?}");
     assert_eq!(diagnostic.range.start.line, 2, "{diagnostic:#?}");
     assert!(diagnostic.message.contains("must not be null"), "{diagnostic:#?}");
+}
+
+/// A private type `$schema` never uses is checked too, at its declaration.
+#[test]
+fn an_unused_namespace_type_that_does_not_resolve_is_published_at_its_declaration() {
+    let probe = Probe::new();
+    write(&probe.path("library.yaml"), "kind: schema\ntypes:\n    x: string\n");
+    let text = |declaration: &str| {
+        format!("kind: namespace-schema\nnamespace: thing\n$schema:\n    item: string\ntypes:\n    unused: {declaration}\n")
+    };
+    for declaration in ["strng", "x@./absent.yaml"] {
+        let text = text(declaration);
+        let diagnostics = probe.schema_diagnostics("thing.yaml", &text);
+        let diagnostic = only(&diagnostics);
+        assert_eq!(code_of(diagnostic), "dm.schema.kind_check", "{declaration}: {diagnostic:#?}");
+        assert_eq!(start(diagnostic), position_of(&text, declaration), "{declaration}: {diagnostic:#?}");
+    }
+    for declaration in ["string", "x@./library.yaml"] {
+        assert_eq!(probe.schema_diagnostics("thing.yaml", &text(declaration)), Vec::new(), "{declaration}");
+    }
+}
+
+/// Darkmatter's own namespace files are namespace documents like any host's,
+/// though no host may declare their names.
+#[test]
+fn the_built_in_namespace_files_are_valid_namespace_documents() {
+    let probe = Probe::new();
+    let folder = probe.path("darkmatter/registration");
+    for (name, text) in [
+        ("classification", include_str!("../../../registration/partials/classification.yaml")),
+        ("context-variables", include_str!("../../../registration/partials/context-variables.yaml")),
+        ("error", include_str!("../../../registration/partials/error.yaml")),
+        ("fm", include_str!("../../../registration/partials/fm.yaml")),
+        ("functions", include_str!("../../../registration/partials/functions.yaml")),
+        ("lifecycle", include_str!("../../../registration/partials/lifecycle.yaml")),
+        ("mutations", include_str!("../../../registration/partials/mutations.yaml")),
+        ("md-lifecycle", include_str!("../../../registration/partials/md-lifecycle.yaml")),
+        ("style", include_str!("../../../registration/partials/style.yaml")),
+        ("timing", include_str!("../../../registration/partials/timing.yaml")),
+        ("user-event", include_str!("../../../registration/partials/user-event.yaml")),
+    ] {
+        write(&folder.join(format!("partials/{name}.yaml")), text);
+    }
+    write(
+        &probe.path("content-policy/schemas/content-policy.yaml"),
+        include_str!("../../../../content-policy/schemas/content-policy.yaml"),
+    );
+    for (name, text) in [
+        ("fm", include_str!("../../../registration/fm.yaml")),
+        ("ctx", include_str!("../../../registration/ctx.yaml")),
+        ("current", include_str!("../../../registration/current.yaml")),
+        ("env", include_str!("../../../registration/env.yaml")),
+        ("err", include_str!("../../../registration/err.yaml")),
+        ("timing", include_str!("../../../registration/timing.yaml")),
+    ] {
+        let file = format!("darkmatter/registration/{name}.yaml");
+        assert_eq!(probe.outcome(&file, text), "validated", "{name}");
+        assert_eq!(probe.schema_diagnostics(&file, text), Vec::new(), "{name}");
+    }
+    // The same check refuses one that does not resolve.
+    let broken = "kind: namespace-schema\nnamespace: ctx\n$schema:\n    $extends: nothing@./partials/context-variables.yaml\n";
+    assert!(!probe.schema_diagnostics("darkmatter/registration/ctx.yaml", broken).is_empty());
 }
 
 /// The editor publishes a declaration failing inside a union arm at that

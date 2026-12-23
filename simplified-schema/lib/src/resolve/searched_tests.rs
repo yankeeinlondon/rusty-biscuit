@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use biscuit_file::{FileResolutionContext, canonicalize_simplified};
 use serde_yaml_ng::Value as YamlValue;
 
+#[cfg(feature = "file")]
+use super::{buffers, observed};
 use super::{ResolvedSchema, SchemaError, ShippedSources, canonical_path, resolve_yaml_schema_with_roots};
 
 const VALID_EXAMPLE: &str = "kind: example\ninvocation: \"x\"\nreturns: \"val\"\ndescription: d\n";
@@ -100,6 +102,27 @@ fn explicit_relative_references_record_only_their_one_location() {
     let resolved = repo.resolve("./payload.yaml", &[]).expect("payload resolves");
 
     assert_eq!(resolved.searched, repo.paths(&["schemas/payload.yaml", "shared/types.yaml"]));
+}
+
+/// A `%` reference probes no nearer location by name, so the folder it
+/// searched is what says a nearer file can appear. A selection served from
+/// the retained ones reports it again.
+#[cfg(feature = "file")]
+#[test]
+fn a_recursive_reference_records_the_folders_it_searched() {
+    let repo = Repo::new();
+    repo.write("schemas/deep/payload.yaml", "$schema:\n  name: string\n");
+    let observe = || {
+        let (resolved, observed) = observed::collect(|| repo.resolve("%payload.yaml", &[]));
+        resolved.expect("payload resolves");
+        observed.search_roots
+    };
+
+    let (first, served) = buffers::with_reads_retained(|| (observe(), observe()));
+
+    let covered = |root: &PathBuf| repo.path("schemas/payload.yaml").starts_with(root);
+    assert!(first.iter().any(covered), "{first:?}");
+    assert_eq!(served, first);
 }
 
 #[cfg(feature = "file")]

@@ -75,7 +75,7 @@ envelopes:
 |---|---|---|
 | `schema` | `kind: schema` | `$schema`, `types`, `description` (a string), `categories`; each is optional, but at least one of `$schema` or `types` is required |
 | informal `schema` | no `kind` | `$schema` (required), `types`, `description` (a string), `categories` |
-| `schema-trigger` | `kind: schema-trigger` | match rules and a `$schema` payload; see [Repository Trigger Schemas](#repository-trigger-schemas) |
+| `schema-trigger` | `kind: schema-trigger` | match rules and a `$schema` payload, plus optional `name`, `description`, `types`, and `registration-mode: additive` (an open payload a host registration layers under any host; see [Additive triggers](darkmatter/docs/topics/host-registration.md#additive-triggers-type-a-key-under-any-host)); see [Repository Trigger Schemas](#repository-trigger-schemas) |
 | `yaml-schema` | `kind: yaml-schema` | `$schema` (required), `types`, `description`, `categories`; it defines a YAML document kind and is never a `$schema` target; see [YAML Documents](#yaml-documents) |
 | `expression-schema`, `mutation-schema` | `kind: expression-schema`, `kind: mutation-schema` | `categories` and `types` (both required), `description`; a callable catalog, never a `$schema` target or an import source; see [Host Functions](../host-functions.md) |
 
@@ -102,11 +102,12 @@ types:
         name: string(required)
 ```
 
-A global catalog such as Darkmatter's own
-[`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml) is a `kind: schema`
-document with a `$schema` mapping. It types the baseline only because the
-code registers it; a document whose `$schema` names it gets the catalog's
-entries as ordinary, optional document properties.
+A library caller can also write a **global catalog**: one `kind: schema`
+document whose `$schema` mapping declares every global at once. It types
+globals only where the code registers it; a document whose `$schema` names it
+gets the catalog's entries as ordinary, optional document properties.
+Darkmatter's own globals are not written this way; see
+[Where Darkmatter's own schemas live](#where-darkmatters-own-schemas-live).
 
 The full envelope grammar, including `types` and `categories`, is in
 [Standalone Schema Documents](../../../../simplified-schema/docs/topics/language/schema-documents.md#standalone-schema-documents).
@@ -315,7 +316,7 @@ data looks like:
 
 A type-definition value written as one string may hold the bracket list:
 `"[string, number]"` means `string | number` there too, so `load_data`
-rejects it as `dm.data.not_a_container`, and `"['string[]', null]"` is an
+rejects it as `data/invalid-option`, and `"['string[]', null]"` is an
 accepted container contract. The list is read as YAML, so an item that ends
 in `[]` is quoted, as it would be in the unquoted list: `"[string[], null]"`
 is malformed, and so is `"[string,"`. A schema's own declaration is not a
@@ -381,7 +382,7 @@ A definition that fails the rule is reported where it was written:
 - In a `$schema` property declared `type-definition(container)`, the value fails
   validation with *the definition must denote a container (an array, tuple,
   object, or dictionary, optionally `| null`); `string` does not*.
-- In `load_data`, the call fails with `dm.data.not_a_container`. A literal `as`
+- In `load_data`, the call fails with `data/invalid-option`. A literal `as`
   is rejected before anything runs; a computed one, or an import that turns out
   to be a scalar, when the call runs. A contract may not name a type of the
   calling document (`Os@this`, or a bare `Os`); import it from a file instead.
@@ -404,10 +405,10 @@ let api = DarkmatterSchemas::new(context)
 ### The Built-in Baseline
 
 Darkmatter's own frontmatter properties (`title`, `last_updated`, `style`,
-`ctx`, and the rest) are typed by a built-in baseline: the `fm` declaration of
-the global catalog [`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml),
-authored in [`schemas/partials/fm.yaml`](../../../schemas/partials/fm.yaml) and described
-in [`docs/schemas/darkmatter-schema.md`](../../schemas/darkmatter-schema.md).
+`ctx`, and the rest) are typed by a built-in baseline: the `fm` namespace,
+declared in [`registration/fm.yaml`](darkmatter/registration/fm.yaml) from the
+type in [`registration/partials/fm.yaml`](darkmatter/registration/partials/fm.yaml)
+and described in [`docs/schemas/darkmatter-schema.md`](darkmatter/docs/schemas/darkmatter-schema.md).
 It also types `content_policy` by importing Content Policy's editor schema:
 
 ```yaml
@@ -426,8 +427,8 @@ installed `md` or `dmls` prepares it outside a checkout, with no schema files
 on disk:
 
 - the imports resolve from an internal table keyed by repository-relative
-  virtual paths (`darkmatter/schemas/darkmatter.yaml`, its partials under
-  `darkmatter/schemas/partials/`, and `content-policy/schemas/content-policy.yaml`). A reference is resolved
+  virtual paths (the namespace files `darkmatter/registration/<name>.yaml`, the
+  libraries under `darkmatter/registration/partials/`, and `content-policy/schemas/content-policy.yaml`). A reference is resolved
   lexically with `/` against the importing path; there is no disk or network
   fallback, so a reference to a path the table does not hold is an error;
 - an embedded document is never a file dependency, so DMLS never watches it
@@ -447,8 +448,65 @@ baseline with every acyclic type expanded at each use, for callers that read
 a `SchemaRoot` without a definition table. It accepts exactly what the
 lowered baseline accepts.
 
-Resolving the authored `darkmatter.yaml` from a checkout with the ordinary
-disk resolver gives the same JSON Schema.
+### Where Darkmatter's Own Schemas Live
+
+Two folders hold Darkmatter's YAML, and they have different jobs:
+
+| Folder | What goes there | Who reads it |
+| --- | --- | --- |
+| `darkmatter/registration/` | what Darkmatter **ships**: its globals, configuration and manifest formats, and type libraries | every installed `md` and `dmls`, from the copy compiled into the program |
+| `darkmatter/schemas/` | schemas for **this repository's** `darkmatter/` documents, such as the trigger for error-message templates | only documents under `darkmatter/` in a checkout, through the ordinary [schema roots](#schema-roots) |
+
+So to change what `ctx` holds everywhere, edit `darkmatter/registration/`; to
+check the Markdown files of this repository's Darkmatter area, add a trigger to
+`darkmatter/schemas/`. A file in `registration/` is never discovered as a
+schema root, and no configuration entry is needed to load it.
+
+Each global is one `kind: namespace-schema` file. This is all of
+[`ctx.yaml`](darkmatter/registration/ctx.yaml):
+
+```yaml
+kind: namespace-schema
+namespace: ctx
+description: context captured once at the start of the document's lifecycle
+categories:
+    - Invocation
+    - Document
+    - Date and Time
+    - Repository
+    - File Changes
+    - Languages
+    - Documents
+    - Operating System
+    - Hardware
+    - Network
+    - Agent
+$schema:
+    $extends: context@./partials/context-variables.yaml
+```
+
+The members themselves are declared in the `context` type of
+`darkmatter/registration/partials/context-variables.yaml`, each with exactly
+one `category(...)` from that list (`branch: "string(generated;
+category(Repository)) -> …"`). The list's order is the heading order of the
+`ctx.*` reference in [`md schema about`](darkmatter/docs/cli/schema.md#md-schema-about).
+`current.yaml` imports the same `context` type, so `current` has the same
+members, but only `ctx` carries the `categories:` list. Darkmatter refuses a
+built-in `ctx` without the list, or with a member that has no listed category
+or more than one.
+
+```mermaid
+flowchart LR
+    P["registration/partials/<br/>type libraries"] --> N["registration/*.yaml<br/>fm, ctx, current, env, err, timing"]
+    N --> G["the built-in globals<br/>of md and DMLS"]
+    P -->|"Name@darkmatter:stem"| D["any document's schema"]
+    S["schemas/*.trigger.yaml"] --> R["documents under darkmatter/<br/>in this repository"]
+```
+
+`env.yaml` declares `$schema: {}`: any environment variable can be read, so it
+lists no members. The other five must name theirs. A host cannot declare one of
+these six names; it may only add members to `current`
+([Host Registration](darkmatter/docs/topics/host-registration.md)).
 
 ### The Shipped Artifact
 
@@ -461,9 +519,9 @@ of preparing the text. It holds:
 
 | Entry | Serves |
 | --- | --- |
-| the global catalog, `fm` included | `GlobalCatalog::darkmatter()` and the runtime baseline |
+| the six built-in globals, `fm` included | `GlobalCatalog::darkmatter()` and the runtime baseline |
 | the baseline lowered to JSON Schema with its [validator-cache digest](#validator-cache), and its definition-free form | `darkmatter_base_json_schema()`, `darkmatter_base_schema()`, and every `with_darkmatter_baseline_json_schema()` |
-| the named types of each schema partial under `schemas/partials/` (not the callable catalogs `functions.yaml` and `mutations.yaml`) | `Name@darkmatter:<stem>` references |
+| the named types of each schema partial under `registration/partials/` (not the callable catalogs `functions.yaml` and `mutations.yaml`) | `Name@darkmatter:<stem>` references |
 | the YAML document-kind definitions (Simplified Schema's `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), prepared with Darkmatter's shipped sources | `shipped_kind_registry()`, and the shipped definitions `kind_host()` seeds every kind registry with |
 | the expression-function catalog (`functions.yaml`, with its file-form examples) | `expression_function_catalog()` |
 | the side-effect catalog (`mutations.yaml`) | `effect_function_catalog()` |
@@ -485,7 +543,7 @@ damaged one are still used. The baseline check (the baseline must be a
 simple object schema) runs when the artifact is generated; a baseline from a
 refused artifact is checked again when it is attached.
 
-After editing a file under `darkmatter/schemas/`, Content Policy's editor
+After editing a file under `darkmatter/registration/`, Content Policy's editor
 schema, or the code that prepares them, regenerate from the repository root:
 
 ```sh
@@ -522,8 +580,14 @@ initialize: "md-initialize-stack@darkmatter:md-lifecycle -> actions run before t
 composed: "md-stack@darkmatter:md-lifecycle -> actions run after the document composed"
 ```
 
-Each event takes a list of actions or a dictionary of verbs, and a list item
-can be a `when`/`then`/`else` conditional. md's profile is deliberately
+Each event takes a list of actions, a dictionary of verbs, or one action
+written as a call (`finalize: info('done')`); a list item can be a call or a
+`when`/`then`/`else` conditional, whose `then`/`else` body is a list or a
+dictionary, never a call. Validation hands a call to the lifecycle parser, so
+a malformed call, an md verb the event does not offer (`shell` in
+`initialize`), or a literal operand of the wrong type is reported at that
+value; another host's verb (`say`) passes untyped, as it does as a
+dictionary key. md's profile is deliberately
 tolerant, because the baseline is prepared for every document: a stack is
 typed three conditional levels deep, a `then`/`else` body below that is not
 typed, and side-effect and expression-function arguments are not typed. The
@@ -934,9 +998,9 @@ flowchart TD
   above, a `$schema: ./other.yaml` line in a roster is reported as an unknown
   key and the file it names is never read.
 - **This is how Darkmatter's own files are judged.**
-  [`schemas/darkmatter.yaml`](../../../schemas/darkmatter.yaml) says
-  `kind: schema`, so it is validated as a schema document against the shipped
-  `schema` definition, never against the global variables it declares. A
+  [`registration/ctx.yaml`](darkmatter/registration/ctx.yaml) says
+  `kind: namespace-schema`, so it is validated against the shipped
+  `namespace-schema` definition, never against the `ctx` members it declares. A
   `kind: schema-trigger` file is validated against the trigger definition,
   never against its own `$schema` payload, which describes the Markdown
   documents it matches.
@@ -945,9 +1009,9 @@ flowchart TD
   against its shipped definition and then by Darkmatter's catalog reader:
   every callable needs a declared category, names may not collide without
   regard to ASCII case, a mutation may not use `narrows(...)`, and an
-  expression catalog other than `schemas/partials/functions.yaml` may not
+  expression catalog other than `registration/partials/functions.yaml` may not
   reuse a built-in function's name. A failure is reported with code
-  `dm.schema.callable_catalog` at the failing declaration, plus the other
+  `schema/invalid-type` at the failing declaration, plus the other
   declaration when two conflict. The check never runs an example or resolves
   a `{{ … }}` slot, and the catalog never falls back to a root `$schema`.
 - **An unclaimed document uses its root `$schema`**, in any form a frontmatter
@@ -1027,12 +1091,45 @@ the same report:
 | `schema` | the schema document parses as a schema: category entries, categories that `category(...)` uses but `categories` does not declare, duplicate or disagreeing overloads; and every named-type import resolves. A [template](./schema-slots.md) is then resolved through the same read approval a document naming it gets, and the resolved schema is checked; a slot that is refused or fails is a `slots` record (exit 1) |
 | `schema-trigger` | the trigger grammar: each `$path` glob, an empty `match` list, a vacuous match, `min-match` count bounds, and match-safe conditions (see [Repository Trigger Schemas](#repository-trigger-schemas)) |
 | `yaml-schema` | its exported `$schema` prepares and claims a finite set of kinds |
-| `namespace-schema` | the preparation a host's [registration](../host-registration.md#namespace-schemas) runs: `description` and `types` are not written as `null`, `$schema` is one mapping, and it resolves with the file's private `types`. A namespace file is still never a `$schema` target of another document |
+| `namespace-schema` | the preparation a host's [registration](../host-registration.md#namespace-schemas) runs: `description` and `types` are not written as `null`, `$schema` is one mapping, and it resolves with the file's private `types`; each `categories:` entry has a name (and, after `->`, a description), no entry repeats another, and every `category(...)` in the namespace's effective schema, including one an imported library wrote, is in the list. A namespace file is still never a `$schema` target of another document |
 
 A kind check is an error in the file itself, with the problem code
-`KindCheck` (diagnostic code `dm.schema.kind_check`), located at the node it
-is about. A document that fails its definition reports only the definition's
+`KindCheck` (diagnostic code `parameters/invalid-value`), located at the node it
+is about. A namespace file's `categories:` failure is the exception: it is
+the schema event host registration sends for the same file (`schema/unknown`,
+`schema/conflict`, or `schema/malformed`), and when an imported library wrote
+the annotation the problem is placed at the namespace's `categories:` list
+and also names the annotation (see
+[`md schema validate`](darkmatter/docs/cli/schema.md#namespace-categories)). A document that fails its definition reports only the definition's
 problems, so nothing is reported twice.
+
+Category names compare exactly, letter case included. Here the namespace
+lists `Pass`, but the library it imports writes `pass`:
+
+```yaml
+# run.yaml
+kind: namespace-schema
+namespace: run
+categories:
+    - Pass
+$schema:
+    $extends: run@./library.yaml
+```
+
+```yaml
+# library.yaml
+kind: schema
+types:
+    run:
+        count: number(category(pass))
+```
+
+`md schema validate run.yaml` reports `schema/unknown` with
+`detail.reason: undeclared_category`, `detail.category: pass`, and
+`detail.property: types.run.count`, pointing at the annotation in
+`library.yaml` and relating it to the `categories:` list in `run.yaml`.
+Either file can be repaired: change the annotation to `category(Pass)`, or
+add `- pass` to the list.
 
 A declaration that does not resolve or parse is located at the declaration
 itself, in the section that wrote it (`$schema` or `types`), and inside a
@@ -1192,7 +1289,7 @@ if let Some(contract) = contract {
 ## CLI: `md schema validate`
 
 ```
-md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline-schema] [--disable schema-triggers] [--output <target>] [--quiet]
+md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline-schema] [--disable schema-triggers] [--composed] [--output <target>] [--quiet]
 ```
 
 | Flag                       | Effect                                                                                                 |
@@ -1204,6 +1301,7 @@ md schema validate <FILE_OR_PROP=VALUE>... [--schema <path> | --disable baseline
 | `--output terminal`        | Default. Human-readable, Prose-styled output. One block per file; each problem names its [source location](#problem-locations). `plain`, `markdown`, `markdown-plus`, and `html` print the same report in that form. See [Output and width](../../cli/output-and-width.md). |
 | `--output json`            | One JSON document with one record per file; `json5`, `yaml`, and `toml` carry the same data. See [JSON Output](#json-output). |
 | `--quiet`                  | Suppress success lines; only failures print.                                                           |
+| `--composed`               | Validate a recognized Claudine prompt as a finished artifact: every `required` property must be present and valid in the stored frontmatter. Without it, such a prompt is checked as a caller launches it, and a property due only at completion is at most a warning. Changes nothing for any other document. See [Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt). |
 
 ### YAML Documents on the Command Line
 
@@ -1332,9 +1430,9 @@ user:
 
 | Code | Meaning                                                                                |
 |------|----------------------------------------------------------------------------------------|
-| 0    | All files validated successfully.                                                       |
+| 0    | All files validated successfully. A recognized Claudine prompt's warnings never change this. |
 | 1    | The command ran and failed: a file failed validation, could not be opened, had frontmatter that could not be parsed, or is not valid YAML; or a schema or baseline could not be loaded (CLI baseline **or** a per-document `$schema`). |
-| 2    | Usage error (bad flags, malformed `<prop>=<value>` YAML, no files supplied, or an assignment or `--schema` with a YAML file). Nothing ran. |
+| 2    | Usage error (bad flags, malformed `<prop>=<value>` YAML, no files supplied, an assignment or `--schema` with a YAML file, or an assignment with `--composed` when a file is a recognized Claudine prompt). Nothing ran. |
 
 To tell the failures apart in a script, read each record's `error` field in a [data output](#json-output).
 
@@ -1380,6 +1478,11 @@ For root-union failures, problems are prefixed with `arm[N]`:
     - arm[0]: title is a required property (at line 2, column 1)
 ```
 
+A recognized Claudine prompt's warnings follow its row as yellow
+`warning [<code>] <message> (at line L, column C)` bullets, whether the row
+passed or failed; see
+[Validating a Claudine prompt](./schema-validation.md#validating-a-claudine-prompt).
+
 ### JSON Output
 
 `--output json` prints one document with one record per file, in argument order. The example is condensed; the real output is indented with sorted keys. A failed run also has `outcome` and `diagnostics` beside `files`, and `json5`, `yaml`, and `toml` carry the same data. The contract is `darkmatter/cli/schemas/output/schema-validate.yaml`; see [Data contracts](../../cli/data-contracts.md).
@@ -1411,6 +1514,8 @@ byte-for-byte equal to the problem message).
 
 The `schema` field names the document's own `$schema`. It is `null` for a document without one, even when a trigger or a baseline validated it.
 
+A record's `warnings` array, absent when empty, holds findings that never fail the file. For a recognized Claudine prompt in the default view it holds a classified record for each missing `required; eager` input (`parameters/missing`) and each completion finding (`output/required-property`, `detail` `{ property, problem, certainty }`), with `severity` `warn` and a `location` at the declaration; see [Data contracts](../../cli/data-contracts.md#other-commands) for the record shape.
+
 The `layers` object says which schema layers judged the document, so a consumer never has to infer it from `schema`:
 
 | Key | Value |
@@ -1421,7 +1526,7 @@ The `layers` object says which schema layers judged the document, so a consumer 
 
 The terminal output names the same layers; see [Behavior Without `$schema`](#behavior-without-schema).
 
-A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/schemas/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a `dm.schema.baseline` entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and `detail` (the record a `load_data` failure carries in `err.detail`), and its `path` is the finding's own pointer, so a missing value's `path` is that value's (`/list`), while its `line` and `column` still point at the mapping that lacks it.
+A file that could not be judged has a record with an `error` key (`"file_reference"`, `"frontmatter_parse"`, `"yaml_parse"`, `"schema"`, or `"slots"`), a `message`, and an empty `problems` array; a `slots` record (a [schema template](./schema-slots.md) whose slots did not resolve for the run) also has the slots' own records in `diagnostics` and, for a read nobody approved, the `grants_needed` that would allow it; a `yaml_parse` record also has the failure's `line` and `column`, a `schema` record for a registered host whose matched triggers conflict has its native per-file `code` `dm.host.trigger_conflict` and `related`, the two trigger files (see [When two triggers declare one property](../host-registration.md#when-two-triggers-declare-one-property)), a `schema` record for a callable catalog that fails the catalog reader has native `code` `dm.schema.callable_catalog`, the failing declaration's `line`, `column` (in characters), and byte `span`, and `related`, one `{"message", "file", "line", "column", "span"}` object for each other location the failure involves (a built-in function's declaration names `darkmatter/registration/partials/functions.yaml`, with coordinates from the embedded catalog and a local file path when the checkout source matches), and a `file_reference` record has the [`failure` class](../../errors/file-reference-failures.md). A baseline that could not be loaded leaves `files` empty and reports a typed failure entry in `diagnostics`. A YAML file's problem from one of its kind's own checks has `kind` `"kind_check"` (see [YAML Documents on the Command Line](#yaml-documents-on-the-command-line)). A list document's structural finding also has `code` (`dm.list.*`) and native `detail` (including `source` for the list file). A namespace file's category failure also has the registered event's `code` and `detail`, a `location` (`file`, `line`, `column` in characters) where the author fixes it, and `related`, one `{"message", "file", "line", "column", "span"}` object for the list or earlier entry it was checked against (see [Namespace categories](darkmatter/docs/cli/schema.md#namespace-categories)). The native problem's `path` is the finding's pointer, such as `/list` for a missing value. Its `line` and `column` point at the mapping that lacks it. A classified `load_data` failure reports the evidence under `err.detail.data_location`.
 
 ### Problem Locations
 
@@ -1741,13 +1846,14 @@ From `simplified_schema`:
 From `darkmatter::markdown::schemas`:
 
 - `EffectiveSchema::validate_for_phase(frontmatter, SchemaPhase)` — validate an already-resolved working instance at `Launch` or `Completion` without mutating it or resolving another schema.
+- `EffectiveSchema::validate_prompt_launch(stored, document_keys, positions)` — an agent prompt's launch verdict: document-authored `null` placeholders are treated as absent and eager files are still checked; returns the report and the placeholder keys. See [Agent prompt launch placeholders](darkmatter/docs/inline/schema-validation.md#agent-prompt-launch-placeholders).
 - `detect_schema(&[&Markdown], DetectOptions, &FileResolutionContext)` — multi-file detection entry point; `file` inference resolves through the context derived to each document.
 - `detect_schema_with_contexts(&[&Markdown], DetectOptions, &[FileResolutionContext])` — the same with one context per document, for documents that do not share the request's tree.
 - `detect_from_document(&Markdown, &FileResolutionContext)` — single-document detection (returns a `SchemaShape`).
 
 Detection is passive: it derives the supplied context to each document and never discovers a repository. A reference that does not resolve is a `string`, and so is every value when that derivation is invalid, so pass a context that admits the document: the request's for a document inside its tree, otherwise the one prepared for that document (in another repository, in none, or opened through another spelling of its path). `md schema detect` passes each argument's document context.
 - `schema_to_yaml(&SchemaRoot)` — serialize a schema back to SimplifiedSchema YAML (used by `md schema detect --output yaml`).
-- `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the global catalog's `fm`, authored in `schemas/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
+- `darkmatter_base_schema()` — the Darkmatter base frontmatter schema (the `fm` namespace, authored in `registration/partials/fm.yaml` and compiled in with the schemas it imports; see [The Built-in Baseline](#the-built-in-baseline)) as a `SchemaRoot` with no definition table: every acyclic type is expanded at each use.
 - `darkmatter_base_json_schema()` — the same base schema compiled to an independently owned Draft 2020-12 JSON Schema value, each structured type it reaches stored once under its root `$defs`.
 - `GlobalCatalog::baseline()` — a catalog's `fm` as a `SchemaRoot` with the definition table its references point into; lower the pair with `to_json_schema_with_definitions`.
 - `darkmatter_base_json_schema_ref()` — a read-only borrow of the process-cached JSON Schema, avoiding a deep clone.
@@ -1793,7 +1899,7 @@ flowchart LR
     D["document $schema<br/>(hashed once per schema)"] --> L
     L --> P{judged at a phase?}
     P -- no --> K[validator cache key]
-    P -- "yes, and the projection changes the schema" --> Q["identity derived from it,<br/>the phase, and the projected document"] --> K
+    P -- "yes, and the projection changes the schema" --> Q["layered identity of the<br/>projected layers, each derived<br/>from its layer and the phase"] --> K
 ```
 
 For example, a document with `$schema: { count: number }` validated against the built-in baseline is identified as "baseline `9ad0…`, then document `<digest of {count: number}>`". The same two schemas with their roles swapped, the same two triggers in the other order, or the same effective schema judged at `launch` instead of unphased are all different identities, because each can produce a different verdict. Two documents with the same layers but different frontmatter values share one validator: frontmatter data is never part of an identity (a template's resolved schema is, since the template resolves to it).
@@ -1815,7 +1921,7 @@ arm, a caller in `launch/` who supplies `[a.md]` for `spec: node[]` gets
 `["launch/a.md"]` (its `./*.md` is judged from `launch/`), while a document-authored `other: node[]`
 holding `./a.md` gets `["a.md"]`. The rewrite holds each arm's validator, per
 origin, for the rest of the call, so a list of 1,000 union items costs one
-lookup per distinct arm and origin, not 1,000 compilations. A file value supplied below a document-authored property (`author.avatar=assets/me.png`) is judged from the caller's origin whichever arm or property holds it, and everything authored beside it keeps the document's. Keywords see no instance path, so the supplied value is recognized by its projected absolute text; composition then judges any copy of that exact absolute path the document authors a second time, from the document's folder, so a setter never lets a document's value past a `match()` it fails alone. Only compiled validators are reused: every item, and
+lookup per distinct arm and origin, not 1,000 compilations. A file value supplied below a document-authored property (`author.avatar=assets/me.png`) is judged from the caller's origin whichever arm or property holds it, and everything authored beside it keeps the document's. The supplied value is recognized by where it sits in the frontmatter, never by its text: a document value spelling the same absolute path is still judged from the document's folder, so a setter never lets a document's value past a `match()` it fails alone, and a document's copy never makes a valid setter fail. When no union arm accepts the document, the one arm refused only because a document value lies outside its `match()` still types the setter's value, so only the document's value is reported. Only compiled validators are reused: every item, and
 whether its file exists, is judged on every call, so a file created or
 removed between two compositions changes the outcome.
 
@@ -1937,6 +2043,7 @@ The stage is **not** part of the `ComposeOperation` enum — it cannot be exclud
 - When a baseline schema is set via `ComposeOptions::with_baseline_schema(...)` and the document lacks `$schema`, the baseline alone is validated.
 - `--set` and `--state` overrides are applied **before** validation, so they can fulfill required properties. A document with `spec: ""` plus `--set spec=design.md` validates successfully.
 - The stage **mutates** the document: it converts values to their declared types, at every declared depth (see [Type Coercion](../../../../simplified-schema/docs/topics/conversion.md#type-coercion)), and **writes the converted values back** into the frontmatter, so the real types flow to every later stage (shell expansion, page blocks, body interpolation, init-stack conditions) and into the composed output. For example, a `has_spec: "{{spec ? true : false}}"` ternary resolves to the string `"true"` during interpolation and is stored as a real JSON boolean `true` after this stage.
+- A value the schema selects as a local `file` is written back as the file's repository-relative path in the launch checkout, with `/` separators (`sub/mod.md`), or as an absolute path when the file is outside that checkout or the run has none. Whichever document or caller supplied it, the same file reads the same way, and file operands such as `absolute(spec)` and `::file {{ spec }}` still use the file that was selected. A document's own lazy `file` value keeps its authored text. See [Schema-selected `file` value materialization](darkmatter/docs/inline/schema-validation.md#schema-selected-file-value-materialization).
 - A top-level value still holding a `$(...)` shell expression is **skipped** by the write-back — its literal form must survive into shell expansion. Its real type is resolved later at the post-shell re-validation point, which coerces via the same helper.
 - Problems on a whole-value frontmatter shell expression (`$(...)`), or at a path whose `{{ }}` template reads one (a problem on a literal sibling of that template is not deferred), are **deferred** *only when frontmatter shell expansion is enabled* — that value has not been computed at validation time, so compose re-validates the post-shell frontmatter against the same effective schema after shell expansion and the second interpolation pass. A `$(...)` that prints an invalid value (for any baseline property, `content_policy` included) therefore fails compose, with or without `--disable schema-triggers`, which removes trigger schemas but not the post-shell check. (A library caller that re-validates the composed frontmatter itself can take over that verdict with `ComposeOptions::with_caller_owned_post_shell_verdict(true)`; compose still judges result-suffix values and trigger schemas.) Any composition-independent problem fails fast, before a command runs. `$(...)` text compose never expands (`content_policy: ["$(echo X)", TimeSensitive]`, `title: "see $(date)"`) is not deferred, and the post-shell check defers nothing except a `{{ … }}` template nested at a place the schema marks [`deferred`](../../../../simplified-schema/docs/topics/language/types.md#universal-constraints), so such a value is judged as written. When frontmatter shell expansion is **disabled** (e.g. `ComposeOptions::only(&[ComposeOperation::Interpolation])`), no later stage re-resolves those values, so the `$(...)` deferral does not apply and every problem fails fast.
 - Only **authored** text is ever pending. A data value (a data override layer, an expression's result, a decoded literal token) is final, so a problem on it is reported even when its text contains `$(` or `{{`: with `OverrideLayer::data(json!({"count": "$(echo 2)"}))` against `count: number`, validation fails, while the same value as an authored override is deferred and run. A stored literal token is judged by the text it holds.
@@ -1968,24 +2075,46 @@ for `md compose`; `--baseline-schema <path>` replaces it, and
 
 ### Error Rendering
 
-`MarkdownError::SchemaValidationFailed` implements `biscuit_terminal::errors::BlockError`. The rendered status block shows:
+`md compose` reports each schema validation problem in a classified log entry.
+For example, a missing `title` appears under `Missing Parameter` with the
+code `parameters/missing`. A wrong type uses `parameters/invalid-type`, and a
+failed constraint uses `parameters/invalid-value`. The message names the
+property, including its nested path when applicable, such as
+`/content_policy/1/action` for the second list item. The entry links to the
+[location](#problem-locations) when the terminal supports OSC 8.
 
-- **Header**: `Schema validation failed` plus an OSC8 link to the source file.
-- **Description line**: the document's `description:` frontmatter (if present), rendered dimmed and italic.
-- **One bullet per problem**: styled with the problem's instance path inverted and colour-coded by category:
-  - Missing required: `missing <inverse>path</inverse>: required but not provided`.
-  - Wrong type: `type <inverse>path</inverse>: <message>`.
-  - Constraint / format failure: `invalid <inverse>path</inverse>: <message>`.
-- The path is the problem's JSON Pointer without its leading `/`, the spelling `md schema validate` prints: `invalid content_policy/1/action: "delete" is not one of …` names the field of the second list item, not just `content_policy`. A missing property has no node of its own, so its name follows its parent's path (`missing content_policy/0/rule`); a missing top-level property is its bare name, and a problem on the whole document is `<root>`.
-- Each bullet ends with the problem's [location](#problem-locations) as `line:column` in the complete file, for example `invalid start: Additional properties are not allowed ('sya' was unexpected) at 5:9`.
-- **Per-problem description sub-line**: when the failing property declares a description (via `-> ...`, an inline-object per-property description, or a `description` keyword in a referenced JSON Schema), it renders as a sub-line beneath the bullet, reusing the same dimmed-italic treatment as the document-level `description:` line. The document-level and per-problem description lines coexist. Schema-preparation failures (empty problems list) render no per-problem description.
-- **Failure-class sub-line**: a `file` value that failed to resolve adds `failure: <class>` beneath its bullet, for example `failure: no-match` (no such file) or `failure: invalid-reference` (malformed, or a relative path that climbs out of the file tree). The class is the stable part to match on; the message is not. `md schema validate` prints the same sub-line.
-- Root-union failures include the arm index (e.g. `schema arm 2`).
-- For optional (nullable) properties, a failing non-null value whose problem sits **below** the property (e.g. `/config/name`) reports that typed arm's sub-path rather than a generic `anyOf` failure at the nullable wrapper. A same-path scalar failure (e.g. a bad `time` string) still reports the `anyOf` wrapper message.
+The document's `description:` appears once in the first validation entry.
+Each entry also shows the failing property's own description, whether written
+with `-> ...`, declared on an inline object, or defined in a referenced JSON
+Schema. Terminal entries render both descriptions in dimmed italics.
+`md schema validate` includes the property description in pretty and JSON
+output.
 
-The same `->` description now surfaces at the point of failure across all three surfaces — `md schema validate` (pretty and JSON) and the compose schema-failure block — so the author sees what the failing property is *for* without leaving the error.
+A failing `file` value adds a reference failure class such as `failure:
+no-match` for a missing file or `failure: invalid-reference` for a malformed
+path. `md schema validate` also reports that class. Root-union failures include
+the arm index, such as `schema arm 2`. A nested failure in an optional object
+names the typed arm's property path, such as `/config/name`. A same-path scalar
+failure, such as an invalid `time` string, reports the `anyOf` message.
 
-Schema-preparation errors (unparseable `$schema`, missing referenced file, etc.) produce a block with `schema could not be prepared: <detail>` and an empty problems list, distinguishing them from validation failures (`frontmatter did not satisfy the schema`).
+Errors that prevent schema preparation have their own codes. For example,
+`schema/malformed` identifies invalid `$schema` syntax and `schema/missing-file`
+identifies a missing schema file.
+
+`schema/malformed` names its failure in `detail.reason`, and a few reasons
+carry a further typed fact a `failure` handler can match:
+
+| `reason` | Extra detail |
+| --- | --- |
+| `grammar` | `grammar`: the rule the type string breaks (`unknown_option`, `unclosed`, `unexpected`, `not_allowed`, `duplicate`, …), with the operands that rule has: `construct`, `option`, `type_name`, `other`, `expected[]`, `found`, `limit`, `position`. The message is written from these; the parser's sentence is not quoted |
+| `convert` | `cause: function_type` when a description-only `function` type sits where a value is typed (a `function` type describes a callable, so it has no JSON Schema form) |
+| `schema_document` | `parser_message`: the JSON or YAML parser's own words, quoted, when the schema file's text does not parse |
+
+```yaml
+failure:
+    - when: "err.code == 'schema/malformed' && err.detail.cause == 'function_type'"
+      warn: "{{ err.detail.property }} uses a function type where a value is expected."
+```
 
 ### Compose and Validate Defaults
 
@@ -2286,7 +2415,7 @@ and [Merge Semantics](#merge-semantics-baseline--document), and a broken
 reference is reported as `SchemaError::TriggerPayloadNotMergeable`. Discovery
 recovers per trigger: an opted-in envelope that fails to load, or whose
 payload fails to resolve, merge, or compile, is skipped with a
-`dm.schema.invalid_trigger` warning, and every valid trigger still applies
+the typed cause classification warning, and every valid trigger still applies
 (see [Invalid discovered triggers](./schema-triggers.md#invalid-discovered-triggers)).
 YAML files that do not [claim the envelope](#which-files-claim-the-envelope)
 are ignored without a warning, even when they are not valid YAML. Only

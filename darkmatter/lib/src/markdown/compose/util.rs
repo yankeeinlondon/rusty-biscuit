@@ -7,7 +7,9 @@
 
 use super::Markdown;
 use super::context;
-use super::value_origin::{DataPaths, FrontmatterProvenance, OverrideOrigin, Supplier, ValuePathSegment};
+use super::value_origin::{
+    DataPaths, FrontmatterProvenance, OverrideOrigin, SourceTier, Supplier, ValuePathSegment, ValueSource, ValueSources,
+};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -148,8 +150,9 @@ fn get_attribute_name_for_syntax(
 /// Applies pre-effective-state frontmatter preparation shared by runtime
 /// compose and shell-command discovery.
 ///
-/// This mutates frontmatter with external-state defaults, the directive `set`
-/// overlay's origin, authored `--set` overrides, and data overrides using the
+/// This mutates frontmatter with inherited and external-state defaults, the
+/// directive `set` overlay's origin, authored `--set` overrides, and data
+/// overrides using the
 /// same rules the real compose pipeline uses. Setters come later: reading them
 /// needs the schemas this preparation feeds, so each caller follows with
 /// [`apply_setter_plan`](super::setters::apply_setter_plan).
@@ -165,9 +168,6 @@ pub(crate) fn prepare_frontmatter_for_compose(
 ) -> FrontmatterProvenance {
     let mut data = options.inherited_origin.frontmatter_data.clone();
 
-    // Apply external state as defaults using deep-merge: nested keys
-    // from external state fill in missing values at every level, not
-    // just top-level keys. Frontmatter values take precedence.
     // A key the including directive's `set` wrote is its, not the child's.
     let overlaid: Vec<String> = markdown
         .frontmatter()
@@ -176,62 +176,79 @@ pub(crate) fn prepare_frontmatter_for_compose(
         .filter(|key| options.inherited_origin.frontmatter_data.is_data_key(key))
         .cloned()
         .collect();
-    for key in overlaid {
-        markdown.record_value_supplier(&key, Supplier::directive_set());
+    for key in &overlaid {
+        markdown.record_value_supplier(key, Supplier::directive_set());
+    }
+    let document = options.source_file_resolution_context();
+    for key in &overlaid {
+        let source = ValueSource::new(SourceTier::Input, Supplier::directive_set(), document.clone());
+        markdown.record_value_source(vec![ValuePathSegment::Key(key.clone())], source);
+    }
+    // A leaf the `set` wrote below a key the child also writes is its too,
+    // so a file the setter copied there reaches the child.
+    let nested: Vec<Vec<ValuePathSegment>> = options
+        .inherited_origin
+        .frontmatter_data
+        .paths()
+        .filter(|path| match path.first() {
+            Some(ValuePathSegment::Key(key)) => path.len() > 1 && !overlaid.contains(key),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    for path in nested {
+        let source = ValueSource::new(SourceTier::Input, Supplier::directive_set(), document.clone());
+        markdown.record_value_source(path, source);
     }
 
-    if let Some(external) = options.external_state.as_ref() {
+    // A caller's live state, then the state of the including document (or
+    // `--state`): the nearer source fills a gap first.
+    if let Some(inherited) = options.inherited_frontmatter.as_ref() {
+        let fallback = ValueSource::new(SourceTier::Inherited, Supplier::including_document(), document.clone());
+        merge_underlay(markdown, &mut data, &inherited.values, OverrideOrigin::Data, |path| {
+            inherited.sources.source_at(path).cloned().unwrap_or_else(|| fallback.clone()).at_tier(SourceTier::Inherited)
+        }, Some(&inherited.sources));
+    }
+    if let Some(external) = options.external_state.as_ref().and_then(Value::as_object) {
         // A child's external state is what its including document composed.
         let supplier = match options.inherited_origin.external_state {
             OverrideOrigin::Data => Supplier::including_document(),
             OverrideOrigin::Authored => Supplier::external_state(),
         };
-        // External state wins only a value the document left absent or
-        // `null`: a whole key, or one below a mapping both write.
-        for (key, value) in external.as_object().into_iter().flatten() {
-            let current = markdown.frontmatter().as_map().get(key);
-            if !value.is_null() && current.is_none_or(Value::is_null) {
-                markdown.record_value_supplier(key, supplier.clone());
-            } else if let Some(current) = current {
-                let mut filled = Vec::new();
-                filled_leaves(value, current, &mut vec![ValuePathSegment::Key(key.clone())], &mut filled);
-                for path in filled {
-                    markdown.record_value_supplier_at(path, supplier.clone());
-                }
-            }
-        }
-        let fm = markdown.frontmatter_mut().as_map_mut();
-        let current = Value::Object(fm.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-        if options.inherited_origin.external_state == OverrideOrigin::Data {
-            mark_external_leaves(&mut data, &mut Vec::new(), external, &current);
-        }
-        // The document is the base so its authored keys keep their positions;
-        // external-only keys are appended.
-        let merged = context::effective_state::deep_merge(
-            &current,
-            external,
-            context::effective_state::ConflictWinner::Base,
-        );
-        if let Value::Object(map) = merged {
-            *fm = map.into_iter().collect();
-        }
+        // Darkmatter holds no finer origin for ambient state, so a file
+        // reference in it resolves as the receiving document's own.
+        let source = ValueSource::new(SourceTier::Inherited, supplier, document.clone());
+        merge_underlay(markdown, &mut data, external, options.inherited_origin.external_state, |_| source.clone(), None);
     }
 
     // Apply set overrides: unconditionally overwrite frontmatter keys.
     // The winner of each overridden key is recorded here, where it is
     // chosen, so no later reader has to guess it from the key's name.
     let named = |key: &str, default: fn() -> Supplier| options.value_suppliers.get(key).cloned().unwrap_or_else(default);
+    let launch = super::context::options::caller_origin(options.resolution_context(), options.file_ref_fallback_dir.as_deref());
+    let written_in = |key: &str| options.caller_input_records().get(key).map_or_else(|| launch.clone(), |record| record.origin().clone());
+    let tier = |key: &str, default: SourceTier| options.value_tiers.get(key).copied().unwrap_or(default);
     if let Some(overrides) = options.set_overrides.as_ref().and_then(Value::as_object) {
         for (key, value) in overrides {
             markdown.frontmatter_mut().as_map_mut().insert(key.clone(), value.clone());
-            markdown.record_value_supplier(key, named(key, Supplier::set_override));
+            let supplier = named(key, Supplier::set_override);
+            markdown.record_value_supplier(key, supplier.clone());
+            markdown.record_value_source(
+                vec![ValuePathSegment::Key(key.clone())],
+                ValueSource::new(tier(key, SourceTier::Invocation), supplier, written_in(key)),
+            );
             data.clear_key(key);
         }
     }
     if let Some(overrides) = options.data_overrides.as_ref().and_then(Value::as_object) {
         for (key, value) in overrides {
             markdown.frontmatter_mut().as_map_mut().insert(key.clone(), value.clone());
-            markdown.record_value_supplier(key, named(key, Supplier::data_override));
+            let supplier = named(key, Supplier::data_override);
+            markdown.record_value_supplier(key, supplier.clone());
+            markdown.record_value_source(
+                vec![ValuePathSegment::Key(key.clone())],
+                ValueSource::new(tier(key, SourceTier::Input), supplier, written_in(key)),
+            );
             data.mark_key(key);
         }
     }
@@ -255,7 +272,8 @@ pub(crate) fn prepare_frontmatter_for_compose(
 /// external state, overrides, and setters, so it runs after
 /// [`apply_setter_plan`](super::setters::apply_setter_plan) and before the
 /// caller projection reads the frontmatter. A taken value is data, never
-/// scanned.
+/// scanned, and stays data when a prepared copy of the document is prepared
+/// again (the pre-approval gate collects commands from one).
 ///
 /// Returns the records of the defaults taken, whose origins resolve the file
 /// references in them.
@@ -266,16 +284,166 @@ pub(crate) fn apply_data_defaults(
 ) -> crate::markdown::compose::CallerInputRecords {
     let mut winners = crate::markdown::compose::CallerInputRecords::new();
     for (key, record) in &options.data_defaults {
-        if record.raw().is_null() || markdown.frontmatter().as_map().get(key).is_some_and(|value| !value.is_null()) {
+        if record.raw().is_null() {
+            continue;
+        }
+        if markdown.frontmatter().as_map().get(key).is_some_and(|value| !value.is_null()) {
+            let taken_earlier = markdown.value_sources().and_then(|sources| sources.source_of(key)).is_some_and(|source| {
+                source.tier() == SourceTier::DataDefault && source.context() == record.origin()
+            });
+            if taken_earlier {
+                provenance.set_authored_source(key, None);
+                provenance.data_mut().mark_key(key);
+                provenance.mark_supplied(key);
+            }
             continue;
         }
         markdown.frontmatter_mut().as_map_mut().insert(key.clone(), record.raw().clone());
         markdown.record_value_supplier(key, Supplier::data_default());
+        markdown.record_value_source(
+            vec![ValuePathSegment::Key(key.clone())],
+            ValueSource::new(SourceTier::DataDefault, Supplier::data_default(), record.origin().clone()),
+        );
         provenance.data_mut().mark_key(key);
         provenance.mark_supplied(key);
         winners.insert(key.clone(), record.clone());
     }
     winners
+}
+
+/// Merges `underlay` beneath the document's frontmatter: the one merge every
+/// inherited input goes through. The document is the base, so its values win
+/// and its keys keep their positions; a key it left absent or `null` takes the
+/// underlay's value, at every depth of a mapping both hold
+/// ([`context::effective_state::deep_merge`]).
+///
+/// Each value taken is recorded with `source_of(path)`, and `carried` adds the
+/// sources recorded below a taken subtree, which a sender's own inherited
+/// leaves keep. `origin` says whether the values taken are data.
+fn merge_underlay(
+    markdown: &mut Markdown,
+    data: &mut DataPaths,
+    underlay: &serde_json::Map<String, Value>,
+    origin: OverrideOrigin,
+    source_of: impl Fn(&[ValuePathSegment]) -> ValueSource,
+    carried: Option<&ValueSources>,
+) {
+    let mut taken = Vec::new();
+    for (key, value) in underlay {
+        let current = markdown.frontmatter().as_map().get(key);
+        let path = vec![ValuePathSegment::Key(key.clone())];
+        // The underlay wins only a value the document left absent or
+        // `null`: a whole key, or one below a mapping both write.
+        if !value.is_null() && current.is_none_or(Value::is_null) {
+            markdown.record_value_supplier(key, source_of(&path).supplier().clone());
+            taken.push(path);
+        } else if current.is_none_or(Value::is_null) && markdown.value_supplier(key).is_none() {
+            // A `null` met by the document's own `null` (or absence) is the
+            // caller's value for the key as much as the document's, so it is
+            // recorded as the caller's: a prompt's launch placeholder is only
+            // a `null` that no caller passed. The nearer underlay keeps it.
+            markdown.record_value_supplier(key, source_of(&path).supplier().clone());
+            taken.push(path);
+        } else if let Some(current) = current {
+            let mut filled = Vec::new();
+            filled_leaves(value, current, &mut path.clone(), &mut filled);
+            for path in filled {
+                markdown.record_value_supplier_at(path.clone(), source_of(&path).supplier().clone());
+                taken.push(path);
+            }
+        }
+    }
+    for path in taken {
+        markdown.record_value_source(path.clone(), source_of(&path));
+        for (below, source) in carried.into_iter().flat_map(|sources| sources.below(&path)) {
+            markdown.record_value_source(below.to_vec(), source.clone().at_tier(SourceTier::Inherited));
+        }
+    }
+    let external = Value::Object(underlay.clone());
+    let recorded = markdown.value_sources().cloned();
+    let fm = markdown.frontmatter_mut().as_map_mut();
+    let current = Value::Object(fm.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    if origin == OverrideOrigin::Data {
+        mark_external_leaves(data, &mut Vec::new(), &external, &current);
+        if let Some(recorded) = recorded.as_deref() {
+            mark_taken_leaves(data, &mut Vec::new(), &external, &current, &|path| recorded.source_at(path) == Some(&source_of(path)));
+        }
+    }
+    // The document is the base so its authored keys keep their positions;
+    // underlay-only keys are appended.
+    let merged = context::effective_state::deep_merge(&current, &external, context::effective_state::ConflictWinner::Base);
+    if let Value::Object(map) = merged {
+        *fm = map.into_iter().collect();
+    }
+}
+
+/// The inherited strings `markdown` holds that another file's context wrote,
+/// read from its recorded sources. One the document's own context wrote needs
+/// no origin: it resolves as the document's.
+pub(crate) fn inherited_leaves(
+    markdown: &Markdown,
+    options: &crate::markdown::compose::ComposeRequest,
+) -> Vec<super::value_origin::InheritedLeaf> {
+    fn walk(
+        value: &Value,
+        path: &mut Vec<ValuePathSegment>,
+        sources: &ValueSources,
+        document: &biscuit_file::FileResolutionContext,
+        bound: &crate::markdown::compose::FileValueBindings,
+        leaves: &mut Vec<super::value_origin::InheritedLeaf>,
+    ) {
+        match value {
+            Value::String(_) => {
+                // A bound leaf is always the sender's, even one written in
+                // this document's own folder: its spelling names the file
+                // the sender selected, not a lookup from here.
+                let files = bound.select(path);
+                if let Some(source) = sources.source_at(path)
+                    && source.tier() == SourceTier::Inherited
+                    && (source.context() != document || !files.is_empty())
+                {
+                    leaves.push(super::value_origin::InheritedLeaf {
+                        path: path.clone(), raw: value.clone(), origin: source.context().clone(), files,
+                    });
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    path.push(ValuePathSegment::Index(index));
+                    walk(item, path, sources, document, bound, leaves);
+                    path.pop();
+                }
+            }
+            Value::Object(members) => {
+                for (key, member) in members {
+                    path.push(ValuePathSegment::Key(key.clone()));
+                    walk(member, path, sources, document, bound, leaves);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut leaves = Vec::new();
+    if options.inherited_frontmatter.is_none() {
+        return leaves;
+    }
+    let Some(sources) = markdown.value_sources() else {
+        return leaves;
+    };
+    let document = options.source_file_resolution_context();
+    // A pass over a document this request already projected (the pre-approval
+    // walk re-composes it) reads the spelling the first projection wrote, so
+    // the leaf keeps the binding that spelling names; resolving the spelling
+    // again from its supplier's folder would select a different entry.
+    let mut bound = options.file_values.clone();
+    for (path, file) in options.inherited_file_values.iter() {
+        bound.insert(path.to_vec(), file.clone());
+    }
+    for (key, value) in markdown.frontmatter().as_map() {
+        walk(value, &mut vec![ValuePathSegment::Key(key.clone())], sources, &document, &bound, &mut leaves);
+    }
+    leaves
 }
 
 /// The paths below `path` whose value the external-state deep merge fills
@@ -323,6 +491,35 @@ fn mark_external_leaves(
             }
         }
         (_, Value::Null) if !external.is_null() => data.mark(path.clone()),
+        _ => {}
+    }
+}
+
+/// Marks each leaf `current` already holds that an earlier preparation of the
+/// same document took from `external`, as `took` reads from the sources that
+/// preparation recorded.
+///
+/// The pre-approval gate collects commands from a prepared copy of the root.
+/// Preparing that copy again finds no gap to fill, so without this an
+/// inherited `$( … )` string would read as text the document wrote.
+fn mark_taken_leaves(
+    data: &mut DataPaths,
+    path: &mut Vec<ValuePathSegment>,
+    external: &Value,
+    current: &Value,
+    took: &impl Fn(&[ValuePathSegment]) -> bool,
+) {
+    match (external, current) {
+        (Value::Object(external), Value::Object(current)) => {
+            for (key, external_value) in external {
+                if let Some(current_value) = current.get(key) {
+                    path.push(ValuePathSegment::Key(key.clone()));
+                    mark_taken_leaves(data, path, external_value, current_value, took);
+                    path.pop();
+                }
+            }
+        }
+        _ if !external.is_null() && !path.is_empty() && took(path) => data.mark(path.clone()),
         _ => {}
     }
 }

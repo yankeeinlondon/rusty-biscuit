@@ -32,7 +32,7 @@ pub use diagnostics::{
 #[cfg(feature = "file-reference")]
 pub use env_anchor::PORTABLE_ENV_VARIABLES;
 #[cfg(feature = "file-reference")]
-pub use evaluate::{PortablePath, PortableReference};
+pub use evaluate::{PortablePath, PortableReference, StoredReferenceError, reference_for_stored_file};
 pub use path_identity::{PathIdentity, RelativeRoute};
 pub(crate) use path_identity::normalize_native;
 #[cfg(feature = "file-reference")]

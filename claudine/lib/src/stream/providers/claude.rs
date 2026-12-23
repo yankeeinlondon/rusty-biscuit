@@ -190,13 +190,13 @@ impl<S: SemanticEventSink> ClaudeSemanticStreamParser<S> {
         let error_kind = event.error.clone();
         // Claude Code wraps content as {"message":{"content":[...]}} while the
         // simplified test format uses {"content":[...]} at the top level.
-        let Some(content) = event.message.and_then(|m| m.content).or(event.content) else {
-            return;
-        };
+        let content = event.message.and_then(|m| m.content).or(event.content);
         let mut text_parts = String::new();
 
+        // The discriminator alone marks the failure: an error frame without
+        // content still fails the session.
         if let Some(kind) = error_kind {
-            for part in content {
+            for part in content.into_iter().flatten() {
                 if part.kind.as_deref() == Some("text")
                     && let Some(text) = part.text
                 {
@@ -204,13 +204,19 @@ impl<S: SemanticEventSink> ClaudeSemanticStreamParser<S> {
                 }
             }
             self.is_error = true;
-            self.error_kind = Some(kind.clone());
+            self.error_kind = Some(if kind == "overloaded" || reports_overload(&text_parts) {
+                PROVIDER_OVERLOADED.to_string()
+            } else {
+                kind.clone()
+            });
+            // A content-less frame leaves the provider's words to the
+            // terminal result envelope.
             let message = if !text_parts.is_empty() {
+                self.error_message = Some(text_parts.clone());
                 text_parts
             } else {
                 format!("Claude reported {kind}")
             };
-            self.error_message = Some(message.clone());
 
             if !self.terminal_error_emitted {
                 let mut extra = self.base_extra();
@@ -228,6 +234,9 @@ impl<S: SemanticEventSink> ClaudeSemanticStreamParser<S> {
             return;
         }
 
+        let Some(content) = content else {
+            return;
+        };
         let has_tool_use = content
             .iter()
             .any(|part| part.kind.as_deref() == Some("tool_use"));
@@ -396,6 +405,9 @@ impl<S: SemanticEventSink> ClaudeSemanticStreamParser<S> {
             let result_text = result.result.clone();
             if self.error_message.is_none() {
                 self.error_message = result_text.clone();
+            }
+            if result_text.as_deref().is_some_and(reports_overload) {
+                self.error_kind = Some(PROVIDER_OVERLOADED.to_string());
             }
             if !self.terminal_error_emitted {
                 let message = result_text
@@ -967,6 +979,19 @@ impl<S: SemanticEventSink> SemanticStreamParser for ClaudeSemanticStreamParser<S
         self.task_ledger.apply_to_summary(&mut summary);
         summary
     }
+}
+
+/// Summary `error_kind` for a terminal overload, whichever frame reported it.
+/// `IterationSummarySignals::from_summary` projects it as the provider-overload
+/// signal; it matches that signal kind's name.
+const PROVIDER_OVERLOADED: &str = "provider_overloaded";
+
+/// Whether an error frame's text is Claude's terminal HTTP 529 report, such as
+/// `API Error: 529 {"type":"error","error":{"type":"overloaded_error",...}}`
+/// or `API Error: Repeated 529 Overloaded errors`.
+fn reports_overload(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("api error") && text.contains("529") && text.contains("overloaded")
 }
 
 /// Map a Claude error envelope onto a typed [`SemanticErrorKind`].

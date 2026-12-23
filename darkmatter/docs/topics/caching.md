@@ -350,7 +350,7 @@ approvals let the slot read.
 Failures are cached with their dependencies, like results, so creating a
 missing file or repairing a malformed one is a miss and resolves again. A
 failure that depends on approvals (a read needing approval, a read denied
-for this run) or on invalid permissions, a `dm.schema.slot_cycle` failure,
+for this run) or on invalid permissions, a `schema/cycle` failure,
 and a canceled
 resolution are never cached.
 
@@ -537,7 +537,7 @@ removal above.
 A failed transport-cache write or `no-store` removal never fails the compose or
 changes a fetch's outcome. It is recorded in `RemoteFetchStats::cache_warnings`
 and surfaced as a compose warning with stage `remote_cache` and code
-`dm.remote_cache.io_failure`. An unusable cache root (unwritable, or a regular
+`system/file/not-readable`, `system/file/not-writable`. An unusable cache root (unwritable, or a regular
 file) first fails at the write that needs it, and the fetch stays network-only.
 
 ## Cache Statistics

@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use darkmatter::effects::{EffectEngine, EffectError};
 use darkmatter::markdown::FrontmatterMap;
-use darkmatter::markdown::compose::{ComposeOptions, OverrideLayer, OverrideOrigin, Supplier};
+use darkmatter::markdown::compose::{ComposeOptions, FileValueBindings, OverrideLayer, OverrideOrigin, Supplier, ValuePathSegment};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
@@ -70,6 +70,10 @@ pub struct RuntimeSnapshot {
     pub mutations: FrontmatterMap,
     /// File that authored each recorded runtime write.
     pub mutation_sources: BTreeMap<String, PathBuf>,
+    /// The files the recorded writes copied whole, keyed from the mutation
+    /// root (`[spec]` for `set: { spec: "{{ spec }}" }`). Runtime-only: a
+    /// persisted or reported write is its JSON value.
+    pub mutation_files: FileValueBindings,
     /// Committed output entries, in execution order.
     pub outputs: Vec<Value>,
     /// Innermost sequence position, separate from authored mutations.
@@ -78,10 +82,21 @@ pub struct RuntimeSnapshot {
     pub proxy_chain: Vec<std::path::PathBuf>,
 }
 
-pub(crate) struct IsolatedMutations<'a> {
+/// A caller's writes set aside while a called document runs in the same
+/// cell ([`RuntimeState::isolate_mutations`]). Dropping it lays the called
+/// document's writes back over them, so they publish upward.
+pub struct IsolatedMutations<'a> {
     runtime: &'a RuntimeState,
     pub(crate) withheld: FrontmatterMap,
     pub(crate) sources: BTreeMap<String, PathBuf>,
+    pub(crate) files: FileValueBindings,
+}
+
+impl IsolatedMutations<'_> {
+    /// The caller's writes, which the called document inherits.
+    pub fn withheld(&self) -> &FrontmatterMap {
+        &self.withheld
+    }
 }
 
 impl Drop for IsolatedMutations<'_> {
@@ -92,7 +107,10 @@ impl Drop for IsolatedMutations<'_> {
         let mut inner = self.runtime.inner.lock().expect(POISONED);
         for key in inner.mutations.keys() {
             self.sources.remove(key);
+            let path = [ValuePathSegment::Key(key.clone())];
+            self.files.replace(&path, inner.mutation_files.select(&path));
         }
+        inner.mutation_files = std::mem::take(&mut self.files);
         self.sources.append(&mut inner.mutation_sources);
         self.withheld.extend(std::mem::take(&mut inner.mutations));
         inner.mutations = std::mem::take(&mut self.withheld);
@@ -111,6 +129,9 @@ impl Drop for IsolatedMutations<'_> {
 #[derive(Debug, Default)]
 pub struct RuntimeState {
     inner: Mutex<RuntimeSnapshot>,
+    /// The keys documents wrote before they handed this run off
+    /// ([`Self::hand_off`]) and nothing has written since.
+    handed_off: Mutex<BTreeSet<String>>,
     /// Whether this cell belongs to a sequence execution, where a write to a
     /// sequence declaration is refused. An ordinary document run's cell keeps
     /// accepting a root `template` or `$state` as plain data.
@@ -132,6 +153,7 @@ impl RuntimeState {
     pub fn from_snapshot(snapshot: RuntimeSnapshot) -> Self {
         Self {
             inner: Mutex::new(snapshot),
+            handed_off: Mutex::default(),
             sequence: false,
         }
     }
@@ -147,8 +169,48 @@ impl RuntimeState {
     pub fn from_sequence_snapshot(snapshot: RuntimeSnapshot) -> Self {
         Self {
             inner: Mutex::new(snapshot),
+            handed_off: Mutex::default(),
             sequence: true,
         }
+    }
+
+    /// Record that the document running in this cell handed the run off to
+    /// another (`proxy`).
+    ///
+    /// The cell outlives the handoff, and the writes made so far stay in it
+    /// for whoever owns it (a sequence step publishes them). To the target
+    /// they are the source's state, which it inherits beneath its own
+    /// frontmatter, so [`Self::own_snapshot`] and
+    /// [`Self::own_mutations_with_sources`] stop reporting each one until it
+    /// is written again, even with the value it already holds: the new
+    /// writer is then its supplier.
+    pub fn hand_off(&self) {
+        let keys = self.mutation_keys();
+        *self.handed_off.lock().expect(POISONED) = keys.into_iter().collect();
+    }
+
+    /// [`Self::snapshot`] with only the writes the document now running in
+    /// the cell made ([`Self::hand_off`]).
+    pub fn own_snapshot(&self) -> RuntimeSnapshot {
+        let mut snapshot = self.snapshot();
+        let handed_off = self.handed_off.lock().expect(POISONED);
+        if !handed_off.is_empty() {
+            snapshot.mutations.retain(|key, _| !handed_off.contains(key));
+            snapshot.mutation_sources.retain(|key, _| snapshot.mutations.contains_key(key));
+            let mutations = &snapshot.mutations;
+            snapshot.mutation_files.retain(|path, _| {
+                matches!(path.first(), Some(ValuePathSegment::Key(key)) if mutations.contains_key(key))
+            });
+        }
+        snapshot
+    }
+
+    /// The `set` writes the document now running in the cell made, with the
+    /// file that authored each ([`Self::hand_off`]) and the files the writes
+    /// copied, keyed from the mutation root.
+    pub(crate) fn own_mutations_with_files(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>, FileValueBindings) {
+        let snapshot = self.own_snapshot();
+        (snapshot.mutations, snapshot.mutation_sources, snapshot.mutation_files)
     }
 
     /// Whether this cell belongs to a sequence execution.
@@ -170,25 +232,29 @@ impl RuntimeState {
     /// mutation layer it entered with and the first `outputs` entries, which
     /// earlier passes committed. Position and active handoffs are kept.
     pub fn restore_pass(&self, mutations: FrontmatterMap, outputs: usize) {
-        self.restore_pass_with_sources(mutations, BTreeMap::new(), outputs);
+        self.restore_pass_with_sources(mutations, BTreeMap::new(), FileValueBindings::default(), outputs);
     }
 
-    pub(crate) fn restore_pass_with_sources(&self, mutations: FrontmatterMap, sources: BTreeMap<String, PathBuf>, outputs: usize) {
+    pub(crate) fn restore_pass_with_sources(
+        &self, mutations: FrontmatterMap, sources: BTreeMap<String, PathBuf>, files: FileValueBindings, outputs: usize,
+    ) {
         let mut inner = self.inner.lock().expect(POISONED);
         inner.mutations = mutations;
         inner.mutation_sources = sources;
+        inner.mutation_files = files;
         inner.outputs.truncate(outputs);
     }
 
     /// The caller's writes enter a sequence through its folded inputs. Track
     /// the child's own writes separately so a reread can filter caller values
     /// without hiding a write the child made to the same key.
-    pub(crate) fn isolate_mutations(&self) -> IsolatedMutations<'_> {
+    pub fn isolate_mutations(&self) -> IsolatedMutations<'_> {
         let mut inner = self.inner.lock().expect(POISONED);
         IsolatedMutations {
             runtime: self,
             withheld: std::mem::take(&mut inner.mutations),
             sources: std::mem::take(&mut inner.mutation_sources),
+            files: std::mem::take(&mut inner.mutation_files),
         }
     }
 
@@ -254,9 +320,14 @@ impl RuntimeState {
         (inner.mutations.clone(), inner.mutation_sources.clone())
     }
 
-    pub(crate) fn checkpoint(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>, usize) {
+    pub(crate) fn checkpoint(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>, FileValueBindings, usize) {
         let inner = self.inner.lock().expect(POISONED);
-        (inner.mutations.clone(), inner.mutation_sources.clone(), inner.outputs.len())
+        (inner.mutations.clone(), inner.mutation_sources.clone(), inner.mutation_files.clone(), inner.outputs.len())
+    }
+
+    /// The files the accumulated writes copied, keyed from the mutation root.
+    pub fn mutation_files(&self) -> FileValueBindings {
+        self.inner.lock().expect(POISONED).mutation_files.clone()
     }
 
     /// The keys of the accumulated `set` writes, without their values.
@@ -347,13 +418,33 @@ impl RuntimeState {
         self.set_batch_with_sources(engine, updates, prior_base, |_| Some(source.to_path_buf()))
     }
 
+    /// [`Self::set_batch_from`] of values that copied the files `files`
+    /// (keyed from the root of `updates`) whole. Every written key replaces
+    /// the bindings it held, so an equal plain value is never bound.
+    pub fn set_bound_batch_from(
+        &self, engine: &EffectEngine, updates: &IndexMap<String, Value>, files: &FileValueBindings,
+        prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
+        source: &Path,
+    ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
+        self.set_bound_batch_with_sources(engine, updates, files, prior_base, |_| Some(source.to_path_buf()))
+    }
+
     pub(crate) fn merge_mutations_from(&self, engine: &EffectEngine, other: &Self) -> Result<(), RuntimeMutationError> {
         let (values, sources) = other.mutations_with_sources();
-        self.set_batch_with_sources(engine, &values, &Map::new(), |key| sources.get(key).cloned()).map(|_| ())
+        let files = other.mutation_files();
+        self.set_bound_batch_with_sources(engine, &values, &files, &Map::new(), |key| sources.get(key).cloned()).map(|_| ())
     }
 
     pub(crate) fn set_batch_with_sources(
         &self, engine: &EffectEngine, updates: &IndexMap<String, Value>,
+        prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
+        source: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
+        self.set_bound_batch_with_sources(engine, updates, &FileValueBindings::default(), prior_base, source)
+    }
+
+    pub(crate) fn set_bound_batch_with_sources(
+        &self, engine: &EffectEngine, updates: &IndexMap<String, Value>, files: &FileValueBindings,
         prior_base: &dyn crate::composition::sequence::expr::DocumentFrontmatter,
         source: impl Fn(&str) -> Option<PathBuf>,
     ) -> Result<IndexMap<String, Value>, RuntimeMutationError> {
@@ -382,6 +473,8 @@ impl RuntimeState {
                     .unwrap_or(Value::Null),
             );
             next.insert(key.clone(), value.clone());
+            let path = [ValuePathSegment::Key(key.clone())];
+            inner.mutation_files.replace(&path, files.select(&path));
             if let Some(path) = source(key) {
                 inner.mutation_sources.insert(key.clone(), path);
             } else {
@@ -389,6 +482,11 @@ impl RuntimeState {
             }
         }
         inner.mutations = next;
+        drop(inner);
+        let mut handed_off = self.handed_off.lock().expect(POISONED);
+        for key in updates.keys() {
+            handed_off.remove(key);
+        }
         Ok(prior)
     }
 
@@ -485,14 +583,17 @@ pub struct LayeredOverrides {
     data_keys: BTreeSet<String>,
     suppliers: BTreeMap<String, Supplier>,
     sequence_value: Option<Value>,
+    /// The files each value copied whole (a runtime write of a selected
+    /// file), keyed from the frontmatter root; replaced with the value.
+    files: darkmatter::markdown::compose::FileValueBindings,
 }
 
 /// The supplier of a run's authored override key, a command-line setter.
-fn setter_supplier(key: &str, value: &Value) -> Supplier {
+pub fn setter_supplier(key: &str, value: &Value) -> Supplier {
     match value {
-        Value::String(text) => Supplier::new(format!("the command-line setter `{key}={text}`")),
+        Value::String(text) => Supplier::setter(&format!("{key}={text}")),
         _ => Supplier::new(format!("a command-line setter of `{key}`")),
-    }
+    }.with_site(darkmatter::markdown::compose::SupplySite::Setter)
 }
 
 /// The supplier of a data key no layer named.
@@ -502,12 +603,12 @@ fn data_supplier() -> Supplier {
 
 /// The supplier of a key a lifecycle `set` wrote earlier in the run.
 pub fn runtime_set_supplier() -> Supplier {
-    Supplier::new("a lifecycle `set` earlier in the run")
+    Supplier::lifecycle_set(None)
 }
 
 /// The supplier of a key a task's `with:` supplied.
 pub fn task_with_supplier(key: &str) -> Supplier {
-    Supplier::new(format!("the task's `with.{key}`"))
+    Supplier::task_with(key)
 }
 
 impl LayeredOverrides {
@@ -527,22 +628,6 @@ impl LayeredOverrides {
     pub fn data(values: Option<&Value>) -> Self {
         let mut overrides = Self::new();
         overrides.push(OverrideOrigin::Data, values);
-        overrides
-    }
-
-    /// A `proxy.with:` overlay (with any pending `retry.with:` over it) as
-    /// data, each key naming the action that supplied it.
-    ///
-    /// A `null` overlay value removes the key from the target's frontmatter
-    /// instead (the CLI's `merge_frontmatter_overlay`) and contributes no
-    /// override.
-    pub fn proxy_overlay(overlay: &super::AnchoredOverlay) -> Self {
-        let mut overrides = Self::new();
-        for (key, value) in overlay.values() {
-            if let Some(supplier) = overlay.supplier(key) {
-                overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier);
-            }
-        }
         overrides
     }
 
@@ -567,7 +652,7 @@ impl LayeredOverrides {
             .filter(|key| values.contains_key(*key))
             .cloned()
             .collect();
-        Self { values, data_keys, suppliers: BTreeMap::new(), sequence_value: None }
+        Self { values, data_keys, suppliers: BTreeMap::new(), sequence_value: None, files: Default::default() }
     }
 
     /// Layer every key of `layer` on top: each replaces any earlier value and
@@ -588,6 +673,8 @@ impl LayeredOverrides {
             if let Some(supplier) = other.suppliers.get(key) {
                 self.suppliers.insert(key.clone(), supplier.clone());
             }
+            let path = [darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())];
+            self.files.replace(&path, other.files.select(&path));
         }
     }
 
@@ -599,6 +686,7 @@ impl LayeredOverrides {
             OverrideOrigin::Data => self.data_keys.insert(key.clone()),
         };
         self.suppliers.remove(&key);
+        self.files.remove_subtree(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
         self.values.insert(key, value);
     }
 
@@ -606,6 +694,33 @@ impl LayeredOverrides {
     pub fn insert_supplied(&mut self, origin: OverrideOrigin, key: String, value: Value, supplier: Supplier) {
         self.insert(origin, key.clone(), value);
         self.suppliers.insert(key, supplier);
+    }
+
+    /// [`insert_supplied`](Self::insert_supplied) of a value that copied
+    /// `files` (keyed from the value) whole.
+    pub fn insert_bound(
+        &mut self,
+        origin: OverrideOrigin,
+        key: String,
+        value: Value,
+        supplier: Supplier,
+        files: darkmatter::markdown::compose::FileValueBindings,
+    ) {
+        self.insert_supplied(origin, key.clone(), value, supplier);
+        self.files.replace(&[darkmatter::markdown::compose::ValuePathSegment::Key(key)], files);
+    }
+
+    /// The files the values copied whole, keyed from the frontmatter root.
+    pub fn files(&self) -> &darkmatter::markdown::compose::FileValueBindings {
+        &self.files
+    }
+
+    /// These overrides with `files` bound under the keys they still hold.
+    #[must_use]
+    pub fn with_files(mut self, mut files: darkmatter::markdown::compose::FileValueBindings) -> Self {
+        files.retain(|path, _| matches!(path.first(), Some(darkmatter::markdown::compose::ValuePathSegment::Key(key)) if self.values.contains_key(key)));
+        self.files = files;
+        self
     }
 
     /// The suppliers named for keys of these overrides.
@@ -708,7 +823,8 @@ pub fn layered_set_overrides(
     let mut merged = base;
     if let Some(runtime) = runtime {
         for (key, value) in &runtime.mutations {
-            merged.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), runtime_set_supplier());
+            let bound = runtime.mutation_files.select(&[darkmatter::markdown::compose::ValuePathSegment::Key(key.clone())]);
+            merged.insert_bound(OverrideOrigin::Data, key.clone(), value.clone(), runtime_set_supplier(), bound);
         }
     }
     let mut seq = reserved_overlay.and_then(|overlay| overlay.get("seq")).cloned()

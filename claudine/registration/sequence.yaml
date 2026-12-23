@@ -6,7 +6,10 @@
 # depth and the resolver stores each once as a definition. Every container
 # event is typed with the same family as the document's event of that name:
 # `initialize` with `initialize-stack`, `cancelled` with `cancelled-stack`, and
-# the others with `stack`. The task parser accepts unlimited nesting, and the
+# the others with `stack`. Each is a stack root, so a container event, like a
+# document's, is a list, a dictionary, or one call (`finalize: info('done')`),
+# while its `then`/`else` bodies take the family's branch type, which admits
+# no call. The task parser accepts unlimited nesting, and the
 # schema adds no container-depth limit; each event stack starts its own
 # conditional-depth count, which the lifecycle parser checks.
 #
@@ -53,7 +56,7 @@ types:
                 sequence: template
         name: "string(not-empty) -> the step or leg name"
         when: "expression -> the task's guard, a condition read at the task's turn; false skips the task"
-        with: "object -> the frontmatter values this task defines for what it runs, above the caller's"
+        with: "object -> the frontmatter values this task passes to what it runs, each replacing its whole key: above the target's own values and the caller's state, below command-line setters; a `null` entry clears the key so only a fallback can fill it"
         default-values: "object -> fallback frontmatter values for what this task runs, used only where nothing higher sets the key"
         compose: "string(no-coerce) -> a Markdown compose document, run with `compose`"
         inline-compose: "string(no-coerce) -> a Markdown inline-compose document, run with `inline-compose`"

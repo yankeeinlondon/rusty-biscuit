@@ -212,8 +212,8 @@ pub(crate) struct LaunchRebuildIntent {
     /// document's own `model:` names one and the rebuild keeps
     /// [`Self::fallback_provider`] — the model counterpart of that field.
     ///
-    /// A sequence task carries a review-screen or enclosing-document model
-    /// here, which the launched document cannot re-derive. It must never hold a model the
+    /// A sequence task carries a review-screen or inherited model here,
+    /// which the launched document cannot re-derive. It must never hold a model the
     /// launched document's own frontmatter chose: that one is re-derived from
     /// each refreshed read, so a retry after `model:` is removed drops it.
     pub(crate) fallback_model: Option<(String, ModelResolutionReason)>,
@@ -533,7 +533,7 @@ fn select_rebuilt_provider(
     source_path: Option<&Path>,
 ) -> Result<Provider, crate::commands::wrap::launch_plan::LaunchPlanError> {
     provider_from_hints(intent, &document.selection_hints, source_path).map_err(|error| {
-        crate::commands::wrap::launch_plan::LaunchPlanError::ProviderUnavailable(Box::new(error))
+        crate::commands::wrap::launch_plan::LaunchPlanError::ProviderUnavailable(Box::new(error.capture_user_event()))
     })
 }
 
@@ -697,8 +697,8 @@ fn resolve_launch_model(
 /// under `target`.
 ///
 /// A model present in the launched document is re-derived on each fresh read.
-/// A sequence's enclosing-document fallback is retained when the launched
-/// document supplied no model, as are review choices and caller/environment
+/// A model the task inherited is retained when the launched document
+/// supplied no model, as are review choices and caller/environment
 /// decisions. Preflight predictions are never an immutable document model.
 pub(crate) fn planned_fallback_model(
     target: &claudine::composition::ResolvedExecutionTarget,

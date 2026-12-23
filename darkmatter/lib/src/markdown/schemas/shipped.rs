@@ -1,8 +1,9 @@
 //! Darkmatter's shipped artifact: the prepared form of its compiled-in
 //! schema sources.
 //!
-//! Darkmatter compiles in its global catalog with its partials and Content
-//! Policy's editor schema (the documents of [`super::shipped_sources`]), the
+//! Darkmatter compiles in its globals' namespace files, the partials they
+//! import and Content Policy's editor schema (the documents of
+//! [`super::shipped_sources`]), the
 //! YAML document-kind definitions ([`kind_definition_documents`]: the library's
 //! `ENVELOPE_DEFINITIONS`, then Darkmatter's own `list.yaml`), the
 //! side-effect catalog (`mutations.yaml`), and the
@@ -24,9 +25,9 @@
 //!
 //! | View | Consumer | Fallback |
 //! | --- | --- | --- |
-//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog resolved from its compiled-in text |
+//! | [`Registry::global_catalog`] | [`GlobalCatalog::darkmatter`] | the catalog assembled from its compiled-in namespace files |
 //! | baseline | the runtime baseline in [`super`] | the catalog's `fm`, lowered |
-//! | [`Registry::inline_baseline`] | [`super::darkmatter_base_schema`] | the `fm` declaration resolved inline |
+//! | [`Registry::inline_baseline`] | [`super::darkmatter_base_schema`] | the `fm` namespace resolved inline |
 //! | kind definitions | [`super::yaml_documents::kind_host`] | each definition prepared from its text |
 //! | [`Registry::function_catalog`] | `expression_function_catalog` | `functions.yaml` loaded |
 //! | [`Registry::effect_catalog`] | `effect_function_catalog` | `mutations.yaml` loaded |
@@ -48,7 +49,7 @@ use simplified_schema::shipped::{
 };
 use simplified_schema::{DefinitionTable, SchemaDigest, SchemaRoot, SchemaSourceId};
 
-use super::catalog::{DARKMATTER_CATALOG_PATH, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord};
+use super::catalog::{DARKMATTER_CATALOG_IDENTITY, DARKMATTER_GLOBALS, GlobalCatalog, GlobalCatalogRecord};
 use super::embedded::{self, SHIPPED};
 use simplified_schema::envelope::ENVELOPE_DEFINITIONS;
 use simplified_schema::yaml_documents::{KindRegistry, ShippedDefinition, prepare_shipped, prepare_shipped_definitions_from};
@@ -62,7 +63,7 @@ pub const OWNER: &str = "darkmatter";
 /// what the shipped sources prepare to (catalog resolution, baseline
 /// lowering, kind-definition or function-catalog loading, a record's shape),
 /// then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 7;
+pub const PREPARATION_REVISION: u32 = 10;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "darkmatter/lib/generated/shipped.json";
@@ -77,7 +78,7 @@ pub const ARTIFACT: &[u8] = include_bytes!("../../../generated/shipped.json");
 /// Where the reserved namespace's partials live; a shipped document under
 /// this folder is served as `Name@darkmatter:<stem>`, and one outside it only
 /// through an alias (`embedded::SHIPPED_ALIASES`).
-const PARTIALS: &str = "darkmatter/schemas/partials/";
+const PARTIALS: &str = "darkmatter/registration/partials/";
 
 /// Every shipped `kind: yaml-schema` definition, in the order the artifact
 /// records them: the library's `ENVELOPE_DEFINITIONS`, then Darkmatter's own
@@ -89,18 +90,19 @@ pub fn kind_definition_documents() -> &'static [EmbeddedDocument<'static>] {
 }
 
 /// Every compiled-in text Darkmatter's preparation reads, by virtual path:
-/// the documents of [`super::shipped_sources`], the kind definitions
+/// the globals' namespace files, the documents of
+/// [`super::shipped_sources`], the kind definitions
 /// ([`kind_definition_documents`]), the callable catalogs `functions.yaml` and
 /// `mutations.yaml`, and the
 /// expression catalog's file-form examples under
-/// `darkmatter/schemas/partials/function-examples/`.
+/// `darkmatter/registration/partials/function-examples/`.
 pub fn sources() -> &'static [EmbeddedDocument<'static>] {
     static EXAMPLE_PATHS: OnceLock<Vec<String>> = OnceLock::new();
     static SOURCES: OnceLock<Vec<EmbeddedDocument<'static>>> = OnceLock::new();
     SOURCES.get_or_init(|| {
         let example_paths =
             EXAMPLE_PATHS.get_or_init(|| functions::EXAMPLE_FILES.iter().map(|(key, _)| format!("{PARTIALS}{key}")).collect());
-        let mut documents = SHIPPED.to_vec();
+        let mut documents = [embedded::NAMESPACES, SHIPPED].concat();
         documents.extend_from_slice(kind_definition_documents());
         // The two callable catalogs are read only by their own reader, never
         // served as `Name@darkmatter:<stem>` imports.
@@ -143,7 +145,7 @@ fn is_alias_target(path: &str) -> bool {
 pub struct DarkmatterPayload {
     /// The named types the reserved `darkmatter:` namespace serves.
     pub named_types: NamedTypesRecord,
-    /// The global catalog, `darkmatter/schemas/darkmatter.yaml`, resolved.
+    /// The global catalog, assembled from its namespace files.
     pub catalog: GlobalCatalogRecord,
     /// The runtime baseline (the catalog's `fm`) lowered to JSON Schema, with
     /// its canonical validator-cache digest; its typed form is the catalog
@@ -480,8 +482,22 @@ fn accept_named_types(acceptance: &Acceptance<'_>, named_types: NamedTypesRecord
 }
 
 fn accept_catalog(_: &Acceptance<'_>, catalog: GlobalCatalogRecord) -> Result<GlobalCatalog, RecordError> {
-    if catalog.identity != DARKMATTER_CATALOG_PATH {
+    if catalog.identity != DARKMATTER_CATALOG_IDENTITY {
         return Err(RecordError::new("/identity", format!("`{}` is not the global catalog", catalog.identity)));
+    }
+    // Decided before `from_record` compares `current` with `ctx`, so a bad
+    // `ctx` annotation is reported at its member, not as a shape mismatch;
+    // the stored list itself is admitted first.
+    for (index, global) in catalog.globals.iter().enumerate() {
+        super::catalog::admit_categories(global, &format!("/globals/{index}"))?;
+        let shape = super::catalog::shape_of(&global.definition, &global.definitions);
+        super::builtin_namespaces::category_verdict(&global.name, shape, global.categories.as_deref()).map_err(|fault| {
+            let at = match fault.member() {
+                Some(_) => format!("/globals/{index}/definition"),
+                None => format!("/globals/{index}/categories"),
+            };
+            RecordError::new(at, format!("`{}` {fault}", global.name))
+        })?;
     }
     GlobalCatalog::from_record(catalog, DARKMATTER_GLOBALS)
 }
@@ -545,6 +561,7 @@ fn accept_kind_definitions(
                 searched: Vec::new(),
                 advisories: Vec::new(),
                 default_files: simplified_schema::resolve::DefaultFiles::new(),
+                contested_defaults: simplified_schema::resolve::ContestedDefaults::new(),
             };
             Ok(ShippedDefinition::accepted(document.path, resolved, record.kinds))
         })
@@ -565,6 +582,7 @@ fn accept_function_catalog(_: &Acceptance<'_>, catalog: FunctionCatalog) -> Resu
 ///
 /// A message naming the first source that does not prepare or check.
 pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> {
+    crate::user_events::contracts::verify_detail_contracts(crate::user_events::catalog::ACTIVE_CLASSIFICATIONS)?;
     let mode = PreparationMode::Uncached(fresh);
     let tables = SHIPPED
         .iter()
@@ -575,7 +593,8 @@ pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> 
         .collect::<Result<Vec<_>, _>>()?;
     let named_types = NamedTypesRecord { inventory: SHIPPED.iter().map(|document| document.path.to_string()).collect(), tables };
 
-    let catalog = GlobalCatalogRecord::prepare(DARKMATTER_CATALOG_PATH, SHIPPED, DARKMATTER_GLOBALS, mode)
+    let catalog = super::builtin_namespaces::built_in(mode)
+        .map(|catalog| GlobalCatalogRecord::of(DARKMATTER_CATALOG_IDENTITY, &catalog))
         .map_err(|error| error.to_string())?;
     let (schema, definitions) = GlobalCatalog::from_record(catalog.clone(), DARKMATTER_GLOBALS)
         .map_err(|error| format!("the global catalog record does not rebuild: {}", error.message))?
@@ -585,7 +604,7 @@ pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> 
         .map_err(|error| format!("the baseline does not lower: {error}"))?;
     crate::note_work!(BaselineCheck);
     simplified_schema::resolve::validate_baseline_schema(&baseline).map_err(|error| error.to_string())?;
-    let inline_baseline = super::catalog::darkmatter_inline_baseline_with_mode(mode)
+    let inline_baseline = super::builtin_namespaces::inline_baseline(mode)
         .map_err(|reason| format!("the inline baseline does not resolve: {reason}"))?;
 
     let documents = kind_definition_documents();

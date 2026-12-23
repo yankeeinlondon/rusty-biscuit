@@ -155,9 +155,41 @@ pub(crate) struct FactsNameConflict {
     pub(crate) later: FactsNameSite,
 }
 
+/// Why a function has no usable facts, as the class of repair it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FactsCause {
+    Absent,
+    Unreadable,
+    /// The file as a whole is not the artifact's shape.
+    Malformed,
+    UnknownFormatVersion,
+    /// The artifact was generated from another revision of the catalog.
+    StaleCatalog,
+    MissingEntry,
+    InvalidEntry,
+    NameConflict,
+}
+
+impl FactsCause {
+    pub(crate) const fn token(self) -> &'static str {
+        match self {
+            Self::Absent => "artifact_absent",
+            Self::Unreadable => "artifact_unreadable",
+            Self::Malformed => "artifact_malformed",
+            Self::UnknownFormatVersion => "unknown_format_version",
+            Self::StaleCatalog => "stale_catalog",
+            Self::MissingEntry => "missing_entry",
+            Self::InvalidEntry => "invalid_entry",
+            Self::NameConflict => "name_conflict",
+        }
+    }
+}
+
 pub(crate) struct AnalysisSites {
     /// Positions inside the facts file for structural or binding failures.
     pub(crate) failures: HashMap<String, ReasonSite>,
+    /// Every incomplete function's cause, by canonical name.
+    pub(crate) causes: HashMap<String, FactsCause>,
     /// A name conflict can involve the facts file, catalog or built-in source.
     pub(crate) conflict: Option<FactsNameConflict>,
 }
@@ -175,8 +207,9 @@ pub(crate) fn analysis_only_sited(
     let names = catalog.function_names();
     validate_names(names.iter().map(|name| (*name, &[][..]))).map_err(NameConflict::into_error)?;
     let file = format!("the facts artifact `{}`", facts_path.display());
-    let mut sites = AnalysisSites { failures: HashMap::new(), conflict: None };
+    let mut sites = AnalysisSites { failures: HashMap::new(), causes: HashMap::new(), conflict: None };
     let mut fail = |name: &str, fault: Fault| {
+        sites.causes.insert(name.to_string(), fault.cause);
         if let Some(site) = fault.site {
             sites.failures.insert(name.to_string(), site);
         }
@@ -190,7 +223,7 @@ pub(crate) fn analysis_only_sited(
         Ok(entries) => names
             .iter()
             .map(|name| match entries.get(*name) {
-                None => fail(name, Pointer::root().join("functions").fault("the facts artifact has no entry for it")),
+                None => fail(name, Pointer::root().join("functions").fault("the facts artifact has no entry for it").because(FactsCause::MissingEntry)),
                 Some(entry) => match rebuild(&catalog, name, entry) {
                     Ok((aliases, registration)) => HostFunction {
                         canonical: (*name).to_string(),
@@ -200,7 +233,7 @@ pub(crate) fn analysis_only_sited(
                             handler: None,
                         },
                     },
-                    Err(fault) => fail(name, fault.prefixed("its facts artifact entry")),
+                    Err(fault) => fail(name, fault.prefixed("its facts artifact entry").because(FactsCause::InvalidEntry)),
                 },
             })
             .collect(),
@@ -218,6 +251,7 @@ pub(crate) fn analysis_only_sited(
             });
             let error = conflict.into_error();
             let reason = format!("{file} is invalid: {error}");
+            sites.causes = names.iter().map(|name| ((*name).to_string(), FactsCause::NameConflict)).collect();
             names.iter().map(|name| incomplete(name, reason.clone())).collect()
         }
     };
@@ -317,6 +351,7 @@ pub(crate) fn sorted(value: Value) -> Value {
 struct Fault {
     reason: String,
     site: Option<ReasonSite>,
+    cause: FactsCause,
 }
 
 impl Fault {
@@ -324,6 +359,10 @@ impl Fault {
     /// `…``, `its facts artifact entry`).
     fn prefixed(self, subject: &str) -> Self {
         Self { reason: format!("{subject} {}", self.reason), ..self }
+    }
+
+    fn because(self, cause: FactsCause) -> Self {
+        Self { cause, ..self }
     }
 }
 
@@ -347,7 +386,7 @@ impl Pointer {
     }
 
     fn fault(&self, reason: impl Into<String>) -> Fault {
-        Fault { reason: reason.into(), site: Some(self.site()) }
+        Fault { reason: reason.into(), site: Some(self.site()), cause: FactsCause::Malformed }
     }
 }
 
@@ -384,12 +423,7 @@ fn known(object: &Map<String, Value>, fields: &[&str], owner: Option<&str>, at: 
 
 /// The strict parser's refusal, at its own line and byte column.
 fn parsed(text: &str) -> Result<Value, Fault> {
-    crate::strict_json::parse(text).map_err(|error| {
-        let (crate::strict_json::StrictJsonError::Invalid(cause) | crate::strict_json::StrictJsonError::Trailing(cause)) = &error;
-        // `serde_json` reports line 0 only for an error that has no position.
-        let site = (cause.line() > 0).then(|| ReasonSite::Position(cause.line(), cause.column()));
-        Fault { reason: error.to_string(), site }
-    })
+    parse_strict_sited(text).map_err(|(reason, site)| Fault { reason, site, cause: FactsCause::Malformed })
 }
 
 /// The artifact's `functions` map, after every whole-file check; `Err` is
@@ -400,11 +434,11 @@ fn read_entries(
     names: &[&str],
     artifact: FactsArtifact<'_>,
 ) -> Result<Map<String, Value>, Fault> {
-    let unplaced = |reason: String| Fault { reason, site: None };
+    let unplaced = |reason: String, cause| Fault { reason, site: None, cause };
     let text = match artifact {
         FactsArtifact::Text(text) => text,
-        FactsArtifact::Absent => return Err(unplaced("is absent".to_string())),
-        FactsArtifact::Unreadable(error) => return Err(unplaced(format!("cannot be read: {error}"))),
+        FactsArtifact::Absent => return Err(unplaced("is absent".to_string(), FactsCause::Absent)),
+        FactsArtifact::Unreadable(error) => return Err(unplaced(format!("cannot be read: {error}"), FactsCause::Unreadable)),
     };
     let root_at = Pointer::root();
     let root = parsed(text)?;
@@ -419,7 +453,7 @@ fn read_entries(
         Some(other) => {
             return Err(version_at.fault(format!(
                 "has unknown `format_version` {other}; this reader understands {FACTS_ARTIFACT_FORMAT_VERSION}"
-            )));
+            )).because(FactsCause::UnknownFormatVersion));
         }
         None => return Err(version_at.fault(format!("has `format_version` {} instead of an integer", describe(version)))),
     }
@@ -429,7 +463,7 @@ fn read_entries(
         return Err(hash_at.fault(format!(
             "records catalog hash `{hash}`, but the loaded catalog's hash is `{}`; regenerate the artifact",
             catalog.version()
-        )));
+        )).because(FactsCause::StaleCatalog));
     }
     let functions_at = root_at.join("functions");
     let functions = need(&root, "functions", None, &root_at)?;
@@ -731,9 +765,8 @@ fn position(value: &Value, field: &str) -> Result<usize, String> {
 
 // ── where a reason points ───────────────────────────────────────────────────
 
-/// What an artifact reader's refusal is about in the artifact's text: the
-/// facts reader records it as it judges, the lifecycle reader
-/// ([`crate::lifecycle::host_profile`]) through [`reason_site`].
+/// What an artifact reader's refusal is about in the artifact's text. Both
+/// readers record it as they judge; neither reads it back from a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReasonSite {
     /// The value at these JSON pointer segments; an absent field is reported
@@ -743,49 +776,9 @@ pub(crate) enum ReasonSite {
     Position(usize, usize),
 }
 
-/// Where `reason`, a reason of the lifecycle artifact reader without its
-/// leading file phrase, is about: the inverse of the field-naming forms it
-/// writes with the helpers above (`has no `x` field`, `has `events[0].name`
-/// a number instead of a string`, `records catalog hash …`). `None` for a
-/// reason naming no field (a registration the registry refuses).
-pub(crate) fn reason_site(reason: &str) -> Option<ReasonSite> {
-    if reason.starts_with("is not valid JSON") || reason.starts_with("has content after its JSON value") {
-        // `serde_json` ends its message with ` at line L column C`.
-        let (_, at) = reason.rsplit_once(" at line ")?;
-        let (line, column) = at.split_once(" column ")?;
-        return Some(ReasonSite::Position(line.trim().parse().ok()?, column.trim().parse().ok()?));
-    }
-    let ticked: Vec<&str> = reason.split('`').skip(1).step_by(2).collect();
-    let field = |text: &str| ReasonSite::Field(field_segments(text));
-    let first = ticked.first().copied();
-    let site = if reason.starts_with("is ") {
-        ReasonSite::Field(Vec::new())
-    } else if reason.starts_with("records catalog hash") {
-        field("catalog_hash")
-    } else if reason.starts_with("binds host global") {
-        field(ticked.get(1)?)
-    } else if reason.starts_with("gives Darkmatter event") {
-        field(ticked.last()?)
-    } else if reason.starts_with("lists Darkmatter event") || reason.starts_with("does not list every Darkmatter event") {
-        field("events")
-    } else if reason.starts_with("has unknown field") {
-        field(first?)
-    } else if let Some(owner) = reason.strip_prefix('`').and_then(|rest| rest.split_once("` has unknown field `")) {
-        ReasonSite::Field([field_segments(owner.0), field_segments(owner.1.trim_end_matches('`'))].concat())
-    } else if reason.starts_with("has no `") {
-        let mut segments = field_segments(first?);
-        segments.pop();
-        ReasonSite::Field(segments)
-    } else if reason.starts_with("has `") || reason.starts_with("has unknown `") {
-        field(first?.split(':').next().unwrap_or_default())
-    } else {
-        return None;
-    };
-    Some(site)
-}
-
-/// `events[0].globals.declarations[1].root` as pointer segments.
-fn field_segments(field: &str) -> Vec<String> {
+/// `events[0].globals.declarations[1].root`, the path a reader names a field
+/// by, as pointer segments; the empty path is the root.
+pub(crate) fn field_segments(field: &str) -> Vec<String> {
     let mut segments = Vec::new();
     for part in field.split('.') {
         let (name, mut indexes) = part.split_once('[').map_or((part, ""), |(name, rest)| (name, rest));
@@ -803,43 +796,21 @@ fn field_segments(field: &str) -> Vec<String> {
 // ── strict JSON ─────────────────────────────────────────────────────────────
 
 /// Parses `text` as one JSON value, rejecting a duplicate object key
-/// (`serde_json` keeps the last) and anything after the value. `Err`
-/// completes a sentence naming the artifact ("the lifecycle artifact `…` …").
-pub(crate) fn parse_strict(text: &str) -> Result<Value, String> {
-    crate::strict_json::parse(text).map_err(|error| error.to_string())
+/// (`serde_json` keeps the last) and anything after the value. `Err` is the
+/// reason, completing a sentence naming the artifact ("the lifecycle
+/// artifact `…` …"), and the parser's own line and byte column.
+pub(crate) fn parse_strict_sited(text: &str) -> Result<Value, (String, Option<ReasonSite>)> {
+    crate::strict_json::parse(text).map_err(|error| {
+        let (crate::strict_json::StrictJsonError::Invalid(cause) | crate::strict_json::StrictJsonError::Trailing(cause)) = &error;
+        // `serde_json` reports line 0 only for an error that has no position.
+        let site = (cause.line() > 0).then(|| ReasonSite::Position(cause.line(), cause.column()));
+        (error.to_string(), site)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_field_naming_reason_form_points_at_its_field() {
-        let field = |segments: &[&str]| Some(ReasonSite::Field(segments.iter().map(|segment| (*segment).to_string()).collect()));
-        for (reason, expected) in [
-            ("is not valid JSON: EOF while parsing an object at line 3 column 1", Some(ReasonSite::Position(3, 1))),
-            ("has content after its JSON value: trailing characters at line 1 column 4", Some(ReasonSite::Position(1, 4))),
-            ("is an array instead of an object", field(&[])),
-            ("has no `format_version` field", field(&[])),
-            ("has no `outcome_pair` field (write `null` for none)", field(&[])),
-            ("has no `events[2].globals` field", field(&["events", "2"])),
-            ("has no `events[0].position` for host event `x`", field(&["events", "0"])),
-            ("has `effects: null`", field(&["effects"])),
-            ("has `events[0].globals.declarations[1].root` a number instead of a string", field(&["events", "0", "globals", "declarations", "1", "root"])),
-            ("has `outcome_pair.downgrades[0][1]` a number instead of a string", field(&["outcome_pair", "downgrades", "0", "1"])),
-            ("has unknown field `extra`", field(&["extra"])),
-            ("`events[1]` has unknown field `extra`", field(&["events", "1", "extra"])),
-            ("has unknown `format_version` 3; this reader understands 2", field(&["format_version"])),
-            ("records catalog hash `00`, but the loaded catalog's hash is `11`; regenerate the artifact", field(&["catalog_hash"])),
-            ("binds host global `stray` (`host_globals[1]`), which no namespace of the host's catalog declares", field(&["host_globals", "1"])),
-            ("gives Darkmatter event `composed` a position or role at `events[3]`", field(&["events", "3"])),
-            ("lists Darkmatter event `composed` twice", field(&["events"])),
-            ("does not list every Darkmatter event", field(&["events"])),
-            ("records a registration the registry refuses: boom", None),
-        ] {
-            assert_eq!(reason_site(reason), expected, "{reason}");
-        }
-    }
 
     const CATALOG: &str = "kind: expression-schema\ncategories:\n  - Project\ntypes:\n  pick: |-\n    function(parameters(value: unknown); returns(boolean); category(Project))\n";
 
@@ -920,14 +891,18 @@ mod tests {
 
     #[test]
     fn the_strict_parser_rejects_duplicate_keys_at_any_depth_and_trailing_content() {
-        assert_eq!(parse_strict(r#"{"a": {"b": 1}}"#), Ok(json!({"a": {"b": 1}})));
+        assert_eq!(parse_strict_sited(r#"{"a": {"b": 1}}"#), Ok(json!({"a": {"b": 1}})));
         for text in [r#"{"a": 1, "a": 2}"#, r#"{"a": {"b": 1, "b": 1}}"#, r#"[{"x": 1, "x": 1}]"#] {
-            let error = parse_strict(text).unwrap_err();
+            let (error, _) = parse_strict_sited(text).unwrap_err();
             assert!(error.contains("duplicate key"), "{text}: {error}");
         }
-        assert!(parse_strict("{} {}").unwrap_err().contains("after its JSON value"));
-        assert!(parse_strict("{").unwrap_err().contains("not valid JSON"));
-        assert_eq!(parse_strict(" {}\n\n"), Ok(json!({})));
+        let (trailing, at) = parse_strict_sited("{} {}").unwrap_err();
+        assert!(trailing.contains("after its JSON value"), "{trailing}");
+        assert_eq!(at, Some(ReasonSite::Position(1, 4)), "the parser's own position, not one read from its message");
+        let (invalid, at) = parse_strict_sited("{\n\n").unwrap_err();
+        assert!(invalid.contains("not valid JSON"), "{invalid}");
+        assert_eq!(at, Some(ReasonSite::Position(3, 0)));
+        assert_eq!(parse_strict_sited(" {}\n\n"), Ok(json!({})));
     }
 
     #[test]

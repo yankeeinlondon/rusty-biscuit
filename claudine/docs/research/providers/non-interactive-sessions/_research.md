@@ -25,7 +25,7 @@ success:
           - message: "🎉  the **Non-Interactive Sessions** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Non-Interactive Sessions research on **{{seq.name}}** failed to complete!"
-    warn: "The Non-Interactive Sessions research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Non-Interactive Sessions research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Non-Interactive Session Research on {{seq.name}}
 

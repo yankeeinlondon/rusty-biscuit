@@ -1,74 +1,12 @@
-//! Diagnostic facets — the handleable classification contract.
+//! Typed diagnostic selection and the retained snapshot wire contract.
 //!
-//! This module is the **handling** counterpart to biscuit-terminal's
-//! [`BlockError`] **rendering** contract. Where `BlockError` structures an
-//! error so a *human reads* it well, [`Diagnostic`] structures the same typed
-//! error so a *program reacts* to it well — a Rust caller or a prompt-document
-//! author writing a `when:` clause. The two are one chain, not two: `Diagnostic`
-//! is a **supertrait** of `BlockError`, so render and classify resolve through
-//! one walk — [`select_effective_diagnostic`], whose rule is role-based (the
-//! first [`Semantic`](DiagnosticRole::Semantic) diagnostic wins; a chain of only
-//! [`Transparent`](DiagnosticRole::Transparent) wrappers falls through to its
-//! deepest candidate). See
-//! `claudine/features/_completed/2026-06-28-real-errors/error-structure.md` §2
-//! and §6 for the model, and `docs/topics/error-architecture.md` for the seam.
+//! [`Diagnostic`] and [`BlockError`] identify the same typed failure in an
+//! error chain. [`DiagnosticSnapshot`] preserves its historical facets for
+//! persistence and wire consumers. Public reports and lifecycle handlers use
+//! the finished classified occurrence supplied by [`user_events`], including
+//! its original observation time and immediate cause.
 //!
-//! Every handleable error exposes five facets plus a default-derived severity:
-//!
-//! - [`category`](Diagnostic::category) — coarse domain (closed enum, 12 values)
-//! - [`code`](Diagnostic::code) — stable dotted id, the public API contract
-//! - [`disposition`](Diagnostic::disposition) — generic strategy (the reuse enabler)
-//! - [`origin`](Diagnostic::origin) — who must remediate
-//! - [`detail`](Diagnostic::detail) — typed instance payload, projected to `err.detail.*`
-//! - [`severity`](Diagnostic::severity) — operator-facing, defaulted from disposition
-//!
-//! The closed facet enums live in [`facets`]; the locked code catalog (the
-//! single source of truth `claudine errors` introspects) lives in [`registry`].
-//! [`discovery`] decides *which* error in a chain answers those questions, and
-//! [`snapshot`] projects the answer once for anything that leaves the process.
-//!
-//! ## Wired implementations
-//!
-//! The concrete `Diagnostic` projections are live:
-//!
-//! - [`CompositionError`] projects every composition code. For
-//!   `composition.invalid_file_reference` it supplies the wrapper context
-//!   (`source_path`, `property`, `event`) and merges whichever resolver path
-//!   reached its `#[source]`. The shared `biscuit-file`/harness resolver
-//!   populates `failure` on both arms; when its probe ran it additionally
-//!   projects authored `kind`, `effective_kind`, `repository_root`, and the
-//!   ordered `candidates` from the retained plan, including on an I/O failure.
-//!   When no probe ran (`HarnessError::FileReferenceUnresolvable`, e.g. a
-//!   syntactically-invalid reference) those four stay `null`. The legacy
-//!   lower-layer path through `FileReferenceDiagnostic` (the
-//!   markdown-interpolation arm) continues to supply the original five
-//!   fields (`reference`, `kind`, `base_dir`, `suggestions`, `fallback_dir`)
-//!   and reserves the seven additions as `null`. Values come from typed data,
-//!   never back-derived from `Display` (spec §D3).
-//! - [`ClaudineError`] and [`HarnessError`] project the top-level Claudine,
-//!   provider, io, config, and usage surface, so lifecycle `err.*` exposes
-//!   their facets via [`LifecycleErrorInfo::from_claudine_error`] /
-//!   [`from_harness_error`].
-//! - Provider / cap / timeout / runaway failures arrive at the lifecycle `err`
-//!   global as a synthesized `error_kind` string rather than a typed error;
-//!   [`code_for_error_kind`] maps that label to its locked code so
-//!   [`LifecycleErrorInfo::from_action_failure`] still projects the full facet
-//!   surface. The per-instance values are unknowable from a label, so every
-//!   declared `detail` key projects `null` — but the object stays
-//!   catalog-shaped, because a registered code must never carry a *top-level*
-//!   `null` detail.
-//!
-//! Every one of those constructors resolves through [`select_effective_diagnostic`],
-//! the same walk `claudine-cli`'s error walker renders through and
-//! [`DiagnosticSnapshot`] serializes through. That shared seam is what stops a
-//! route from classifying one cause while rendering another.
-//!
-//! [`CompositionError`]: crate::composition::CompositionError
-//! [`ClaudineError`]: crate::error::ClaudineError
-//! [`HarnessError`]: crate::harness::error::HarnessError
-//! [`LifecycleErrorInfo::from_claudine_error`]: crate::composition::lifecycle_context::LifecycleErrorInfoExt::from_claudine_error
-//! [`from_harness_error`]: crate::composition::lifecycle_context::LifecycleErrorInfoExt::from_harness_error
-//! [`LifecycleErrorInfo::from_action_failure`]: crate::composition::lifecycle_context::LifecycleErrorInfoExt::from_action_failure
+//! See `claudine/docs/topics/error-architecture.md` for the delivery boundary.
 
 mod discovery;
 mod error_kind;
@@ -76,6 +14,9 @@ mod facets;
 mod registry;
 mod restored;
 mod snapshot;
+
+/// Typed execution observations retained beside compatibility diagnostics.
+pub mod user_events;
 
 pub use discovery::{
     DiagnosticRole, EffectiveDiagnostic, MAX_SELECTION_DEPTH, as_diagnostic, next_registered_cause,
@@ -99,7 +40,7 @@ use biscuit_terminal::errors::BlockError;
 
 use crate::stream::badges::BadgeCategory;
 
-/// The faceted classification an error exposes for *handling*.
+/// Internal facets used for typed error selection and diagnostic snapshots.
 ///
 /// A supertrait of [`BlockError`]: an implementor is simultaneously renderable
 /// (human-facing) and classifiable (program-facing) from one typed cause. A
@@ -107,15 +48,13 @@ use crate::stream::badges::BadgeCategory;
 /// that deliberately classifies (e.g. "this stream error *is* a plan cap")
 /// owns its facets and does not delegate (error-structure §6).
 ///
-/// The facet strings ([`Category::as_str`], [`code`](Self::code), etc.) are a
-/// versioned public contract — see [`registry`] for the locked catalog and its
-/// additive-only evolution rule.
+/// Public lifecycle handlers read a finished user event instead. These facets
+/// retain the persisted diagnostic snapshot contract.
 pub trait Diagnostic: BlockError {
     /// Coarse domain. Must equal the prefix of [`code`](Self::code).
     fn category(&self) -> Category;
 
-    /// Stable dotted code (`cap.plan_limit`). The public API contract; should
-    /// be a value present in [`CODES`].
+    /// Dotted snapshot identity, present in [`CODES`].
     fn code(&self) -> &'static str;
 
     /// Generic-strategy facet — what class of response could resolve this.
@@ -124,7 +63,7 @@ pub trait Diagnostic: BlockError {
     /// Who must remediate the error.
     fn origin(&self) -> Origin;
 
-    /// Typed instance payload, projected via serde into the `err.detail.*`
+    /// Typed instance payload retained in the diagnostic snapshot's `detail`
     /// namespace (the same structured data the renderer captures — never a
     /// second copy). Defaults to [`Value::Null`] for errors that carry no
     /// per-instance specifics.

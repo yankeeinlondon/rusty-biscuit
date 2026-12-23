@@ -129,6 +129,68 @@ fn an_undeclared_type_in_a_namespace_is_a_declaration_problem_not_a_target_refus
     assert!(token.starts_with("Missing"), "{token:?}");
 }
 
+/// A namespace whose member `unused` shares its name with a private type it
+/// does not use, declared as `declaration`.
+fn namespace_with_unused_type(declaration: &str) -> String {
+    format!("kind: namespace-schema\nnamespace: run\n$schema:\n    unused: string\ntypes:\n    entry: string\n    unused: {declaration}\n")
+}
+
+#[test]
+fn an_unused_namespace_type_that_does_not_resolve_is_located_at_its_declaration() {
+    for declaration in ["strng", "x@./absent.yaml"] {
+        let (problem, token) = kind_check(&namespace_with_unused_type(declaration));
+        assert_eq!(problem.path, "/types/unused", "{problem:?}");
+        assert_eq!(problem.line, Some(7), "{problem:?}");
+        assert_eq!(token.trim_end(), declaration, "{problem:?}");
+    }
+}
+
+/// The resolver records canonical file names; a document opened through
+/// another spelling of its path is still recognized as the one at fault.
+#[test]
+fn an_unused_namespace_import_is_located_through_another_spelling_of_the_path() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(fixture.package().join("sub")).unwrap();
+    let path = fixture.package().join("sub").join("..").join("run.yaml");
+    let outcome = fixture.validate(&path, &namespace_with_unused_type("x@./absent.yaml"));
+    let Ok(YamlOutcome::Validated(validation)) = outcome else { panic!("{outcome:?}") };
+    let paths: Vec<&str> = validation.report.problems.iter().map(|problem| problem.path.as_str()).collect();
+    assert_eq!(paths, ["/types/unused"], "{:?}", validation.report.problems);
+}
+
+#[test]
+fn an_unused_namespace_type_that_resolves_is_accepted() {
+    let fixture = Fixture::new();
+    crate::yaml_kind_registry::write(&fixture.package().join("library.yaml"), "kind: schema\ntypes:\n    x: string\n");
+    for declaration in ["string", "entry@this", "x@./library.yaml"] {
+        let outcome = fixture.validate(&fixture.package().join("run.yaml"), &namespace_with_unused_type(declaration));
+        let Ok(YamlOutcome::Validated(validation)) = outcome else { panic!("{declaration}: {outcome:?}") };
+        assert!(validation.report.valid, "{declaration}: {:?}", validation.report.problems);
+    }
+}
+
+/// Only the whole check judges a type nothing uses; the resolution a host
+/// runs before its own check of every member's declarations does not.
+#[test]
+fn preparing_a_namespace_checks_its_unused_types_and_resolving_it_does_not() {
+    use simplified_schema::resolve::{NamespaceDocumentError, prepare_namespace_document, resolve_namespace_document};
+
+    let fixture = Fixture::new();
+    let path = fixture.package().join("run.yaml");
+    let context = fixture.context(&path, &[]);
+    let shipped = darkmatter::markdown::schemas::shipped_sources();
+    for (declaration, resolves) in [("strng", false), ("x@./absent.yaml", false), ("string", true)] {
+        let text = namespace_with_unused_type(declaration);
+        match prepare_namespace_document(&text, &path, &context, shipped) {
+            Ok(Some(_)) => assert!(resolves, "{declaration}"),
+            Err(NamespaceDocumentError::UnresolvedTypes(_)) => assert!(!resolves, "{declaration}"),
+            other => panic!("{declaration}: {other:?}"),
+        }
+        let resolved = resolve_namespace_document(&text, &path, &context, shipped);
+        assert!(matches!(resolved, Ok(Some(_))), "{declaration}: {resolved:?}");
+    }
+}
+
 #[test]
 fn a_user_kind_has_no_kind_checks() {
     let fixture = Fixture::new();

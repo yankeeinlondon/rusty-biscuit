@@ -1361,7 +1361,7 @@ request):
 | a removed `!` exclusion | dropping `"!&secrets/**"` |
 | `network: deny` → `allow` | |
 | a deleted file or property whose default is wider | `file-read: []` removed |
-| a changed default in a shipped schema | `darkmatter/schemas/darkmatter-config.yaml` |
+| a changed default in a shipped schema | `darkmatter/registration/darkmatter-config.yaml` |
 | a default schema the trusted code cannot read | a renamed type, invalid YAML |
 | any change to the check's own inputs | its code, `ci.yml`, `.github/ci/permission-inputs.json` |
 

@@ -316,7 +316,7 @@ unmapped_native_events: []
 # from lib/src/stream/providers/pi.rs::ERROR_KEYWORDS). Pi is a message-only
 # classifier (no structured error kind), so `kind_buckets` is omitted. Sequence
 # order IS the cascade order (first substring hit wins).
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/model-config/pi.md`.
 # Source root is `~/.pi/agent`, not `~/.pi`. `PI_CODING_AGENT_SESSION_DIR` is a
 # separate, narrower selector for session storage — Pi's analogue of
 # `CODEX_SQLITE_HOME` — and is deliberately not recorded here.

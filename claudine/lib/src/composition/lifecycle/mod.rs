@@ -31,6 +31,7 @@ use std::path::Path;
 use biscuit_speaks::{SpeedLevel, TtsConfig, TtsFailoverStrategy};
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::terminal::Terminal;
+use biscuit_terminal::prelude::TerminalRenderable;
 use darkmatter::lifecycle::LifecycleEffects;
 use tracing::warn;
 
@@ -125,6 +126,23 @@ pub fn reject_incompatible_calls(
     .map_err(CompositionError::from)
 }
 
+/// [`reject_incompatible_calls`] for the events of a sequence or group
+/// written at `site`; `events` is the mapping holding them.
+///
+/// ## Errors
+///
+/// As [`reject_incompatible_calls`], naming the property as `site`'s file
+/// writes it.
+pub(crate) fn reject_incompatible_container_calls(
+    events: &serde_json::Value,
+    site: darkmatter::lifecycle::LifecycleCallSite<'_>,
+    schema: Option<&darkmatter::markdown::schemas::EffectiveSchema>,
+) -> Result<Vec<darkmatter::markdown::compose::ComposeWarning>, CompositionError> {
+    let lifecycle = parse_lifecycle_config(events, site.source_path)?;
+    darkmatter::lifecycle::reject_incompatible_calls_at(events, &lifecycle, site, registry::claudine_registry(), schema)
+        .map_err(CompositionError::from)
+}
+
 /// Check the shape every `with:` shares and return its mapping; see
 /// [`darkmatter::lifecycle::with_mapping_shape`].
 ///
@@ -163,8 +181,8 @@ pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecy
 
 /// Claudine's host lifecycle artifact: its event registry, its parse options
 /// (unknown verbs rejected, the embedded Playa effect names), and every
-/// registered diagnostic code with its `detail` field names
-/// ([`crate::diagnostics::CODES`]), versioned against its namespace
+/// active classified user-event code with its template's `detail` field names,
+/// versioned against its namespace
 /// catalog
 /// ([`darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors`]).
 ///
@@ -188,13 +206,11 @@ pub const LIFECYCLE_ARTIFACT_PATH: &str = "claudine/lib/generated/globals.lifecy
 /// do not prepare.
 pub fn lifecycle_artifact() -> Result<String, String> {
     let catalog = crate::composition::schema::globals::prepare_namespace_catalog()?;
-    let errors: Vec<(&str, &[&str])> =
-        crate::diagnostics::CODES.iter().map(|spec| (spec.code, spec.detail)).collect();
     Ok(darkmatter::lifecycle::host_profile::lifecycle_artifact_with_errors(
         &claudine_parse_options(None, None),
         playa::SoundEffect::all_names(),
         &catalog.hash,
-        &errors,
+        &[],
     ))
 }
 
@@ -454,6 +470,14 @@ pub trait LifecycleEmitter: Sync {
 
     /// Fire a local desktop notification.
     fn emit_notification(&self, title: &str);
+
+    /// Deliver a captured classified occurrence without changing its public facts.
+    fn emit_user_event(&self, _signal: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, term: &Terminal) {
+        if !occurrence.claim_terminal_delivery() { return; }
+        let occurrence = crate::diagnostics::user_events::attributed(occurrence);
+        let entry = darkmatter::user_events::presentation::LogEntry::new(&occurrence, None).with_timestamps(true);
+        crate::render::console::write_stderr_line(&entry.render(term));
+    }
 
     /// Write a styled `Info` status line to stderr.
     ///

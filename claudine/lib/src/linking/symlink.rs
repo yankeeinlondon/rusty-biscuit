@@ -54,26 +54,26 @@ pub fn create_resource_link(
     scope: ResourceScope,
 ) -> Result<LinkResult> {
     let relative = source.strip_prefix(source_root).map_err(|_| {
-        ClaudineError::LinkingError(format!(
+        ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkSourceOutsideRoot).value(biscuit_file::to_forward_slash_string(source)).name(biscuit_file::to_forward_slash_string(source_root)).text(format!(
             "source path {} is not contained within source root {}",
             biscuit_file::to_forward_slash_string(source),
             biscuit_file::to_forward_slash_string(source_root)
-        ))
+        )))
     })?;
 
     if relative.as_os_str().is_empty() {
-        return Err(ClaudineError::LinkingError(format!(
+        return Err(ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkSourceIsRoot).value(biscuit_file::to_forward_slash_string(source)).name(biscuit_file::to_forward_slash_string(source_root)).text(format!(
             "source path {} resolves to an empty relative path beneath {}",
             biscuit_file::to_forward_slash_string(source),
             biscuit_file::to_forward_slash_string(source_root)
-        )));
+        ))));
     }
 
     let dest = dest_root.join(relative);
 
     let parent = dest
         .parent()
-        .ok_or_else(|| ClaudineError::LinkingError("dest has no parent".to_string()))?;
+        .ok_or_else(|| ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkDestinationWithoutParent).text("dest has no parent".to_string())))?;
     fs::create_dir_all(parent)?;
 
     let link_target = match scope {
@@ -156,10 +156,10 @@ pub fn create_skill_link(
     scope: ResourceScope,
 ) -> Result<LinkResult> {
     let source_root = source.parent().ok_or_else(|| {
-        ClaudineError::LinkingError(format!(
+        ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkSourceWithoutParent).value(biscuit_file::to_forward_slash_string(source)).text(format!(
             "source path has no parent: {}",
             biscuit_file::to_forward_slash_string(source)
-        ))
+        )))
     })?;
     create_resource_link(source, source_root, dest_dir, scope)
 }

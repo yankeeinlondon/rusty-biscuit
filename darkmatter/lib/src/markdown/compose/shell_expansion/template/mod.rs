@@ -212,6 +212,28 @@ pub enum TemplateGrammarError {
     Conditional,
 }
 
+impl TemplateGrammarError {
+    /// The snake_case token a user event carries as `detail.grammar`.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::ProgramWordHole => "program_word_hole",
+            Self::RedirectHole => "redirect_hole",
+            Self::Pipe => "pipe",
+            Self::Semicolon => "semicolon",
+            Self::Background => "background",
+            Self::InputRedirect => "input_redirect",
+            Self::ArbitraryRedirect => "arbitrary_redirect",
+            Self::CommandSubstitution => "command_substitution",
+            Self::Unterminated => "unterminated",
+            Self::ControlCharacter => "control_character",
+            Self::InterpolationLiteral => "interpolation_literal",
+            Self::Empty => "empty",
+            Self::Conditional => "conditional",
+        }
+    }
+}
+
 /// A command shape: a template with each hole reduced to its approval type.
 ///
 /// Equality is structural, so two spellings that differ only in whitespace or

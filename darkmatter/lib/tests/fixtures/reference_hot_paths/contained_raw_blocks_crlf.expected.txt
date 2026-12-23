@@ -1,0 +1,119 @@
+records: 10
+[0] id: 0000000000000000:1:2
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\r\n@import \"./quoted.css\";\r\n"}
+    origin.source: Unknown
+    origin.line: 1
+    origin.span: 2..48
+    origin.slice: Some("<STYLE>\r\n> @import \"./quoted.css\";\r\n> </STYLE>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[1] id: 0000000000000000:2:13
+    kind: CssImport
+    target: LocalPath { raw: "./quoted.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 2
+    origin.span: 13..35
+    origin.slice: Some("@import \"./quoted.css\"")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[2] id: 0000000000000000:9:110
+    kind: Image
+    target: LocalPath { raw: "./active-style.png" }
+    attributes: {"alt":"é"}
+    origin.source: Unknown
+    origin.line: 9
+    origin.span: 110..149
+    origin.slice: Some("<img src=\"./active-style.png\" alt=\"é\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[3] id: 0000000000000000:11:155
+    kind: InlineScript
+    target: Inline
+    attributes: {"script_content":"\r\nconst tag = '<img src=\"./inert.png\">';\r\n"}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 155..218
+    origin.slice: Some("<SCRIPT>\r\n  const tag = '<img src=\"./inert.png\">';\r\n  </SCRIPT>")
+    origin.syntax: HtmlScriptTag
+    origin.authored: None
+    origin.section: None
+[4] id: 0000000000000000:19:287
+    kind: Hyperlink
+    target: LocalPath { raw: "./active-script.md" }
+    attributes: {"display":""}
+    origin.source: Unknown
+    origin.line: 19
+    origin.span: 287..316
+    origin.slice: Some("<a href=\"./active-script.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[5] id: 0000000000000000:22:349
+    kind: Hyperlink
+    target: LocalPath { raw: "./in-pre.md" }
+    attributes: {"display":"pre"}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 349..371
+    origin.slice: Some("<a href=\"./in-pre.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[6] id: 0000000000000000:25:432
+    kind: Image
+    target: LocalPath { raw: "./active-pre.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 25
+    origin.span: 432..460
+    origin.slice: Some("<img src=\"./active-pre.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[7] id: 0000000000000000:33:581
+    kind: HtmlVideo
+    target: LocalPath { raw: "./active-textarea.mp4" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 33
+    origin.span: 581..616
+    origin.slice: Some("<video src=\"./active-textarea.mp4\">")
+    origin.syntax: HtmlVideoTag
+    origin.authored: None
+    origin.section: None
+[8] id: 0000000000000000:35:628
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\r\nb {}\r\n"}
+    origin.source: Unknown
+    origin.line: 35
+    origin.span: 628..651
+    origin.slice: Some("<STYLE>\r\nb {}\r\n</STYLE>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[9] id: 0000000000000000:43:720
+    kind: CssImport
+    target: LocalPath { raw: "./active-top.css" }
+    attributes: {"rel":"stylesheet"}
+    origin.source: Unknown
+    origin.line: 43
+    origin.span: 720..767
+    origin.slice: Some("<link rel=\"stylesheet\" href=\"./active-top.css\">")
+    origin.syntax: HtmlLinkTag
+    origin.authored: None
+    origin.section: None
+links: 0
+image_references: 0
+inline_html_links: 2
+[0] Link { kind: File, display: "Überblick", link_to: "./active-script.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[1] Link { kind: File, display: "pre", link_to: "./in-pre.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+inline_html_image_references: 2
+[0] ImageRef { alt: "é", src: Some("./active-style.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[1] ImageRef { alt: "", src: Some("./active-pre.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }

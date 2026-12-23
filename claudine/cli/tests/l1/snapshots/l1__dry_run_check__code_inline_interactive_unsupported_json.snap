@@ -7,20 +7,42 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.inline_interactive_unsupported",
+      "code": "agent/unsupported",
+      "type": "agent",
+      "subtype": "unsupported",
       "severity": "error",
-      "message": "inline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message",
-      "source": {
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 4,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "run it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider"
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 4,
+          "column": 1,
+          "note": "interactive: from `interactive`"
+        }
+      ],
+      "detail": {
+        "reason": "inline_interactive_unsupported",
+        "provider": "OpenCode",
+        "interactive_source": "frontmatter",
+        "interactive_origin": {
+          "file": "/work/doc.md",
+          "key": "interactive",
+          "line": 4,
+          "column": 1
+        },
+        "certain": true
+      },
+      "title": "Agent Does Not Support This Request",
+      "message": "`inline-compose` cannot run OpenCode interactively: an interactive session of that provider does not return its final message, which `inline-compose` writes into the document.\n\nRun it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider."
     }
   ],
   "summary": {

@@ -30,7 +30,8 @@ serde_json = "1.0"
 # selection goes through `tree_hugger::package::checkout`. Network and remote
 # features stay disabled.
 sniff = { path = "../../sniff/lib", default-features = false }
-tree-hugger = { path = "../lib" }
+# `hug` ships every grammar (the Extended tier).
+tree-hugger = { path = "../lib", default-features = false, features = ["extended"] }
 url = "2.5"
 # Reads the inline nodes of the listing's Prose markup for the Markdown and
 # plain Prose exports (biscuit-terminal's `InlineProse::to_render_nodes`).

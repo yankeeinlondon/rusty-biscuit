@@ -429,7 +429,7 @@ fn not_schema(error: &SchemaError) -> Option<NotSchemaReason> {
         for finding in findings {
             assert_eq!(finding.name(), Some("twin"));
             assert_eq!(finding.position(), Some((2, 7)), "located at the `name` value");
-            let SchemaError::TriggerMatch { span: Some(span), message } = finding.cause() else {
+            let SchemaError::TriggerMatch { span: Some(span), message, .. } = finding.cause() else {
                 panic!("{:?}", finding.cause())
             };
             let path = finding.source().path().unwrap();

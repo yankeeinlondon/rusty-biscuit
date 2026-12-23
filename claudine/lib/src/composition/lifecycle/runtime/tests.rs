@@ -278,6 +278,7 @@ fn transition(
         has_session: false,
         attempt: 1,
         control_budget: 0,
+        resumes: 0,
         proxy_hops_used: 0,
         proxy_target_seen: false,
         finalize_emitted,
@@ -491,8 +492,8 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             StackControl::Retry {
                 max_attempts: 1,
                 backoff: RetryBackoff::Fixed,
-                delay: "0s".to_string(),
-                overlay: indexmap::IndexMap::new(),
+                delay: std::time::Duration::ZERO,
+                overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
             },
             false,
             false,
@@ -510,8 +511,8 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             StackControl::Retry {
                 max_attempts: 1,
                 backoff: RetryBackoff::Fixed,
-                delay: "0s".to_string(),
-                overlay: indexmap::IndexMap::new(),
+                delay: std::time::Duration::ZERO,
+                overlay: indexmap::IndexMap::new(), overlay_files: Default::default(),
             },
             true,
             false,
@@ -525,7 +526,7 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             "resume with session",
             StackControl::Resume {
                 message: "continue".to_string(),
-                max_attempts: 1,
+                max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
             },
             true,
             true,
@@ -534,14 +535,14 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             0,
             false,
             LifecycleTransitionDecision::Reenter(ControlDispatch::Resume {
-                message: "continue".to_string(),
+                message: "continue".to_string(), delay: std::time::Duration::ZERO,
             }),
         ),
         (
             "resume without session",
             StackControl::Resume {
                 message: "continue".to_string(),
-                max_attempts: 1,
+                max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
             },
             true,
             false,
@@ -557,7 +558,9 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             "proxy handoff",
             StackControl::Proxy {
                 target: "next.md".to_string(),
+                target_file: None,
                 overlay: indexmap::IndexMap::new(),
+                overlay_files: Default::default(),
                 location: crate::composition::ActionLocation::new(
                     LifecycleSignal::Failure,
                     crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
@@ -577,7 +580,9 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             "proxy budget exhausted",
             StackControl::Proxy {
                 target: "next.md".to_string(),
+                target_file: None,
                 overlay: indexmap::IndexMap::new(),
+                overlay_files: Default::default(),
                 location: crate::composition::ActionLocation::new(
                     LifecycleSignal::Failure,
                     crate::composition::LifecyclePath::root("failure").index(0).field("proxy"),
@@ -673,10 +678,134 @@ fn transition_control_matrix_covers_preflight_and_harness_controls() {
             has_session: session,
             attempt,
             control_budget: budget,
+            resumes: 0,
             proxy_hops_used: proxy_hops,
             proxy_target_seen: target_seen,
             finalize_emitted: false,
         });
         assert_eq!(actual, expected, "control transition changed for {name}");
     }
+}
+
+/// Parse Claude `stream-json` lines as the provider emits them and lift the
+/// failure the `failure` event would receive.
+fn claude_iteration(lines: &[&str], exit_code: i32) -> (crate::stream::summary::StreamExecutionSummary, IterationSummarySignals) {
+    let mut parser = crate::stream::create_semantic_parser(
+        crate::provider_id::Provider::Claude,
+        crate::stream::NullSemanticSink,
+        crate::stream::ParserConfig::default(),
+    );
+    for line in lines {
+        parser.feed_line(line);
+    }
+    let summary = parser.finish(exit_code);
+    let signals = IterationSummarySignals::from_summary(&summary);
+    (summary, signals)
+}
+
+const CLAUDE_INIT: &str = r#"{"type":"system","subtype":"init","session_id":"session-1","model":"claude-opus-4-1"}"#;
+const CLAUDE_OVERLOAD_TEXT: &str = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_abc123"}"#;
+
+fn assert_provider_overloaded(signals: &IterationSummarySignals, provider_message: Option<&str>) {
+    let event = signals.event.occurrence().expect("a terminal overload selects an occurrence");
+    let facts = event.facts();
+    assert_eq!(facts.classification.as_str(), "system/network/error-response");
+    assert_eq!(facts.disposition, Some(darkmatter::user_events::EventDisposition::Transient));
+    let detail = facts.detail();
+    assert_eq!(detail["reason"], "provider_overloaded", "{detail:#}");
+    assert_eq!(detail["status_code"], 529, "{detail:#}");
+    assert_eq!(detail["provider"], "claude", "{detail:#}");
+    assert_eq!(detail.get("provider_message").and_then(serde_json::Value::as_str), provider_message, "{detail:#}");
+    assert_eq!(signals.exit_reason.as_deref(), Some("provider_overloaded"));
+}
+
+#[test]
+fn claude_overload_frame_without_content_fails_at_exit_zero_as_provider_overloaded() {
+    let result = format!(r#"{{"type":"result","subtype":"success","is_error":true,"result":{}}}"#, serde_json::json!(CLAUDE_OVERLOAD_TEXT));
+    let (summary, signals) = claude_iteration(&[
+        CLAUDE_INIT,
+        r#"{"type":"assistant","error":"overloaded","session_id":"session-1"}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"session_id":"session-1"}"#,
+    ], 0);
+    assert!(summary.is_error, "the content-less overload frame still fails the session");
+    assert_provider_overloaded(&signals, None);
+
+    // The result envelope's text becomes the provider's words.
+    let (_, signals) = claude_iteration(&[
+        CLAUDE_INIT,
+        r#"{"type":"assistant","error":"overloaded","session_id":"session-1"}"#,
+        &result,
+    ], 0);
+    assert_provider_overloaded(&signals, Some(CLAUDE_OVERLOAD_TEXT));
+}
+
+#[test]
+fn claude_overload_frame_with_content_fails_as_provider_overloaded() {
+    let assistant = serde_json::json!({"type":"assistant","error":"overloaded","session_id":"session-1",
+        "message":{"model":"<synthetic>","content":[{"type":"text","text":CLAUDE_OVERLOAD_TEXT}]}}).to_string();
+    let result = serde_json::json!({"type":"result","subtype":"success","is_error":true,"result":CLAUDE_OVERLOAD_TEXT}).to_string();
+    let (summary, signals) = claude_iteration(&[CLAUDE_INIT, &assistant, &result], 0);
+    assert!(summary.is_error);
+    assert_provider_overloaded(&signals, Some(CLAUDE_OVERLOAD_TEXT));
+}
+
+#[test]
+fn claude_overloaded_error_result_fails_as_provider_overloaded_at_any_exit() {
+    for text in [CLAUDE_OVERLOAD_TEXT, "API Error: Repeated 529 Overloaded errors"] {
+        let result = serde_json::json!({"type":"result","subtype":"success","is_error":true,"result":text,"session_id":"session-1"}).to_string();
+        for exit_code in [0, 1] {
+            let (summary, signals) = claude_iteration(&[CLAUDE_INIT, &result], exit_code);
+            assert!(summary.is_error, "{text} at exit {exit_code}");
+            assert_provider_overloaded(&signals, Some(text));
+        }
+    }
+}
+
+#[test]
+fn claude_interim_overload_retry_before_a_successful_result_is_not_a_failure() {
+    let (summary, signals) = claude_iteration(&[
+        CLAUDE_INIT,
+        r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":1000,"error_status":529,"error":"overloaded","session_id":"session-1"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]},"session_id":"session-1"}"#,
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"session-1"}"#,
+    ], 0);
+    assert!(!summary.is_error);
+    assert!(signals.event.occurrence().is_none(), "{:?}", signals.event);
+    assert_eq!(signals.exit_reason, None);
+}
+
+#[test]
+fn claude_prose_about_an_overload_is_not_classified() {
+    let prose = serde_json::json!({"type":"assistant","session_id":"session-1","message":{"content":[{"type":"text",
+        "text":"The logs show API Error: 529 Overloaded twice, so I added a retry."}]}}).to_string();
+    let result = serde_json::json!({"type":"result","subtype":"success","is_error":false,"result":"done"}).to_string();
+    let (summary, signals) = claude_iteration(&[CLAUDE_INIT, &prose, &result], 0);
+    assert!(!summary.is_error);
+    assert!(signals.event.occurrence().is_none(), "{:?}", signals.event);
+
+    // An unrelated failure that merely mentions the word keeps its own verdict.
+    let failed = serde_json::json!({"type":"result","subtype":"success","is_error":true,"result":"The overloaded helper failed"}).to_string();
+    let (_, signals) = claude_iteration(&[CLAUDE_INIT, &failed], 0);
+    let event = signals.event.occurrence().expect("an error result fails the session");
+    assert_eq!(event.facts().classification.as_str(), "agent/exited");
+}
+
+#[test]
+fn claude_overload_keeps_its_verdict_through_observed_signals() {
+    use claudine_catalog_types::{SignalEvent, SignalSource};
+    let result = serde_json::json!({"type":"result","subtype":"success","is_error":true,"result":CLAUDE_OVERLOAD_TEXT}).to_string();
+    let (_, mut signals) = claude_iteration(&[CLAUDE_INIT, &result], 0);
+
+    // An unrelated observation leaves the selected occurrence alone.
+    let mut sink = crate::signals::SignalSink::new();
+    sink.emit(SignalEvent::Timeout { message: None }, SignalSource::Stream);
+    signals.apply_observed_events(sink.signals());
+    assert_provider_overloaded(&signals, Some(CLAUDE_OVERLOAD_TEXT));
+
+    // The matching provider signal is the same verdict and is shared, not duplicated.
+    sink.emit(SignalEvent::ProviderOverloaded { status_code: Some(529), message: Some("Overloaded".into()) }, SignalSource::Stream);
+    let original = sink.signals()[1].user_event().unwrap();
+    signals.apply_observed_events(sink.signals());
+    assert!(std::sync::Arc::ptr_eq(&original, &signals.event.finished().unwrap()));
+    assert_eq!(signals.event.occurrence().unwrap().facts().classification.as_str(), "system/network/error-response");
 }

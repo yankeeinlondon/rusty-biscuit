@@ -4,7 +4,7 @@
 //! as a named reference. DMLS resolves it through the document's effective
 //! definition table, so it reports exactly the calls composition rejects:
 //! passing the recursive object to a number parameter is
-//! `dm.expression.incompatible_call`, passing it to an object parameter is
+//! `expression/arguments/invalid-type`, passing it to an object parameter is
 //! fine, and both documents are checked without expanding the type.
 
 use crate::common;
@@ -44,7 +44,7 @@ fn composition_rejects(workspace: &LspWorkspace, path: &std::path::Path) -> bool
     }
 }
 
-/// The `dm.expression.*_call` diagnostics published for `text`, opened as
+/// The classified call-check diagnostics published for `text`, opened as
 /// `name.md` in `workspace`.
 fn call_diagnostics(fixture: &mut LspFixture<'_>, workspace: &LspWorkspace, name: &str, text: &str) -> Vec<Value> {
     let path = workspace.path().join(format!("{name}.md"));
@@ -63,7 +63,9 @@ fn call_diagnostics(fixture: &mut LspFixture<'_>, workspace: &LspWorkspace, name
         .as_array()
         .map_or(&[][..], Vec::as_slice)
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.ends_with("_call")))
+        .filter(|diagnostic| [
+            "dm.expression.incompatible_call", "dm.expression.uncertain_call", "dm.expression.always_false_call",
+        ].iter().any(|code| crate::common::matches_event_code(diagnostic, code)))
         .cloned()
         .collect()
 }
@@ -90,7 +92,7 @@ fn the_editor_reports_exactly_the_recursive_call_composition_rejects() {
     fixture.shutdown();
 
     assert!(
-        found.iter().any(|diagnostic| diagnostic["code"] == json!("dm.expression.incompatible_call")
+        found.iter().any(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.expression.incompatible_call")
             && diagnostic["severity"] == json!(1)
             && diagnostic["message"].as_str().is_some_and(|message| message.contains("is node, expected"))),
         "{found:#?}"

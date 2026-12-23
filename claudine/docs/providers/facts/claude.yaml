@@ -363,7 +363,7 @@ unmapped_native_events: []
 # from lib/src/stream/providers/claude.rs::ERROR_KEYWORDS). Sequence order IS
 # the cascade order (first substring hit wins). Owned by the dedicated
 # vocabulary loader, not the general mapping registry.
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/agent-cli/claude.md`.
 # `CLAUDE_CONFIG_DIR` relocates the whole `~/.claude` tree but NOT
 # `~/.claude.json` (a sibling at the home root) and NOT the macOS Keychain
 # account, which is why `auth` is absent from `relocates`: leaving credential

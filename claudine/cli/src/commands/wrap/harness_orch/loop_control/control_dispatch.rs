@@ -6,6 +6,8 @@ use super::*;
 
 use claudine::composition::DocumentIteration;
 
+use super::recovery_wait::{RecoveryWait, wait_before_reentry};
+
 /// What the loop should do after dispatching a terminal-event control.
 #[derive(Debug)]
 pub(super) enum TerminalControlAction {
@@ -22,6 +24,10 @@ pub(super) enum TerminalControlAction {
     Proxy(EvaluatedProxyRequest),
     /// A control could not be honored; abort the run with this error.
     Abort(color_eyre::eyre::Report),
+    /// The invocation was cancelled while a `retry` or `resume` waited. No
+    /// attempt state changed; the caller runs cancellation cleanup and exits
+    /// with the interrupt status.
+    Cancelled,
 }
 
 /// Translate **any** lifecycle event's stack [`StackControl`] into a loop
@@ -32,7 +38,13 @@ pub(super) enum TerminalControlAction {
 /// `finalize`). Which control is *valid* in which event is the parse-time
 /// pre-scan's job, so this function does not branch on the event; it derives
 /// `Retry` re-entry from the guard's `provider_launched()` state, not the
-/// signal.
+/// signal. The caller's actual signal is retained as failure display context.
+///
+/// A retry or resume first waits its computed delay
+/// ([`wait_before_reentry`]), after every eligibility check (budget, session,
+/// provider support) and before any attempt state changes, so the next
+/// attempt's reread and `start` follow the wait and a cancellation during it
+/// leaves the attempt untouched ([`TerminalControlAction::Cancelled`]).
 ///
 /// A retry replaces the active document's provider-attempt slice with a fresh
 /// one (new attempt number, no session), stages its evaluated `with:` overlay
@@ -48,17 +60,18 @@ pub(super) enum TerminalControlAction {
 /// coordinator's job, and it happens only if the hop is approved.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_terminal_control(
+    signal: LifecycleSignal,
     outcome: &LifecycleEventOutcome,
     attempt: u32,
     iteration: &mut DocumentIteration,
     session_id: Option<&str>,
     profile: &dyn crate::commands::wrap::profile::WrapperProfile,
-    // `_provider` / `_materialized` are retained on the signature for when
-    // `defer` is wired to the rendezvous deferred-execution backend (it will
-    // need them to enqueue); unused while `defer` returns not-implemented.
+    // `_provider` is retained on the signature for when `defer` is wired to
+    // the rendezvous deferred-execution backend (it will need it to enqueue);
+    // unused while `defer` returns not-implemented.
     _provider: Provider,
     prompt_state: &mut HarnessPromptState,
-    _materialized: &MaterializedHarnessPrompt,
+    materialized: &MaterializedHarnessPrompt,
     lifecycle_guard: &mut claudine::composition::LifecycleRunGuard<'_>,
     ledger: &RunLedger,
     term: &Terminal,
@@ -97,6 +110,7 @@ pub(super) fn dispatch_terminal_control(
         has_session: session_id.is_some(),
         attempt,
         control_budget: budget,
+        resumes: iteration.attempt().resumes(),
         proxy_hops_used,
         proxy_target_seen: false,
         finalize_emitted: lifecycle_guard.finalize_emitted(),
@@ -106,12 +120,10 @@ pub(super) fn dispatch_terminal_control(
         LifecycleTransitionDecision::TerminalFailure {
             error: LifecycleTransitionError::ExplicitControl,
         } => match control {
-            StackControl::Error { reason } => TerminalControlAction::Abort(eyre!(
-                "{}",
-                reason
-                    .as_deref()
-                    .unwrap_or("lifecycle stack marked the run as failed")
-            )),
+            StackControl::Error { reason } => {
+                let info = LifecycleErrorInfo::from_explicit_error(Some(signal.property_name()), reason.as_deref(), "lifecycle stack marked the run as failed");
+                TerminalControlAction::Abort(CompositionError::from_lifecycle_error(signal, &info).into())
+            },
             _ => TerminalControlAction::Fallthrough,
         },
         LifecycleTransitionDecision::Reenter(ControlDispatch::Retry {
@@ -125,18 +137,23 @@ pub(super) fn dispatch_terminal_control(
                     term,
                 );
             }
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+            if wait_before_reentry(delay) == RecoveryWait::Cancelled {
+                return TerminalControlAction::Cancelled;
             }
             prompt_state.entry = claudine::composition::DocumentEntryReason::Retry;
             // This retry's `with:` overlay, for the retried attempt's fresh read
             // only. Replaced, never merged, so a retry without `with:` clears
             // whatever an earlier retry left unconsumed.
-            let StackControl::Retry { overlay, .. } = control else {
+            let StackControl::Retry { overlay, overlay_files, .. } = control else {
                 unreachable!("only a retry control produces a retry re-entry");
             };
-            prompt_state.pending_retry_overlay =
-                (!overlay.is_empty()).then(|| overlay.clone());
+            // The retry was authored by this document's own lifecycle, so its
+            // values keep this document's context, and a value that copied a
+            // selected file keeps that file.
+            prompt_state.pending_retry_overlay = (!overlay.is_empty()).then(|| {
+                claudine::composition::RetryOverlay::new(overlay.clone(), prompt_state.file_resolution_context())
+                    .with_file_values(overlay_files.clone())
+            });
             // The next canonical read starts a new document epoch. Clearing
             // here lets its shell preflight construct the epoch snapshot once;
             // materialization then reuses that same snapshot.
@@ -154,7 +171,7 @@ pub(super) fn dispatch_terminal_control(
             lifecycle_guard.reset_for_next_iteration();
             TerminalControlAction::Continue
         }
-        LifecycleTransitionDecision::Reenter(ControlDispatch::Resume { message }) => {
+        LifecycleTransitionDecision::Reenter(ControlDispatch::Resume { message, delay }) => {
             // Honor the provider's resume capability. The CLI-side resume gate
             // surfaces a clear error when the provider cannot resume or the
             // session id is missing.
@@ -167,6 +184,9 @@ pub(super) fn dispatch_terminal_control(
                 // fresh report carrying only the `Display` string, discarding
                 // the cause chain the renderer walks.
                 return TerminalControlAction::Abort(e);
+            }
+            if wait_before_reentry(delay) == RecoveryWait::Cancelled {
+                return TerminalControlAction::Cancelled;
             }
             prompt_state.entry = claudine::composition::DocumentEntryReason::Resume;
             // `resume` takes no `with:`, and an earlier retry's overlay is not
@@ -217,19 +237,18 @@ pub(super) fn dispatch_terminal_control(
             // all three in place, which is how the harness came to own an
             // identity it has no business owning.
             let StackControl::Proxy {
-                overlay, location, ..
+                target_file, overlay, overlay_files, location, ..
             } = control
             else {
                 unreachable!("only a proxy control produces a proxy hand-off decision");
             };
-            TerminalControlAction::Proxy(EvaluatedProxyRequest::new(
-                target,
-                overlay.clone(),
-                ProxyProvenance::new(
-                    prompt_state.source_path.clone(),
-                    location.clone(),
-                    ledger.chain().to_vec(),
-                ),
+            TerminalControlAction::Proxy(materialized.proxy_request(
+                &prompt_state.source_path,
+                claudine::composition::lifecycle::executor::ProxyTarget { text: target, file: target_file.clone() },
+                overlay,
+                overlay_files,
+                location.clone(),
+                ledger.chain().to_vec(),
             ))
         }
         LifecycleTransitionDecision::Abort(LifecycleTransitionAbort::ProxyBudgetExhausted) => {
@@ -272,7 +291,8 @@ pub(super) fn dispatch_terminal_control(
 /// not actually done (typically guarded by `when: "err"`) can recover exactly
 /// as the `failure` event can. The returned [`TerminalControlAction`] tells the
 /// caller whether to re-enter the loop (`Continue`), propagate a hard error
-/// (`Abort`), or proceed to its normal terminal return (`Fallthrough`).
+/// (`Abort`), settle a cancellation that arrived during the recovery's wait
+/// (`Cancelled`), or proceed to its normal terminal return (`Fallthrough`).
 ///
 /// On a recovery re-entry the dispatch resets the guard's per-iteration state,
 /// so the next attempt emits its own `start`/terminal/`finalize` signals.
@@ -324,6 +344,7 @@ pub(super) fn run_finalize_with_recovery(
         );
     }
     dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &finalize_outcome,
         attempt,
         iteration,
@@ -355,6 +376,11 @@ pub(super) enum TerminalRecovery {
     /// The terminal event and `finalize` completed without recovery: the
     /// caller proceeds to its own terminal return (exit code or typed error).
     Completed,
+    /// The invocation was cancelled while a recovery from the terminal event
+    /// or `finalize` waited. The caller rolls back, runs cancellation cleanup
+    /// ([`run_cancelled_recovery_cleanup`]), and exits with the
+    /// interrupt status, without a handoff or a result.
+    Cancelled,
 }
 
 /// Run one terminal lifecycle event through the full recovery sequence:
@@ -424,6 +450,7 @@ pub(super) fn drive_terminal_recovery(
     // (retry/resume/requeue/proxy). Dispatch it before finalizing so a
     // re-entry skips finalize for this iteration.
     match dispatch_terminal_control(
+        if event.downgrade_err.is_some() { LifecycleSignal::Failure } else { signal },
         &event.outcome,
         attempt,
         iteration,
@@ -443,6 +470,7 @@ pub(super) fn drive_terminal_recovery(
         TerminalControlAction::Proxy(request) => {
             return Ok(TerminalRecovery::Proxy(request));
         }
+        TerminalControlAction::Cancelled => return Ok(TerminalRecovery::Cancelled),
         TerminalControlAction::Abort(err) => {
             let finalize_outcome = run_lifecycle_event(
                 lifecycle_guard,
@@ -493,6 +521,7 @@ pub(super) fn drive_terminal_recovery(
     ) {
         TerminalControlAction::Continue => Ok(TerminalRecovery::NextAttempt),
         TerminalControlAction::Proxy(request) => Ok(TerminalRecovery::Proxy(request)),
+        TerminalControlAction::Cancelled => Ok(TerminalRecovery::Cancelled),
         TerminalControlAction::Abort(err) => Err(err),
         // An unrecovered `error()` downgrade is the run's outcome, reported the
         // way the same `error` raised from `start` or `finalize` is: the
@@ -500,6 +529,7 @@ pub(super) fn drive_terminal_recovery(
         TerminalControlAction::Fallthrough => match event.downgrade_err {
             Some(downgrade) => Err(
                 crate::commands::wrap::harness_orch::UnrecoveredLifecycleDowngrade {
+                    error: CompositionError::from_lifecycle_error(signal, &downgrade),
                     message: downgrade.msg,
                 }
                 .into(),

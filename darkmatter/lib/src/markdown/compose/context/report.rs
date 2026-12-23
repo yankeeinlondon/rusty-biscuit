@@ -119,13 +119,20 @@ pub struct ComposeReport {
     /// "raw because composition failed". Empty when no keys were deferred.
     pub deferred_frontmatter_keys: std::collections::HashSet<String>,
 
-    /// The caller file values this document's schema projected, with the
-    /// caller's spelling of each. Never merged from a child report.
-    pub caller_file_origins: super::super::expression::CallerFileOrigins,
+    /// The files bound to this document's effective frontmatter, keyed from
+    /// its root: each leaf the schema selected as a file, with the entry it
+    /// selected and the context that selected it. The leaf's text in the
+    /// frontmatter is the file's spelling. Never merged from a child report.
+    pub file_values: super::super::FileValueBindings,
 
     /// The authored section targets still waiting on command output in an
     /// early reference or approval walk. Never merged from a child report.
     pub(crate) pending_sections: Vec<super::super::frontmatter_interpolation::PendingSectionTarget>,
+
+    /// The guarded inclusion targets approval discovery may pass over when
+    /// they name nothing (see [`ExcusedTarget`]). Never merged from a child
+    /// report.
+    pub(crate) excused_targets: Vec<ExcusedTarget>,
 
     /// The effective frontmatter keys a child of this early walk inherits
     /// before their command output is available.
@@ -134,7 +141,11 @@ pub struct ComposeReport {
     /// Which bytes of the composed body are data, when the compose ended
     /// before the transclusion directive parse (an inline-pre-only compose,
     /// such as preflight discovery). A caller that scans that body for
-    /// instructions must skip them. Never merged from a child report.
+    /// instructions must skip them; a directive's setters take the files
+    /// of the bound runs it records ([`DataRanges::bound_at`]). Never merged
+    /// from a child report.
+    ///
+    /// [`DataRanges::bound_at`]: crate::markdown::compose::body_origin::DataRanges::bound_at
     pub(crate) body_data: Option<crate::markdown::compose::body_origin::DataRanges>,
 
     /// Where each byte of the composed body came from, under the same
@@ -145,10 +156,15 @@ pub struct ComposeReport {
 
     /// The keys of this document's state its children never inherit
     /// ([`PreparedSchemas::isolated_keys_for`](crate::markdown::compose::schema_validation::PreparedSchemas::isolated_keys_for)),
-    /// under the same condition as [`Self::body_data`]: pre-flight discovery
-    /// and reference analysis derive each child's inputs with them. Never
-    /// merged from a child report.
+    /// for the root document and under the same condition as
+    /// [`Self::body_data`]: pre-flight discovery and reference analysis
+    /// derive each child's inputs with them. Never merged from a child
+    /// report.
     pub(crate) isolated_keys: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
+
+    /// The source of each frontmatter value this document did not write
+    /// ([`Self::value_winners`]). Never merged from a child report.
+    pub(crate) value_winners: std::sync::Arc<crate::markdown::compose::ValueSources>,
 
     /// The repeated copies of the composed body ([`Self::body_data`]'s
     /// counterpart for `::map` / `::filter`), and the body before any stage
@@ -176,6 +192,83 @@ pub struct ComposeReport {
     /// document: never merged from a child report, whose member warnings
     /// merge as warnings.
     pub(crate) member_candidates: std::sync::Arc<crate::markdown::compose::member_sites::MemberCandidates>,
+
+    /// The call advisories this document's passive call check found inside
+    /// a guarded inclusion target, keyed by where the target token starts in
+    /// the authored body. A guard can leave the target unread, so each is
+    /// reported only when its target is reached
+    /// ([`Self::deliver_held_advisories`]). Never merged from a child report.
+    pub(crate) held_advisories: HeldAdvisories,
+
+    /// The authored `when=` conditions this document already reported as
+    /// always false. Never merged from a child report: a child's conditions
+    /// are in another document, and each composition of it reports its own.
+    constant_false_conditions: ReportedConditions,
+}
+
+/// One guarded inclusion target approval discovery excuses: the walk passes
+/// over the inclusion at `site` whose complete target is `target` when that
+/// target cannot be established, instead of failing.
+///
+/// It is recorded for a target the body passes left as written (a whole
+/// value that is null or empty, a read of a collection local the pass has
+/// not bound, an evaluation that fails for an excusable typed cause, or a
+/// read waiting on a command), and for a rendered template one of whose
+/// segments was null or empty, which may leave no usable path or URL
+/// (`{{ dir }}/notes.md` with a null `dir`). Reading an absent property
+/// records nothing by itself: it is judged by the value it yields. A
+/// rendered target that resolves is walked like any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExcusedTarget {
+    /// Where the target token starts in the authored body; `None` for a
+    /// token the authored inclusion index does not place.
+    pub(crate) site: Option<usize>,
+    /// The complete target as the directive parser decodes it (quotes and
+    /// escapes removed).
+    pub(crate) target: String,
+}
+
+impl ExcusedTarget {
+    /// Whether this excuses the inclusion whose authored target token is
+    /// `site` and whose decoded target is `target`.
+    pub(crate) fn excuses(&self, site: Option<&std::ops::Range<usize>>, target: &str) -> bool {
+        self.target == target && self.site.is_none_or(|start| site.is_some_and(|site| site.start == start))
+    }
+}
+
+/// Warnings held back until the guarded target holding them is reached (see
+/// [`ComposeReport::held_advisories`]). Bookkeeping only: report equality
+/// ignores it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeldAdvisories(std::collections::BTreeMap<usize, Vec<ComposeWarning>>);
+
+impl HeldAdvisories {
+    pub(crate) fn new(held: std::collections::BTreeMap<usize, Vec<ComposeWarning>>) -> Self {
+        Self(held)
+    }
+
+    /// Takes the advisories held for the guarded target whose token starts at
+    /// `authored` in the authored body; empty once taken.
+    pub(crate) fn take(&mut self, authored: usize) -> Vec<ComposeWarning> {
+        self.0.remove(&authored).unwrap_or_default()
+    }
+}
+
+impl PartialEq for HeldAdvisories {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Authored condition ranges in a document's loaded text (its body text when
+/// it has none). Bookkeeping only: report equality ignores it.
+#[derive(Debug, Clone, Default)]
+struct ReportedConditions(HashSet<std::ops::Range<usize>>);
+
+impl PartialEq for ReportedConditions {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// First-read undeclared-property candidates in read order, one per root.
@@ -309,6 +402,7 @@ pub(crate) struct UnknownRootCandidate {
     pub(crate) root: String,
     pub(crate) stage: &'static str,
     pub(crate) locus: CandidateLocus,
+    pub(crate) event: crate::user_events::catalog::EventAttachment,
 }
 
 /// Where an undeclared-property candidate was read, as precisely as the reading
@@ -347,6 +441,22 @@ impl ComposeReport {
     /// Creates a new empty report.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The source of each value in the composed frontmatter that the document
+    /// did not write: how it ranked, who supplied it, and the context its
+    /// file references resolve in, by path. A value with no entry at or above
+    /// its path is the document's own. The winner is recorded where it is
+    /// chosen, so two sources that supplied equal values stay distinct.
+    pub fn value_winners(&self) -> &std::sync::Arc<crate::markdown::compose::ValueSources> {
+        &self.value_winners
+    }
+
+    /// The top-level keys of the composed document's state a child never
+    /// inherits: those its effective schema and Darkmatter's baseline mark
+    /// `isolated`. `None` for a report that is not a root document's.
+    pub fn isolated_keys(&self) -> Option<&std::sync::Arc<std::collections::BTreeSet<String>>> {
+        self.isolated_keys.as_ref()
     }
 
     pub(crate) fn skip_unread_transclusion(&mut self) {
@@ -514,6 +624,28 @@ impl ComposeReport {
         self.warnings.push(warning);
     }
 
+    /// Adds `warning`, which reports the always-false condition at `condition`
+    /// of this document, unless this report already reported that condition.
+    pub(crate) fn add_constant_false_condition(&mut self, condition: std::ops::Range<usize>, warning: ComposeWarning) {
+        if self.constant_false_conditions.0.insert(condition) {
+            self.add_warning(warning);
+        }
+    }
+
+    /// Gives each `condition/always-false` warning a delivery of its own, as
+    /// a fresh observation of the same authored condition: a cached child
+    /// report replayed for another inclusion reports its conditions again.
+    pub(crate) fn reissue_constant_false_conditions(&mut self) {
+        let code = crate::user_events::Classification::Condition(crate::user_events::classification::Condition::AlwaysFalse);
+        for warning in &mut self.warnings {
+            let classified = warning.event.pending_facts().map(|facts| &facts.classification)
+                .or_else(|| warning.event.occurrence().map(|occurrence| &occurrence.facts().classification));
+            if classified == Some(&code) {
+                warning.event = warning.event.replayed();
+            }
+        }
+    }
+
     /// [`Self::add_warning`] for each warning, in order.
     pub(crate) fn add_warnings(&mut self, warnings: impl IntoIterator<Item = ComposeWarning>) {
         for warning in warnings {
@@ -561,6 +693,16 @@ impl ComposeReport {
             attributed.push(warning);
         }
         self.add_warnings(attributed);
+    }
+
+    /// Reports the call advisories held for the guarded target whose token
+    /// starts at `authored` in the authored body (see
+    /// [`Self::held_advisories`]), the first time it is reached: a target a
+    /// collection repeats warns once per authored site, as the passive check
+    /// reports any other call.
+    pub(crate) fn deliver_held_advisories(&mut self, authored: usize) {
+        let held = self.held_advisories.take(authored);
+        self.add_warnings(held);
     }
 
     /// Merges another report into this one.
@@ -631,6 +773,7 @@ impl ComposeReport {
             }
             let locus = locus(&root);
             self.unknown_root_candidates.push_first(UnknownRootCandidate {
+                event: Default::default(),
                 root: root.root,
                 stage,
                 locus,
@@ -691,6 +834,12 @@ pub struct ComposeWarning {
     /// The shared diagnostic of a warning backed by a finding.
     pub diagnostic: Option<Box<crate::markdown::compose::expression::Diagnostic>>,
 
+    /// Shared classified observation; never changes warning equality or identity.
+    pub event: crate::user_events::catalog::EventAttachment,
+
+    /// The producer reports a notice without raising a user event.
+    pub(crate) routine: bool,
+
     /// The finding owns human presentation. Producers with an existing
     /// terminal message can attach a diagnostic for data output alone.
     pub(crate) use_finding_presentation: bool,
@@ -702,6 +851,11 @@ pub struct ComposeWarning {
 
     /// The warning's proven authored position in [`Self::document`].
     pub(crate) location: Option<WarningLocation>,
+
+    /// What only a terminal shows of the warning's record: the authored
+    /// line at [`Self::location`], when its producer held that text. Not
+    /// part of the warning's equality.
+    pub(crate) display: crate::markdown::compose::expression::DiagnosticDisplay,
 }
 
 /// A failure composition tolerated, as its [`ComposeWarning`] keeps it.
@@ -852,6 +1006,11 @@ impl WarningSubject {
 }
 
 impl ComposeWarning {
+    /// The same classified record used by machine and lifecycle projections.
+    pub fn user_event(&self) -> Option<std::sync::Arc<crate::user_events::UserEvent>> {
+        self.event.finished().or_else(|| self.diagnostic.as_deref().and_then(|record| record.user_event()))
+    }
+
     /// Code of the `unknown context variable` warning.
     pub const UNKNOWN_CONTEXT_VARIABLE_CODE: &'static str = "dm.expression.unknown_context_variable";
     /// Code of the undeclared-property advisory, shared with DMLS.
@@ -889,7 +1048,37 @@ impl ComposeWarning {
             use_finding_presentation: false,
             document: None,
             location: None,
+            display: Default::default(),
+            event: Default::default(),
+            routine: false,
         }
+    }
+
+    /// Report a routine notice with the ordinary warning envelope.
+    pub(crate) fn routine_notice(stage: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { routine: true, ..Self::new(stage, message) }
+    }
+
+    /// Capture a producer's verdict before the pipeline places the warning.
+    pub(crate) fn with_event_facts(
+        self,
+        classification: crate::user_events::Classification,
+        detail: serde_json::Value,
+    ) -> Self {
+        let facts = crate::user_events::EventFacts::new(
+            classification, detail, crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
+        ).expect("typed warning detail serializes");
+        self.event.defer(facts);
+        self
+    }
+
+    /// A directive remains valid when it ignores an unrecognized option.
+    pub(crate) fn unknown_directive_option(
+        stage: &str, directive: &str, option: &str, message: String,
+    ) -> Self {
+        use crate::user_events::{Classification, classification::Directive};
+        let detail = serde_json::json!({"reason": "unknown_option", "directive": directive, "option": option});
+        Self::new(stage, message).with_event_facts(Classification::Directive(Directive::InvalidOption), detail)
     }
 
     /// A warning whose human and data output use the same finding.
@@ -927,6 +1116,18 @@ impl ComposeWarning {
         if let Some(failure) = self.failure.as_deref_mut() {
             failure.record.hint = Some(hint.to_string());
             failure.remedy = crate::markdown::errors::Remedy::fix(hint);
+        }
+        self
+    }
+
+    /// Records, as the `recovery` fact of the tolerated failure's event, the
+    /// token for what the run used in place of the failed result.
+    pub(crate) fn with_recovery(mut self, recovery: &'static str) -> Self {
+        if let Some(failure) = self.failure.as_deref_mut()
+            && let Some(occurrence) = failure.record.event.occurrence()
+        {
+            let fields = serde_json::json!({"recovery": recovery}).as_object().expect("typed recovery fields").clone();
+            failure.record.event = occurrence.with_detail_fields(fields).into();
         }
         self
     }
@@ -976,9 +1177,6 @@ impl ComposeWarning {
         let path = biscuit_file::canonicalize_simplified(advisory.path())
             .unwrap_or_else(|_| advisory.path().to_path_buf());
         Self {
-            stage: "schema_validation".to_string(),
-            message: advisory.message(),
-            line_number: None,
             source: Some(advisory.source().to_string()),
             code: Some(advisory.code().to_string()),
             identity: Some(WarningIdentity {
@@ -987,12 +1185,7 @@ impl ComposeWarning {
             document: Some(path.clone()),
             path: Some(path),
             consumer: Some(consumer.into()),
-            resolution_failure: None,
-            recovered_inclusion: None,
-            failure: None,
-            diagnostic: None,
-            use_finding_presentation: false,
-            location: None,
+            ..Self::new("schema_validation", advisory.message())
         }
     }
 
@@ -1025,7 +1218,7 @@ impl ComposeWarning {
         // The record's source is the trigger file at the finding's position.
         // `line_number` stays `None`: it counts lines of the consuming
         // document, which the trigger's line does not.
-        let diagnostic = crate::markdown::compose::expression::Diagnostic {
+        let mut diagnostic = crate::markdown::compose::expression::Diagnostic {
             code: finding.code().to_string(),
             severity: crate::markdown::compose::expression::Severity::Warning,
             message: message.clone(),
@@ -1042,6 +1235,7 @@ impl ComposeWarning {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             detail: None,
             schema_default: None,
             related: Vec::new(),
@@ -1049,58 +1243,58 @@ impl ComposeWarning {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
+            event: Default::default(),
         };
+        crate::user_events::document_schema::trigger_finding(&mut diagnostic, finding, true);
+        let event = diagnostic.event.clone();
         Self {
-            stage: "schema_validation".to_string(),
-            message,
-            line_number: None,
             source: Some(finding.source_family().to_string()),
             code: Some(finding.code().to_string()),
             identity: Some(WarningIdentity { subject }),
             path,
             consumer: Some(consumer.into()),
-            resolution_failure: None,
-            recovered_inclusion: None,
-            failure: None,
             diagnostic: Some(Box::new(diagnostic)),
-            use_finding_presentation: false,
-            document: None,
-            location: None,
+            event,
+            ..Self::new("schema_validation", message)
         }
     }
 
     /// A link whose title raised `notice`, at `location` when its document has
     /// authored positions. `start` is the link's identity (see
-    /// [`WarningSubject::LinkTitle`]).
+    /// [`WarningSubject::LinkTitle`]). `link` is the link as a code span for
+    /// the compatibility message; the event names only its `destination`.
     pub(crate) fn from_link_title(
         notice: &renderable::output::link_metadata::LinkTitleNotice,
         link: &str,
+        destination: &str,
         start: usize,
         location: Option<(PathBuf, crate::markdown::reference::types::AuthoredReferenceLocation)>,
     ) -> Self {
         use renderable::output::link_metadata::LinkTitleNotice;
         let message = match notice {
-            LinkTitleNotice::Malformed { reason } => {
+            LinkTitleNotice::Malformed { reason, .. } => {
                 format!("the link {link} has a malformed structured title, read as plain text: {reason}")
             }
             LinkTitleNotice::Legacy => format!(
                 "the link {link} has a legacy `key=value` title, read as plain text with no attributes applied; run `md clean` to migrate it to JSON5"
             ),
         };
-        let (path, line_number, source, span) = match location {
+        let (path, line_number, source, span, excerpt) = match location {
             Some((file, location)) => (
                 Some(file.clone()),
                 Some(location.line),
                 Some(crate::markdown::compose::expression::DiagnosticSource {
-                    file: Some(file),
+                    file: Some(file.clone()),
                     line: Some(location.line),
                     column: Some(location.column),
                     section: None,
                     inserted: location.inserted,
                 }),
-                Some(location.span),
+                Some(location.span.clone()),
+                location.excerpt(Some(file)),
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         };
         let diagnostic = crate::markdown::compose::expression::Diagnostic {
             code: crate::markdown::compose::policy::link_title_code(notice).to_string(),
@@ -1113,6 +1307,7 @@ impl ComposeWarning {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             detail: None,
             schema_default: None,
             related: Vec::new(),
@@ -1120,6 +1315,18 @@ impl ComposeWarning {
             notes: Vec::new(),
             trail: crate::findings::Trail::default(),
             identity: Default::default(),
+            display: Default::default(),
+            event: Default::default(),
+        }
+        .with_excerpt(excerpt);
+        use crate::user_events::{Classification, classification::Link};
+        let (classification, detail) = match notice {
+            LinkTitleNotice::Malformed { ignored, .. } if ignored.is_empty() => {
+                (Classification::Link(Link::Malformed), serde_json::json!({"reason": "malformed_title", "reference": destination}))
+            }
+            LinkTitleNotice::Malformed { ignored, .. } => (Classification::Link(Link::Malformed),
+                serde_json::json!({"reason": "malformed_title", "reference": destination, "ignored": ignored})),
+            LinkTitleNotice::Legacy => (Classification::Link(Link::Deprecated), serde_json::json!({"reason": "legacy_title", "reference": destination})),
         };
         Self {
             line_number,
@@ -1128,6 +1335,7 @@ impl ComposeWarning {
             identity: Some(WarningIdentity { subject: WarningSubject::LinkTitle { document: None, start } }),
             ..Self::from_finding("link_titles", diagnostic)
         }
+        .with_event_facts(classification, detail)
     }
 
     /// The trigger a [`Self::from_invalid_trigger`] warning reports: the
@@ -1201,11 +1409,25 @@ impl ComposeWarning {
         }
     }
 
+    /// This warning showing `excerpt`, the authored line at its location.
+    #[must_use]
+    pub(crate) fn with_excerpt(mut self, excerpt: Option<crate::markdown::compose::expression::DiagnosticExcerpt>) -> Self {
+        self.display.excerpt = excerpt;
+        self
+    }
+
     /// Near-miss key advice ([`simplified_schema::ValidationProblemCode::NearMissKey`])
     /// on `document`'s frontmatter: a warning that never fails the verdict,
-    /// with the same record DMLS reports.
-    pub(crate) fn schema_key_advice(problem: &simplified_schema::ValidationProblem, document: &std::path::Path) -> Self {
-        let diagnostic = crate::markdown::compose::report_diagnostics::key_advice_diagnostic(problem, document);
+    /// with the same record DMLS reports. `located_in` is the loaded text
+    /// that `problem`'s position counts, which its authored key is captured
+    /// from.
+    pub(crate) fn schema_key_advice(
+        problem: &simplified_schema::ValidationProblem,
+        document: &std::path::Path,
+        located_in: Option<&std::sync::Arc<str>>,
+    ) -> Self {
+        let diagnostic =
+            crate::markdown::compose::report_diagnostics::key_advice_diagnostic(problem, document, located_in);
         let message = match &problem.hint {
             Some(hint) => format!("{}; {hint}", problem.message),
             None => problem.message.clone(),
@@ -1266,7 +1488,7 @@ impl ComposeWarning {
                 subject: WarningSubject::Path(entry.link.clone()),
             }),
             path: Some(entry.link.clone()),
-            ..Self::new(
+            ..Self::routine_notice(
                 stage,
                 format!("skipped `{link}`: it links to `{target}`, which is outside the file tree"),
             )
@@ -1294,11 +1516,16 @@ impl ComposeWarning {
         self
     }
 
-    /// This warning, proven to sit at `span` of the loaded `document`.
+    /// This warning, proven to sit at `span` of the loaded `document`. A
+    /// span that retained its loaded text supplies the warning's authored
+    /// line once the document is named.
     #[must_use]
     pub(crate) fn at_authored(mut self, document: Option<PathBuf>, span: &crate::markdown::types::AuthoredSpan) -> Self {
         self.document = document.or(self.document);
         self.location = Some(WarningLocation { line: span.line(), column: Some(span.column()), span: Some(span.range()) });
+        if let Some(excerpt) = self.document.clone().and_then(|document| span.excerpt(Some(document))) {
+            self.display.excerpt = Some(excerpt);
+        }
         self
     }
 
@@ -1465,26 +1692,14 @@ mod tests {
     #[test]
     fn schema_advisory_identity_is_source_code_and_path() {
         let advisory = |consumer: &str, message: &str| ComposeWarning {
-            message: message.to_string(),
-            ..ComposeWarning {
-                stage: "schema_validation".to_string(),
-                message: String::new(),
-                line_number: None,
-                source: Some(SchemaAdvisory::SOURCE.to_string()),
-                code: Some("dm.schema.missing_simplified_envelope".to_string()),
-                path: Some(PathBuf::from("schema.yaml")),
-                consumer: Some(PathBuf::from(consumer)),
-                resolution_failure: None,
-                recovered_inclusion: None,
-            failure: None,
-                identity: Some(WarningIdentity {
-                    subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
-                }),
-                diagnostic: None,
-                use_finding_presentation: false,
-                document: None,
-                location: None,
-            }
+            source: Some(SchemaAdvisory::SOURCE.to_string()),
+            code: Some("dm.schema.missing_simplified_envelope".to_string()),
+            path: Some(PathBuf::from("schema.yaml")),
+            consumer: Some(PathBuf::from(consumer)),
+            identity: Some(WarningIdentity {
+                subject: WarningSubject::Path(PathBuf::from("schema.yaml")),
+            }),
+            ..ComposeWarning::new("schema_validation", message)
         };
         let mut report = ComposeReport::new();
         report.add_warning(advisory("root.md", "first"));

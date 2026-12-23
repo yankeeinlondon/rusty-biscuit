@@ -32,12 +32,12 @@ fn write_file(dir: &Path, name: &str, content: &str) -> PathBuf {
     path
 }
 
-/// Creates a temp directory that looks like a git repository root (with a
-/// `.git` marker) so the rewrite projects git-root-relative independent of
-/// the host's real repo boundaries.
+/// Makes the launch directory the root of a fresh Git checkout, so a
+/// selected file shows its checkout-relative path independent of the host's
+/// real repo boundaries.
 fn repo_fixture(process: &CliProcessFixture) -> PathBuf {
     let dir = process.cwd().to_path_buf();
-    fs::create_dir_all(dir.join(".git")).unwrap();
+    assert!(process.initialize_repository_at(&dir), "`git init` must succeed");
     dir
 }
 

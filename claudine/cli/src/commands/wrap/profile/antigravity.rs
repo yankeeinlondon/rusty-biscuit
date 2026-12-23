@@ -2,6 +2,7 @@ use claudine::provider::Provider;
 use color_eyre::eyre::Result;
 
 use super::{PromptDelivery, WrapperProfile, has_flag};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 
 /// Wrapper profile for Antigravity (the headless `agy` CLI).
 ///
@@ -93,5 +94,23 @@ impl WrapperProfile for AntigravityWrapper {
             "--conversation".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// `agy --help` exposes these on the same command as `--conversation` and
+    /// scopes settings to the invocation. `prompt_delivery` supplies
+    /// `--print`.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--mode", Replay::AfterTail),
+            ResumeOption::value("--add-dir", Replay::AfterTail),
+            ResumeOption::switch("--sandbox", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

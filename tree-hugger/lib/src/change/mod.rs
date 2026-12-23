@@ -2,7 +2,7 @@
 
 pub mod facts;
 pub(crate) mod matching;
-mod compare;
+pub(crate) mod compare;
 
 pub use facts::{Atom, ComparisonFacts, DeclarationFacts, FileFacts, Fingerprint};
 pub use compare::{

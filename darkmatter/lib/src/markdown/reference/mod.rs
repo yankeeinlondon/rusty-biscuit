@@ -8,6 +8,7 @@ pub mod errors;
 pub mod file_tree;
 mod graph;
 pub(crate) use graph::AuthoredLocator;
+pub(crate) use graph::passive;
 pub(crate) mod html;
 pub(crate) mod local;
 pub mod meta;
@@ -126,37 +127,22 @@ fn map_reference_parse_error(err: crate::markdown::compose::TransclusionError) -
             ctx,
             line,
             message,
+            failure,
             caret_col,
             authored,
         } => ReferenceError::ParseDirective {
             ctx: ctx.clone(),
             line,
             message,
-            directive_text: directive_text_at_line(&ctx.content, line),
+            failure,
+            directive_text: directive_text_at_line(&ctx.content, line).into(),
             caret_col,
             authored,
         },
-        // The local query keeps one parse family; the section's own wording
-        // stays its message.
         crate::markdown::compose::TransclusionError::SectionShape { key, ctx, line, supplier } => {
-            let message = match supplier {
-                Some(supplier) => format!("Frontmatter '{key}' must be a string or array of strings (the value came from {})", supplier.noun()),
-                None => format!("Frontmatter '{key}' must be a string or array of strings"),
-            };
-            ReferenceError::ParseDirective {
-                directive_text: directive_text_at_line(&ctx.content, line),
-                ctx,
-                line,
-                message,
-                caret_col: None,
-                authored: None,
-            }
+            ReferenceError::SectionShape { key, ctx, line, supplier }
         }
-        other => {
-            // This is a fallback for errors that aren't ParseDirective but
-            // occurred during parsing.
-            ReferenceError::Validation(other.to_string())
-        }
+        other => ReferenceError::DirectiveFailure(Box::new(other)),
     }
 }
 

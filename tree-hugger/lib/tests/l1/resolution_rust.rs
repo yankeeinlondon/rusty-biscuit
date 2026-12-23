@@ -481,6 +481,34 @@ fn a_child_module_glob_of_its_parent_is_established_in_the_same_file() {
     assert_eq!(dependents(&report, "parse"), ["Established src/lib.rs#tests::parses — Call parse@11:9"]);
 }
 
+/// A named import of a same-file declaration into an inline module is the
+/// resolver's to judge: it proves the import of `parse`, and excludes one
+/// of a same-named declaration elsewhere in the file.
+#[test]
+fn a_child_module_named_import_of_its_parent_is_established_in_the_same_file() {
+    for (import, call) in [
+        ("use super::parse;", "parse"),
+        ("use crate::parse;", "parse"),
+        ("use super::parse as p;", "p"),
+        ("use super::{parse};", "parse"),
+    ] {
+        let repo = package(&[(
+            "src/lib.rs",
+            &format!("pub fn parse() -> u8 {{\n    1\n}}\n\n#[cfg(test)]\nmod tests {{\n    {import}\n\n    #[test]\n    fn parses() {{\n        {call}();\n    }}\n}}\n"),
+        )]);
+        repo.edit("src/lib.rs", "1\n", "2\n");
+        let report = run(repo.path());
+        assert_eq!(dependents(&report, "parse"), [format!("Established src/lib.rs#tests::parses — Call {call}@11:9")], "{import}");
+        assert_eq!(route(&report, "parse", "src/lib.rs", "tests::parses"), ["Import src/lib.rs:7"], "{import}");
+    }
+    let repo = package(&[(
+        "src/lib.rs",
+        "pub fn parse() -> u8 {\n    1\n}\n\npub mod other {\n    pub fn parse() -> u8 {\n        0\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use crate::other::parse;\n\n    #[test]\n    fn parses() {\n        parse();\n    }\n}\n",
+    )]);
+    repo.edit("src/lib.rs", "    1\n", "    2\n");
+    assert!(dependents(&run(repo.path()), "parse").is_empty());
+}
+
 #[test]
 fn a_block_scoped_import_and_a_typed_method_receiver_are_resolved() {
     let repo = package(&[
@@ -1180,7 +1208,7 @@ fn assert_cargo_target_rows(repo: &Repo, mut expected: Vec<String>) {
     assert_eq!(rows, expected);
 }
 
-fn cargo_target_kind_shapes(kind: &str, flag: &str, dir: &str) {
+fn cargo_target_kind_edition_matrix(kind: &str, flag: &str, dir: &str) {
     let flat = format!("{dir}/probe.rs");
     let nested = format!("{dir}/probe/main.rs");
     let explicit = "tools/app.rs";
@@ -1204,7 +1232,14 @@ fn cargo_target_kind_shapes(kind: &str, flag: &str, dir: &str) {
             ]);
         }
     }
+}
 
+/// Conventional discovery beside explicit targets of `kind`: ambiguous flat
+/// and nested entries, a claim by path, and an explicit target's own edition.
+fn cargo_target_kind_discovery(kind: &str, dir: &str) {
+    let flat = format!("{dir}/probe.rs");
+    let nested = format!("{dir}/probe/main.rs");
+    let explicit = "tools/app.rs";
     let repo = package(&[("src/lib.rs", TARGET_PICK), (&flat, TARGET_FLAT), (&nested, TARGET_NEST)]);
     repo.edit("src/lib.rs", "{ 8 }", "{ 9 }");
     let ambiguous = vec![
@@ -1248,22 +1283,42 @@ fn cargo_target_kind_shapes(kind: &str, flag: &str, dir: &str) {
 
 #[test]
 fn cargo_target_binaries() {
-    cargo_target_kind_shapes("bin", "autobins", "src/bin");
+    cargo_target_kind_edition_matrix("bin", "autobins", "src/bin");
+}
+
+#[test]
+fn cargo_target_binaries_discovery() {
+    cargo_target_kind_discovery("bin", "src/bin");
 }
 
 #[test]
 fn cargo_target_examples() {
-    cargo_target_kind_shapes("example", "autoexamples", "examples");
+    cargo_target_kind_edition_matrix("example", "autoexamples", "examples");
+}
+
+#[test]
+fn cargo_target_examples_discovery() {
+    cargo_target_kind_discovery("example", "examples");
 }
 
 #[test]
 fn cargo_target_integration_tests() {
-    cargo_target_kind_shapes("test", "autotests", "tests");
+    cargo_target_kind_edition_matrix("test", "autotests", "tests");
+}
+
+#[test]
+fn cargo_target_integration_tests_discovery() {
+    cargo_target_kind_discovery("test", "tests");
 }
 
 #[test]
 fn cargo_target_benchmarks() {
-    cargo_target_kind_shapes("bench", "autobenches", "benches");
+    cargo_target_kind_edition_matrix("bench", "autobenches", "benches");
+}
+
+#[test]
+fn cargo_target_benchmarks_discovery() {
+    cargo_target_kind_discovery("bench", "benches");
 }
 
 #[test]
@@ -1524,12 +1579,24 @@ fn cargo_build_repo(setting: &str) -> Repo {
 
 #[test]
 fn cargo_build_selection_controls_live_and_pinned_module_placement() {
-    for (base, current) in [
+    cargo_build_selection_placement(&[
         ("", ""), ("build = true\n", "build = true\n"), ("build = false\n", "build = false\n"),
         ("build = \"./tools/build.rs\"\n", "build = \"./tools/build.rs\"\n"),
+    ]);
+}
+
+#[test]
+fn cargo_build_selection_changed_since_the_base_controls_live_and_pinned_module_placement() {
+    cargo_build_selection_placement(&[
         ("", "build = false\n"), ("build = false\n", ""), ("", "build = \"tools/build.rs\"\n"),
         ("build = \"tools/build.rs\"\n", ""),
-    ] {
+    ]);
+}
+
+/// Each `(base, current)` pair is the `package.build` line of the pinned and
+/// the live manifest.
+fn cargo_build_selection_placement(settings: &[(&str, &str)]) {
+    for &(base, current) in settings {
         let repo = cargo_build_repo(base);
         repo.write("Cargo.toml", format!("{CARGO}{current}"));
         for removed in [false, true] {

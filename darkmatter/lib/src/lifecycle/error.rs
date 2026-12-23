@@ -11,6 +11,8 @@ use thiserror::Error;
 
 use crate::markdown::compose::expression::ParseError;
 
+pub use super::shape_rule::{RemovedRule, ShapeFault, ShapeRule};
+
 /// Lower-layer cause of an `action_value_to_expr` failure.
 ///
 /// Carried as the optional typed `#[source]` of
@@ -49,6 +51,25 @@ pub enum ActionExprError {
     /// A scalar shape that cannot become an action expression at all.
     #[error("{0}")]
     Invalid(String),
+    /// A `set` value written as a whole-value `$( … )` breaks the
+    /// shell-value grammar. Classified as `shell/malformed`, never as a
+    /// lifecycle shape.
+    #[error(transparent)]
+    ShellValue(Box<ShellValueError>),
+}
+
+/// The payload of [`ActionExprError::ShellValue`].
+#[derive(Error, Debug)]
+#[error("{message}")]
+pub struct ShellValueError {
+    /// The authored path of the value, e.g. `start[0].set.branch`.
+    pub property: String,
+    /// The value as authored.
+    pub command: String,
+    /// The shell parser's native message.
+    pub message: String,
+    /// The grammar rule broken, which an event sends in place of `message`.
+    pub syntax: crate::markdown::compose::shell_expansion::ShellSyntax,
 }
 
 /// The payload of [`ActionExprError::SpanParse`].
@@ -83,6 +104,8 @@ pub enum LifecycleError {
         unknown_field: Option<String>,
         /// The valid field names, when the error is an unknown field.
         expected_fields: Vec<String>,
+        /// The grammar rule broken, when the failure is not an unknown field.
+        fault: ShapeFault,
     },
 
     /// One lifecycle dictionary holds both `say` and its alias `speak`.
@@ -173,6 +196,11 @@ pub enum LifecycleError {
         removed: String,
         /// What to write instead.
         replacement: String,
+        /// Which removed spelling this is; an event sends its token in
+        /// place of `replacement`.
+        rule: RemovedRule,
+        /// The verb the removed spelling named or sat under, when it has one.
+        action: Option<String>,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -189,6 +217,8 @@ pub enum LifecycleError {
         property: String,
         /// Human-readable description of the shape problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
     },
 
     /// A lifecycle `when:` condition failed to parse.
@@ -245,6 +275,8 @@ pub enum LifecycleError {
         action: String,
         /// Human-readable description of the long-form problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
         /// Typed cause when the failure came from converting an action value
         /// into an expression (`action_value_to_expr`). `None` for the
         /// shape failures — missing parameter, unknown key, wrong value type —
@@ -454,26 +486,8 @@ pub enum LifecycleError {
         verb: String,
         /// Human-readable arity description.
         message: String,
-    },
-
-    /// The short-form lifecycle action grammar `verb(args)` has been removed.
-    ///
-    /// The `rewrite` field carries the `verb: value` equivalent for the
-    /// did-you-mean message.
-    #[error(
-        "short-form lifecycle action `{raw}` in `{property}` has been removed ({source_path}).\n\n\
-         Use the short form (`verb: value`) or the long form instead: {rewrite}",
-        source_path = biscuit_file::to_forward_slash_string(source_path)
-    )]
-    LifecycleShortFormRemoved {
-        /// The prompt file whose lifecycle frontmatter held the action.
-        source_path: PathBuf,
-        /// The authored path of the offending action or node (e.g. `start[1].shell`).
-        property: String,
-        /// The raw short-form string exactly as authored.
-        raw: String,
-        /// Positional-form did-you-mean rewrite.
-        rewrite: String,
+        /// The arity rule broken, with the counts it admits.
+        fault: ShapeFault,
     },
 
     /// A variadic expression-function action was authored in long form.
@@ -567,7 +581,254 @@ pub enum LifecycleError {
         action: String,
         /// Human-readable description of the argument problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
     },
+
+    /// A `retry` or `resume` delay is not a positive duration. Raised while
+    /// preparing a literal and when a computed delay is evaluated, so the bad
+    /// action never becomes a recovery.
+    #[error(
+        "`{property}` in the `{event}` event is not a usable delay ({source_path}): {source}",
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleInvalidDuration {
+        /// The prompt file whose lifecycle frontmatter held the action.
+        source_path: PathBuf,
+        /// The authored path of the delay operand (e.g. `failure[0].resume.delay`).
+        property: String,
+        /// The lifecycle event holding the action, as authored.
+        event: String,
+        /// Why the value is not a positive duration.
+        source: super::duration::PositiveDurationError,
+    },
+
+    /// An action written as a call scalar (`set_frontmatter(spec, 'k', [])`)
+    /// does not parse, is not one call, or does not bind its verb.
+    #[error(transparent)]
+    Call(Box<LifecycleCallFailure>),
+}
+
+/// Why a lifecycle call scalar was refused, with where it was written.
+///
+/// Every span is a byte range into [`Self::authored`], the decoded scalar;
+/// `None` when no range inside it is proven, so a host anchors the whole
+/// action.
+#[derive(Error, Debug, Clone, PartialEq)]
+#[error(
+    "lifecycle action `{authored}` in `{property}` {kind} ({source_path})",
+    authored = authored.trim(),
+    source_path = biscuit_file::to_forward_slash_string(source_path)
+)]
+pub struct LifecycleCallFailure {
+    /// The document whose lifecycle frontmatter holds the call.
+    pub source_path: PathBuf,
+    /// The authored path of the scalar, e.g. `initialize[0]`.
+    pub property: String,
+    /// The lifecycle event (or `loop`) whose stack holds the call.
+    pub event: String,
+    /// The decoded scalar as authored.
+    pub authored: String,
+    /// What is wrong.
+    pub kind: LifecycleCallFailureKind,
+    /// The offending range: a token, an operand, or a zero-width insertion
+    /// point.
+    pub span: Option<std::ops::Range<usize>>,
+}
+
+/// What is wrong with a lifecycle call scalar.
+#[derive(Error, Debug, Clone, PartialEq)]
+pub enum LifecycleCallFailureKind {
+    /// The scalar is not a valid expression.
+    #[error("is not a valid expression: {0}")]
+    Malformed(ParseError),
+    /// The scalar is a valid expression but not one unwrapped call: an
+    /// operator, a property lookup, parentheses around the call, or a
+    /// callback operand.
+    #[error("is not a single call; an action is one call such as `info('done')`")]
+    Shape,
+    /// The call supplies too few or too many operands for every signature of
+    /// its verb.
+    #[error("{}", arity_message(.verb, *.supplied, *.too_many, .signatures))]
+    Arity {
+        #[allow(missing_docs)]
+        verb: String,
+        /// How many operands the call supplied.
+        supplied: usize,
+        /// The fewest operands any signature takes.
+        minimum: usize,
+        /// The most operands any signature takes; `None` for a rest
+        /// parameter.
+        maximum: Option<usize>,
+        /// Each signature of the verb, as displayed.
+        signatures: Vec<String>,
+        /// Whether the call supplied too many operands rather than too few.
+        too_many: bool,
+        /// The verb's options a mapping can name but a call cannot, for a
+        /// call with too many operands.
+        mapping_options: Vec<String>,
+    },
+    /// A literal operand has a type its parameter never accepts.
+    #[error("passes {actual} as operand {} (`{parameter}`) of `{verb}`, which takes {expected}", .index + 1)]
+    ArgumentType {
+        #[allow(missing_docs)]
+        verb: String,
+        /// The signature the operand was checked against.
+        signature: String,
+        /// The 0-based operand position.
+        index: usize,
+        /// The parameter's name.
+        parameter: String,
+        /// The type the parameter takes.
+        expected: String,
+        /// The type the literal has.
+        actual: String,
+    },
+    /// A `set` call's destination is not a string literal.
+    #[error("computes its `set` destination; the first operand of `set(…)` must be a string literal")]
+    SetDestination,
+    /// A `shell` call's command reads a value that has none when commands
+    /// are approved; `read` is that refused read, the event's cause.
+    #[error("builds its command from `{}`, which has no value when commands are approved", .read.path)]
+    LateBoundShell {
+        #[allow(missing_docs)]
+        read: Box<crate::markdown::compose::expression::binding::UnavailableBinding>,
+    },
+}
+
+fn arity_message(verb: &str, supplied: usize, too_many: bool, signatures: &[String]) -> String {
+    let problem = if too_many { "too many" } else { "too few" };
+    format!("passes {problem} operands to `{verb}` ({supplied}); it takes {}", signatures.join(" | "))
+}
+
+impl LifecycleCallFailure {
+    /// The registered event code this failure is reported under.
+    pub fn code(&self) -> &'static str {
+        match &self.kind {
+            LifecycleCallFailureKind::Malformed(_) => "expression/malformed",
+            LifecycleCallFailureKind::Shape => "lifecycle/invalid-value/call-shape",
+            LifecycleCallFailureKind::Arity { too_many: true, .. } => "expression/arguments/too-many",
+            LifecycleCallFailureKind::Arity { too_many: false, .. } => "expression/arguments/missing",
+            LifecycleCallFailureKind::ArgumentType { .. } => "expression/arguments/invalid-type",
+            LifecycleCallFailureKind::SetDestination => "lifecycle/invalid-value/set-destination",
+            LifecycleCallFailureKind::LateBoundShell { .. } => "lifecycle/not-allowed/shell-call",
+        }
+    }
+
+    /// The typed facts of [`Self::code`]'s template. `mapping_options` is
+    /// sent only when the verb has options a call cannot pass.
+    pub fn facts(&self) -> serde_json::Value {
+        use serde_json::json;
+        let authored = self.authored.trim();
+        match &self.kind {
+            LifecycleCallFailureKind::Malformed(error) => {
+                let mut detail = json!({
+                    "reason": "parse", "property": self.property, "event": self.event, "expression": authored, "via": "frontmatter",
+                });
+                if let Some(detail) = detail.as_object_mut() {
+                    crate::markdown::compose::directive_failure::write_syntax_facts(&error.failure, detail);
+                }
+                detail
+            }
+            LifecycleCallFailureKind::Shape => json!({"reason": "call_shape", "property": self.property, "event": self.event}),
+            LifecycleCallFailureKind::Arity { verb, supplied, minimum, maximum, signatures, mapping_options, .. } => {
+                let mut detail = json!({
+                    "reason": "arity", "name": verb, "argument_count": supplied, "minimum": minimum,
+                    "signatures": signatures, "property": self.property, "event": self.event, "expression": authored,
+                    "via": "frontmatter",
+                });
+                if let Some(maximum) = maximum {
+                    detail["maximum"] = (*maximum).into();
+                }
+                if !mapping_options.is_empty() {
+                    detail["mapping_options"] = json!(mapping_options);
+                }
+                detail
+            }
+            LifecycleCallFailureKind::ArgumentType { verb, signature, index, parameter, expected, actual } => json!({
+                "reason": "type", "name": verb, "signatures": [signature], "property": self.property, "event": self.event,
+                "expression": authored, "via": "frontmatter",
+                "arguments": [{
+                    "signature": signature, "parameter": parameter, "position": index + 1,
+                    "expected_type": expected, "actual_type": actual,
+                }],
+            }),
+            LifecycleCallFailureKind::SetDestination => json!({
+                "reason": "set_destination", "property": self.property, "event": self.event, "action": "set",
+            }),
+            LifecycleCallFailureKind::LateBoundShell { read } => json!({
+                "reason": "late_bound_shell_call", "property": self.property, "event": self.event, "action": "shell",
+                "name": read.path,
+            }),
+        }
+    }
+
+    /// The refused read a [`LifecycleCallFailureKind::LateBoundShell`] reports
+    /// as its cause.
+    pub fn refused_read(&self) -> Option<crate::markdown::compose::expression::ExpressionError> {
+        use crate::markdown::compose::expression::{ExpressionError, binding::BindingError};
+        match &self.kind {
+            LifecycleCallFailureKind::LateBoundShell { read } => {
+                Some(ExpressionError::Binding(Box::new(BindingError::Unavailable(read.clone()))))
+            }
+            _ => None,
+        }
+    }
+
+    /// The authored site of this call in `source`, the loaded text of
+    /// [`Self::source_path`] (named `file` in the site): a Markdown
+    /// document's frontmatter, or a whole YAML file when `markdown` is
+    /// false. The site marks the action's property, and its caret is the
+    /// failure's span when the scalar there still decodes to
+    /// [`Self::authored`] and the span projects into it. An alias or an
+    /// unproven projection keeps the property anchor alone. `None` when
+    /// `source` does not write the property.
+    pub fn located_site(
+        &self,
+        file: Option<PathBuf>,
+        source: std::sync::Arc<str>,
+        markdown: bool,
+    ) -> Option<crate::user_events::source::CapturedSite> {
+        use crate::user_events::source::{CapturedSite, authored_path};
+        let path = authored_path(&self.property)?;
+        let site = if markdown {
+            CapturedSite::frontmatter_property(file, std::sync::Arc::clone(&source), &path)?
+        } else {
+            CapturedSite::data_property(file, std::sync::Arc::clone(&source), &path)?
+        };
+        let Some(span) = self.span.clone() else { return Some(site) };
+        let Some(segments) = value_path(&self.property) else { return Some(site) };
+        let locate = if markdown { crate::markdown::compose::locate_frontmatter_span } else { crate::markdown::compose::locate_yaml_span };
+        // For a scalar that does not decode to the parsed text, the locator
+        // returns an alias token whole, which is the use site and not a range
+        // inside the call.
+        let projected = locate(&source, segments, &self.authored, span)
+            .filter(|range| !source.get(range.clone()).is_some_and(|text| text.starts_with('*')));
+        Some(match projected {
+            Some(range) => site.with_caret(range.start),
+            None => site,
+        })
+    }
+}
+
+/// The frontmatter path of an authored property such as `start[0]` or
+/// `sequence[1].group.failure[0]`: dotted keys and bracketed list indexes.
+/// `None` for a property written with a quoted key, which no call site uses.
+fn value_path(property: &str) -> Option<Vec<crate::markdown::compose::value_origin::ValuePathSegment>> {
+    use crate::markdown::compose::value_origin::ValuePathSegment;
+    let mut segments = Vec::new();
+    for part in property.split('.') {
+        let (key, mut indexes) = part.split_once('[').unwrap_or((part, ""));
+        if !key.is_empty() {
+            segments.push(ValuePathSegment::Key(key.to_string()));
+        }
+        while !indexes.is_empty() {
+            let (index, rest) = indexes.split_once(']')?;
+            segments.push(ValuePathSegment::Index(index.parse().ok()?));
+            indexes = rest.strip_prefix('[').unwrap_or(rest);
+        }
+    }
+    (!segments.is_empty()).then_some(segments)
 }
 
 impl LifecycleError {
@@ -642,6 +903,16 @@ pub enum LifecycleExprError {
     #[error("{0}")]
     Prose(String),
 
+    /// A lifecycle value that breaks a rule of the lifecycle grammar when
+    /// it is evaluated. `message` is for `Display`; an event sends `rule`.
+    #[error("{message}")]
+    Rule {
+        #[allow(missing_docs)]
+        message: String,
+        #[allow(missing_docs)]
+        rule: LifecycleValueRule,
+    },
+
     /// The request's file-resolution context failed validation. Boxed like
     /// its siblings: unboxed, its `PathBuf` made this enum too large for
     /// `clippy::result_large_err` on Windows.
@@ -655,7 +926,197 @@ impl From<crate::markdown::compose::ContextBuildError> for LifecycleExprError {
     }
 }
 
+/// The rule an evaluated lifecycle value breaks, with the text that breaks
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleValueRule {
+    /// A `$( … )` shell value outside a `set` action; `value` is as authored.
+    ShellValueOutsideSet { value: String },
+    /// A control argument that is not a number; `value` is what it became.
+    NotANumber { value: String },
+    /// A control argument that is negative or fractional.
+    NotAWholeNumber { value: String },
+    /// A control argument that takes text, such as a delay, evaluated to
+    /// another type; `value` is what it became.
+    NotAString { value: String },
+    /// Template syntax `found` in the `with` key `key`, which becomes the
+    /// target's lifecycle configuration.
+    TemplateInConfiguration { key: String, found: String },
+}
+
+impl LifecycleValueRule {
+    /// Writes `value_rule` and the rule's operands into an event's `detail`.
+    pub(crate) fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        let (token, facts): (&str, Vec<(&str, &String)>) = match self {
+            Self::ShellValueOutsideSet { value } => ("shell_value_outside_set", vec![("value", value)]),
+            Self::NotANumber { value } => ("not_a_number", vec![("value", value)]),
+            Self::NotAWholeNumber { value } => ("not_a_whole_number", vec![("value", value)]),
+            Self::NotAString { value } => ("not_a_string", vec![("value", value)]),
+            Self::TemplateInConfiguration { key, found } => ("template_in_configuration", vec![("name", key), ("found", found)]),
+        };
+        detail.insert("value_rule".to_string(), token.into());
+        for (field, value) in facts {
+            detail.insert(field.to_string(), value.clone().into());
+        }
+    }
+}
+
+/// Why a lifecycle action failed when no classified error says so. A
+/// `lifecycle/failed` event sends it as `action_failure` with its operands,
+/// in place of the failure's native message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ActionFault {
+    /// The action reached side-effect dispatch without being one: the
+    /// grammar and the dispatcher disagree.
+    NotSideEffect,
+    /// Pre-flight approved neither the command's bytes nor its shape.
+    CommandNotApproved { command: String },
+    CommandUnresolved,
+    Interrupted,
+    CancelledBeforeEdit,
+    CancelledDuringEdit,
+    NoLocalTarget { reference: String },
+    RecursiveUnmatched { reference: String },
+    BlankPath,
+    PathType { actual_type: String },
+    MissingArgument,
+    UnknownEffect { name: String },
+    /// The host runs no recovery directive.
+    NoRecovery,
+    /// `os_error` quotes the operating system.
+    OutputWrite { os_error: String },
+    /// `os_error` quotes the opener or the operating system, when either
+    /// said why.
+    OutputOpen { os_error: Option<String> },
+    /// The file reference a side effect was given cannot name its target.
+    /// `class` is the resolver's failure class and `rule` the resolver
+    /// variant; `operand` is the one fact that variant proves.
+    FileReference { reference: String, class: &'static str, rule: &'static str, operand: Option<(&'static str, String)> },
+    /// The host owns `name`, so `set` cannot write it.
+    ReservedKey { name: String },
+    /// `name` would replace the host declaration `declaration`.
+    DeclarationKey { name: String, declaration: String },
+    /// A container failed because a child it ran failed, and the child's
+    /// own occurrence was not kept.
+    ChildFailed,
+    /// A container's cleanup events failed after its children finished.
+    CleanupFailed,
+    /// An operating-system call the action made failed, and nothing
+    /// narrower classifies it. `os_error` quotes the operating system.
+    OperatingSystem { os_error: String },
+}
+
+impl ActionFault {
+    /// The fault of a file reference the resolver refused, as `reference`
+    /// was authored.
+    #[must_use]
+    pub fn file_reference(reference: impl Into<String>, error: &biscuit_file::FileReferenceError) -> Self {
+        use biscuit_file::FileReferenceError as E;
+        let operand = match error {
+            E::MissingEnvironmentVariable { name } => Some(("variable", name.clone())),
+            E::UnsupportedScheme { scheme, .. } => Some(("scheme", scheme.clone())),
+            E::Io { source, .. } | E::CurrentDirectory(source) => Some(("os_error", source.to_string())),
+            _ => None,
+        };
+        Self::FileReference {
+            reference: reference.into(),
+            class: crate::markdown::errors::resolution_failure_name(error.resolution_failure()),
+            rule: crate::markdown::compose::report_diagnostics::document_events::file_reference_token(error),
+            operand,
+        }
+    }
+
+    /// Writes `action_failure` and the fault's operands into an event's
+    /// `detail`.
+    pub(crate) fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        let mut put = |field: &str, value: &str| { detail.insert(field.to_string(), value.into()); };
+        let token = match self {
+            Self::NotSideEffect => "not_side_effect",
+            Self::CommandNotApproved { command } => { put("command", command); "command_not_approved" }
+            Self::CommandUnresolved => "command_unresolved",
+            Self::Interrupted => "interrupted",
+            Self::CancelledBeforeEdit => "cancelled_before_edit",
+            Self::CancelledDuringEdit => "cancelled_during_edit",
+            Self::NoLocalTarget { reference } => { put("reference", reference); "no_local_target" }
+            Self::RecursiveUnmatched { reference } => { put("reference", reference); "recursive_unmatched" }
+            Self::BlankPath => "blank_path",
+            Self::PathType { actual_type } => { put("actual_type", actual_type); "path_type" }
+            Self::MissingArgument => "missing_argument",
+            Self::UnknownEffect { name } => { put("name", name); "unknown_effect" }
+            Self::NoRecovery => "no_recovery",
+            Self::OutputWrite { os_error } => { put("os_error", os_error); "output_write" }
+            Self::OutputOpen { os_error } => {
+                if let Some(os_error) = os_error { put("os_error", os_error); }
+                "output_open"
+            }
+            Self::FileReference { reference, class, rule, operand } => {
+                put("reference", reference);
+                put("failure", class);
+                put("reference_failure", rule);
+                if let Some((field, value)) = operand { put(field, value); }
+                "file_reference"
+            }
+            Self::ReservedKey { name } => { put("name", name); "reserved_key" }
+            Self::DeclarationKey { name, declaration } => {
+                put("name", name);
+                put("declaration", declaration);
+                "declaration_key"
+            }
+            Self::ChildFailed => "child_failed",
+            Self::CleanupFailed => "cleanup_failed",
+            Self::OperatingSystem { os_error } => { put("os_error", os_error); "operating_system" }
+        };
+        detail.insert("action_failure".to_string(), token.into());
+    }
+}
+
+/// A failed action whose cause the host proved: `fault` is what a
+/// `lifecycle/failed` event sends, and `message` is the native account for
+/// `Display`.
+///
+/// A host returns it (boxed) from a seam that hands back an erased error,
+/// such as [`LifecycleHost::commit_set`](super::executor::LifecycleHost::commit_set),
+/// so the executor names the cause instead of the action alone.
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[error("{message}")]
+pub struct ActionFaultError {
+    #[allow(missing_docs)]
+    pub message: String,
+    #[allow(missing_docs)]
+    pub fault: ActionFault,
+}
+
+impl ActionFaultError {
+    /// The typed cause in `error`'s chain: a host's [`ActionFaultError`], or
+    /// a file reference the resolver refused (which knows its own spelling).
+    #[must_use]
+    pub fn fault_in(error: &(dyn std::error::Error + 'static)) -> Option<ActionFault> {
+        use biscuit_file::FileReferenceError as E;
+        let mut current = Some(error);
+        while let Some(error) = current {
+            if let Some(typed) = error.downcast_ref::<Self>() { return Some(typed.fault.clone()); }
+            if let Some(reference) = error.downcast_ref::<E>() {
+                let authored = match reference {
+                    E::UnsupportedScheme { reference, .. } | E::RepositoryEscape { reference, .. } | E::BoundaryEscape { reference, .. }
+                    | E::ResolutionUnavailable { reference } | E::RelativeTreeEscape { reference, .. } => Some(reference.clone()),
+                    _ => None,
+                };
+                // A variant that keeps no spelling cannot name the reference.
+                return authored.map(|authored| ActionFault::file_reference(authored, reference));
+            }
+            current = error.source();
+        }
+        None
+    }
+}
+
 impl LifecycleExprError {
+    /// A [`Self::Rule`] with its native `message`.
+    pub fn rule(message: impl Into<String>, rule: LifecycleValueRule) -> Self {
+        LifecycleExprError::Rule { message: message.into(), rule }
+    }
+
     /// Build a [`Self::Prose`] arm from anything string-shaped.
     pub fn prose(message: impl Into<String>) -> Self {
         LifecycleExprError::Prose(message.into())

@@ -23,6 +23,42 @@ fn restoring_a_snapshot_is_a_fixed_point() {
     assert_eq!(DiagnosticSnapshot::from_diagnostic(&restored), snapshot);
 }
 
+#[test]
+fn persisted_occurrence_is_shared_and_keeps_its_native_cause() {
+    let snapshot = catalog_snapshot("cap.plan_limit", "account window", json!({"limit_kind": "weekly"}));
+    let cause = catalog_snapshot("io.write_failed", "configuration output", json!({"path": "output.md"}));
+    let snapshot = DiagnosticSnapshot {
+        cause: Some(DiagnosticCause {
+            code: cause.code, category: cause.category, origin: cause.origin, disposition: cause.disposition,
+            severity: cause.severity, detail: cause.detail, message: cause.message,
+        }),
+        ..snapshot
+    };
+    let native = serde_json::to_value(&snapshot).unwrap();
+    let restored = RestoredDiagnostic::new(serde_json::from_value(native.clone()).unwrap());
+    let event = restored.occurrence().unwrap().finished();
+    let selected = super::super::user_events::selected(&restored).unwrap().finished();
+    assert!(std::sync::Arc::ptr_eq(&event, &selected));
+    let public = serde_json::to_value(&*event).unwrap();
+    assert_eq!(public["code"], "agent/plan-capped/weekly");
+    assert_eq!(public["cause"]["code"], "system/file/not-writable");
+    assert_eq!(public["cause"]["detail"]["path"], "output.md");
+    assert!(public["cause"].get("cause").is_none());
+    let records = crate::composition::report_diagnostics::failure_diagnostics(&restored, &Default::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(serde_json::to_value(&records[0]).unwrap(), public);
+    assert_eq!(serde_json::to_value(DiagnosticSnapshot::from_diagnostic(&restored)).unwrap(), native);
+}
+
+#[test]
+fn a_live_capture_keeps_the_producers_decision_to_leave_an_event_absent() {
+    let snapshot = catalog_snapshot("cap.plan_limit", "account window", json!({"limit_kind": "weekly"}));
+    assert!(RestoredDiagnostic::new(snapshot.clone()).occurrence().is_some());
+    let live = RestoredDiagnostic::from_captured_snapshot(snapshot.clone(), None);
+    assert!(super::super::user_events::selected(&live).is_none());
+    assert_eq!(live.snapshot(), &snapshot);
+}
+
 /// Every facet the snapshot carried is readable off the restored value — the
 /// point of restoring rather than lifting `snapshot.message` into a report.
 #[test]
@@ -80,13 +116,33 @@ fn the_one_level_cause_survives_restoration() {
     };
 
     let restored = RestoredDiagnostic::new(snapshot.clone());
+    let public = super::super::user_events::from_claudine_error(&crate::error::ClaudineError::Io(
+        std::io::Error::other("read the outer input"),
+    ));
+    let inner = super::super::user_events::from_claudine_error(&crate::error::ClaudineError::Io(
+        std::io::Error::other("read the inner input"),
+    ));
+    let grandchild = public.clone();
+    let public = public.with_cause(inner.with_cause(grandchild));
+    let restored = restored.with_occurrence(public.clone());
     let reprojected = DiagnosticSnapshot::from_diagnostic(&restored);
 
-    assert_eq!(reprojected, snapshot);
+    let native_wire = serde_json::to_value(&reprojected).unwrap();
+    assert_eq!(native_wire, serde_json::to_value(&snapshot).unwrap());
+    assert!(native_wire.get("event").is_none());
     assert_eq!(
         reprojected.cause.expect("cause survives").code,
         "io.read_failed"
     );
+
+    let occurrence = super::super::user_events::selected(&restored).unwrap();
+    let finished = occurrence.finished();
+    assert!(std::sync::Arc::ptr_eq(&finished, &public.finished()));
+    let public_wire = serde_json::to_value(&*finished).unwrap();
+    assert_eq!(public_wire["cause"]["code"], "system/file/not-readable");
+    assert_eq!(public_wire["cause"]["detail"]["reason"], "io_error");
+    assert_eq!(public_wire["cause"]["detail"]["os_error"], "read the inner input");
+    assert!(public_wire["cause"].get("cause").is_none());
 }
 
 /// The restoring boundary's framing reaches the human message without touching
@@ -148,4 +204,5 @@ fn an_unknown_code_degrades_instead_of_failing() {
     assert_eq!(restored.code(), UNKNOWN_CODE_FALLBACK);
     assert_eq!(restored.detail(), snapshot.detail);
     assert_eq!(restored.to_string(), snapshot.message);
+    assert!(restored.occurrence().is_none());
 }

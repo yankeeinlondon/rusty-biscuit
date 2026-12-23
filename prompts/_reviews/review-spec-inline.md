@@ -4,8 +4,10 @@ $schema:
 description: Reviews a draft specification inline and updates the spec file
 
 basename: "{{ basename(spec) }}"
-dir: "{{ dirname(spec) }}"
-
+dir: "{{ dirname(absolute(spec)) }}"
+agent: codex
+model: gpt-6.2-sol
+yolo: true
 start:
     message: "👀 reviewing the specification `{{ parent_dir(spec) }}` _in_ **{{ctx.repo}}** repo [**branch:** {{ctx.branch}}, **agent:** {{ctx.agent}}/{{ctx.model}}, **host:** {{ctx.hostname}}]"
 success:

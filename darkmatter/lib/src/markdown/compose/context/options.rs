@@ -28,6 +28,7 @@ pub struct CallerInputRecord {
     raw: serde_json::Value,
     origin: biscuit_file::FileResolutionContext,
     explicit: bool,
+    files: crate::markdown::compose::FileValueBindings,
 }
 
 impl CallerInputRecord {
@@ -36,7 +37,32 @@ impl CallerInputRecord {
         raw: serde_json::Value,
         origin: biscuit_file::FileResolutionContext,
     ) -> Self {
-        Self { raw, origin, explicit: false }
+        Self { raw, origin, explicit: false, files: Default::default() }
+    }
+
+    /// This record with `files`, keyed from [`Self::raw`]'s root, as the
+    /// files its leaves are already bound to: a value the caller copied from
+    /// one its own schema selected. A bound leaf keeps that selected entry in
+    /// the receiving document instead of being looked up again from
+    /// [`Self::origin`], and the receiving schema still applies its own
+    /// checks to it (an eager file must still be a regular file).
+    #[must_use]
+    pub fn with_file_values(mut self, files: crate::markdown::compose::FileValueBindings) -> Self {
+        self.files = files;
+        self
+    }
+
+    /// The files [`Self::with_file_values`] bound, keyed from the raw value's
+    /// root; empty for a value no schema selected.
+    pub fn file_values(&self) -> &crate::markdown::compose::FileValueBindings {
+        &self.files
+    }
+
+    /// The raw value as a file operand: each bound string leaf replaced by its
+    /// selected entry's absolute path, which every context resolves to that
+    /// entry. Borrowed when nothing is bound.
+    pub(crate) fn operand(&self) -> std::borrow::Cow<'_, serde_json::Value> {
+        operand_of(&self.raw, &self.files)
     }
 
     /// Marks a value supplied explicitly for this call, independent of the
@@ -60,6 +86,35 @@ impl CallerInputRecord {
     pub fn origin(&self) -> &biscuit_file::FileResolutionContext {
         &self.origin
     }
+}
+
+/// `raw` with each string leaf `files` binds replaced by its selected entry's
+/// absolute path; see [`CallerInputRecord::operand`].
+pub(crate) fn operand_of<'a>(
+    raw: &'a serde_json::Value,
+    files: &crate::markdown::compose::FileValueBindings,
+) -> std::borrow::Cow<'a, serde_json::Value> {
+    if files.is_empty() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let mut operand = raw.clone();
+    for (path, file) in files.iter() {
+        let mut slot = Some(&mut operand);
+        for segment in path {
+            slot = match (slot, segment) {
+                (Some(serde_json::Value::Object(map)), crate::markdown::compose::ValuePathSegment::Key(key)) => map.get_mut(key),
+                (Some(serde_json::Value::Array(items)), crate::markdown::compose::ValuePathSegment::Index(index)) => items.get_mut(*index),
+                _ => None,
+            };
+        }
+        if let Some(slot @ serde_json::Value::String(_)) = slot {
+            *slot = serde_json::Value::String(
+                biscuit_file::faithful_path_text(file.path())
+                    .unwrap_or_else(|| file.path().to_string_lossy().into_owned()),
+            );
+        }
+    }
+    std::borrow::Cow::Owned(operand)
 }
 
 /// Immutable caller overrides keyed by the winning top-level property.
@@ -206,6 +261,39 @@ pub(crate) fn source_derivation_for(
     }
 }
 
+/// Which reader prepares a document's body inclusions (`::file`, `::code`,
+/// `::url`), and so how a guarded inclusion's target is reached.
+///
+/// A reader that narrows the inline operations keeps the operation set the
+/// document is composed with, so the authored guards around an inclusion are
+/// the ones composition would evaluate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BodyInclusionMode {
+    /// Composition and the dry-run preview: a guard decides whether its
+    /// inclusion is reached.
+    Compose,
+    /// Reference-graph preparation, which walks the inclusions itself.
+    References {
+        /// The operations the referencing request enabled before narrowing.
+        operations: ComposeOperationSet,
+    },
+    /// Approval discovery, which inspects every candidate child.
+    Discovery {
+        /// The operations the composing request enabled.
+        operations: ComposeOperationSet,
+    },
+}
+
+/// The settings a request's remote-fetch runtime was built under, captured
+/// before a caller changes the request's options
+/// ([`ComposeOptions::refresh_remote_fetch`]).
+pub(crate) struct RemoteFetchSettings {
+    runtime: Option<RemoteFetchWeakId>,
+    config: RemoteReadConfig,
+    cache_root: Option<PathBuf>,
+    cache_namespace: Option<String>,
+}
+
 /// Configuration for the compose pipeline.
 ///
 /// Controls which operations run, how transclusion resolves references,
@@ -297,6 +385,22 @@ pub struct ComposeOptions {
     /// only: it changes no composed value, so no cache key holds it.
     pub(crate) value_suppliers: std::collections::HashMap<String, super::super::value_origin::Supplier>,
 
+    /// The tier each override key ranks at, when the caller names it
+    /// ([`with_value_tiers`](Self::with_value_tiers)). Like
+    /// `value_suppliers`, it changes no composed value.
+    pub(crate) value_tiers: std::collections::HashMap<String, super::super::value_origin::SourceTier>,
+
+    /// A caller's live state, merged beneath the document's own frontmatter
+    /// ([`with_inherited_frontmatter`](Self::with_inherited_frontmatter)).
+    /// Never propagated to a transcluded child, which inherits this
+    /// document's composed state instead.
+    pub(crate) inherited_frontmatter: Option<super::super::value_origin::InheritedFrontmatter>,
+
+    /// The inherited strings the current document took from another file's
+    /// context. Derived per document, as `setter_bindings` is, so no cache
+    /// key holds it.
+    pub(crate) inherited_leaves: Arc<Vec<super::super::value_origin::InheritedLeaf>>,
+
     /// Origin of the values this document receives from the document that
     /// transcludes it. Never propagated to grandchildren.
     pub(crate) inherited_origin: InheritedOrigin,
@@ -321,9 +425,21 @@ pub struct ComposeOptions {
     /// document, as `setter_bindings` is, so no cache key holds it.
     pub(crate) data_default_winners: CallerInputRecords,
 
-    /// Schema-selected property/array occurrences mapped back to caller provenance.
-    pub(crate) caller_file_provenance:
-        std::collections::HashMap<String, super::super::expression::resolve_ctx::CallerFileProvenance>,
+    /// The files the document's schema selected for its frontmatter, keyed
+    /// from the frontmatter root. Derived per document by composition.
+    pub(crate) file_values: crate::markdown::compose::FileValueBindings,
+
+    /// The files bound to the state the including document passed down
+    /// ([`Self::external_state`]), keyed from the frontmatter root, less the
+    /// including document's isolated keys. The document binds one where it
+    /// took the inherited value ([`Self::adopt_inherited_file_values`]).
+    pub(crate) inherited_file_values: crate::markdown::compose::FileValueBindings,
+
+    /// The files bound to the values the including directive's `set` option
+    /// copied ([`BlockOptions::set_files`](crate::markdown::compose::transclusion::BlockOptions)),
+    /// keyed from the frontmatter root. The document binds one where that
+    /// setter's value won the key ([`Self::adopt_inherited_file_values`]).
+    pub(crate) directive_file_values: crate::markdown::compose::FileValueBindings,
 
     // ── Transclusion ───────────────────────────────────────────────
     /// Maximum recursive transclusion depth before the pipeline
@@ -626,6 +742,10 @@ pub struct ComposeOptions {
     /// Default: `None`, the enabled operations.
     pub(crate) call_check_operations: Option<ComposeOperationSet>,
 
+    /// Which reader prepares this document's body inclusions. Default:
+    /// [`BodyInclusionMode::Compose`].
+    pub(crate) body_inclusion_mode: BodyInclusionMode,
+
     /// The warnings a failed discovery-pass document had reported before its
     /// failure, shared by every clone of the request; see
     /// [`Self::take_preflight_failure_warnings`].
@@ -681,6 +801,11 @@ pub struct ComposeOptions {
     /// caller is preparing a launch rather than validating an authored
     /// document. `None` keeps the unphased authoring verdict. Default: `None`.
     pub(crate) schema_phase: Option<simplified_schema::SchemaPhase>,
+
+    /// Whether the root document's launch verdict is an agent prompt's
+    /// ([`with_prompt_launch_validation`](Self::with_prompt_launch_validation)).
+    /// Never inherited by a child request. Default: `false`.
+    pub(crate) prompt_launch_validation: bool,
 
     // ── Deferred frontmatter keys (DM1) ────────────────────────────
     /// Top-level frontmatter keys deferred from every compose-time value
@@ -823,6 +948,8 @@ impl std::fmt::Debug for ComposeOptions {
             .field("external_state", &self.external_state)
             .field("set_overrides", &self.set_overrides)
             .field("data_overrides", &self.data_overrides)
+            // Keys only: inherited values are another document's data.
+            .field("inherited_frontmatter", &self.inherited_frontmatter.as_ref().map(|inherited| inherited.values.keys().collect::<Vec<_>>()))
             .field("inherited_origin", &self.inherited_origin)
             .field("setters", &self.setters)
             .field("caller_input_records", &self.caller_input_records)
@@ -1157,13 +1284,18 @@ impl ComposeOptions {
             set_overrides: None,
             data_overrides: None,
             value_suppliers: std::collections::HashMap::new(),
+            value_tiers: std::collections::HashMap::new(),
+            inherited_frontmatter: None,
+            inherited_leaves: Arc::default(),
             inherited_origin: InheritedOrigin::default(),
             setters: crate::markdown::compose::setters::SetterPlan::default(),
             setter_bindings: crate::markdown::compose::setters::SetterBindings::default(),
             caller_input_records: CallerInputRecords::new(),
             data_defaults: CallerInputRecords::new(),
             data_default_winners: CallerInputRecords::new(),
-            caller_file_provenance: std::collections::HashMap::new(),
+            file_values: Default::default(),
+            inherited_file_values: Default::default(),
+            directive_file_values: Default::default(),
             max_transclusion_depth: 16,
             allow_remote_transclusion: false,
             allow_local_markdown: true,
@@ -1217,6 +1349,7 @@ impl ComposeOptions {
             defer_expression_failures: false,
             defer_inclusion_parse_failures: false,
             call_check_operations: None,
+            body_inclusion_mode: BodyInclusionMode::Compose,
             preflight_failure_warnings: Default::default(),
             suppress_shell_probes: false,
             nested_compose: Default::default(),
@@ -1225,6 +1358,7 @@ impl ComposeOptions {
             alias_resolutions: Default::default(),
             current: Default::default(),
             schema_phase: None,
+            prompt_launch_validation: false,
             preflight_graph: None,
             remote_fetch: None,
             data_runtime: None,
@@ -1279,6 +1413,15 @@ impl ComposeOptions {
     pub fn is_enabled(&self, op: ComposeOperation) -> bool {
         self.enabled_operations.contains(op)
             && !(self.passive.is_some() && matches!(op, ComposeOperation::ShellExpansion | ComposeOperation::ShellBlocks))
+    }
+
+    /// The operations whose regions guard a body inclusion: the composing
+    /// request's, even when this reader narrowed its own.
+    pub(crate) fn inclusion_operations(&self) -> ComposeOperationSet {
+        match self.body_inclusion_mode {
+            BodyInclusionMode::Compose => self.enabled_operations,
+            BodyInclusionMode::References { operations } | BodyInclusionMode::Discovery { operations } => operations,
+        }
     }
 
     /// Whether the passive call check covers `op`'s surface: an enabled
@@ -1616,6 +1759,60 @@ impl ComposeOptions {
     #[must_use]
     pub fn with_data_defaults(mut self, defaults: CallerInputRecords) -> Self {
         self.data_defaults = defaults;
+        self
+    }
+
+    /// Merges a caller's live state beneath the document's own frontmatter.
+    ///
+    /// The document's values win. A key it leaves absent or `null` takes the
+    /// inherited value, at any depth of a mapping both hold; a scalar or list
+    /// the document wrote replaces the inherited value whole. The document's
+    /// keys keep their order and inherited-only keys follow in `values`'
+    /// order. An inherited value is data: it is never scanned for `{{ … }}`
+    /// or `$( … )`.
+    ///
+    /// `sources` says where each inherited value came from, by path; its
+    /// entry at the empty path covers every value no deeper entry names. A
+    /// string the document's schema selects as a file reference resolves from
+    /// its source's context, and the report's
+    /// [`value_winners`](crate::markdown::compose::ComposeReport::value_winners)
+    /// carry each source on, ranked
+    /// [`SourceTier::Inherited`](crate::markdown::compose::SourceTier::Inherited).
+    ///
+    /// Overrides, setters, and data defaults apply as they do without it. An
+    /// included child receives none of this directly: it inherits the state
+    /// this document composed, in which an inherited string keeps its
+    /// source, and an HTTP child inherits nothing.
+    #[must_use]
+    pub fn with_inherited_frontmatter(
+        mut self,
+        values: Arc<serde_json::Map<String, serde_json::Value>>,
+        sources: Arc<crate::markdown::compose::ValueSources>,
+    ) -> Self {
+        self.inherited_frontmatter = Some(super::super::value_origin::InheritedFrontmatter { values, sources });
+        self
+    }
+
+    /// The files the sender's state ([`Self::with_inherited_frontmatter`]) is
+    /// bound to, keyed from the frontmatter root, less the keys the sender
+    /// isolates. An inherited leaf the document takes keeps its sender's
+    /// selected entry rather than being looked up again beside this document.
+    #[must_use]
+    pub fn with_inherited_file_values(mut self, files: crate::markdown::compose::FileValueBindings) -> Self {
+        self.inherited_file_values = files;
+        self
+    }
+
+    /// Names the tier each override key ranks at in the report's
+    /// [`value_winners`](crate::markdown::compose::ComposeReport::value_winners).
+    /// An unnamed `--set` key is the invocation's and an unnamed data
+    /// override is an input of this call.
+    #[must_use]
+    pub fn with_value_tiers(
+        mut self,
+        tiers: impl IntoIterator<Item = (String, crate::markdown::compose::SourceTier)>,
+    ) -> Self {
+        self.value_tiers.extend(tiers);
         self
     }
 
@@ -2034,18 +2231,22 @@ impl ComposeOptions {
     /// Reads go through the session's
     /// [`PassiveObservations`](crate::markdown::compose::passive::PassiveObservations):
     /// its `load_data` memo unless a data runtime is already attached, and
-    /// its remote-fetch runtime for this composition's fetch policy unless a
-    /// remote runtime is already attached, whose fetches it then shares
-    /// without persisting any of its own. Every composition attached to a
-    /// session sharing them observes a source once.
+    /// its remote-fetch runtime for this composition's fetch policy. An
+    /// attached remote runtime becomes that runtime when the session holds
+    /// none for the policy yet, so the dry run shares its fetches without
+    /// persisting any of its own. Every composition attached to a session
+    /// sharing them observes a source once.
     #[must_use]
     pub fn with_passive_session(mut self, session: crate::markdown::compose::passive::PassiveSession) -> Self {
         if self.data_runtime.is_none() {
             self.data_runtime = Some(session.observations().data());
         }
         // An attached runtime keeps its fetches; what the dry run fetches
-        // through it is not persisted.
-        self.remote_fetch = self.remote_fetch.as_ref().map(RemoteFetchRuntime::without_store);
+        // through it is not persisted. A request prepared before its session
+        // was attached already holds one, so it joins the session's runtime
+        // for the same decision rather than fetch apart from the other passes.
+        self.remote_fetch =
+            self.remote_fetch.as_ref().map(|runtime| session.observations().remote(runtime.without_store()));
         self.passive = Some(session);
         self.cache_access_mode = crate::markdown::compose::CacheAccessMode::Off;
         // Alias lookup starts the login shell, an effect a dry run never has.
@@ -2175,7 +2376,7 @@ impl ComposeOptions {
         context.glob_warnings = self.glob_warnings.clone();
         context.alias_resolutions = self.alias_resolutions.clone();
         context.current = self.current_authority();
-        context.caller_file_provenance = self.caller_file_provenance.clone();
+        context.file_values = self.file_values.clone();
         context.nested_compose = self.nested_compose.clone();
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
@@ -2227,7 +2428,7 @@ impl ComposeOptions {
         context.glob_warnings = self.glob_warnings.clone();
         context.alias_resolutions = self.alias_resolutions.clone();
         context.current = self.current_authority();
-        context.caller_file_provenance = self.caller_file_provenance.clone();
+        context.file_values = self.file_values.clone();
         context.host_globals = self.host_globals.clone();
         context.iteration = self.expression_iteration_budget();
         context.passive = self.passive.clone();
@@ -2777,6 +2978,46 @@ impl ComposeOptions {
         self.schema_phase
     }
 
+    /// Judges the root document's [`SchemaPhase::Launch`](simplified_schema::SchemaPhase::Launch)
+    /// verdict as an agent prompt's launch, for a host about to start a
+    /// provider with this document. Has no effect unless
+    /// [`with_schema_phase`](Self::with_schema_phase) selects the launch phase.
+    ///
+    /// With it, a top-level `null` the document itself wrote for a required
+    /// SimplifiedSchema property whose type rejects `null` is a launch
+    /// placeholder
+    /// ([`EffectiveSchema::prompt_launch_instance`](crate::markdown::schemas::EffectiveSchema::prompt_launch_instance)):
+    /// the verdict and its type conversion treat it as absent, so a deferred
+    /// property passes and an eager one is reported missing. A `null` a
+    /// caller, inherited state, or a default supplied keeps its type check,
+    /// and an eager `file` value must still name an existing file. The
+    /// composed frontmatter keeps the `null` as written.
+    ///
+    /// A transcluded or nested child is composed without it: a fragment is
+    /// not the prompt being launched. `md compose` never sets it.
+    ///
+    /// ## Examples
+    ///
+    /// ```
+    /// use darkmatter::markdown::compose::ComposeOptions;
+    /// use simplified_schema::SchemaPhase;
+    ///
+    /// let options = ComposeOptions::new()
+    ///     .with_schema_phase(Some(SchemaPhase::Launch))
+    ///     .with_prompt_launch_validation(true);
+    /// assert!(options.prompt_launch_validation());
+    /// ```
+    #[must_use]
+    pub fn with_prompt_launch_validation(mut self, enabled: bool) -> Self {
+        self.prompt_launch_validation = enabled;
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn prompt_launch_validation(&self) -> bool {
+        self.prompt_launch_validation
+    }
+
     /// Sets the explicit fallback directory for caller-supplied file references
     /// (typically the captured launch area).
     ///
@@ -2907,6 +3148,46 @@ impl ComposeOptions {
     pub(crate) fn align_remote_network(&mut self) {
         if let Some(runtime) = &self.remote_fetch
             && *runtime.network() != self.network_permission()
+        {
+            self.remote_fetch = Some(self.build_remote_fetch_runtime());
+        }
+    }
+
+    /// Attaches a remote-fetch runtime to a request that can read remote
+    /// content and has none, so every pass of the request (approval
+    /// discovery, a reference check, composition) fetches each URL once. A
+    /// dry run attaches its session's runtime, which persists nothing.
+    pub(crate) fn attach_remote_fetch(&mut self) {
+        if self.remote_fetch.is_none() && self.remote_reads_enabled() {
+            self.remote_fetch = Some(self.build_remote_fetch_runtime());
+        }
+    }
+
+    /// What an attached remote-fetch runtime was built from besides the
+    /// `network` permission, which [`Self::align_remote_network`] follows.
+    pub(crate) fn remote_fetch_settings(&self) -> RemoteFetchSettings {
+        RemoteFetchSettings {
+            runtime: self.remote_fetch.as_ref().map(RemoteFetchRuntime::weak_id),
+            config: self.remote_read_config.clone(),
+            cache_root: self.cache_root.clone(),
+            cache_namespace: self.cache_namespace.clone(),
+        }
+    }
+
+    /// Rebuilds the attached runtime when a change since `before` kept it
+    /// but changed the hosts, concurrency, freshness, or transport cache it
+    /// fetches under. A runtime the change supplied itself is kept, and so is
+    /// the session's runtime a dry run switched to
+    /// ([`Self::with_passive_session`]).
+    pub(crate) fn refresh_remote_fetch(&mut self, before: &RemoteFetchSettings) {
+        let (Some(runtime), Some(previous)) = (&self.remote_fetch, &before.runtime) else {
+            return;
+        };
+        let now = self.remote_fetch_settings();
+        if runtime.weak_id().same_instance(previous)
+            && (now.config != before.config
+                || now.cache_root != before.cache_root
+                || now.cache_namespace != before.cache_namespace)
         {
             self.remote_fetch = Some(self.build_remote_fetch_runtime());
         }
@@ -3552,6 +3833,79 @@ fn baseline_canonical_json(
 /// the whole `@` chain independently of the source anchors), and each
 /// configured magic root's tier policy (a `User` override reorders the chain
 /// even when the root path is unchanged).
+/// Inherited values in their own order, then the context each path's source
+/// resolves in. Who supplied a value and how it ranked change no composed
+/// byte, so neither is encoded.
+fn encode_inherited_frontmatter(
+    enc: &mut GraphIdentityEncoder,
+    inherited: Option<&super::super::value_origin::InheritedFrontmatter>,
+) {
+    use super::super::value_origin::ValuePathSegment;
+    let Some(inherited) = inherited else {
+        enc.tag(0);
+        return;
+    };
+    enc.tag(1);
+    enc.count(inherited.values.len());
+    for (key, value) in inherited.values.iter() {
+        enc.str(key);
+        enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(value));
+    }
+    let sources: Vec<_> = inherited.sources.iter().collect();
+    enc.count(sources.len());
+    for (path, source) in sources {
+        enc.count(path.len());
+        for segment in path {
+            match segment {
+                ValuePathSegment::Key(key) => {
+                    enc.tag(0);
+                    enc.str(key);
+                }
+                ValuePathSegment::Index(index) => {
+                    enc.tag(1);
+                    enc.count(*index);
+                }
+            }
+        }
+        encode_file_resolution_context(enc, source.context());
+    }
+}
+
+/// Encodes each binding of `bindings` with its selected entry and the
+/// context and reference that selected it, under `field`.
+fn encode_file_values(
+    enc: &mut GraphIdentityEncoder,
+    field: &str,
+    bindings: &crate::markdown::compose::FileValueBindings,
+) {
+    enc.field(field);
+    enc.count(bindings.len());
+    for (pointer, file) in bindings.pointers() {
+        enc.str(&pointer);
+        enc.str(&super::super::file_values::pointer_of(file.property()));
+        enc.str(file.reference());
+        encode_file_resolution_context(enc, file.context());
+        enc.path(file.path());
+        enc.tag(match file.target().provenance() {
+            biscuit_file::RootProvenance::Repository => 0,
+            biscuit_file::RootProvenance::Source => 1,
+            biscuit_file::RootProvenance::PackageRoot => 2,
+            biscuit_file::RootProvenance::PackageArea => 7,
+            biscuit_file::RootProvenance::Home => 3,
+            biscuit_file::RootProvenance::Magic => 4,
+            biscuit_file::RootProvenance::Vault => 5,
+            biscuit_file::RootProvenance::Absolute => 6,
+            // Appended after the historical codes; never renumber them —
+            // the codes are persisted with graph identities.
+            biscuit_file::RootProvenance::LocalRoot => 8,
+        });
+        enc.tag(match file.mode() {
+            crate::markdown::compose::FileValueMode::Eager => 0,
+            crate::markdown::compose::FileValueMode::PlannedLazy => 1,
+        });
+    }
+}
+
 fn encode_file_resolution_context(
     enc: &mut GraphIdentityEncoder,
     context: &biscuit_file::FileResolutionContext,
@@ -3731,6 +4085,98 @@ fn shell_permissions_identity(snapshot: Option<&crate::config::load::ConfigSnaps
 }
 
 impl ComposeOptions {
+    /// Binds each file the including directive's setter copied
+    /// ([`Self::directive_file_values`]) where that setter won the key, and
+    /// each file the including document passed down
+    /// ([`Self::inherited_file_values`]) where `markdown` holds the very value
+    /// it was bound to: the leaf's recorded source is the inherited tier, or
+    /// it is the invocation tier and a caller supplied the including
+    /// document's value (a request's `--set` and setters reach every child
+    /// alike, so both hold the same input there). A value the document wrote
+    /// itself, or that a setter or the including directive's `set` replaced,
+    /// keeps its own binding or none, even when its text is equal.
+    ///
+    /// Runs after the document's own file projection. An inherited leaf's
+    /// file was selected where the including document's value was resolved,
+    /// not beside this document, so it replaces any binding the projection
+    /// made for that leaf; an invocation input is bound the same way here as
+    /// there, so a binding the projection made stays.
+    pub(crate) fn adopt_inherited_file_values(&mut self, markdown: &crate::markdown::Markdown) {
+        use crate::markdown::compose::value_origin::{SourceTier, SupplySite};
+        if self.inherited_file_values.is_empty() && self.directive_file_values.is_empty() {
+            return;
+        }
+        let Some(sources) = markdown.value_sources() else {
+            return;
+        };
+        // A value the including directive's setter copied, where that setter
+        // won the key, keeps the file the copied value selected.
+        for (path, file) in self.directive_file_values.iter() {
+            if sources.source_at(path).is_some_and(|source| {
+                source.tier() == SourceTier::Input && source.supplier().site() == SupplySite::DirectiveSet
+            }) {
+                self.file_values.insert(path.to_vec(), file.clone());
+            }
+        }
+        for (path, file) in self.inherited_file_values.iter() {
+            let Some(source) = sources.source_at(path) else {
+                continue;
+            };
+            match source.tier() {
+                SourceTier::Inherited => self.file_values.insert(path.to_vec(), file.clone()),
+                SourceTier::Invocation
+                    if file.supplier().is_some() && self.file_values.get(path).is_none() =>
+                {
+                    self.file_values.insert(path.to_vec(), file.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ComposeOptions {
+    /// Binds each file a caller record carries ([`CallerInputRecord::with_file_values`])
+    /// that the document's schema did not select there, where `markdown` still
+    /// holds the record's value: a file passed to a document that treats it as
+    /// plain data keeps the entry its supplier selected, so a file operand of it
+    /// reads that entry. A leaf the schema selected keeps the projection's
+    /// binding, which already started from the record's.
+    pub(crate) fn adopt_caller_file_values(&mut self, markdown: &crate::markdown::Markdown) {
+        fn value_at<'v>(value: &'v serde_json::Value, path: &[crate::markdown::compose::ValuePathSegment]) -> Option<&'v serde_json::Value> {
+            path.iter().try_fold(value, |value, segment| match (value, segment) {
+                (serde_json::Value::Object(map), crate::markdown::compose::ValuePathSegment::Key(key)) => map.get(key),
+                (serde_json::Value::Array(items), crate::markdown::compose::ValuePathSegment::Index(index)) => items.get(*index),
+                _ => None,
+            })
+        }
+        let frontmatter = markdown.frontmatter().as_map();
+        let mut adopted = Vec::new();
+        for (key, record) in &self.caller_input_records {
+            if self.exclude_keys.contains(key) {
+                continue;
+            }
+            let Some(value) = frontmatter.get(key) else {
+                continue;
+            };
+            for (path, file) in record.file_values().iter() {
+                let full: Vec<_> = std::iter::once(crate::markdown::compose::ValuePathSegment::Key(key.clone()))
+                    .chain(path.iter().cloned())
+                    .collect();
+                let held = value_at(value, path);
+                if self.file_values.get(&full).is_none()
+                    && held.is_some_and(serde_json::Value::is_string)
+                    && held == value_at(record.raw(), path)
+                {
+                    adopted.push((full, file.clone()));
+                }
+            }
+        }
+        for (path, file) in adopted {
+            self.file_values.insert(path, file);
+        }
+    }
+
     /// Exhaustively classifies every field into the two identity products.
     ///
     /// The no-`..` destructure is the compile-time maintenance guard: adding a
@@ -3753,6 +4199,10 @@ impl ComposeOptions {
             set_overrides,
             data_overrides,
             value_suppliers: _,
+            value_tiers: _,
+            inherited_frontmatter,
+            // Derived per document from `inherited_frontmatter`.
+            inherited_leaves: _,
             inherited_origin,
             setters,
             setter_bindings: _,
@@ -3760,7 +4210,9 @@ impl ComposeOptions {
             data_defaults,
             // Derived per document from `data_defaults`.
             data_default_winners: _,
-            caller_file_provenance,
+            file_values,
+            inherited_file_values,
+            directive_file_values,
             max_transclusion_depth,
             allow_remote_transclusion,
             allow_local_markdown,
@@ -3813,6 +4265,7 @@ impl ComposeOptions {
             defer_expression_failures,
             defer_inclusion_parse_failures,
             call_check_operations,
+            body_inclusion_mode,
             // A warning sink: it changes the report, never a composed result.
             preflight_failure_warnings: _,
             suppress_shell_probes,
@@ -3825,6 +4278,7 @@ impl ComposeOptions {
             alias_resolutions: _,
             current,
             schema_phase,
+            prompt_launch_validation,
             exclude_keys,
             host_globals,
             deferred_shell_roots,
@@ -3938,6 +4392,8 @@ impl ComposeOptions {
             }
             None => enc.tag(0),
         }
+        enc.field("inherited_frontmatter");
+        encode_inherited_frontmatter(&mut enc, inherited_frontmatter.as_ref());
         enc.field("inherited_origin");
         inherited_origin.encode(&mut enc);
         enc.field("setters");
@@ -3951,6 +4407,11 @@ impl ComposeOptions {
             enc.str(property);
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
+            // Encoded only when present, so an unbound record keeps the
+            // identity it had before records carried files.
+            if !record.file_values().is_empty() {
+                encode_file_values(&mut enc, "record_file_values", record.file_values());
+            }
         }
         enc.field("data_defaults");
         enc.count(data_defaults.len());
@@ -3959,29 +4420,16 @@ impl ComposeOptions {
             enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut enc, record.origin());
         }
-        enc.field("caller_file_provenance");
-        let mut projected: Vec<_> = caller_file_provenance.iter().collect();
-        projected.sort_by_key(|(occurrence, _)| *occurrence);
-        enc.count(projected.len());
-        for (occurrence, provenance) in projected {
-            enc.str(occurrence);
-            enc.str(&provenance.property);
-            enc.str(&provenance.reference);
-            encode_file_resolution_context(&mut enc, &provenance.origin);
-            enc.path(&provenance.candidate);
-            enc.tag(match provenance.candidate_provenance {
-                biscuit_file::RootProvenance::Repository => 0,
-                biscuit_file::RootProvenance::Source => 1,
-                biscuit_file::RootProvenance::PackageRoot => 2,
-                biscuit_file::RootProvenance::PackageArea => 7,
-                biscuit_file::RootProvenance::Home => 3,
-                biscuit_file::RootProvenance::Magic => 4,
-                biscuit_file::RootProvenance::Vault => 5,
-                biscuit_file::RootProvenance::Absolute => 6,
-                // Appended after the historical codes; never renumber them —
-                // the codes are persisted with graph identities.
-                biscuit_file::RootProvenance::LocalRoot => 8,
-            });
+        encode_file_values(&mut enc, "file_values", file_values);
+        // Two children whose inherited state has the same text can read
+        // different files, so the inherited bindings partition their reuse.
+        // Encoded only when present, so a request without them keeps the
+        // identity it had before they existed.
+        if !inherited_file_values.is_empty() {
+            encode_file_values(&mut enc, "inherited_file_values", inherited_file_values);
+        }
+        if !directive_file_values.is_empty() {
+            encode_file_values(&mut enc, "directive_file_values", directive_file_values);
         }
 
         enc.field("max_transclusion_depth");
@@ -4275,6 +4723,20 @@ impl ComposeOptions {
             }
             None => enc.tag(0),
         }
+        enc.field("body_inclusion_mode");
+        let (tag, operations) = match body_inclusion_mode {
+            BodyInclusionMode::Compose => (0, None),
+            BodyInclusionMode::References { operations } => (1, Some(operations)),
+            BodyInclusionMode::Discovery { operations } => (2, Some(operations)),
+        };
+        enc.tag(tag);
+        if let Some(operations) = operations {
+            let indices: Vec<usize> = operations.iter().map(|op| op.index()).collect();
+            enc.count(indices.len());
+            for index in indices {
+                enc.u64(index as u64);
+            }
+        }
         enc.field("suppress_shell_probes");
         enc.bool(*suppress_shell_probes);
         // An installed `Active` handle is per-document pipeline state, never
@@ -4304,6 +4766,12 @@ impl ComposeOptions {
         }
         enc.field("schema_phase");
         enc.tag(schema_phase_tag(*schema_phase));
+        // Encoded only when set, so an option set without it keeps its
+        // historical fingerprint.
+        if *prompt_launch_validation {
+            enc.field("prompt_launch_validation");
+            enc.bool(true);
+        }
 
         // Unordered set: sort for canonical order.
         enc.field("exclude_keys");
@@ -4498,6 +4966,8 @@ impl ComposeOptions {
             }
             None => cenc.tag(0),
         }
+        cenc.field("inherited_frontmatter");
+        encode_inherited_frontmatter(&mut cenc, inherited_frontmatter.as_ref());
         cenc.field("inherited_origin");
         inherited_origin.encode(&mut cenc);
         cenc.field("setters");
@@ -4511,6 +4981,9 @@ impl ComposeOptions {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
+            if !record.file_values().is_empty() {
+                encode_file_values(&mut cenc, "record_file_values", record.file_values());
+            }
         }
         cenc.field("data_defaults");
         cenc.count(data_defaults.len());
@@ -4518,6 +4991,16 @@ impl ComposeOptions {
             cenc.str(property);
             cenc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(record.raw()));
             encode_file_resolution_context(&mut cenc, record.origin());
+        }
+        // Two inclusions whose setters, or whose including documents' state,
+        // hold the same text can hand their children different files. Encoded
+        // only when present, so a request without them keeps the identity it
+        // had before they existed.
+        if !inherited_file_values.is_empty() {
+            encode_file_values(&mut cenc, "inherited_file_values", inherited_file_values);
+        }
+        if !directive_file_values.is_empty() {
+            encode_file_values(&mut cenc, "directive_file_values", directive_file_values);
         }
         cenc.field("baseline_schema");
         match &baseline_canonical {
@@ -4535,6 +5018,10 @@ impl ComposeOptions {
         cenc.bool(*caller_owns_post_shell_verdict);
         cenc.field("schema_phase");
         cenc.tag(schema_phase_tag(*schema_phase));
+        if *prompt_launch_validation {
+            cenc.field("prompt_launch_validation");
+            cenc.bool(true);
+        }
         if let Some(globals) = host_globals {
             cenc.field("host_globals");
             cenc.str(&globals.identity());
@@ -5139,6 +5626,15 @@ mod tests {
     }
 
     #[test]
+    fn prompt_launch_validation_participates_in_graph_and_cache_identity() {
+        let launch = || fixed_opts().with_schema_phase(Some(simplified_schema::SchemaPhase::Launch));
+        let prompt = launch().with_prompt_launch_validation(true);
+        assert_ne!(id(&launch()), id(&prompt));
+        assert_ne!(fp(&launch()), fp(&prompt));
+        assert_eq!(id(&launch()), id(&launch().with_prompt_launch_validation(false)), "off keeps the fingerprint");
+    }
+
+    #[test]
     fn caller_input_origin_participates_in_graph_and_cache_identity() {
         let records = |base: &str| {
             [(
@@ -5167,6 +5663,36 @@ mod tests {
             a.caller_input_records()["spec"].raw(),
             &serde_json::json!("fixes/case/spec.md")
         );
+    }
+
+    #[test]
+    fn inherited_frontmatter_and_its_origins_participate_in_graph_and_cache_identity() {
+        use crate::markdown::compose::{SourceTier, Supplier, ValueSource, ValueSources};
+        let inherited = |base: &str, topic: &str, supplier: &str| {
+            let context = biscuit_file::FileResolutionContext::from_snapshot(
+                fixture_root(base),
+                None,
+                std::collections::HashMap::new(),
+            );
+            let mut sources = ValueSources::new();
+            sources.record(Vec::new(), ValueSource::new(SourceTier::Document, Supplier::new(supplier), context));
+            let values = serde_json::json!({ "topic": topic }).as_object().unwrap().clone();
+            fixed_opts().with_inherited_frontmatter(Arc::new(values), Arc::new(sources))
+        };
+        let a = inherited("repo/one", "auth", "the caller");
+        // The same content under another origin, and a shared child prepared
+        // with another inherited value.
+        for other in [inherited("repo/two", "auth", "the caller"), inherited("repo/one", "billing", "the caller")] {
+            assert_ne!(id(&a), id(&other));
+            assert_ne!(fp(&a), fp(&other));
+        }
+        assert_ne!(id(&a), id(&fixed_opts()));
+        assert_ne!(fp(&a), fp(&fixed_opts()));
+        // Who supplied a value changes no composed byte.
+        let renamed = inherited("repo/one", "auth", "another phrase");
+        assert_eq!(id(&a), id(&renamed));
+        assert_eq!(fp(&a), fp(&renamed));
+        assert!(!format!("{a:?}").contains("auth"), "debug output names inherited keys only");
     }
 
     #[test]
@@ -5311,39 +5837,68 @@ mod tests {
 
     #[test]
     fn caller_file_occurrences_each_participate_in_request_identity() {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
         let origin = biscuit_file::FileResolutionContext::from_snapshot(
             fixture_root("repo/launch"),
             Some(fixture_root("repo")),
             std::collections::HashMap::new(),
         );
-        let candidate = fixture_root("repo/launch/missing.md");
-        let provenance = |property: &str, reference: &str| {
-            crate::markdown::compose::expression::resolve_ctx::CallerFileProvenance {
-                property: property.to_string(),
-                reference: reference.to_string(),
-                origin: origin.clone(),
-                candidate: candidate.clone(),
-                candidate_provenance: biscuit_file::RootProvenance::Source,
-            }
+        let file = |property: &str, reference: &str| {
+            let target = biscuit_file::FileReference::new(reference).unwrap().plan_local_target(&origin).unwrap();
+            crate::markdown::compose::FileValue::new(
+                target,
+                origin.clone(),
+                vec![ValuePathSegment::Key(property.to_string())],
+                None,
+                crate::markdown::compose::FileValueMode::PlannedLazy,
+            )
         };
         let mut complete = fixed_opts();
-        complete.caller_file_provenance = [
-            ("/first".to_string(), provenance("first", "missing.md")),
-            ("/second".to_string(), provenance("second", "./missing.md")),
-        ]
-        .into_iter()
-        .collect();
+        complete.file_values.insert(vec![ValuePathSegment::Key("first".into())], file("first", "missing.md"));
+        complete.file_values.insert(vec![ValuePathSegment::Key("second".into())], file("second", "./missing.md"));
         let mut collapsed = complete.clone();
-        collapsed.caller_file_provenance.remove("/first");
+        collapsed.file_values.remove_subtree(&[ValuePathSegment::Key("first".into())]);
 
-        assert_eq!(complete.caller_file_provenance.len(), 2);
-        assert_eq!(complete.caller_file_provenance["/first"].property, "first");
-        assert_eq!(complete.caller_file_provenance["/second"].property, "second");
-        assert_eq!(
-            complete.caller_file_provenance["/first"].candidate,
-            complete.caller_file_provenance["/second"].candidate
-        );
+        let first = complete.file_values.get(&[ValuePathSegment::Key("first".into())]).unwrap();
+        let second = complete.file_values.get(&[ValuePathSegment::Key("second".into())]).unwrap();
+        assert_eq!(complete.file_values.len(), 2);
+        assert_eq!(first.path(), second.path());
         assert_ne!(id(&complete), id(&collapsed));
+    }
+
+    #[test]
+    fn inherited_file_values_partition_identity_by_selected_entry() {
+        use crate::markdown::compose::value_origin::ValuePathSegment;
+        let bound = |cwd: &str| {
+            let origin = biscuit_file::FileResolutionContext::from_snapshot(
+                fixture_root(cwd),
+                Some(fixture_root("repo")),
+                std::collections::HashMap::new(),
+            );
+            let target = biscuit_file::FileReference::new("sub/mod.md").unwrap().plan_local_target(&origin).unwrap();
+            crate::markdown::compose::FileValue::new(
+                target,
+                origin,
+                vec![ValuePathSegment::Key("spec".into())],
+                None,
+                crate::markdown::compose::FileValueMode::PlannedLazy,
+            )
+        };
+        let spec = vec![ValuePathSegment::Key("spec".into())];
+        let plain = fixed_opts();
+        let mut at_root = fixed_opts();
+        at_root.inherited_file_values.insert(spec.clone(), bound("repo"));
+        let mut in_docs = fixed_opts();
+        in_docs.inherited_file_values.insert(spec, bound("repo/docs"));
+
+        // The same inherited text selecting another entry is another child,
+        // to the reference graph and to the composed-child cache alike.
+        assert_ne!(id(&at_root), id(&in_docs));
+        assert_ne!(id(&plain), id(&at_root));
+        assert_eq!(id(&at_root), id(&at_root.clone()));
+        assert_ne!(fp(&at_root), fp(&in_docs));
+        assert_ne!(fp(&plain), fp(&at_root));
+        assert_eq!(fp(&plain), fp(&fixed_opts()));
     }
 
     #[test]

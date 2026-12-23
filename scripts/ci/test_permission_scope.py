@@ -226,14 +226,14 @@ class DecideTests(unittest.TestCase):
         self.assertFalse(data["policies"][0]["file_read"]["changed"])
 
     def test_a_default_the_trusted_code_cannot_read_is_unknown(self) -> None:
-        unreadable = [{"input": "darkmatter/schemas/darkmatter-config.yaml", "kind": "defaults-not-understood",
+        unreadable = [{"input": "darkmatter/registration/darkmatter-config.yaml", "kind": "defaults-not-understood",
                        "detail": "the default cannot be read"}]
         outputs, data = decide(report(unreadable), 0)
         self.assertEqual(outputs, {"permission_change": "unknown"})
         assert data is not None
         self.assertEqual(
             [(text(entry["input"]), text(entry["detail"])) for entry in data["unreadable"]],
-            [("`darkmatter/schemas/darkmatter-config.yaml`", "the default cannot be read")],
+            [("`darkmatter/registration/darkmatter-config.yaml`", "the default cannot be read")],
         )
 
     def test_the_repository_defaults_are_recognized_as_defaults(self) -> None:
@@ -242,7 +242,7 @@ class DecideTests(unittest.TestCase):
         policies = [
             {"input": ".darkmatter.yaml", "scope": "repository", "before": before,
              "after": dict(before, **{"file-read": ["&**/*.md", "&notes/**"]})},
-            {"input": "darkmatter/schemas/darkmatter-config.yaml", "scope": "repository-entry-defaults",
+            {"input": "darkmatter/registration/darkmatter-config.yaml", "scope": "repository-entry-defaults",
              "before": defaults, "after": defaults},
         ]
         _, data = decide(report(WIDENING, policies=policies), 0)

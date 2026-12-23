@@ -13,7 +13,7 @@
 //! - A single glob+substring match reaches the `Use this file? (Y/n)`
 //!   confirmation dialog and, on `y`, launches the provider stub.
 //! - Zero glob+substring matches preserve the original
-//!   `no existing file matched reference` error and never launch the
+//!   `parameters/missing-file` error and never launch the
 //!   provider.
 //! - Scalar string values for `file[]` properties are normalized to a
 //!   single-element array before resolution.
@@ -209,7 +209,7 @@ fn level1_pty_provided_partial_zero_match_preserves_error() {
          transcript:\n{plain}"
     );
     assert!(
-        plain.contains("no existing file matched reference"),
+        plain.contains("no file exists there"),
         "expected the original file-reference failure text to be preserved; \
          transcript:\n{plain}"
     );
@@ -350,7 +350,7 @@ fn union_partial_with_templated_file_sibling_reaches_chooser() {
          resolved `everywhere`.\ntranscript:\n{plain}"
     );
     assert!(
-        !plain.contains("no existing file matched reference"),
+        !plain.contains("no file exists there"),
         "the resolved partial must not fail validation; transcript:\n{plain}"
     );
     let launched_with = fs::read_to_string(&marker).expect("read stub record");
@@ -481,7 +481,7 @@ fn union_partial_with_zero_matches_fails_before_the_provider_picker() {
     let plain = common::strip_ansi(&transcript);
 
     assert!(
-        plain.contains("no existing file matched reference no-such-partial"),
+        common::report_words(&plain).contains("no-such-partial, and no file exists there"),
         "the unresolved reference should be reported; transcript:\n{plain}"
     );
     assert_picker_never_rendered(&transcript, "zero candidates");
@@ -554,7 +554,7 @@ fn union_partial_declined_or_cancelled_fails_before_the_provider_picker() {
         let transcript = pre + &read_for(&mut session, Duration::from_secs(10));
         let plain = common::strip_ansi(&transcript);
         assert!(
-            plain.contains("no existing file matched reference everywhere"),
+            common::report_words(&plain).contains("everywhere, and no file exists there"),
             "{label}: the unresolved reference should be reported; transcript:\n{plain}"
         );
         assert_picker_never_rendered(&transcript, label);

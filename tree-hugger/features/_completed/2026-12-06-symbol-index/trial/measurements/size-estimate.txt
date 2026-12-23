@@ -1,0 +1,26 @@
+layout1                bytes  133,517,312  payload  110,417,453
+facts(per analysis)    bytes   84,733,952  payload   66,028,920
+instances(per path)    bytes   48,918,528  payload   42,097,532
+per_file               bytes    1,028,096  payload      879,295
+public                 bytes      946,176  payload      782,009
+links(rust)            bytes   44,421,120  payload   34,501,025
+fixed                  bytes       53,248  payload       21,361
+sum 313618432 occupied 313618432
+estimate layout1                     811.1 MB
+estimate facts(per analysis)         514.7 MB
+estimate instances(per path)         297.2 MB
+estimate per_file                      6.2 MB
+estimate public                        0.9 MB
+estimate links(rust)                 246.8 MB
+estimate fixed                         0.1 MB
+repo steady 1877.0 MB; without links 1630.2 MB
+staged declaration edit cost (sample package) 2166784
+link restage lower bound (sample package) 44421120
+peak with links 1923.6 MB; peak declarations only 1632.4 MB
+kind call       sites   60537 steps   28149 sample    6.37 MB repo     35.4 MB
+kind extends    sites       0 steps       0 sample    0.00 MB repo      0.0 MB
+kind implements sites     208 steps     255 sample    0.03 MB repo      0.1 MB
+kind usage      sites  374463 steps  108263 sample   38.02 MB repo    211.2 MB
+ratio bytes/payload links 1.282
+wal before checkpoints 14288192 22915472 18733672
+main file 313618432

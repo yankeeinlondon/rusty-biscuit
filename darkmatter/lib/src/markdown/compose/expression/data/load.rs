@@ -15,6 +15,9 @@
 //! one-element array), then converted to the contract when there is one.
 //! Only a fully bound value is returned.
 //!
+//! An operand bound to a selected file reads that entry instead of resolving
+//! its spelling; it is gated, probed, and observed alone.
+//!
 //! A local file that resolves to nothing is judged by the same request checks
 //! ([`plan_read`]) before its miss is returned, against the extension of every
 //! file it could have been, so an invalid request fails alike whether or not
@@ -38,7 +41,7 @@ use serde_json::Value;
 use tracing::field::Empty;
 
 use super::contract::{PreparedContract, RowClassification, RowMode, judge_written_contract, require_header_rows, written_contract};
-use super::error::{DataError, TabularSource};
+use super::error::{DataError, HeaderNameProblem, MalformedKind, TabularSource};
 use super::options::{DataOptions, HeaderMode, effective_delimiter, effective_header};
 use super::parse::{decode_bytes, located_at, parse_text, strip_bom, utf8_failure};
 use super::runtime::{
@@ -127,9 +130,12 @@ pub(crate) fn load_data_with_caller(
     let contract = match call.args().get(1) {
         None | Some(Value::Null) => None,
         Some(carrier) => {
-            let written = written_contract(carrier).ok_or_else(|| ExpressionError::ContractViolation {
-                function: FUNCTION.to_string(),
-                message: "argument 1 did not bind to a type definition".to_string(),
+            let written = written_contract(carrier).ok_or_else(|| {
+                ExpressionError::violated(
+                    FUNCTION,
+                    "argument 1 did not bind to a type definition",
+                    crate::markdown::compose::expression::FunctionFault::unbound(1),
+                )
             })?;
             Some(ctx.data.prepare_contract(&written, ctx)?)
         }
@@ -137,8 +143,27 @@ pub(crate) fn load_data_with_caller(
     let contract = contract.as_deref();
 
     let remote = is_remote_url(raw);
+    let bound = crate::markdown::compose::expression::functions::bound_operand(ctx);
     let identity = match url::Url::parse(raw) {
-        Ok(url) if remote => DataSourceIdentity::Remote(Box::new(url)),
+        Ok(url) if remote && bound.is_none() => DataSourceIdentity::Remote(Box::new(url)),
+        // A bound operand reads its selected entry alone; memo keys and the
+        // format follow that path, never the spelling's lookup here.
+        _ if let Some(file) = bound => {
+            let Some(path) = crate::markdown::compose::expression::functions::probe_bound(FUNCTION, raw, file, ctx)? else {
+                let absent = vec![AbsentCandidate { path: file.path().to_path_buf(), authored: None }];
+                judge_absent(absent, &options, contract).map_err(fail)?;
+                if ctx.editor.is_none()
+                    && let Some(unavailable) = crate::markdown::compose::expression::functions::bound_miss(file, ctx)
+                {
+                    return Err(unavailable);
+                }
+                return Err(file_reference_error(FUNCTION, raw, ctx, FileRefFailure::NotFound, None));
+            };
+            if let Some(reason) = ctx.passive.as_ref().and_then(|session| session.initializer_changes(&path)) {
+                return Err(ExpressionError::Unavailable(Box::new(reason)));
+            }
+            DataSourceIdentity::local(&path)
+        }
         _ => {
             let file_ref = parse_file_ref(FUNCTION, raw, ctx)?;
             // An editor observation asks its gate before each candidate is
@@ -846,6 +871,7 @@ fn tabular_source(
                 return Err(malformed(
                     source,
                     identity,
+                    MalformedKind::HeaderWidth { names: names.len(), fields: first.fields.len(), line: first.line },
                     format!(
                         "the `header` list names {} column{}, but the first record on line {} has {} field{}",
                         names.len(),
@@ -902,15 +928,18 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     let mut seen: HashMap<String, (usize, &str)> = HashMap::new();
     let mut keys = Vec::with_capacity(header.fields.len());
     let mut problems = Vec::new();
+    let mut typed = Vec::new();
     let mut first_offset = None;
     for (index, field) in header.fields.iter().enumerate() {
         let column = index + 1;
         let key = crate::markdown::compose::expression::functions::strings::to_camel_case(&field.text);
+        let mut collides_with = None;
         let problem = if field.text.is_empty() {
             Some(format!("column {column} has no name"))
         } else if key.is_empty() {
             Some(format!("column {column} (`{}`) has no letters or digits to name a field", field.text))
         } else if let Some((earlier, original)) = seen.get(&key) {
+            collides_with = Some((*earlier, key.clone()));
             Some(format!("columns {earlier} (`{original}`) and {column} (`{}`) both name the field `{key}`", field.text))
         } else {
             seen.insert(key.clone(), (column, &field.text));
@@ -919,6 +948,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
         if let Some(problem) = problem {
             first_offset.get_or_insert(field.offset);
             problems.push(problem);
+            typed.push(HeaderNameProblem { column, name: field.text.clone(), collides_with });
         }
         keys.push(key);
     }
@@ -928,6 +958,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     Err(malformed(
         source,
         identity,
+        MalformedKind::HeaderNames(typed),
         format!(
             "the header on line {} cannot name object fields: {}; name the columns with a `header` list, or read rows by position with `header: false` or a `tuple([…])[]` contract",
             header.line,
@@ -937,12 +968,13 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     ))
 }
 
-fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, message: String, offset: usize) -> Arc<DataError> {
+fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, kind: MalformedKind, message: String, offset: usize) -> Arc<DataError> {
     Arc::new(DataError::Malformed {
         identity: identity.clone(),
         format: source.format,
+        kind: Box::new(kind),
         message,
-        location: located_at(&source.text, offset),
+        location: Box::new(located_at(&source.text, offset)),
     })
 }
 

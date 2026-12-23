@@ -54,6 +54,33 @@ pub fn file_path_to_uri(path: &std::path::Path) -> Option<Uri> {
     encoded.parse().ok()
 }
 
+/// The file under `repository` that a position recorded against the
+/// compiled-in source `source` (a repository-relative virtual path such as
+/// `darkmatter/registration/partials/context-variables.yaml`) can be shown
+/// in: the same path, holding the same text, line endings aside. Any other
+/// file there is unrelated, and the recorded position means nothing in it.
+///
+/// ## Returns
+///
+/// `None` when `source` names no compiled-in source, or the repository
+/// holds no matching copy.
+pub(crate) fn shipped_checkout_copy(repository: &std::path::Path, source: &std::path::Path) -> Option<PathBuf> {
+    if source.is_absolute() {
+        return None;
+    }
+    // A virtual path is spelled with `/` on every OS.
+    let spelled = biscuit_file::to_forward_slash_string(source);
+    let compiled = darkmatter::markdown::schemas::shipped::sources().iter().find(|document| document.path == spelled)?.text;
+    let path = repository.join(&spelled);
+    let authored = std::fs::read_to_string(&path).ok()?;
+    let lines_match = authored.split('\n').map(without_return).eq(compiled.split('\n').map(without_return));
+    lines_match.then_some(path)
+}
+
+fn without_return(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
 /// Extracts workspace root paths from `initialize` params.
 ///
 /// Prefers `workspaceFolders`; falls back to the deprecated `rootUri` for

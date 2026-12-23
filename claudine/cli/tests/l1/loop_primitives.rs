@@ -57,9 +57,11 @@ fn a_looping_document_runs_three_passes_as_the_only_group_leg() {
 }
 
 /// Run `claudine sequence` on `seq.yaml`, returning the recorded event lines
-/// and the process output. Shell tasks only: nothing is launched.
+/// and the process output. Shell tasks only: nothing is launched. The user's
+/// rules approve `echo`, whose arguments read `loop`.
 fn run_sequence_events(seq: &str, extra: &[&str]) -> (Vec<String>, std::process::Output) {
     let fixture = CliProcessFixture::named("loop-primitives");
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
     let recordings = launch_recorder::install(&fixture, "claude", "exit 0");
     let output = fixture
@@ -272,6 +274,7 @@ fn check_outcome(primitive: &str, until: &str, max: usize, succeeds: bool, passe
         ),
     };
     let fixture = CliProcessFixture::named("loop-primitives");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo s\nexact echo leg\n");
     fs::write(fixture.cwd().join("seq.yaml"), doc).unwrap();
     let output = fixture
         .command()
@@ -287,7 +290,7 @@ fn check_outcome(primitive: &str, until: &str, max: usize, succeeds: bool, passe
         assert!(output.status.success(), "stderr:\n{stderr}");
     } else {
         assert_eq!(output.status.code(), Some(1), "exhaustion exits 1; stderr:\n{stderr}");
-        assert!(stderr.contains("loop limit exceeded"), "typed exhaustion:\n{stderr}");
+        assert!(stderr.contains("(loop/never-ends)"), "typed exhaustion:\n{stderr}");
     }
 }
 
@@ -362,6 +365,7 @@ sequence:
     shell: "echo s"
 "#;
     let fixture = CliProcessFixture::named("loop-primitives");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo s\n");
     fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
     let output = fixture.command().args(["sequence", "--claude", "--yolo"]).arg(fixture.cwd().join("seq.yaml")).output().unwrap();
     let stderr = stderr_of(&output);
@@ -385,6 +389,7 @@ sequence:
     shell: "finish-at-two {{ loop.count }}"
 "#;
     let fixture = CliProcessFixture::named("loop-primitives");
+    crate::common::write_shell_permissions(fixture.home(), "prefix finish-at-two\n");
     fs::write(fixture.cwd().join("seq.yaml"), seq).unwrap();
     crate::common::write_executable(
         &fixture.bin_dir().join("finish-at-two"),

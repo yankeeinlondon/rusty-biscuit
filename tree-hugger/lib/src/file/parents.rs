@@ -52,6 +52,8 @@ impl ParentIndex {
     /// Visits every node of `tree` once, recording the node the cursor
     /// descended from.
     fn build(tree: &Tree) -> Self {
+        #[cfg(test)]
+        BUILDS.with(|builds| builds.set(builds.get() + 1));
         let root = tree.root_node();
         let capacity = root.descendant_count().saturating_sub(1);
         let mut parents = HashMap::with_capacity_and_hasher(capacity, BuildHasherDefault::default());
@@ -93,6 +95,14 @@ thread_local! {
     /// This thread's lookups: answered by the index, and fallen back to
     /// [`Node::parent`].
     static LOOKUPS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// How many indexes this thread has built.
+    static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many parent indexes this thread has built, for tests that bound it.
+#[cfg(test)]
+pub(crate) fn builds_on_this_thread() -> usize {
+    BUILDS.with(std::cell::Cell::get)
 }
 
 /// Runs `f` with `tree`'s parent index installed on this thread, built on

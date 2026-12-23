@@ -198,7 +198,7 @@ fn schema_diagnostics(diagnostics: &Value) -> Vec<&Value> {
         .as_array()
         .expect("a diagnostics list")
         .iter()
-        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("dm.schema.")))
+        .filter(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| crate::common::matches_event_prefix(code, "dm.schema.")))
         .collect()
 }
 

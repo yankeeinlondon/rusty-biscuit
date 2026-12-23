@@ -110,7 +110,7 @@ fn inside(ranges: &[Range], at: usize) -> bool {
 
 pub(crate) fn parse(language: ProgrammingLanguage, source: &str) -> Option<Tree> {
     let mut parser = Parser::new();
-    parser.set_language(&language.tree_sitter_language()).ok()?;
+    parser.set_language(&language.tree_sitter_language().ok()?).ok()?;
     parser.parse(source, None)
 }
 

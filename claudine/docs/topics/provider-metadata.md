@@ -38,9 +38,8 @@ provider ladder (2026-07-08) — Kilo, Pi, and Antigravity. The **research roste
 designed to run *ahead* of the enum during onboarding (a new roster entry is
 active-but-unwired until its variant lands) and carries a `skip_research: true`
 flag for keep-identity-but-pause deprecations. Roo Code was removed in 2026-07.
-Major provider version changes enter the roster as new entries rather than
-mutating existing ones ("Major-version changes are new providers" — see
-`features/2026-07-02-provider-metadata/spec.md`).
+Add a separate roster entry for each major provider version and retain the
+existing entry.
 
 ## Generated, Not Hand-Written
 
@@ -402,9 +401,13 @@ its revision.
 A provider overlay redirects one provider's config root without touching the
 user's home (see [Repo Isolation](./repo-isolation.md)). Whether a provider can
 have one, and how, is generated metadata from two facts keys. **Every new
-provider must fill both.** Record what you observed, never what a variable's
-name suggests; the evidence for the shipped providers is in
-`fixes/2026-09-12-shadow-home/audit.md`.
+provider must fill both.** Confirm where the provider looks for its config
+file when the selector is set. The `claudine/docs/providers/facts/` directory
+records each verdict. For examples, compare the
+[Codex facts](../providers/facts/codex.yaml) with the
+[Codex MCP research](../research/providers/mcp/codex.md) and the
+[Gemini facts](../providers/facts/gemini.yaml) with the
+[Gemini MCP research](../research/providers/mcp/gemini.md).
 
 `overlay_selector` is the provider-owned redirection surface, or `null` when the
 only lever is `HOME` itself (Antigravity):
@@ -424,18 +427,22 @@ only lever is `HOME` itself (Antigravity):
 |---------|---------|
 | `native_root` | A filesystem overlay selected through `overlay_selector`. |
 | `composable_injection` | Satisfied with no overlay at all, e.g. OpenCode's inline MCP config. |
-| `unsupported` | Refused before spawn with `provider.overlay_unsupported`, if the reason is ever raised. |
+| `unsupported` | Refused before spawn with `agent/unsupported`, if the reason is ever raised. |
 
 Reasons are raised only when the launch needs a config root. A provider with no
 runtime MCP injector never raises `mcp`, so its `unsupported` verdict there is
 inert and `--mcp` keeps its `claudine mcp export` guidance.
 
-Invariants in `lib/src/provider/tests.rs` reject inconsistent records:
+Invariants in [the provider registry tests](claudine/lib/src/provider/tests.rs)
+reject inconsistent records:
 `additive_selectors_cannot_claim_repo_resource_isolation`,
 `repo_resource_isolation_requires_a_single_source_root`,
 `selector_shapes_and_source_roots_are_well_formed`,
 `source_roots_are_independent_of_the_agent_offset`, and
 `overlay_capability_matrix_matches_the_audit`, which pins the whole matrix.
+The [CLI overlay tests](claudine/cli/tests/l1/level1_provider_overlay_home.rs)
+verify that Codex and Gemini receive MCP configuration in the directory each
+provider actually reads.
 Provider-specific side effects, such as Codex's `CODEX_SQLITE_HOME` pin, belong
 in `WrapperProfile::overlay_strategy`, not in facts.
 
@@ -514,6 +521,5 @@ Most gaps sketched in earlier drafts are closed. The tracked residue:
 2. **Sandbox/container descriptor** — `apply_sandbox` is still a per-provider
    override; deferred until the permissions six-axis work provides a consumer
    (Checkpoint D ruling).
-3. **Unmapped-research graduation** — the follow-up spec at
-   `features/2026-07-06-more-struture/spec.md` covers research fields that are
-   captured but not yet compiled.
+3. **Unmapped research fields** — the generated `catalog.json` includes
+   validated research fields that have no compiled provider field.

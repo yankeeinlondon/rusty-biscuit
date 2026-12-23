@@ -109,6 +109,11 @@ attempted: ["/team/schemas/person.yaml", "/repo/schemas/person.yaml"]
 frame, so a caller whose later resolution fails still learns which
 locations to watch: a file appearing at any of them can change the result.
 
+A recursive reference (`$schema: "%person.yaml"`) searches whole folders
+rather than trying named locations, so it adds nothing to `attempted`. The
+folders are recorded in that frame's `search_roots` instead: a
+`person.yaml` created anywhere below one can change the result.
+
 ### Unsaved editor buffers
 
 An editor can run a resolution over the texts it has not saved. Build a
@@ -322,7 +327,10 @@ same rules.
 
 The scope is independent of a host's template read gate
 (`slots::TemplateReads`): a template type's returned import must be a listed
-member *and* be admitted by the gate. A template met inside the scope keeps
+member *and* be admitted by the gate. An embedded bundle's listed members are
+the exception: they are bytes compiled into the host, not files, so the gate
+is neither asked about nor told of them and they are served from the
+verified bytes. A template met inside the scope keeps
 the bundle: `PendingSchema::verified_bundle()` returns it, and
 `PendingSchema::resolve` re-enters it for the schema built from the slot
 values, even when it is called after `with` returned. A reference a slot

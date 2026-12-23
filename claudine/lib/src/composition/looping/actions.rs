@@ -15,7 +15,7 @@ use darkmatter::markdown::compose::expression::{
 use darkmatter::markdown::compose::SharedFrontmatter;
 use serde_json::{Map, Number, Value};
 
-use super::super::error::{CompositionError, LoopExpressionCause};
+use super::super::error::{CompositionError, Fault, LoopActionRule, LoopExpressionCause};
 use super::super::json_util::json_type_name;
 use super::super::types::LoopAction;
 
@@ -495,6 +495,7 @@ fn apply_merge<F: ActionTarget>(
     let new_object = value.as_object().ok_or_else(|| {
         invalid_action(
             context,
+            Fault::of(LoopActionRule::MergeValueType).subject(prop).actual_type(json_type_name(value)),
             format!(
                 "`merge({prop}, value)` requires value to be an object, got {}",
                 json_type_name(value)
@@ -515,6 +516,7 @@ fn apply_merge<F: ActionTarget>(
         }
         Some(existing) => Err(invalid_action(
             context,
+            Fault::of(LoopActionRule::MergeTargetType).subject(prop).actual_type(json_type_name(existing)),
             format!(
                 "`merge({prop}, value)` requires `{prop}` to be an object or null, got {}",
                 json_type_name(existing)
@@ -532,18 +534,20 @@ fn reject_reserved_property(prop: &str, context: ActionContext) -> Result<(), Co
     {
         return Err(invalid_action(
             context,
+            Fault::of(LoopActionRule::ReservedProperty).subject(prop),
             format!("`{prop}` is reserved and cannot be set by a loop action"),
         ));
     }
     Ok(())
 }
 
-fn invalid_action(context: ActionContext, message: String) -> CompositionError {
+fn invalid_action(context: ActionContext, fault: Fault<LoopActionRule>, message: String) -> CompositionError {
     CompositionError::InvalidAction {
         iteration: context.iteration,
         action_index: context.action_index,
         total_actions: context.total_actions,
         message,
+        fault,
     }
 }
 

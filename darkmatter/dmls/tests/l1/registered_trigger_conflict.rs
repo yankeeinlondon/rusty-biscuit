@@ -1,5 +1,5 @@
 //! Two matched triggers of one registered host that disagree on a property
-//! are one `dm.host.trigger_conflict` error on the document in the editor,
+//! are one `schema/conflict` error on the document in the editor,
 //! related to both installed trigger files, and a bundle that makes them
 //! agree clears it.
 
@@ -27,7 +27,9 @@ fn bundle(second: &str) -> Bundle {
 }
 
 fn conflicts(diagnostics: &[Value]) -> Vec<&Value> {
-    diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "dm.host.trigger_conflict").collect()
+    diagnostics.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "schema/conflict"))
+        .inspect(|diagnostic| assert_eq!(diagnostic["code"], diagnostic["data"]["user_event"]["code"], "{diagnostic:#?}"))
+        .collect()
 }
 
 #[test]

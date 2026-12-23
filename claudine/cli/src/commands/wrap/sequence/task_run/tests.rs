@@ -87,7 +87,7 @@ impl Fixture {
             caller_layers: None,
             isolated_call_keys: Default::default(),
             caller_isolation: Default::default(),
-            caller_defined: Default::default(),
+            sender_authored: None,
             with: Map::new(),
             prewarm_prompt_call: None,
             timeout: None,
@@ -99,6 +99,7 @@ impl Fixture {
             origin_dir: self.task_dir.clone(),
             origin_path: self.origin_path(),
             caller_owner: self.origin_path(),
+            shell_schema_owner: None,
             authored: Default::default(),
             diagnostic: claudine::composition::sequence::preflight::TaskDiagnosticProvenance {
                 source_path: self.origin_path(),

@@ -278,7 +278,7 @@ impl<'a> NamedTypeScope<'a> {
         let range = span
             .and_then(|span| self.ctx.source_map.byte_range_to_lsp(span))
             .unwrap_or_default();
-        Diagnostic {
+        let diagnostic = Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::ERROR),
             code: Some(lsp_types::NumberOrString::String(code_value.to_string())),
@@ -286,7 +286,8 @@ impl<'a> NamedTypeScope<'a> {
             message: error.to_string(),
             related_information: (!related.is_empty()).then_some(related),
             ..Default::default()
-        }
+        };
+        super::document_events::schema(self.ctx, diagnostic, error)
     }
 
     /// The primary range: the reference name when this document wrote it,
@@ -524,7 +525,7 @@ pub(crate) const REFERENCED_DEFINITION: &str = "schema definition is authored in
 /// then each of the failure's own secondary locations. `error` is the
 /// failure as reported: a referenced schema's own error, or the
 /// [`SchemaError::SchemaDocument`] a standalone file's payload failure is
-/// folded into, whose message quotes it. `None` when the overlay located no
+/// folded into, which keeps it as its source. `None` when the overlay located no
 /// failure in that file, or not the one `error` reports, so a caller falls
 /// back to the whole file.
 ///
@@ -536,7 +537,7 @@ pub(crate) fn referenced_definition_related(
     error: &SchemaError,
 ) -> Option<Vec<DiagnosticRelatedInformation>> {
     let FileFailure { text, failure } = ctx.overlay?.file_failures.get(path)?;
-    if !error.to_string().contains(&failure.error.to_string()) {
+    if !reports_definition_failure(error, &failure.error) {
         return None;
     }
     // The resolver names a referenced file canonically; a standalone
@@ -551,6 +552,36 @@ pub(crate) fn referenced_definition_related(
     let mut related = vec![located(primary, REFERENCED_DEFINITION)?];
     related.extend(failure.related.iter().filter_map(|entry| located(entry.span.clone(), &entry.message)));
     Some(related)
+}
+
+/// Whether `error`, or a failure it keeps as its source, is the definition
+/// failure `located`: the same property and typed verdict. Neither message
+/// is read for a grammar failure, so a reworded wrapper still relates and a
+/// message that merely quotes the located one does not.
+fn reports_definition_failure(error: &SchemaError, located: &SchemaError) -> bool {
+    let same = |reported: &SchemaError| match (reported, located) {
+        (SchemaError::Grammar { property, fault, .. }, SchemaError::Grammar { property: held, fault: held_fault, .. }) => {
+            property == held && fault == held_fault
+        }
+        // A conversion refusal's typed cause is optional, so its whole
+        // record is its identity.
+        (
+            SchemaError::Convert { property, message, cause },
+            SchemaError::Convert { property: held, message: held_message, cause: held_cause },
+        ) => property == held && cause == held_cause && message == held_message,
+        _ => false,
+    };
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(reported) = current {
+        let schema = reported
+            .downcast_ref::<SchemaError>()
+            .or_else(|| reported.downcast_ref::<Box<SchemaError>>().map(AsRef::as_ref));
+        if schema.is_some_and(same) {
+            return true;
+        }
+        current = reported.source();
+    }
+    false
 }
 
 fn related_at(uri: Uri, range: LspRange, message: &str) -> DiagnosticRelatedInformation {
@@ -580,5 +611,42 @@ pub(crate) fn standalone_diagnostics(
         // Anything else is an imported file that could not be selected or
         // read, ranged on its authored target.
         error => out.push(scope.diagnostic(error, referenced)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition_failure() -> SchemaError {
+        simplified_schema::locate_standalone_definition_failure("kind: schema\n$schema:\n  name: strng(\n")
+            .map(|failure| *failure.error)
+            .expect("a located definition failure")
+    }
+
+    fn document(message: &str, source: Option<SchemaError>) -> SchemaError {
+        SchemaError::SchemaDocument {
+            path: "shared.yaml".into(),
+            message: message.to_string(),
+            source: source.map(Box::new),
+            span: None,
+            parser_message: None,
+        }
+    }
+
+    /// The located failure is related by the typed failure the reported
+    /// error keeps, never by one message quoting the other.
+    #[test]
+    fn a_reported_error_relates_to_the_located_failure_by_its_typed_source_never_by_wording() {
+        let located = definition_failure();
+        assert!(reports_definition_failure(&definition_failure(), &located), "the same failure, reported bare");
+
+        let reworded = document("the payload is rejected", Some(definition_failure()));
+        assert!(!reworded.to_string().contains(&located.to_string()));
+        assert!(reports_definition_failure(&reworded, &located), "a wrapper that does not quote its source");
+
+        let quoting = document(&format!("the envelope is rejected; elsewhere: {located}"), None);
+        assert!(quoting.to_string().contains(&located.to_string()));
+        assert!(!reports_definition_failure(&quoting, &located), "a message that quotes the failure is not the failure");
     }
 }

@@ -1,0 +1,5 @@
+kind: namespace-schema
+namespace: current
+description: the same context, materialized lazily when an event reads it, plus any members the selected host adds
+$schema:
+    $extends: context@./partials/context-variables.yaml

@@ -27,6 +27,24 @@ fn compose_guarded_nullable_target_through_real_preflight_lifecycle() {
     assert!(!stdout.contains("::file"), "stdout: {stdout}");
 }
 
+/// `::file {{ dir }}/notes.md when="dir"` with a null `dir` is one guarded
+/// target: the inactive inclusion warns about nothing, so `--deny all` has
+/// nothing to block and the text around it is kept.
+#[test]
+fn compose_unquoted_mixed_target_under_a_false_guard_passes_deny_all() {
+    let fixture = CliProcessFixture::named("compose_unquoted_mixed_target_under_a_false_guard_passes_deny_all");
+    let document = fixture.write_file(
+        "cwd/root.md",
+        "---\ndir: null\n---\nIntro\n\n::file {{ dir }}/notes.md when=\"dir\"\n\nOutro\n",
+    );
+    let output = fixture.command().arg("compose").arg(&document).args(["--deny", "all"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(!stderr.contains("transclude/"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.split_whitespace().collect::<Vec<_>>(), ["Intro", "Outro"], "stdout: {stdout}");
+}
+
 #[test]
 fn compose_rejects_pending_target_before_child_command_can_execute() {
     let fixture = CliProcessFixture::named(
@@ -55,7 +73,7 @@ fn compose_rejects_pending_target_before_child_command_can_execute() {
     assert!(!sentinel.exists(), "child command executed before approval completed");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("dynamic") && stderr.contains("child"),
+        stderr.contains("Shape Is Not Known Before the Run (shell/malformed)") && stderr.contains("frontmatter key `child`"),
         "pending directive target must be rejected as dynamic: {stderr}"
     );
 }
@@ -434,7 +452,7 @@ fn compose_env_anchored_child_is_bounded_by_the_variable() {
     assert!(!escape.status.success(), "stdout: {stdout}");
     assert!(!stdout.contains("outside-content"), "{stdout}");
     assert!(
-        collapsed.contains("relative reference `../../outside.md` leaves file tree"),
+        collapsed.contains("The reference `../../outside.md` cannot name a file.") && collapsed.contains("It leaves the file tree it is allowed to read."),
         "{collapsed}"
     );
 }
@@ -486,4 +504,77 @@ fn test_compose_repository_sigils_from_a_nested_document() {
         !stderr.contains("requires a repository containing reference CWD"),
         "stderr:\n{stderr}"
     );
+}
+
+/// A `::filter` predicate reading a command's output is a guard the
+/// reference check ahead of composition cannot decide: it leaves the copy and
+/// its missing inclusion to composition, which runs the command (`off`) and
+/// omits the copy, instead of judging the predicate against the command's
+/// text.
+#[test]
+fn compose_leaves_a_pending_selection_to_composition() {
+    let fixture = CliProcessFixture::named("compose_leaves_a_pending_selection_to_composition");
+    fixture.write_file("cwd/flag.toml", "[flags]\nvalue = off\n");
+    let document = fixture.write_file(
+        "cwd/root.md",
+        "---\nflag: $(git config --file flag.toml flags.value)\nnames: [a]\n$schema:\n  flag: string\n  names: string[](required)\n---\n\
+         Intro\n\n::filter names \"n => flag != 'off'\"\n::file ./absent.md\n::end-filter\n\nOutro\n",
+    );
+    fixture.shell_permissions(&["prefix git"]);
+    let output = fixture.command_builder().host_path().build().arg("compose").arg(&document).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(!stderr.contains("transclude/"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.split_whitespace().collect::<Vec<_>>(), ["Intro", "Outro"], "stdout: {stdout}");
+}
+
+/// `::file './notes/{{ name }}.md'` with `name: authors' notes`: the
+/// rendered value holds the token's own quote followed by a space, and is
+/// still one target, so `md compose --output json` includes the existing
+/// child, from the root document and from a wrapper child that writes the
+/// same template.
+#[test]
+fn compose_a_quoted_template_whose_value_holds_its_quote() {
+    let fixture = CliProcessFixture::named("compose_a_quoted_template_whose_value_holds_its_quote");
+    fixture.write_file("cwd/notes/authors' notes.md", "CHILD\n");
+    let inclusion = "---\nname: \"authors' notes\"\n---\nIntro\n\n::file './notes/{{ name }}.md' when=\"true\"\n\nOutro\n";
+    let direct = fixture.write_file("cwd/doc.md", inclusion);
+    fixture.write_file("cwd/wrapper.md", inclusion);
+    let wrapped = fixture.write_file("cwd/wrapped.md", "Before\n\n::file ./wrapper.md\n\nAfter\n");
+    for (document, expected) in [(direct, &["Intro", "CHILD", "Outro"][..]), (wrapped, &["Before", "Intro", "CHILD", "Outro", "After"][..])] {
+        let output = fixture.command().arg("compose").arg(&document).args(["--output", "json"]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}: {stdout}", document.display());
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        assert_eq!(envelope["outcome"], "success", "{envelope:#}");
+        let body = envelope["document"].as_str().unwrap_or_default();
+        assert_eq!(body.split_whitespace().collect::<Vec<_>>(), expected, "{envelope:#}");
+    }
+}
+
+/// An optional prefix left unset is no excuse for a malformed data file:
+/// `md compose --output json` stops approval discovery with `data/malformed`
+/// and exits 1, from the root document and from a wrapper child that
+/// includes it, exactly as with the prefix set to `''`.
+#[test]
+fn compose_an_absent_prefix_keeps_a_guarded_malformed_data_failure() {
+    let fixture = CliProcessFixture::named("compose_an_absent_prefix_keeps_a_guarded_malformed_data_failure");
+    fixture.write_file("cwd/bad.json", "{ bad json");
+    let inclusion = |value: &str| {
+        format!("---\n{value}\n$schema:\n  prefix: string\n---\nIntro\n\n::file \"{{{{ load_data(prefix + 'bad.json').path }}}}\" when=\"false\"\n\nOutro\n")
+    };
+    let omitted = fixture.write_file("cwd/doc.md", &inclusion("other: x"));
+    let empty = fixture.write_file("cwd/empty.md", &inclusion("prefix: ''"));
+    fixture.write_file("cwd/wrapper.md", &inclusion("other: x"));
+    let wrapped = fixture.write_file("cwd/wrapped.md", "Before\n\n::file ./wrapper.md\n\nAfter\n");
+    for document in [omitted, empty, wrapped] {
+        let output = fixture.command().arg("compose").arg(&document).args(["--output", "json"]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{}: {stdout}", document.display());
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        let codes: Vec<&str> =
+            envelope["diagnostics"].as_array().unwrap().iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+        assert!(codes.contains(&"data/malformed"), "{}: {envelope:#}", document.display());
+    }
 }

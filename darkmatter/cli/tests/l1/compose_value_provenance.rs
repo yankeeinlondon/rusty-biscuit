@@ -64,10 +64,11 @@ fn set_value_with_malformed_template_still_fails() {
     assert!(!output.status.success(), "expected a failure exit status");
     // Off a terminal the supplier's code span keeps its backticks.
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("interpolation failed"), "stderr: {stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(expression/malformed)")), "stderr: {stderr}");
     assert!(stderr.contains("note"), "stderr: {stderr}");
-    assert!(stderr.contains("command-line override (`--set`)"), "stderr: {stderr}");
-    assert!(!stderr.contains("Defined in:"), "stderr: {stderr}");
+    assert!(stderr.contains("The value of `note` came from a setter, not from the document."), "stderr: {stderr}");
+    // No authored line: the value is not the document's.
+    assert!(!stderr.contains('▶') && !stderr.contains(" │ "), "stderr: {stderr}");
 }
 
 /// R5 control: a malformed template the document authors keeps its
@@ -86,8 +87,8 @@ fn authored_malformed_template_still_names_the_document() {
         .arg(&md_path)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("interpolation failed"))
-        .stderr(predicate::str::contains("Defined in:"))
+        .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(expression/malformed\)$").unwrap())
+        .stderr(predicate::str::contains("authored.md:2:"))
         .stderr(predicate::str::contains("authored.md"))
         .stderr(predicate::str::contains("command-line override").not());
 }
@@ -112,8 +113,11 @@ fn missing_link_inside_inserted_text_warns() {
         .arg(&data_path)
         .assert()
         .success()
-        .stderr(predicate::str::contains("Missing local target: ./nope.md"))
-        .stderr(predicate::str::contains("inside inserted text"));
+        .stderr(predicate::str::is_match(r"(?m)^■ Warning: [^\n]+ \(link/missing-file\)$").unwrap())
+        .stderr(predicate::str::contains("hyperlink destination `./nope.md`"))
+        .stderr(predicate::str::contains("┃ data-link.md:4:5"))
+        // Inserted text is not the document's: no authored line is shown.
+        .stderr(predicate::str::contains(" │ ").not());
 
     fixture.command().arg("compose").arg(&authored_path).assert().code(1);
 }
@@ -147,8 +151,10 @@ fn set_value_shell_command_requires_approval_when_non_interactive() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "Approval required for 'echo INJECTED'.",
+            "Shell Command Is Not Approved (shell/not-approved/non-interactive)",
         ))
+        .stderr(predicate::str::contains("The shell command `echo INJECTED` needs approval"))
+        .stderr(predicate::str::contains("The command is written in the frontmatter key `note`."))
         .stdout(predicate::str::contains("INJECTED").not());
 }
 
@@ -341,8 +347,9 @@ fn malformed_literal_token_fails_with_its_location() {
     assert!(!output.status.success(), "expected a failure exit status");
     // Off a terminal the reason's code span keeps its backticks.
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("malformed literal token"), "stderr: {stderr}");
-    assert!(stderr.contains("unsupported literal token version `v2`"), "stderr: {stderr}");
-    assert!(stderr.contains("line: 3, column: 8"), "stderr: {stderr}");
+    assert!(stderr.contains("(expression/malformed)"), "stderr: {stderr}");
+    assert!(stderr.contains("literal token in the frontmatter is malformed"), "stderr: {stderr}");
+    assert!(stderr.contains("its version `v2` is not one this build reads"), "stderr: {stderr}");
+    assert!(stderr.contains("┃ bad.md:3:8"), "stderr: {stderr}");
     assert!(!stderr.contains("parse error"), "stderr: {stderr}");
 }

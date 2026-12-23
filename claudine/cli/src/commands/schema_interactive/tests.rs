@@ -1,6 +1,5 @@
 use super::status::{description_suffix, render_optional_line, render_required_line};
 use super::*;
-use claudine::composition::CompositionMode;
 use claudine::composition::{PropertyState, PropertyStatus};
 use std::path::PathBuf;
 
@@ -204,7 +203,7 @@ fn pre_validate_with_interactive_returns_missing_when_not_allowed() {
     let file = dir.path().join("test.md");
     fs::write(
         &file,
-        "---\n$schema:\n  title: 'string(required)'\n---\nbody\n",
+        "---\n$schema:\n  title: 'string(required; eager)'\n---\nbody\n",
     )
     .unwrap();
     let source = claudine::composition::resolve_composition_source(file.to_str().unwrap(), crate::request::snapshot())
@@ -215,7 +214,7 @@ fn pre_validate_with_interactive_returns_missing_when_not_allowed() {
     assert!(!interactive.allowed());
 
     let term = Terminal::default();
-    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, CompositionMode::ChainedDocument, &claudine::composition::TriggerFindings::default(), None)
+    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, claudine::composition::SchemaUse::Prompt, &claudine::composition::TriggerFindings::default(), None)
         .unwrap_err();
     assert!(
         matches!(err, CompositionError::MissingProperties { .. }),
@@ -230,7 +229,7 @@ fn pre_validate_with_interactive_returns_missing_for_file_property_when_not_allo
     let file = dir.path().join("test.md");
     fs::write(
         &file,
-        "---\n$schema:\n  cover: 'file(required)'\n---\nbody\n",
+        "---\n$schema:\n  cover: 'file(required; eager)'\n---\nbody\n",
     )
     .unwrap();
     let source = claudine::composition::resolve_composition_source(file.to_str().unwrap(), crate::request::snapshot())
@@ -243,7 +242,7 @@ fn pre_validate_with_interactive_returns_missing_for_file_property_when_not_allo
     assert!(!interactive.allowed());
 
     let term = Terminal::default();
-    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, CompositionMode::ChainedDocument, &claudine::composition::TriggerFindings::default(), None)
+    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, claudine::composition::SchemaUse::Prompt, &claudine::composition::TriggerFindings::default(), None)
         .unwrap_err();
     assert!(
         matches!(err, CompositionError::MissingProperties { .. }),
@@ -266,7 +265,7 @@ fn pre_validate_with_interactive_succeeds_when_overrides_supply_value() {
 
     let overrides = serde_json::json!({ "title": "Plan" });
     let term = Terminal::default();
-    let pre = pre_validate_with_interactive_collection(&source, Some(&overrides), InteractiveSchemaOptions::default(), &term, None, &crate::request::test_context(), false, CompositionMode::ChainedDocument, &claudine::composition::TriggerFindings::default(), None)
+    let pre = pre_validate_with_interactive_collection(&source, Some(&overrides), InteractiveSchemaOptions::default(), &term, None, &crate::request::test_context(), false, claudine::composition::SchemaUse::Prompt, &claudine::composition::TriggerFindings::default(), None)
     .unwrap();
     let fm = pre.set_overrides.unwrap();
     assert_eq!(
@@ -282,7 +281,7 @@ fn pre_validate_with_interactive_returns_unsupported_for_object_shape() {
     let file = dir.path().join("test.md");
     fs::write(
         &file,
-        "---\n$schema:\n  config: 'object(required)'\n---\nbody\n",
+        "---\n$schema:\n  config: 'object(required; eager)'\n---\nbody\n",
     )
     .unwrap();
     let source = claudine::composition::resolve_composition_source(file.to_str().unwrap(), crate::request::snapshot())
@@ -298,7 +297,7 @@ fn pre_validate_with_interactive_returns_unsupported_for_object_shape() {
     assert!(interactive.allowed());
 
     let term = Terminal::default();
-    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, CompositionMode::ChainedDocument, &claudine::composition::TriggerFindings::default(), None)
+    let err = pre_validate_with_interactive_collection(&source, None, interactive, &term, None, &crate::request::test_context(), false, claudine::composition::SchemaUse::Prompt, &claudine::composition::TriggerFindings::default(), None)
         .unwrap_err();
     assert!(
         matches!(err, CompositionError::UnsupportedInteractiveSchema { .. }),

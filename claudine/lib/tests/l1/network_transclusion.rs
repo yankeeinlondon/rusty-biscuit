@@ -222,7 +222,8 @@ fn network_allow_still_refuses_a_redirect() {
 
 /// Shell discovery walks into a remote child only when the host is allowed:
 /// under `allow` it finds the child's command (which then needs approval);
-/// under `deny` it never contacts the host.
+/// under `deny` it never contacts the host and finds nothing to approve,
+/// leaving the refusal to the composition that reaches the inclusion.
 #[test]
 fn shell_discovery_reads_a_remote_child_only_under_network_allow() {
     let server = Responder::start();
@@ -247,7 +248,7 @@ fn shell_discovery_reads_a_remote_child_only_under_network_allow() {
                 "the remote child's command needs approval: {result:?}"
             ),
             _ => {
-                assert!(result.is_err(), "a denied remote child is not walked: {result:?}");
+                assert!(result.is_ok(), "a denied remote child is not walked: {result:?}");
                 assert_eq!(server.hits("/commands.md"), 1, "only the allowed walk contacted the host");
             }
         }

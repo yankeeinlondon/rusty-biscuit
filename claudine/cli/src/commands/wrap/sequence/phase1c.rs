@@ -183,11 +183,16 @@ pub(crate) struct RootSequence<'a> {
     pub(crate) admitted: composition::SequenceSourceSpec,
     /// Expander for a `$( … )` source.
     pub(crate) shell_runner: claudine::composition::ShellSourceRunner<'a>,
+    /// The command line's projection, whose root fallbacks every reread of
+    /// the root takes again.
+    pub(crate) projection: crate::commands::compose::InvocationProjection,
 }
 
 /// The invocation inputs [`prepare_root_plan`] discovers and plans under.
 pub(super) struct RootPlanRequest<'a> {
     pub(super) root: &'a RootSequence<'a>,
+    /// The inputs a `prep` that called this sequence captured for it.
+    pub(super) handed: Option<&'a claudine::composition::CallerInputLayers>,
     /// Writes the root's `initialize` made, above the caller's setters.
     pub(super) runtime_writes: serde_json::Map<String, serde_json::Value>,
     pub(super) caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
@@ -220,11 +225,17 @@ pub(super) struct RootPlan {
 }
 
 impl RootPlanRequest<'_> {
-    fn layers(&self, overrides: Option<&serde_json::Value>) -> claudine::composition::CallerInputLayers {
-        let mut layers = claudine::composition::CallerInputLayers::from_caller_overrides(overrides.cloned(), self.launch.clone());
+    pub(super) fn layers(&self, overrides: Option<&serde_json::Value>) -> claudine::composition::CallerInputLayers {
+        let mut layers = claudine::composition::CallerInputLayers::from_caller_overrides(overrides.cloned(), self.launch.clone()).called_with(self.handed);
         layers.caller_input_records.extend(self.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
+        layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);
         if !self.runtime_writes.is_empty() {
+            use darkmatter::markdown::compose::SourceTier;
+            // A write replaces a setter in the root's own view only. Every
+            // document the root calls still takes the setters as captured.
+            layers.invocation = Some(claudine::composition::InvocationInputLayers::from_layers(&layers));
             let mut values = overrides.and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
+            layers.value_tiers.extend(values.keys().map(|key| (key.clone(), SourceTier::Invocation)));
             values.extend(self.runtime_writes.clone());
             layers.set_overrides = Some(serde_json::Value::Object(values));
             // A write is data the run supplied, as at a task's turn, so no
@@ -233,11 +244,16 @@ impl RootPlanRequest<'_> {
                 if key != "model" {
                     layers.caller_input_records.remove(key);
                 }
+                // A written `model` whose caller record survives stays the
+                // invocation's for the root itself: the record carries the
+                // model the caller pinned.
+                if !layers.caller_input_records.get(key).is_some_and(|record| record.is_explicit()) {
+                    layers.value_tiers.insert(key.clone(), SourceTier::Runtime);
+                }
                 layers.data_override_keys.insert(key.clone());
                 layers.value_suppliers.insert(key.clone(), claudine::composition::runtime_set_supplier());
             }
         }
-        layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);
         layers
     }
 
@@ -486,14 +502,21 @@ fn collect_sequence_missing_values(
                 &failure.source_path.display().to_string(),
                 file_resolution_context,
             )
-                && let Ok(Some(report)) = composition::build_schema_status_report(
+                && let Ok(Some(report)) = composition::build_schema_status_report_for_mode(
                     &source.document,
                     ctx.effective_overrides.as_ref(),
                     launch_area,
                     file_resolution_context,
+                    // A step's own inputs are a prompt's; a document's are
+                    // the container's it reads before any step runs.
+                    match failure.subject {
+                        SequenceMissingSubject::Step { .. } => composition::SchemaUse::Prompt,
+                        SequenceMissingSubject::Document { .. } => composition::SchemaUse::Container,
+                    },
                     // Display only: the step's own pre-validation already
                     // recorded the triggers its discovery skipped.
                     &composition::TriggerFindings::default(),
+                    None,
                 )
             {
                 let heading = match &failure.subject {

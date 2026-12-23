@@ -85,7 +85,7 @@ pub(crate) fn bootstrap_document(
     approval_options: &claudine::harness::ShellApprovalOptions,
 ) -> Result<(BootstrapPreparation, darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals), CompositionError> {
     let approved =
-        claudine::composition::preflight_bootstrap_shell(source, mode, &options, approval_options)?;
+        claudine::composition::preflight_bootstrap_shell(source, &options, approval_options)?;
     options.pre_approved_commands = Some(approved.clone());
     let bootstrap = claudine::composition::prepare_bootstrap(BootstrapRequest {
         entry,
@@ -254,6 +254,7 @@ impl StagedDocument<'_> {
             current: self.current.clone(),
             frontmatter,
             document_start: self.document_start,
+            sender: Some(claudine::composition::CallSender::from_bootstrap(self.bootstrap)),
         }
     }
 }
@@ -294,20 +295,28 @@ pub(crate) fn route_staged_initialize(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     let surface = document.catch_surface(&frontmatter_view);
     let timing = claudine::composition::lifecycle_context::LifecycleTiming::from_instants(
         document.document_start,
         None,
         Instant::now(),
     );
+    let sender = claudine::composition::CallSender::from_bootstrap(document.bootstrap);
+    // Holds the event's own writes, so a `proxy` it ends with hands them on.
+    let live = std::sync::Mutex::new(frontmatter_view.clone());
+    // Records which document made each `set`, so a value rewritten unchanged
+    // is handed on as this document's. It ends with the event.
+    let writes = claudine::composition::RuntimeState::new();
     let init_ctx = StackExecutionContext {
+        sender: Some(&sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
         frontmatter: &frontmatter_view,
-        live_frontmatter: None,
-        runtime_state: None,
+        live_frontmatter: Some(&live),
+        runtime_state: Some(&writes),
         err: None,
         timing: Some(&timing),
         current: document
@@ -367,13 +376,15 @@ pub(crate) fn cancel_staged_before_start(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     let timing = claudine::composition::lifecycle_context::LifecycleTiming::from_instants(
         document.document_start,
         None,
         Instant::now(),
     );
-    let context = StackExecutionContext {
+    let sender = claudine::composition::CallSender::from_bootstrap(document.bootstrap);
+    let context = StackExecutionContext { sender: Some(&sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -405,8 +416,8 @@ pub(crate) fn cancel_staged_before_start(
     super::pipeline::cancel_before_start(guard, &context)
 }
 
-/// The stabilized reread: read the document `initialize` left on disk, reapply
-/// the overlay, and run the full body audit against it.
+/// The stabilized reread: read the document `initialize` left on disk and run
+/// the full body audit against it.
 ///
 /// `options` are the options the bootstrap read was assembled from — caller
 /// layers, file-resolution context, epoch, and snapshot — so nothing is
@@ -423,13 +434,12 @@ pub(crate) fn cancel_staged_before_start(
 pub(crate) fn reread_and_audit(
     path: &Path,
     original_ref: &str,
-    overlay: &claudine::composition::AnchoredOverlay,
     mut options: PrepareOptions,
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     approval_options: &claudine::harness::ShellApprovalOptions,
     mode: claudine::composition::CompositionMode,
 ) -> Result<(ResolvedCompositionSource, PrepareOptions), CompositionError> {
-    let source = crate::commands::wrap::load_overlaid_document(path, original_ref, overlay.values())?;
+    let source = crate::commands::wrap::load_document(path, original_ref)?;
     extend_epoch_context(&mut options, &source);
     // This read owns the verdict the bootstrap withheld.
     options.defer_schema_verdict = false;
@@ -477,18 +487,22 @@ pub(crate) fn route_stabilized_failure(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
-    let info = LifecycleErrorInfo::from_composition_error(&error);
-    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
+    let error = error.capture_user_event();
+    let mut info = LifecycleErrorInfo::from_composition_error(&error);
+    let stderr_is_tty = std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
+    let text = std::fs::read_to_string(&document.bootstrap.resolved_path).unwrap_or_default();
+    let mut supplied = document.bootstrap.input_layers.supplied_keys();
+    supplied.extend(overlaid.iter().cloned());
+    // The record's classification reads the unwrapped variant, so the text
+    // is attached after it; the handlers still read the located event.
+    let error = error.enrich_supplied_frontmatter(&text, &supplied, stderr_is_tty);
+    if let Some(located) = error.located_user_event_occurrence() {
+        info.event = located.into();
+    }
+    let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone())
+        .with_bindings(document.bootstrap.file_values.clone());
     match document.catch_surface(&frontmatter_view).route_blocked(guard, info) {
         PreflightBlockedOutcome::EvaluationError(evaluation) => evaluation,
-        PreflightBlockedOutcome::Control(_) => {
-            let stderr_is_tty =
-                std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
-            let text = std::fs::read_to_string(&document.bootstrap.resolved_path)
-                .unwrap_or_default();
-            let mut supplied = document.bootstrap.input_layers.supplied_keys();
-            supplied.extend(overlaid.iter().cloned());
-            error.enrich_supplied_frontmatter(&text, &supplied, stderr_is_tty)
-        }
+        PreflightBlockedOutcome::Control(_) => error,
     }
 }

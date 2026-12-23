@@ -1,0 +1,118 @@
+{
+  "nextest": "cargo-nextest 0.9.140",
+  "invocation": "cargo nextest list --manifest-path <temp>/Cargo.toml --target-dir <temp>/target --locked --all-targets --message-format json",
+  "tests": [
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "plain::r#async",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "r#type::ordinary",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "r#type::r#gen",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "r#type::r#match",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "unit::lib_only",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "lib",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture",
+      "test": "unit::shared",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "bin",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture::bin/fixture_lib",
+      "test": "unit::bin_only",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "bin",
+      "binary": "fixture_lib",
+      "binary_id": "hug-selector-fixture::bin/fixture_lib",
+      "test": "unit::shared",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::ignored",
+      "ignored": true
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::ordinary",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::parses::case_1",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::parses::case_2",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::parses_more::case_1",
+      "ignored": false
+    },
+    {
+      "package": "hug-selector-fixture",
+      "kind": "test",
+      "binary": "l1",
+      "binary_id": "hug-selector-fixture::l1",
+      "test": "checks::single",
+      "ignored": false
+    }
+  ]
+}

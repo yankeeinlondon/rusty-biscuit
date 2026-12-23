@@ -12,6 +12,7 @@ use claudine::system_prompt::PreparedSystemPrompt;
 use color_eyre::eyre::{Result, bail};
 
 use super::exec::control::StdioControl;
+pub(crate) use super::resume::ResumeSettings;
 
 // The native-output and positional test suites (`tests/*.rs`) reconstruct the
 // catalog matching logic and reach these enums through `use super::super::*`.
@@ -545,6 +546,16 @@ pub(crate) trait WrapperProfile: Send + Sync {
         )
     }
 
+    /// Every option this profile's producers inject into a fresh launch, with
+    /// its arity and what the resume command does with it.
+    ///
+    /// Required: an injected option missing here is read as a switch and
+    /// dropped on resume, which is how a resumed session silently lost its
+    /// permission bypass. Settings delivered through the child environment
+    /// or a native config overlay need no entry; the resumed launch receives
+    /// the same environment. See [`ResumeSettings`].
+    fn resume_settings(&self) -> ResumeSettings;
+
     // -- Structured stream support -------------------------------------------
 
     /// Apply internal structured stream flags to child args.
@@ -722,4 +733,5 @@ mod tests {
     mod overlay_strategy;
     mod pi_managed;
     mod positional;
+    mod sandbox;
 }

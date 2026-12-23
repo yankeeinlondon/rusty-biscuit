@@ -48,10 +48,13 @@ fn step_options(
         inline_mode: false,
         file_resolution_context: source_context.file_resolution_context(),
         data_defaults: Default::default(),
+        inherited: None,
+        value_tiers: Default::default(),
         caller_input_records: &caller_input_records,
         invocation,
         run_evidence: None,
         deferred_shell_roots: Default::default(),
+        shell_call_stamps: None,
         loop_values: None,
         validation_probe: false,
         document_shell_values: None,
@@ -96,10 +99,13 @@ fn sequence_step_preparation_is_one_exact_document_epoch() {
         inline_mode: false,
         file_resolution_context: source_context.file_resolution_context(),
         data_defaults: Default::default(),
+        inherited: None,
+        value_tiers: Default::default(),
         caller_input_records: &caller_input_records,
         invocation: &invocation,
         run_evidence: None,
         deferred_shell_roots: Default::default(),
+        shell_call_stamps: None,
         loop_values: None,
         validation_probe: false,
         document_shell_values: None,
@@ -363,7 +369,9 @@ fn distributed_step_keeps_launch_identity_and_source_schema_and_files() {
     assert!(body.contains(&biscuit_file::to_forward_slash_string(&launch_repo)));
     assert!(body.contains("SOURCE-BODY"));
     assert!(!body.contains("LAUNCH-FRAGMENT"));
-    assert!(body.contains(biscuit_file::to_forward_slash_string(&launch_dir.join("caller.md")).as_str()));
+    // The caller's file is spelled from the launch repository's root.
+    let caller_spelling = biscuit_file::to_forward_slash_string(launch_dir.join("caller.md").strip_prefix(&launch_repo).unwrap());
+    assert!(body.contains(&format!("CALLER={caller_spelling}")), "{body}");
     assert!(!body.contains("SOURCE-CALLER"));
     assert_eq!(context.get("area").and_then(serde_json::Value::as_str), Some("alpha"));
     assert_eq!(
@@ -404,6 +412,7 @@ mod layering {
             seq: None,
             proxy_chain: Vec::new(),
             mutation_sources: Default::default(),
+            mutation_files: Default::default(),
             mutations: mutations
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), v.clone()))

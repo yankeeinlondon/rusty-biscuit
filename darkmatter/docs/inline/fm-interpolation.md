@@ -57,10 +57,11 @@ It runs:
 That ordering matters because frontmatter interpolation shapes the state that later stages consume.
 
 The caller-file step is a schema-aware input projection, not an early
-validation pass. It installs the native semantic identity before expressions
-build their dependency graph, so `dirname(spec)` and direct `spec` lookup
-observe the same file. Full binding, coercion, validation, and document-owned
-eager-file normalization still run after interpolation pass 1.
+validation pass. It binds each selected file's spelling and identity before
+expressions build their dependency graph, so `{{ spec }}`, `dirname(spec)`,
+and `absolute(spec)` all see the caller's file from their first lookup. Full
+binding, coercion, validation, and document-owned eager-file normalization
+still run after interpolation pass 1.
 
 ## Core Rule: Seed-Only Semantics
 
@@ -276,16 +277,34 @@ Because frontmatter interpolation runs after frontmatter has been initialized, b
 
 When a caller property carries an immutable raw value and file-resolution
 origin, Darkmatter applies the effective schema before interpolation pass 1.
-The exactly selected eager or non-recursive lazy `file` arm materializes a
-native semantic identity from that origin: eager requires an existing file,
-while lazy binds the first ordered candidate without probing it. Expressions
-and path functions consume that semantic value. Markdown body interpolation
-uses the corresponding portable presentation value (`/` separators), so
-presentation can differ on Windows without changing the file's identity. The
-raw value remains available for fresh preparation against another document's
-schema. Ordinary strings and document-authored file references are not
-caller-projected and retain their existing source-relative and
+The exactly selected eager or non-recursive lazy `file` arm selects the file
+from that origin: eager requires an existing file, while lazy binds the first
+ordered candidate without probing it. The value then reads as the file's
+repository-relative path in the launch checkout, with `/` separators on every
+OS, in frontmatter and body alike, while file operands such as `absolute(spec)`
+use the selected file itself (see
+[File values in expressions](darkmatter/docs/topics/darkmatter-expressions.md#file-values-in-expressions)).
+The raw value remains available for fresh preparation against another
+document's schema. Ordinary strings and document-authored file references are
+not caller-projected and retain their existing source-relative and
 repository-aware rules.
+
+Because a selected file reads the way Git lists it, a frontmatter value can
+compare it with the Git file lists directly:
+
+```yaml
+---
+$schema:
+    spec: file(required; eager)
+dirty: "{{ contains(ctx.dirty_files, spec) }}"
+---
+```
+
+Run from `sub/` with `spec=mod.md`, `spec` is `sub/mod.md` and `dirty` is
+`true` when Git reports `sub/mod.md` as changed. The same holds for
+`ctx.staged_files`, `ctx.untracked_files`, and `ctx.dirty_source_code_files`,
+and for `spec=./mod.md` or an absolute path to the same file. The Git lists keep
+the names and case Git reports, and the comparison is case-sensitive text.
 
 That means patterns like this are supported:
 
@@ -317,14 +336,14 @@ That means:
 
 - missing variables are absent properties: `null` as a whole value and the
   empty string in mixed text, and a root that nothing declares raises the
-  advisory `dm.expression.undeclared_property` (see
+  advisory `interpolate/undefined-untyped` or `condition/undefined-untyped` (see
   [Interpolation § Missing Variables](./interpolation.md#missing-variables)).
   A candidate from pass 1 is only reported if the name is still unknown after
   schema validation and pass 2, so a key that shell expansion or the schema
   supplies never warns
 - a misspelled member of a typed value (`{{ server.nmae }}` when the schema
   types `server` as `{ name: string }`) raises the advisory
-  `dm.expression.undeclared_member` once per authored site, judged against
+  `interpolate/undefined-untyped` or `condition/undefined-untyped` once per authored site, judged against
   the prepared schema, never a provisional one (see
   [Misspelled members](../topics/darkmatter-expressions.md#misspelled-members))
 - fallbacks work: `{{ color || "unknown" }}`

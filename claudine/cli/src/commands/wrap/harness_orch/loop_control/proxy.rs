@@ -80,6 +80,7 @@ pub(super) fn run_target_initialize(
                 source_path: source_path.to_path_buf(),
                 reason,
             }
+            .capture_user_event_from(setup_error.event.clone())
             .into(),
         );
     }
@@ -119,12 +120,17 @@ pub(super) fn run_target_initialize(
             }
             StackControl::Proxy {
                 target,
+                target_file,
                 overlay,
+                overlay_files,
                 location,
-            } => TargetInitializeAction::Reproxy(EvaluatedProxyRequest::new(
-                target.clone(),
-                overlay.clone(),
-                ProxyProvenance::new(source_path.to_path_buf(), location.clone(), chain.to_vec()),
+            } => TargetInitializeAction::Reproxy(materialized.proxy_request(
+                source_path,
+                claudine::composition::lifecycle::executor::ProxyTarget { text: target.clone(), file: target_file.clone() },
+                overlay,
+                overlay_files,
+                location.clone(),
+                chain.to_vec(),
             )),
             StackControl::Stop => TargetInitializeAction::Proceed,
             StackControl::Break { .. } => TargetInitializeAction::Break,

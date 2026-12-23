@@ -46,8 +46,8 @@ struct Side {
     launched: usize,
 }
 
-const EMPTY_BODY: &str = "dm.compose.empty_body";
-const MISSING_INCLUSION: &str = "dm.reference.missing_transclusion";
+const EMPTY_BODY: &str = "body/empty";
+const MISSING_INCLUSION: &str = "transclude/missing-file";
 const BLOCK: &[&str] = &["`::block` condition"];
 const COMPOSE: [&str; 2] = ["compose", "doc.md"];
 const INLINE_COMPOSE: [&str; 2] = ["inline-compose", "doc.md"];
@@ -741,7 +741,7 @@ macro_rules! repeated_bindings {
     )*};
 }
 
-const CONSTRAINT: &str = "dm.schema.constraint";
+const CONSTRAINT: &str = "parameters/invalid-value";
 const INLINE_SIDE: Side = Side { dry: Dry::Unchecked(&[]), real: 1, launched: 1 };
 
 repeated_bindings! {
@@ -750,7 +750,7 @@ repeated_bindings! {
 }
 
 const PLAIN: &[(&str, &str)] = &[("reader.md", "Read.\n")];
-const TWO_UNKNOWN: &[&str] = &["composition.provider_unknown", "composition.provider_unknown"];
+const TWO_UNKNOWN: &[&str] = &["agent/unknown", "agent/unknown"];
 
 /// `GOOSE_IF_FACTS` in parentheses.
 const GOOSE_IF_FACTS_IN_PARENTHESES: &str = "\"{{ (file_exists('gen/facts.md') ? 'goose' : 'nope') }}\"";
@@ -779,13 +779,13 @@ paired! {
     // expression was evaluated before.
     an_agent_after_the_same_input_after_a_root_initialize_write_is_decided_at_launch:
         repeated(Writer::RootInitialize, true, AGENT_AFTER_INPUT, PLAIN), SEQUENCE,
-        matching: each_reads(&["provider", "model"], 2), unrelated: each_refuses(&["composition.provider_unknown"]);
+        matching: each_reads(&["provider", "model"], 2), unrelated: each_refuses(&["agent/unknown"]);
     an_agent_in_parentheses_after_the_same_input_is_decided_at_launch_alike:
         repeated(Writer::RootInitialize, true, AGENT_IN_PARENTHESES_AFTER_INPUT, PLAIN), SEQUENCE,
-        matching: each_reads(&["provider", "model"], 2), unrelated: each_refuses(&["composition.provider_unknown"]);
+        matching: each_reads(&["provider", "model"], 2), unrelated: each_refuses(&["agent/unknown"]);
     an_agent_after_the_same_input_in_one_task_is_decided_at_launch:
         repeated(Writer::RootInitialize, true, AGENT_AFTER_INPUT_IN_ONE_TASK, PLAIN), SEQUENCE,
-        matching: each_reads(&["provider", "model"], 1), unrelated: each_refuses(&["composition.provider_unknown"]);
+        matching: each_reads(&["provider", "model"], 1), unrelated: each_refuses(&["agent/unknown"]);
 }
 
 /// A prompt whose static inclusion is missing whatever any task writes.
@@ -877,7 +877,7 @@ fn self_interactive(spelling: &'static str) -> impl Fn(bool) -> Vec<(&'static st
     }
 }
 
-const MODEL_REQUIRED: &str = "composition.model_required";
+const MODEL_REQUIRED: &str = "agent/missing";
 const MODEL_REQUIREMENT: &[&str] = &["model requirement"];
 const TRANSCLUSION: &[&str] = &["transclusion"];
 const INPUTS_AND_PREVIEW: &[&str] = &["inputs", "preview"];
@@ -956,27 +956,27 @@ single! {
     // `initialize`, refuse the original value in both runs.
     an_agent_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("doc.md", "---\nagent: nope\ninitialize:\n  - set_frontmatter: [doc.md, agent, goose]\n---\n\nBody.\n".to_string()),
-    ], COMPOSE, refuses("composition.provider_unknown");
+    ], COMPOSE, refuses("agent/unknown");
     a_schema_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("doc.md", "---\nagent: goose\n$schema: ./missing-schema.yaml\ninitialize:\n  - set_frontmatter: [doc.md, $schema, ./s.yaml]\n---\n\nBody.\n".to_string()),
         ("s.yaml", "name: string\n".to_string()),
-    ], COMPOSE, refuses("composition.schema_load");
+    ], COMPOSE, refuses("schema/missing-file");
     an_agent_rewritten_through_a_dot_spelling_is_refused_on_its_old_value: [
         ("doc.md", "---\nagent: nope\ninitialize:\n  - set_frontmatter: [./doc.md, agent, goose]\n---\n\nBody.\n".to_string()),
-    ], COMPOSE, refuses("composition.provider_unknown");
+    ], COMPOSE, refuses("agent/unknown");
     a_model_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("doc.md", "---\nagent: opencode\ninitialize:\n  - set_frontmatter: [doc.md, model, openai/gpt]\n---\n\nBody.\n".to_string()),
     ], COMPOSE, refuses(MODEL_REQUIRED);
     a_schema_rewritten_through_a_dot_spelling_is_refused_on_its_old_value: [
         ("doc.md", "---\nagent: goose\n$schema: ./missing-schema.yaml\ninitialize:\n  - set_frontmatter: [./doc.md, $schema, ./s.yaml]\n---\n\nBody.\n".to_string()),
         ("s.yaml", "name: string\n".to_string()),
-    ], COMPOSE, refuses("composition.schema_load");
+    ], COMPOSE, refuses("schema/missing-file");
     a_root_sequence_rewritten_through_a_dot_spelling_is_refused_on_its_old_value: [
         ("seq.md", "---\nagent: goose\nsequence: ./missing.yaml\ninitialize:\n  - set_frontmatter: [./seq.md, sequence, ./exists.yaml]\n---\n".to_string()),
         ("exists.yaml", "sequence:\n  - name: body\n    side_effect: { ensure_file: [x.md, X] }\n".to_string()),
-    ], MARKDOWN_SEQUENCE, refuses("dm.reference.missing_document");
+    ], MARKDOWN_SEQUENCE, refuses("sequence/missing-file");
     a_root_sequence_rewritten_in_the_document_itself_is_refused_on_its_old_value: [
         ("seq.md", "---\nagent: goose\nsequence: ./missing.yaml\ninitialize:\n  - set_frontmatter: [seq.md, sequence, ./exists.yaml]\n---\n".to_string()),
         ("exists.yaml", "sequence:\n  - name: body\n    side_effect: { ensure_file: [x.md, X] }\n".to_string()),
-    ], MARKDOWN_SEQUENCE, refuses("dm.reference.missing_document");
+    ], MARKDOWN_SEQUENCE, refuses("sequence/missing-file");
 }

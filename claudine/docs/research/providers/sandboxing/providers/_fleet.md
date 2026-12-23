@@ -29,9 +29,9 @@ success:
           - error: "sandboxing reports failed schema validation"
     - success: "Sandboxing research completed; {{length(reports)}} reports validated"
 failure:
-    - warn: "Sandboxing research failed: {{err.msg}}"
+    - warn: "Sandboxing research failed: {{err.message}}"
 blocked:
-    - warn: "Sandboxing research could not start: {{err.msg}}"
+    - warn: "Sandboxing research could not start: {{err.message}}"
 ---
 
 # Sandboxing in {{seq.name}}

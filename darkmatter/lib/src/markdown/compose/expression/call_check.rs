@@ -957,7 +957,7 @@ pub struct ArgumentCheck {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallProblem {
     /// A callback pattern cannot bind its projected input or uses a protected name.
-    InvalidCallback { span: SourceSpan, message: String },
+    InvalidCallback { span: SourceSpan, message: String, rule: super::CallbackRule },
     /// No overload takes this many arguments.
     Arity {
         supplied: usize,
@@ -993,8 +993,9 @@ pub struct CallCheck {
     /// The argument spans, in order, for ranging argument diagnostics.
     pub argument_spans: Vec<SourceSpan>,
     pub problem: Option<CallProblem>,
-    /// The runtime binder's own error when every argument is a literal and
-    /// the call does not bind: the type error composition would report.
+    /// The runtime binder's typed count rejection, or its own error when
+    /// literal arguments do not bind. Count bounds remain available without
+    /// parsing the signature's display text.
     pub binding_error: Option<CallBindingError>,
     /// The argument whose authored literal text is not a well-formed file
     /// reference, bound to the parameter its function registers as
@@ -1013,7 +1014,7 @@ pub struct CallCheck {
 ///
 /// Its message is the one execution reports for the same contract or
 /// option, so a literal and a computed value fail alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DataProblem {
     /// The `dm.data.*` code, always an error.
     pub code: &'static str,
@@ -1021,7 +1022,19 @@ pub struct DataProblem {
     /// `dm.data.invalid_options`, `1` (`as`) for every other code.
     pub argument: usize,
     pub message: String,
+    /// The typed failure `message` displays, whose operands a user event
+    /// reports.
+    pub error: std::sync::Arc<super::data::DataError>,
 }
+
+impl PartialEq for DataProblem {
+    /// `error` is the typed source of `message`, so it adds no distinction.
+    fn eq(&self, other: &Self) -> bool {
+        (self.code, self.argument, &self.message) == (other.code, other.argument, &other.message)
+    }
+}
+
+impl Eq for DataProblem {}
 
 /// The diagnostic code of a call that is always `false` because an authored
 /// literal argument is not a well-formed file reference
@@ -1065,7 +1078,9 @@ impl CallCheck {
         if let Some(problem) = self.data_problem.as_ref().filter(|_| self.problem.is_none()) {
             return problem.message.clone();
         }
-        if let Some(error) = &self.binding_error {
+        if let Some(error) = &self.binding_error
+            && !matches!(self.problem, Some(CallProblem::Arity { .. }))
+        {
             return error.to_string();
         }
         self.findings()
@@ -1220,30 +1235,45 @@ pub fn check_call_with_definitions(
     definitions: &DefinitionTable,
 ) -> Option<CallCheck> {
     functions::inspect_registration(name, |registration| {
-        let mut check = CallCheck {
-            function: name.to_string(),
-            span,
-            arguments: Vec::new(),
-            argument_spans,
-            problem: None,
-            binding_error: None,
-            always_false: None,
-            data_problem: None,
-        };
-        classify_call(registration, arguments, definitions, &mut check);
-        if check.problem.is_none() && registration.name() == LOAD_DATA {
-            let options_bind = !binder_refuses(&check, 2);
-            let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
-            check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
-        }
-        if !check.is_rejected() {
-            check.always_false = registration.malformed_reference_parameter().filter(|index| {
-                matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
-                    if !super::resolve_ctx::is_well_formed_reference(text))
-            });
-        }
-        check
+        check_call_with_registration(registration, name, arguments, span, argument_spans, definitions)
     })
+}
+
+/// [`check_call_with_definitions`] against `registration` instead of the
+/// expression registry's entry for `name`: the same passive binder for a
+/// callable the registry does not hold, such as a lifecycle verb's
+/// positions. `name` is the function as written, which the findings name.
+pub fn check_call_with_registration(
+    registration: &FunctionRegistration,
+    name: &str,
+    arguments: &[ArgumentType],
+    span: SourceSpan,
+    argument_spans: Vec<SourceSpan>,
+    definitions: &DefinitionTable,
+) -> CallCheck {
+    let mut check = CallCheck {
+        function: name.to_string(),
+        span,
+        arguments: Vec::new(),
+        argument_spans,
+        problem: None,
+        binding_error: None,
+        always_false: None,
+        data_problem: None,
+    };
+    classify_call(registration, arguments, definitions, &mut check);
+    if check.problem.is_none() && registration.name() == LOAD_DATA {
+        let options_bind = !binder_refuses(&check, 2);
+        let leading_bind = !binder_refuses(&check, 0) && !binder_refuses(&check, 1);
+        check.data_problem = load_data_problem(registration, arguments, options_bind, leading_bind);
+    }
+    if !check.is_rejected() {
+        check.always_false = registration.malformed_reference_parameter().filter(|index| {
+            matches!(arguments.get(*index), Some(ArgumentType::Literal(Value::String(text)))
+                if !super::resolve_ctx::is_well_formed_reference(text))
+        });
+    }
+    check
 }
 
 fn classify_call(
@@ -1260,6 +1290,7 @@ fn classify_call(
             supplied: arguments.len(),
             signatures: signatures(),
         });
+        check.binding_error = registration.check_arity(arguments.len()).err();
         return;
     }
 
@@ -1393,7 +1424,7 @@ fn load_data_problem(
     let delimiter = match options.literal("delimiter") {
         Some(Value::String(text)) => match super::data::options::delimiter_byte(text) {
             Ok(byte) => Some(byte),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1403,7 +1434,7 @@ fn load_data_problem(
         Some(Value::Bool(false)) => Some(HeaderMode::None),
         Some(Value::Array(names)) => match super::data::options::header_names(names) {
             Ok(names) => Some(HeaderMode::Names(names)),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1424,7 +1455,7 @@ fn load_data_problem(
     // 3. Applicability of literal options to the provable format.
     let chosen = super::data::options::DataOptions { format: Some(format), delimiter, header: header.clone() };
     if let Err(error) = chosen.check_applicability(format) {
-        return Some(data_problem(&error));
+        return Some(data_problem(error));
     }
     // 4. The row rules.
     if !matches!(format, biscuit_file::DataFormat::Csv | biscuit_file::DataFormat::Tsv) {
@@ -1545,7 +1576,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
     };
     match super::data::judge_written_contract(&written) {
         Err(DataError::ContractSchema { .. }) => ContractVerdict::Open,
-        Err(error) => ContractVerdict::Problem(data_problem(&error)),
+        Err(error) => ContractVerdict::Problem(data_problem(error)),
         Ok(parsed) => match super::data::contract::expand_embedded_contract(&parsed, &written) {
             None => ContractVerdict::Rows {
                 written: written.to_string(),
@@ -1558,7 +1589,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
                 definitions: expanded.definitions,
             },
             Some(Err(error)) if matches!(*error, DataError::NotAContainer { .. }) => {
-                ContractVerdict::Problem(data_problem(&error))
+                ContractVerdict::Problem(data_problem(error))
             }
             Some(Err(_)) => ContractVerdict::Open,
         },
@@ -1580,15 +1611,17 @@ fn row_problem(
         (Ok(_), None) => return None,
         (Err(conflict), _) => conflict,
     };
-    Some(data_problem(&DataError::RowShapeConflict { written: written.to_string(), conflict }))
+    Some(data_problem(DataError::RowShapeConflict { written: written.to_string(), conflict }))
 }
 
-fn data_problem(error: &super::data::DataError) -> DataProblem {
-    let argument = if matches!(error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
+fn data_problem(error: impl Into<std::sync::Arc<super::data::DataError>>) -> DataProblem {
+    let error = error.into();
+    let argument = if matches!(*error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
     DataProblem {
         code: error.code().unwrap_or(super::data::NOT_A_CONTAINER_CODE),
         argument,
         message: error.to_string(),
+        error,
     }
 }
 
@@ -1771,14 +1804,16 @@ pub fn check_expression_calls(expr: &SpannedExpr, site: &TypeScope<'_>) -> Vec<C
                     if check.problem.is_none() && !accepts_callback {
                         check.problem = Some(CallProblem::InvalidCallback {
                             span: callback.span(), message: format!("{name}: this argument position does not accept an inline callback"),
+                            rule: super::CallbackRule::PositionNotAccepted,
                         });
                         break;
                     }
                     let error = super::check_local_names(callback.pattern.erase().names(), local_site.declared().binding_view())
-                        .err().map(|error| error.to_string())
-                        .or_else(|| callback_scope(callback, args, &local_site).err().map(|error| error.to_string()));
-                    if let Some(message) = error {
-                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message });
+                        .err().map(|error| (error.to_string(), super::CallbackRule::ProtectedName(error)))
+                        .or_else(|| callback_scope(callback, args, &local_site).err()
+                            .map(|error| (error.to_string(), super::CallbackRule::Pattern(error))));
+                    if let Some((message, rule)) = error {
+                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message, rule });
                         break;
                     }
                 }

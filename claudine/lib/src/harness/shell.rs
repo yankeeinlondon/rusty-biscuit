@@ -3,7 +3,8 @@
 //! Thin adapter that reuses Darkmatter's shell expansion infrastructure for
 //! tokenization, the built-in blacklist, rule matching, and command approval.
 //! Every decision follows `md`'s order: the built-in blacklist refuses first
-//! (before yolo, cached approvals, and pre-approvals); then the captured
+//! (before cached approvals and pre-approvals); then a recorded
+//! (closed) approval set, when one is supplied, decides alone; then the captured
 //! `permissions.shell-commands` pre-approve a command when every segment is
 //! allowed and no `!` entry matches; otherwise this run's cached decision or
 //! the approval handler decides. An invalid `permissions` block fails every
@@ -21,8 +22,8 @@ use darkmatter::markdown::compose::shell_expansion::template::{
 };
 use darkmatter::markdown::compose::shell_expansion::tokenize::{ShellToken, tokenize};
 use darkmatter::markdown::compose::shell_expansion::{
-    ShellApprovalDecision, ShellApprovalHandler, ShellExpansionError, ShellRuleEntry, ShellRuleSet,
-    check_builtin_blacklist, check_template_blacklist, check_template_exclusion, check_user_blacklist,
+    ShellApprovalDecision, ShellApprovalHandler, ShellExpansionError, ShellRuleEntry, ShellRuleSet, ShellSyntax,
+    ShellSyntaxRule, check_builtin_blacklist, check_template_blacklist, check_template_exclusion, check_user_blacklist,
     check_whitelist, normalize_command,
 };
 
@@ -118,20 +119,34 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
     let tokens = tokenize(raw, &ctx)?;
     let mut words = Vec::with_capacity(tokens.len());
     for tok in tokens {
-        match tok {
-            ShellToken::Word(w) => words.push(w),
-            _ => {
-                return Err(ShellExpansionError::ParseDirective {
-                    ctx: Box::new(ctx.clone()),
-                    origin: ShellCommandOrigin::Body { line: 0 },
-                    message: format!(
-                        "chain operators and redirections are not allowed here: {raw}"
-                    ),
-                });
+        let operator = match tok {
+            ShellToken::Word(w) => {
+                words.push(w);
+                continue;
             }
-        }
+            ShellToken::And => "&&",
+            ShellToken::Or => "||",
+            ShellToken::RedirectStdoutNull => "> /dev/null",
+            ShellToken::RedirectStderrNull => "2> /dev/null",
+            ShellToken::RedirectStderrToStdout => "2>&1",
+            ShellToken::RedirectStdoutToStderr => ">&2",
+        };
+        return Err(ShellExpansionError::ParseDirective {
+            ctx: Box::new(ctx.clone()),
+            origin: ShellCommandOrigin::Body { line: 0 },
+            message: format!("chain operators and redirections are not allowed here: {raw}"),
+            syntax: ShellSyntax::of(ShellSyntaxRule::SingleCommandOnly).with("operator", operator),
+        });
     }
     Ok(words)
+}
+
+/// The exact approval key [`validate_and_approve_command`] looks up for
+/// `raw`; `None` when it does not parse as one command.
+pub(crate) fn normalized_command_key(raw: &str) -> Option<String> {
+    let words = tokenize_words_strict(raw).ok()?;
+    let (executable, args) = words.split_first()?;
+    Some(normalize_command(executable, args))
 }
 
 /// Validate an already-tokenized command against shell policies.
@@ -143,7 +158,8 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
 ///
 /// `ShellCommandBlacklisted` for a built-in refusal, `ShellPermissionsInvalid`
 /// when the captured `permissions` are invalid, and `ShellCommandDenied` when
-/// nothing approves the command.
+/// nothing approves the command; `ShellApprovalUnavailable` when no approver
+/// exists, or when `options.closed_approvals` holds no exact entry for it.
 pub fn validate_and_approve_command_parts(
     parts: &[String],
     options: &ShellApprovalOptions,
@@ -199,6 +215,17 @@ pub(crate) fn validate_and_approve_command_at(
         });
     }
 
+    // A recorded set is the whole approval once a sequence's window closed:
+    // neither a rule nor a cached decision nor a handler may add to it.
+    if let Some(recorded) = &options.closed_approvals {
+        if recorded.contains_exact(&normalized) {
+            debug!("shell command covered by the recorded approvals");
+            return Ok(approved());
+        }
+        debug!("recorded approvals do not cover the command, denying it");
+        return Err(HarnessError::ShellApprovalUnavailable { command: raw });
+    }
+
     let decider = Decider::new(options)?;
     let exclusion = decider.exclusion(|rules| check_user_blacklist(rules, executable, &args, &normalized));
     if exclusion.is_none() && decider.allows(|rules| check_whitelist(rules, executable, &normalized)) {
@@ -214,7 +241,7 @@ pub(crate) fn validate_and_approve_command_at(
 
     let Some(handler) = &options.approval_handler else {
         debug!("no approval handler and not pre-approved, denying command");
-        return Err(HarnessError::ShellCommandDenied { command: raw });
+        return Err(HarnessError::ShellApprovalUnavailable { command: raw });
     };
     let request = darkmatter::markdown::compose::shell_expansion::ShellApprovalRequest {
         source: display_source(source_file),
@@ -271,7 +298,7 @@ pub(crate) fn validate_and_approve_command_at(
 ///
 /// ## Errors
 ///
-/// `ShellCommandBlacklisted`, `ShellPermissionsInvalid`, or
+/// `ShellCommandBlacklisted`, `ShellPermissionsInvalid`, `ShellApprovalUnavailable`, or
 /// `ShellCommandDenied` (also when the handler returns a choice the request
 /// did not offer).
 pub fn validate_and_approve_template_site(
@@ -304,7 +331,7 @@ pub fn validate_and_approve_template_site(
     }
 
     let Some(handler) = &options.approval_handler else {
-        return Err(HarnessError::ShellCommandDenied { command });
+        return Err(HarnessError::ShellApprovalUnavailable { command });
     };
     let mut distinct = std::collections::HashSet::new();
     let chain_executables: Vec<String> = programs
@@ -635,6 +662,7 @@ pub async fn execute_approved_command(
     let start = Instant::now();
     let exe = which::which(&command.executable).map_err(|error| {
         HarnessError::ShellCommandExecutionFailed {
+            command: command.raw.clone(),
             detail: format!("executable '{}' not found in PATH", command.executable),
             source: ShellExecCause::Which(error),
         }
@@ -642,6 +670,7 @@ pub async fn execute_approved_command(
 
     let mut cmd = crate::child_environment::tokio_command(&exe).map_err(|error| {
         HarnessError::ShellCommandExecutionFailed {
+            command: command.raw.clone(),
             detail: format!("failed to prepare '{}': {error}", command.executable),
             source: ShellExecCause::Spawn(std::io::Error::other(error)),
         }
@@ -654,6 +683,7 @@ pub async fn execute_approved_command(
     cmd.stderr(std::process::Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|error| HarnessError::ShellCommandExecutionFailed {
+        command: command.raw.clone(),
         detail: format!("failed to spawn '{}': {error}", command.executable),
         source: ShellExecCause::Spawn(error),
     })?;
@@ -700,6 +730,7 @@ pub async fn execute_approved_command(
         Ok(Err(error)) => {
             debug!(error = %error, "shell command wait failed");
             Err(HarnessError::ShellCommandExecutionFailed {
+                command: command.raw.clone(),
                 detail: format!("failed to wait for '{}': {error}", command.executable),
                 source: ShellExecCause::Wait(error),
             })
@@ -709,12 +740,13 @@ pub async fn execute_approved_command(
             let _ = child.wait().await;
             debug!(timeout_secs = timeout.as_secs(), "shell command timed out");
             Err(HarnessError::ShellCommandExecutionFailed {
+                command: command.raw.clone(),
                 detail: format!(
                     "command '{}' timed out after {}s",
                     command.raw,
                     timeout.as_secs()
                 ),
-                source: ShellExecCause::Timeout(elapsed),
+                source: ShellExecCause::Timeout { limit: timeout, source: elapsed },
             })
         }
     }

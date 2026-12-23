@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Subagents** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Subagents research on **{{seq.name}}** failed to complete!"
-    warn: "The Subagents research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Subagents research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Subagent Research on {{seq.name}}
 

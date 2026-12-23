@@ -3,9 +3,9 @@
 //! Concrete Rust error values never cross a process, wire, or persistence
 //! boundary. At the last in-process boundary they project **once** into a
 //! [`DiagnosticSnapshot`], and every downstream consumer reads that shared
-//! shape rather than rebuilding facets from the error itself: the lifecycle
-//! `err.*` projection embeds one (`LifecycleErrorInfo`), and the MCP import
-//! report serializes one per failed config (`mcp::import::ImportError`).
+//! shape rather than rebuilding facets from the error itself. Lifecycle state
+//! retains one for persistence adapters while publishing its classified event;
+//! MCP import reports serialize one per failed config (`mcp::import::ImportError`).
 //!
 //! Two rules make the snapshot survive version skew in both directions
 //! (spec §D9):

@@ -589,6 +589,7 @@ mod catalogs {
         assert_eq!(name, "gamma");
         assert_eq!(problem, "is not defined");
         assert_eq!(available, &vec!["alpha".to_string(), "beta".to_string()]);
+        assert_eq!(error.user_event_occurrence().unwrap().finished().facts().classification.as_str(), "sequence/missing");
     }
 
     #[test]
@@ -623,6 +624,7 @@ mod catalogs {
             ),
             "a duplicated group name must be ambiguous, not first-wins; got: {error}",
         );
+        assert_eq!(error.user_event_occurrence().unwrap().finished().facts().classification.as_str(), "sequence/conflict");
     }
 }
 
@@ -2126,7 +2128,7 @@ mod template_position {
                 .with_data_overrides(Value::Object(reference.with.clone()));
             Ok(ComposeRequest::with_context(options, crate::test_support::context_for(&reference.path))
                 .unwrap())
-        })
+        }, None)
         .map(|result| result.approved_commands)
     }
 
@@ -2272,10 +2274,10 @@ mod template_position {
     #[test]
     fn forbidden_roots_stay_refused_even_beside_a_late_root() {
         for (command, root) in [
-            ("echo {{ err.msg }}", "err"),
+            ("echo {{ err.message }}", "err"),
             ("echo {{ timing.total }}", "timing"),
             ("echo {{ current.branch }}", "current"),
-            ("echo {{ last(seq.outputs) }} {{ err.msg }}", "err"),
+            ("echo {{ last(seq.outputs) }} {{ err.message }}", "err"),
             ("echo {{ last(seq.outputs) || timing.total }}", "timing"),
             ("echo {{ loop.count + current.branch }}", "current"),
         ] {
@@ -2587,7 +2589,7 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
     ] {
         let dir = TempDir::new().unwrap();
         let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(Arc::new(Handler(decision))), ..Default::default() };
-        crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!()).unwrap();
+        crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!(), None).unwrap();
         assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), [row.trim_end()]);
         let mut task = graph.steps[0].task.as_ref().unwrap().clone();
         graph.settle_task_shell_modes(&mut task);
@@ -2669,7 +2671,7 @@ mod shell_template_program_approval {
             check_decisions(&resolved, &["exact echo baseline"], |options| {
                 let result = resolve_graph_shell_approvals(&graph, options, &|_| {
                     Ok(prompt_request.clone().expect("prepared the fixture's only prompt"))
-                });
+                }, None);
                 let approvals = graph.approved_shell_commands().unwrap();
                 assert_eq!(approvals.contains_exact(&resolved), result.is_ok());
                 result
@@ -3026,20 +3028,39 @@ mod phase7 {
         assert_eq!(graph.steps.len(), 2);
     }
 
+    /// A referenced sequence's shells read its own authored value over the
+    /// caller's, the caller's where it leaves the key unset, and the task's
+    /// `with:` value over both.
     #[test]
-    fn referenced_sequence_shells_use_defined_caller_values() {
-        let dir = TempDir::new().unwrap();
-        write_yaml(dir.path(), "child.json", &json!({"value":"child","start":[{"shell":"echo {{ value }}"}],
-            "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]}));
-        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("caller")), ("sequence", json!([
-            {"name":"child","sequence":"child.json"}, {"name":"after","shell":"echo {{ value }}-after"}
-        ]))]);
-        let graph = graph_for(&path).unwrap();
-        let commands = graph.shell_commands.iter().map(|command| command.command.as_str()).collect::<Vec<_>>();
-        assert_eq!(commands, ["echo caller", "echo caller-leaf"], "the root's later step offers only a template");
-        assert_eq!(graph.steps[0].task.as_ref().map(|task| matches!(&task.action,
-            PreflightAction::Sequence(sequence) if sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")) == Some(&json!("child")))),
-            Some(true));
+    fn referenced_sequence_shells_use_their_own_value_then_the_callers() {
+        let child = |value: Option<&str>| {
+            let mut child = json!({"start":[{"shell":"echo {{ value }}"}], "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]});
+            if let Some(value) = value { child["value"] = json!(value); }
+            child
+        };
+        let commands = |child: Value, with: Option<Value>| {
+            let dir = TempDir::new().unwrap();
+            write_yaml(dir.path(), "child.json", &child);
+            let mut call = json!({"name":"child","sequence":"child.json"});
+            if let Some(with) = with { call["with"] = with; }
+            let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("caller")), ("sequence", json!([
+                call, {"name":"after","shell":"echo {{ value }}-after"}
+            ]))]);
+            let graph = graph_for(&path).unwrap();
+            let authored = match &graph.steps[0].task.as_ref().unwrap().action {
+                PreflightAction::Sequence(sequence) => sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")).cloned(),
+                _ => panic!("a sequence"),
+            };
+            (graph.shell_commands.iter().map(|command| command.command.clone()).collect::<Vec<_>>(), authored)
+        };
+        // The root's later step offers only a template in every case.
+        let (own, authored) = commands(child(Some("child")), None);
+        assert_eq!(own, ["echo child", "echo child-leaf"], "the child's authored value wins");
+        assert_eq!(authored, Some(json!("child")));
+        let (inherited, _) = commands(child(None), None);
+        assert_eq!(inherited, ["echo caller", "echo caller-leaf"], "an unset key inherits the caller's value");
+        let (forced, _) = commands(child(Some("child")), Some(json!({"value": "{{ value }}"})));
+        assert_eq!(forced, ["echo caller", "echo caller-leaf"], "`with:` forces the caller's value");
     }
 
     #[test]
@@ -3074,7 +3095,7 @@ mod phase7 {
     #[test]
     fn container_shells_refuse_unavailable_roots_even_beside_late_values() {
         let dir = TempDir::new().unwrap();
-        for root in ["err.msg", "timing.total", "current.model"] {
+        for root in ["err.message", "timing.total", "current.model"] {
             let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
                 {"name":"nested","sequence":[],"finalize":[{"shell":format!("echo {{{{ {root} }}}} {{{{ seq.outputs }}}}")}]}
             ]))]);
@@ -3596,14 +3617,14 @@ mod static_analysis_characterization {
         // The malformed occurrence suppresses the approval diagnostics, so
         // `err` is no longer refused by name; resolution then evaluates the
         // occurrences in order and stops at the first failure.
-        let error = commands_graph(&["echo {{ err.msg }} {{ 1 + }}"]).unwrap_err();
-        assert_parse_failure(&error, "echo {{ err.msg }} {{ 1 + }}", "1 +");
+        let error = commands_graph(&["echo {{ err.message }} {{ 1 + }}"]).unwrap_err();
+        assert_parse_failure(&error, "echo {{ err.message }} {{ 1 + }}", "1 +");
 
-        let error = commands_graph(&["echo {{ 1 + }} {{ err.msg }}"]).unwrap_err();
+        let error = commands_graph(&["echo {{ 1 + }} {{ err.message }}"]).unwrap_err();
         let CompositionError::SequenceShellResolution { source: Some(source), message, .. } = &error else {
             panic!("expected a resolution failure, got {error:?}");
         };
-        assert!(message.contains("interpolation of `err.msg` failed"), "{message}");
+        assert!(message.contains("interpolation of `err.message` failed"), "{message}");
         let MarkdownError::Interpolation { cause, .. } = &**source else { panic!("{source:?}") };
         assert!(matches!(**cause, ExpressionError::Binding(_)), "{cause:?}");
     }
@@ -3735,7 +3756,7 @@ mod static_analysis_characterization {
 
     #[test]
     fn a_set_value_diagnostic_offset_indexes_the_raw_wrapper_and_a_late_namespace_has_none() {
-        let value = "$(git é {{ err.msg }})";
+        let value = "$(git é {{ err.message }})";
         for later in [false, true] {
             let error = set_graph(value, later).unwrap_err();
             let CompositionError::SequenceShellLateBinding { command, root, source: Some(source), .. } = &error else {
@@ -3748,7 +3769,7 @@ mod static_analysis_characterization {
                 panic!("{binding:?}");
             };
             let span = unavailable.span.clone().expect("a normal diagnostic carries its raw span");
-            assert_eq!(&value[span], "err.msg", "the span indexes the raw wrapper bytes");
+            assert_eq!(&value[span], "err.message", "the span indexes the raw wrapper bytes");
         }
 
         // The late-namespace append pass reports the read without a span.
@@ -3994,5 +4015,124 @@ mod schema_typed_holes {
 
         assert_eq!(fill(template, json!(2), "debug"), Ok(vec!["2".into()]));
         assert_eq!(fill(template, json!(0), "debug"), Err(("count".into(), RejectReason::DeclaredType)));
+    }
+}
+
+/// F2/L1: an open graph audit with an invocation judges each known site by
+/// its own repository's rules, so one repository's grant never approves the
+/// same bytes another repository wrote.
+mod per_source_shell_policy {
+    use super::*;
+    use crate::composition::preflight::resolve_graph_shell_approvals;
+    use crate::harness::shell::ShellApprovalOptions;
+
+    const GRANT: &str = "permissions:\n  shell-commands:\n    - prefix ls\n";
+
+    fn git(path: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository at `path` holding `docs/sequence.yaml`, whose
+    /// `.darkmatter.yaml` is `committed` at `HEAD` and `working` on disk.
+    fn repository(path: &Path, committed: Option<&str>, working: Option<&str>) -> std::path::PathBuf {
+        fs::create_dir_all(path.join("docs")).unwrap();
+        let document = path.join("docs/sequence.yaml");
+        fs::write(&document, "sequence: []\n").unwrap();
+        if let Some(text) = committed {
+            fs::write(path.join(".darkmatter.yaml"), text).unwrap();
+        }
+        git(path, &["init", "--quiet"]);
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "--quiet", "--allow-empty", "-m", "fixture"]);
+        match working {
+            Some(text) => fs::write(path.join(".darkmatter.yaml"), text).unwrap(),
+            None => { let _ = fs::remove_file(path.join(".darkmatter.yaml")); }
+        }
+        biscuit_file::canonicalize_simplified(&document).unwrap()
+    }
+
+    /// Approve `ls -la`, written by both `first` and `second`, with the first
+    /// document's options and no one to ask; with `invocation`, each site is
+    /// judged by its own repository.
+    fn approve(
+        directory: &Path, first: &Path, second: &Path, per_source: bool,
+    ) -> (Result<crate::composition::PreFlightResult, CompositionError>, PreflightGraph) {
+        let home = directory.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let snapshot = crate::test_support::snapshot().with_home(Some(home));
+        let invocation = crate::invocation_context::InvocationContext::capture_at(&snapshot, first.parent().unwrap()).unwrap();
+        let owner = invocation.derive_source(first).unwrap();
+        let options = ShellApprovalOptions {
+            permissions: crate::harness::CapturedPermissions::for_source(&invocation, owner.file_resolution_context()),
+            ..Default::default()
+        };
+        let mut graph = PreflightGraph::default();
+        for file in [first, second] {
+            graph.push_shell_command(DiscoveredCommand {
+                command: "ls -la".into(), source_file: file.to_path_buf(), origin: "task → shell".into(), property: Some("shell".into()),
+                exact_call: false,
+            });
+        }
+        let policy = crate::composition::PerSourcePolicy { invocation: &invocation, owner: first };
+        let result = resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!(), per_source.then_some(policy));
+        (result, graph)
+    }
+
+    fn refused_file(result: &Result<crate::composition::PreFlightResult, CompositionError>) -> std::path::PathBuf {
+        match result {
+            Err(CompositionError::ShellApprovalUnavailable { command, source_file, .. }) => {
+                assert_eq!(command, "ls -la");
+                source_file.clone()
+            }
+            other => panic!("expected a missing approval, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_same_bytes_in_a_repository_without_the_rule_are_refused() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("granting"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("silent"), None, None);
+
+        let (result, graph) = approve(directory.path(), &first, &second, true);
+
+        assert_eq!(refused_file(&result), second);
+        // Nothing the graph runs was approved, so no command dispatches.
+        assert!(!graph.approved_shell_commands().is_some_and(|approved| approved.contains_exact("ls -la")));
+        // Without the invocation the owner's rules decide every site, as
+        // before: the control that makes the refusal above load-bearing.
+        let (owner_only, _) = approve(directory.path(), &first, &second, false);
+        assert!(owner_only.is_ok(), "{owner_only:?}");
+    }
+
+    #[test]
+    fn bytes_both_repositories_grant_in_both_revisions_are_approved_once_per_source() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("one"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("two"), Some(GRANT), Some(GRANT));
+
+        let (result, graph) = approve(directory.path(), &first, &second, true);
+
+        let result = result.unwrap();
+        assert!(result.approved_commands.contains_exact("ls -la"));
+        assert_eq!(result.total_discovered, 2, "deduplicated within a source, not across sources");
+        assert!(graph.approved_shell_commands().is_some_and(|approved| approved.contains_exact("ls -la")));
+    }
+
+    #[test]
+    fn a_rule_only_in_the_working_copy_grants_nothing() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("one"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("uncommitted"), None, Some(GRANT));
+
+        let (result, _) = approve(directory.path(), &first, &second, true);
+
+        assert_eq!(refused_file(&result), second);
     }
 }

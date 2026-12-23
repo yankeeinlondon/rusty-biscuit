@@ -6,20 +6,21 @@
 //!
 //! ```yaml
 //! kind: schema
-//! description: the shapes of every Darkmatter global
+//! description: the globals of a host
 //! $schema:
 //!     fm: fm@./partials/fm.yaml -> the frontmatter
 //!     env: object -> environment variables
 //! ```
 //!
-//! Darkmatter's catalog, `darkmatter/schemas/darkmatter.yaml`, is compiled in
-//! with its partials, prepared ahead of time into the shipped artifact
+//! Darkmatter's own globals are declared in another format: one
+//! `kind: namespace-schema` file per global, in `darkmatter/registration/`
+//! ([`super::builtin_namespaces`]). They are compiled in with the partials
+//! they import, prepared ahead of time into the shipped artifact
 //! ([`super::shipped`]), and read through [`GlobalCatalog::darkmatter`]. The
-//! runtime baseline is its resolved `fm` definition, the `ctx.*` descriptor
-//! catalog projects its `ctx` declaration, and `current` declares the same
-//! shape. A host declares its own globals in a catalog of the same format and
-//! loads it with [`GlobalCatalog::from_documents`] and its own
-//! [`GlobalRequirement`]s.
+//! runtime baseline is the resolved `fm` definition, the `ctx.*` descriptor
+//! catalog projects the `ctx` declaration, and `current` declares the same
+//! shape. A caller that declares globals in a catalog document loads it with
+//! [`GlobalCatalog::from_documents`] and its own [`GlobalRequirement`]s.
 //!
 //! A catalog becomes the baseline or a host's globals only by explicit
 //! registration through [`GlobalCatalog`], never by discovery: trigger
@@ -40,6 +41,7 @@
 //! kinds when the type's body is an object.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -50,22 +52,22 @@ use simplified_schema::shipped::{PreparationMode, RecordError};
 use thiserror::Error;
 
 use super::embedded::{self, EmbeddedDocument};
+use crate::config::load::SourcePosition;
 use simplified_schema::errors::SchemaError;
+use simplified_schema::NamespaceCategory;
 use super::resolve;
 use simplified_schema::resolve::describe_yaml;
 use super::{
     DefinitionOuter, DefinitionTable, PropertyAtom, PropertyDef, SchemaShape, SchemaRoot, SimplifiedType, TypeExpr,
 };
 
-/// Virtual path of Darkmatter's global catalog.
-pub const DARKMATTER_CATALOG_PATH: &str = "darkmatter/schemas/darkmatter.yaml";
-
 /// What a global's resolved definition must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalKind {
     /// A non-empty inline object shape with declared members.
     Shape,
-    /// An open object: the `object` primitive or a non-empty shape.
+    /// An open object: the `object` primitive, a non-empty shape, or an
+    /// empty shape that does not constrain its keys (`$schema: {}`).
     OpenObject,
 }
 
@@ -93,6 +95,10 @@ impl GlobalRequirement {
     }
 }
 
+/// The logical identity of Darkmatter's built-in catalog as a whole: an
+/// inventory's name, not a file's.
+pub const DARKMATTER_CATALOG_IDENTITY: &str = "darkmatter:globals";
+
 /// Darkmatter's globals, in catalog order.
 pub const DARKMATTER_GLOBALS: &[GlobalRequirement] = &[
     GlobalRequirement::shape("fm"),
@@ -118,8 +124,8 @@ pub enum CatalogErrorReason {
     WrongType { expected: &'static str, found: &'static str },
     #[error("is empty")]
     Empty,
-    #[error("must be `schema`, found `{0}`")]
-    WrongKind(String),
+    #[error("must be `{expected}`, found `{found}`")]
+    WrongKind { expected: &'static str, found: String },
     /// A key the catalog format or its requirements do not declare.
     #[error("is not a field or global this catalog declares")]
     Unknown,
@@ -129,6 +135,17 @@ pub enum CatalogErrorReason {
     /// A [`GlobalRequirement::same_as`] mismatch.
     #[error("must declare the same shape as `{0}`")]
     Mismatch(Cow<'static, str>),
+    /// Two namespace files declare one global; the file that declared it
+    /// first.
+    #[error("is already declared by `{0}`")]
+    Duplicate(String),
+    /// A built-in namespace file written in a host's extension mode
+    /// (`extend: true`).
+    #[error("is not accepted: a built-in namespace declares its root")]
+    Extension,
+    /// The built-in `ctx` does not give each member one listed category.
+    #[error("{0}")]
+    Category(Box<BuiltinCategoryFault>),
     /// The definition holds `{{ … }}` schema slots (directly or through an
     /// import). A catalog declares globals, which apply before any slot
     /// could be resolved, so it never holds one.
@@ -149,14 +166,30 @@ impl CatalogError {
 
 /// A typed, field-located catalog load failure.
 #[derive(Debug, Error)]
-#[error("global catalog `{catalog}`: `{field}` {reason}")]
+#[error("{}{reason}", self.place())]
 pub struct CatalogError {
-    /// The catalog's path, virtual or on disk.
+    /// The path, virtual or on disk, of the file the problem is in: the
+    /// catalog, or for a built-in namespace that file or the library its
+    /// `$schema` reached. [`DARKMATTER_CATALOG_IDENTITY`] when no file holds
+    /// the problem (a missing built-in namespace).
     pub catalog: String,
-    /// The failing field: `kind`, `description`, `$schema`, or
-    /// `$schema.<global>`.
+    /// The failing field: `kind`, `namespace`, `description`, `$schema`,
+    /// `$schema.<global>`, or the name of a missing global; empty for the
+    /// whole document.
     pub field: String,
+    /// Where in [`Self::catalog`], when the reader recorded it. Only
+    /// built-in namespaces do.
+    pub position: Option<SourcePosition>,
     pub reason: CatalogErrorReason,
+}
+
+impl CatalogError {
+    /// The message up to its reason: the file, position, and field.
+    fn place(&self) -> String {
+        let at = self.position.as_ref().map(|at| format!(":{}:{}", at.line, at.column)).unwrap_or_default();
+        let field = if self.field.is_empty() { String::new() } else { format!(" `{}`", self.field) };
+        format!("global catalog `{}{at}`:{field} ", self.catalog)
+    }
 }
 
 /// One global's resolved declaration.
@@ -169,6 +202,64 @@ pub struct GlobalDeclaration {
     name: String,
     definition: PropertyDef,
     definitions: Arc<DefinitionTable>,
+    provenance: Option<GlobalProvenance>,
+    categories: Option<Vec<NamespaceCategory>>,
+}
+
+/// Why the built-in `ctx` declaration's categories are refused: every direct
+/// member is presented under exactly one heading of the namespace's
+/// `categories:` list.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BuiltinCategoryFault {
+    #[error("declares no `categories:` list; every built-in `ctx` member is listed under one of its categories")]
+    MissingList,
+    #[error("`{member}` has no `category(...)`; give it one of the namespace's categories")]
+    Uncategorized { member: String },
+    #[error("`{member}` has {count} `category(...)` annotations; give it exactly one")]
+    Repeated { member: String, count: usize },
+    #[error("`{member}` has `category({category})`, which the namespace's `categories:` does not list")]
+    Undeclared { member: String, category: String },
+}
+
+impl BuiltinCategoryFault {
+    /// The direct member the fault is written on; `None` for a missing list.
+    #[must_use]
+    pub fn member(&self) -> Option<&str> {
+        match self {
+            Self::MissingList => None,
+            Self::Uncategorized { member } | Self::Repeated { member, .. } | Self::Undeclared { member, .. } => Some(member),
+        }
+    }
+}
+
+/// Where a built-in global and its members are authored, as positions in the
+/// compiled-in schema sources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalProvenance {
+    /// The repository-relative path of the namespace file that declares the
+    /// global.
+    pub source: String,
+    /// 1-based line of the file's `namespace` value.
+    pub line: usize,
+    /// 1-based character column of the file's `namespace` value.
+    pub column: usize,
+    /// Each direct member's declaration, by member name. A member the
+    /// namespace inherits (`$extends`) is located in the library that
+    /// wrote it.
+    pub members: BTreeMap<String, MemberOrigin>,
+}
+
+/// Where one member of a built-in global is declared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberOrigin {
+    /// The declaring file's repository-relative path.
+    pub source: String,
+    /// 1-based line of the member's key.
+    pub line: usize,
+    /// 1-based character column of the member's key.
+    pub column: usize,
 }
 
 #[allow(missing_docs)]
@@ -177,7 +268,17 @@ impl GlobalDeclaration {
     /// `kind: namespace-schema` file
     /// ([`crate::config::registration::namespaces`]).
     pub(crate) fn new(name: String, definition: PropertyDef, definitions: Arc<DefinitionTable>) -> Self {
-        Self { name, definition, definitions }
+        Self { name, definition, definitions, provenance: None, categories: None }
+    }
+
+    /// This declaration, with its namespace file's `categories:` list.
+    pub(crate) fn with_categories(self, categories: Option<Vec<NamespaceCategory>>) -> Self {
+        Self { categories, ..self }
+    }
+
+    /// This declaration, authored at `provenance`.
+    pub(super) fn with_provenance(self, provenance: GlobalProvenance) -> Self {
+        Self { provenance: Some(provenance), ..self }
     }
 
     pub fn name(&self) -> &str {
@@ -197,7 +298,22 @@ impl GlobalDeclaration {
         &self.definitions
     }
 
-    /// The catalog's `-> description` of the global.
+    /// Where the global is authored among Darkmatter's compiled-in sources;
+    /// `None` for a declaration of any other catalog.
+    pub fn provenance(&self) -> Option<&GlobalProvenance> {
+        self.provenance.as_ref()
+    }
+
+    /// The namespace file's `categories:` list, in authored order; `None` for
+    /// a namespace that omits it and for a catalog document's global. Each
+    /// entry's line and column are in the declaring file: the built-in
+    /// [`GlobalProvenance::source`], or a host's namespace member location.
+    pub fn categories(&self) -> Option<&[NamespaceCategory]> {
+        self.categories.as_deref()
+    }
+
+    /// The catalog's `-> description` of the global, or its namespace file's
+    /// `description`.
     pub fn description(&self) -> Option<&str> {
         match &self.definition {
             PropertyDef::Single(atom) => atom.description.as_deref(),
@@ -209,10 +325,7 @@ impl GlobalDeclaration {
     /// typed by a stored object type yields that type's body; members typed
     /// by stored types still reference [`Self::definitions`].
     pub fn shape(&self) -> Option<&SchemaShape> {
-        match &resolved_atom(&self.definition, &self.definitions)?.ty {
-            TypeExpr::InlineObject(shape) => Some(shape),
-            _ => None,
-        }
+        shape_of(&self.definition, &self.definitions)
     }
 
     /// The declared member's definition.
@@ -258,39 +371,6 @@ pub struct CurrentMember<'a> {
 /// The name of the one root a host may extend.
 pub const CURRENT_ROOT: &str = "current";
 
-/// The repository-relative path of the shipped file that declares the
-/// built-in `current` members (the shared context type).
-pub const CURRENT_BASE_PATH: &str = "darkmatter/schemas/partials/context-variables.yaml";
-
-/// Where the built-in `current` member `name` is declared in
-/// [`CURRENT_BASE_PATH`]: its key's 1-based line and column, read from the
-/// compiled-in copy of that file. Passive: nothing on the disk is read, so a
-/// caller locates the file itself (an editor in a checkout that holds it)
-/// and otherwise names the path. `None` for a name the context type does not
-/// declare.
-#[must_use]
-pub fn current_base_position(name: &str) -> Option<(usize, usize)> {
-    let text = super::embedded::SHIPPED.iter().find(|document| document.path == CURRENT_BASE_PATH)?.text;
-    let mut in_context = false;
-    for (index, line) in text.lines().enumerate() {
-        let indent = line.len() - line.trim_start().len();
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        match indent {
-            4 => in_context = line.trim_end() == "    context:",
-            8 if in_context => {
-                if line.trim_start().split_once(':').is_some_and(|(key, _)| key == name) {
-                    return Some((index + 1, indent + 1));
-                }
-            }
-            _ if indent < 4 => in_context = false,
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Where a catalog's imports resolve.
 enum Source<'a> {
     Embedded(&'a [EmbeddedDocument<'a>], PreparationMode<'a>),
@@ -321,7 +401,7 @@ impl GlobalCatalog {
         static CATALOG: OnceLock<GlobalCatalog> = OnceLock::new();
         CATALOG.get_or_init(|| {
             crate::note_work!(ShippedRuntimePreparation);
-            Self::load_embedded(DARKMATTER_CATALOG_PATH, embedded::SHIPPED, DARKMATTER_GLOBALS, PreparationMode::Runtime)
+            super::builtin_namespaces::built_in(PreparationMode::Runtime)
                 .unwrap_or_else(|error| panic!("the embedded global catalog must load: {error}"))
         })
     }
@@ -343,6 +423,27 @@ impl GlobalCatalog {
         Self::load_embedded(path, &table, requirements, PreparationMode::Runtime)
     }
 
+    /// Loads Darkmatter's built-in globals from `kind: namespace-schema`
+    /// texts, pairs of repository-relative virtual path and text, one file
+    /// per global of [`DARKMATTER_GLOBALS`]. Imports resolve lexically among
+    /// Darkmatter's compiled-in schema documents, never on the disk and never
+    /// to another of `sources`.
+    ///
+    /// Unlike a registered host's namespace files, these declare the reserved
+    /// roots, so none may extend one (`extend: true`).
+    ///
+    /// ## Errors
+    ///
+    /// The first [`CatalogError`]: a file that is not a valid namespace
+    /// schema or whose payload or private `types` do not resolve, a name that
+    /// is not a Darkmatter global or that an earlier file declared, a global
+    /// no file declares, one not of its required kind, or a `current` that
+    /// differs from `ctx`.
+    pub fn from_namespace_sources(sources: &[(&str, &str)]) -> Result<Self, CatalogError> {
+        let sources: Vec<EmbeddedDocument<'_>> = sources.iter().map(|&(path, text)| EmbeddedDocument { path, text }).collect();
+        super::builtin_namespaces::assemble(&sources, embedded::SHIPPED, PreparationMode::Runtime)
+    }
+
     /// Loads the catalog file at `path`, resolving its imports from the
     /// file's directory through `context`.
     ///
@@ -359,6 +460,7 @@ impl GlobalCatalog {
         let text = std::fs::read_to_string(path).map_err(|source| CatalogError {
             catalog: catalog.clone(),
             field: String::new(),
+            position: None,
             reason: CatalogErrorReason::Resolve(Box::new(SchemaError::Io { path: path.to_path_buf(), source })),
         })?;
         Self::from_text(path, &text, requirements, context)
@@ -402,6 +504,7 @@ impl GlobalCatalog {
             return Err(CatalogError {
                 catalog: path.to_string(),
                 field: String::new(),
+                position: None,
                 reason: CatalogErrorReason::Missing,
             });
         };
@@ -414,7 +517,7 @@ impl GlobalCatalog {
         source: &Source<'_>,
         requirements: &[GlobalRequirement],
     ) -> Result<Self, CatalogError> {
-        let fail = |field: &str, reason| CatalogError { catalog: catalog.to_string(), field: field.to_string(), reason };
+        let fail = |field: &str, reason| CatalogError { catalog: catalog.to_string(), field: field.to_string(), position: None, reason };
         // Parsing to a `Value` rejects duplicate keys and a second document
         // before any map could merge them.
         let root: YamlValue = serde_yaml_ng::from_str(text).map_err(|error| fail("", CatalogErrorReason::Yaml(error.to_string())))?;
@@ -428,7 +531,7 @@ impl GlobalCatalog {
         }
         match required(root, "kind").map_err(|reason| fail("kind", reason))? {
             YamlValue::String(kind) if kind.is_empty() => return Err(fail("kind", CatalogErrorReason::Empty)),
-            YamlValue::String(kind) if kind != "schema" => return Err(fail("kind", CatalogErrorReason::WrongKind(kind.clone()))),
+            YamlValue::String(kind) if kind != "schema" => return Err(fail("kind", CatalogErrorReason::WrongKind { expected: "schema", found: kind.clone() })),
             YamlValue::String(_) => {}
             other => return Err(fail("kind", wrong_type("a string", other))),
         }
@@ -471,7 +574,7 @@ impl GlobalCatalog {
             }
             globals.insert(
                 requirement.name.to_string(),
-                GlobalDeclaration { name: requirement.name.to_string(), definition, definitions },
+                GlobalDeclaration::new(requirement.name.to_string(), definition, definitions),
             );
         }
         Ok(Self { description, globals, current_extension: None })
@@ -576,11 +679,8 @@ impl GlobalCatalog {
         let extension = record.current_extension.take();
         let mut catalog = Self::from_globals_record(record, requirements)?;
         if let Some(extension) = extension {
-            let declaration = GlobalDeclaration {
-                name: extension.name,
-                definition: extension.definition,
-                definitions: Arc::new(extension.definitions),
-            };
+            admit_categories(&extension, "/current_extension")?;
+            let declaration = GlobalDeclaration::from(extension);
             check_current_extension(&declaration).map_err(|message| RecordError::new("/current_extension", message))?;
             catalog.current_extension = Some(declaration);
         }
@@ -605,6 +705,7 @@ impl GlobalCatalog {
             }
             check_kind(requirement, &global.definition, &global.definitions)
                 .map_err(|reason| RecordError::new(at.clone(), format!("`{}` {reason}", global.name)))?;
+            admit_categories(&global, &at)?;
             if let Some(other) = &requirement.same_as {
                 let same = globals
                     .get(other.as_ref())
@@ -615,10 +716,7 @@ impl GlobalCatalog {
                     return Err(RecordError::new(at, format!("`{}` must declare the same shape as `{other}`", global.name)));
                 }
             }
-            globals.insert(
-                global.name.clone(),
-                GlobalDeclaration { name: global.name, definition: global.definition, definitions: Arc::new(global.definitions) },
-            );
+            globals.insert(global.name.clone(), GlobalDeclaration::from(global));
         }
         Ok(Self { description: record.description, globals, current_extension: None })
     }
@@ -692,11 +790,86 @@ pub struct GlobalDeclarationRecord {
     /// `definitions`.
     pub definition: PropertyDef,
     pub definitions: DefinitionTable,
+    /// Where the global is authored; always written, `null` for a global of
+    /// any catalog but Darkmatter's built-in one.
+    #[serde(deserialize_with = "simplified_schema::shipped::present")]
+    pub provenance: Option<GlobalProvenance>,
+    /// The namespace file's `categories:` list
+    /// ([`GlobalDeclaration::categories`]); always written, `null` for a
+    /// namespace without one.
+    #[serde(deserialize_with = "simplified_schema::shipped::present")]
+    pub categories: Option<Vec<NamespaceCategory>>,
 }
 
 impl GlobalDeclarationRecord {
     fn of(global: &GlobalDeclaration) -> Self {
-        Self { name: global.name.clone(), definition: global.definition.clone(), definitions: global.definitions.as_ref().clone() }
+        Self {
+            name: global.name.clone(),
+            definition: global.definition.clone(),
+            definitions: global.definitions.as_ref().clone(),
+            provenance: global.provenance.clone(),
+            categories: global.categories.clone(),
+        }
+    }
+}
+
+impl From<GlobalDeclarationRecord> for GlobalDeclaration {
+    fn from(record: GlobalDeclarationRecord) -> Self {
+        Self {
+            name: record.name,
+            definition: record.definition,
+            definitions: Arc::new(record.definitions),
+            provenance: record.provenance,
+            categories: record.categories,
+        }
+    }
+}
+
+/// Whether `record`'s stored `categories:` list is one a namespace file could
+/// have prepared to: nonempty, with unique trimmed nonblank names, trimmed
+/// nonblank descriptions, positive coordinates, and naming every
+/// `category(...)` its definition reaches. `at` points at the record.
+pub(super) fn admit_categories(record: &GlobalDeclarationRecord, at: &str) -> Result<(), RecordError> {
+    let Some(categories) = &record.categories else {
+        return Ok(());
+    };
+    let at = format!("{at}/categories");
+    if categories.is_empty() {
+        return Err(RecordError::new(at, "a recorded `categories:` list is never empty; an omitted list is `null`"));
+    }
+    for (index, category) in categories.iter().enumerate() {
+        let entry = format!("{at}/{index}");
+        let trimmed = |text: &str| !text.trim().is_empty() && text.trim() == text;
+        if !trimmed(&category.name) {
+            return Err(RecordError::new(format!("{entry}/name"), "a category name is nonblank and trimmed"));
+        }
+        if category.description.as_deref().is_some_and(|description| !trimmed(description)) {
+            return Err(RecordError::new(format!("{entry}/description"), "a category description is nonblank and trimmed"));
+        }
+        if let Some(first) = categories[..index].iter().position(|earlier| earlier.name == category.name) {
+            return Err(RecordError::new(
+                format!("{entry}/name"),
+                format!("`{}` is already listed at `{at}/{first}`", category.name),
+            ));
+        }
+        for (field, value) in [("line", category.line), ("column", category.column)] {
+            if value == 0 {
+                return Err(RecordError::new(format!("{entry}/{field}"), "a source coordinate is 1-based"));
+            }
+        }
+    }
+    let mut undeclared = None;
+    simplified_schema::resolve::visit_category_annotations(&record.definition, &record.definitions, |name, path| {
+        if undeclared.is_none() && !categories.iter().any(|category| category.name == name) {
+            undeclared = Some((name.to_string(), path.to_string()));
+        }
+    });
+    match undeclared {
+        None => Ok(()),
+        Some((category, path)) => Err(RecordError::new(
+            at,
+            format!("`{}.{path}` has `category({category})`, which the list does not name", record.name),
+        )),
     }
 }
 
@@ -784,14 +957,14 @@ pub fn is_global_catalog(text: &str) -> bool {
     })
 }
 
-fn wrong_type(expected: &'static str, found: &YamlValue) -> CatalogErrorReason {
+pub(super) fn wrong_type(expected: &'static str, found: &YamlValue) -> CatalogErrorReason {
     match found {
         YamlValue::Null => CatalogErrorReason::Null,
         other => CatalogErrorReason::WrongType { expected, found: describe_yaml(other) },
     }
 }
 
-fn expect_mapping<'v>(value: &'v YamlValue, expected: &'static str) -> Result<&'v Mapping, CatalogErrorReason> {
+pub(super) fn expect_mapping<'v>(value: &'v YamlValue, expected: &'static str) -> Result<&'v Mapping, CatalogErrorReason> {
     match value {
         YamlValue::Mapping(map) => Ok(map),
         other => Err(wrong_type(if expected.is_empty() { "a mapping" } else { expected }, other)),
@@ -799,7 +972,7 @@ fn expect_mapping<'v>(value: &'v YamlValue, expected: &'static str) -> Result<&'
 }
 
 /// The value of `key`; absence and an explicit null are distinct failures.
-fn required<'v>(map: &'v Mapping, key: &str) -> Result<&'v YamlValue, CatalogErrorReason> {
+pub(super) fn required<'v>(map: &'v Mapping, key: &str) -> Result<&'v YamlValue, CatalogErrorReason> {
     match map.get(key) {
         None => Err(CatalogErrorReason::Missing),
         Some(YamlValue::Null) => Err(CatalogErrorReason::Null),
@@ -849,50 +1022,6 @@ fn resolve_declaration(
     }
 }
 
-/// Darkmatter's built-in baseline as a definition-free schema: the shipped
-/// catalog's `fm` declaration resolved with every acyclic use inlined, the
-/// form [`super::darkmatter_base_schema`] publishes. The catalog itself
-/// ([`GlobalCatalog::darkmatter`]) stores the shared types once.
-///
-/// ## Panics
-///
-/// When the compiled-in declaration does not resolve: a library bug, which
-/// a test catches.
-pub(crate) fn darkmatter_inline_baseline() -> SchemaRoot {
-    darkmatter_inline_baseline_with_mode(PreparationMode::Runtime)
-        .unwrap_or_else(|reason| panic!("the embedded baseline must resolve inline: {reason}"))
-}
-
-/// [`darkmatter_inline_baseline`] in `mode`, failing with a message instead
-/// of panicking; shipped-artifact generation passes
-/// [`PreparationMode::Uncached`].
-pub(crate) fn darkmatter_inline_baseline_with_mode(mode: PreparationMode<'_>) -> Result<SchemaRoot, String> {
-    let document = embedded::find(embedded::SHIPPED, DARKMATTER_CATALOG_PATH).ok_or("the catalog is missing")?;
-    let root: YamlValue = serde_yaml_ng::from_str(document.text).map_err(|error| error.to_string())?;
-    let value = root
-        .get("$schema")
-        .and_then(|declarations| declarations.get("fm"))
-        .ok_or("the catalog declares no `fm`")?;
-    let mut single = Mapping::new();
-    single.insert(YamlValue::String("fm".into()), value.clone());
-    let (resolved, _) = resolve::prepare_embedded_catalog_declaration_with_mode(
-        &YamlValue::Mapping(single),
-        DARKMATTER_CATALOG_PATH,
-        embedded::SHIPPED,
-        simplified_schema::resolve::Sharing::Off,
-        mode,
-    )
-    .map_err(|error| error.to_string())?;
-    let Some(SchemaRoot::Single(mut shape)) = resolved.simplified else {
-        return Err("`fm` is not a single definition".into());
-    };
-    let definition = shape.properties.shift_remove("fm").ok_or("`fm` is missing")?;
-    match resolved_atom(&definition, &resolved.definitions).map(|atom| &atom.ty) {
-        Some(TypeExpr::InlineObject(shape)) => Ok(SchemaRoot::Single(shape.clone())),
-        _ => Err("`fm` is not an object shape".into()),
-    }
-}
-
 /// The single non-array atom `definition` is, looking through a reference to
 /// a recursive type to that type's body; `None` for a union or an array.
 ///
@@ -916,7 +1045,25 @@ fn resolved_atom<'a>(definition: &'a PropertyDef, definitions: &'a DefinitionTab
     None
 }
 
-fn check_kind(
+/// The member shape `definition` resolves to in `definitions`; `None` for
+/// anything but one object.
+pub(super) fn shape_of<'a>(definition: &'a PropertyDef, definitions: &'a DefinitionTable) -> Option<&'a SchemaShape> {
+    match &resolved_atom(definition, definitions)?.ty {
+        TypeExpr::InlineObject(shape) => Some(shape),
+        _ => None,
+    }
+}
+
+/// Whether `shape` is an object any key may join: it declares no member and
+/// puts no constraint on its keys.
+pub(super) fn is_open_object(shape: &SchemaShape) -> bool {
+    shape.properties.is_empty()
+        && shape.pattern_keys.is_empty()
+        && shape.constraints.is_empty()
+        && shape.key_declarations.is_none()
+}
+
+pub(super) fn check_kind(
     requirement: &GlobalRequirement,
     definition: &PropertyDef,
     definitions: &DefinitionTable,
@@ -934,6 +1081,7 @@ fn check_kind(
         return Err(CatalogErrorReason::WrongType { expected: "an object", found });
     };
     match (&atom.ty, requirement.kind) {
+        (TypeExpr::InlineObject(shape), GlobalKind::OpenObject) if is_open_object(shape) && atom.constraints.is_empty() => Ok(()),
         (TypeExpr::InlineObject(shape), _) if shape.properties.is_empty() && shape.pattern_keys.is_empty() => {
             Err(CatalogErrorReason::Empty)
         }
@@ -954,7 +1102,7 @@ fn check_kind(
 /// the declarations' own descriptions. A body stored under a reference
 /// equals the same body written inline or stored under another key (two
 /// files that each declare it); a recursive reference compares by key.
-fn same_shape(
+pub(super) fn same_shape(
     left: &PropertyDef,
     left_definitions: &DefinitionTable,
     right: &PropertyDef,
@@ -976,28 +1124,9 @@ mod tests {
 
     #[test]
     fn the_catalog_envelope_is_detected_by_content() {
-        assert!(is_global_catalog(include_str!("../../../../schemas/darkmatter.yaml")));
-        assert!(!is_global_catalog(include_str!("../../../../schemas/partials/fm.yaml")));
+        assert!(is_global_catalog(include_str!("../../../tests/fixtures/aggregate_catalog.yaml")));
+        assert!(!is_global_catalog(include_str!("../../../../registration/partials/fm.yaml")));
+        assert!(!is_global_catalog(include_str!("../../../../registration/fm.yaml")));
         assert!(!is_global_catalog("$schema:\n  title: string\n"));
-    }
-}
-
-#[cfg(test)]
-mod current_base_position_tests {
-    use super::*;
-
-    /// Every built-in `current` member is located at its key in the shipped
-    /// partial; anything else is not.
-    #[test]
-    fn every_built_in_member_is_located_at_its_key() {
-        let text = include_str!("../../../../schemas/partials/context-variables.yaml");
-        let lines: Vec<&str> = text.lines().collect();
-        for member in GlobalCatalog::darkmatter().current_members() {
-            let (line, column) = current_base_position(member.name).unwrap_or_else(|| panic!("`{}` is located", member.name));
-            assert_eq!(&lines[line - 1][column - 1..column - 1 + member.name.len() + 1], format!("{}:", member.name), "{}", member.name);
-        }
-        for name in ["context", "recent-commits", "claudine_pid", "nope"] {
-            assert_eq!(current_base_position(name), None, "{name}");
-        }
     }
 }

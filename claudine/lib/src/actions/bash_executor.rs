@@ -73,9 +73,9 @@ pub fn validate_command(command: &str) -> Result<ValidatedCommand> {
 
     if path.is_absolute() {
         if !path.exists() {
-            return Err(ClaudineError::ConfigValidation(format!(
+            return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::CommandMissing).value(command).text(format!(
                 "command `{command}` does not exist"
-            )));
+            ))));
         }
         return Ok(ValidatedCommand::Direct(command.to_string()));
     }
@@ -84,9 +84,9 @@ pub fn validate_command(command: &str) -> Result<ValidatedCommand> {
         Ok(resolved) => Ok(ValidatedCommand::Direct(
             resolved.to_string_lossy().into_owned(),
         )),
-        Err(_) => Err(ClaudineError::ConfigValidation(format!(
+        Err(_) => Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::CommandNotOnPath).value(command).text(format!(
             "command `{command}` not found on PATH"
-        ))),
+        )))),
     }
 }
 
@@ -108,9 +108,9 @@ fn validate_js_ts(command: &str, extension: &str) -> Result<ValidatedCommand> {
         let mut parts = shebang.split_whitespace();
         let interpreter = parts.next().unwrap_or("").to_string();
         if interpreter.is_empty() {
-            return Err(ClaudineError::ConfigValidation(format!(
+            return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ShebangEmpty).value(command).text(format!(
                 "script `{command}` has an empty shebang line"
-            )));
+            ))));
         }
         // Capture remaining shebang tokens as interpreter args
         // (e.g., `#!/usr/bin/env bun` → interpreter="/usr/bin/env", args=["bun"])
@@ -119,15 +119,15 @@ fn validate_js_ts(command: &str, extension: &str) -> Result<ValidatedCommand> {
         let interpreter_path = Path::new(&interpreter);
         if interpreter_path.is_absolute() {
             if !interpreter_path.exists() {
-                return Err(ClaudineError::ConfigValidation(format!(
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ShebangInterpreterMissing).name(&*interpreter).value(command).text(format!(
                     "shebang interpreter `{interpreter}` not found for script `{command}`"
-                )));
+                ))));
             }
         } else {
             which::which(&interpreter).map_err(|_| {
-                ClaudineError::ConfigValidation(format!(
+                ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ShebangInterpreterNotOnPath).name(&*interpreter).value(command).text(format!(
                     "shebang interpreter `{interpreter}` not found on PATH for script `{command}`"
-                ))
+                )))
             })?;
         }
         return Ok(ValidatedCommand::Interpreted {
@@ -155,9 +155,9 @@ fn validate_js_ts(command: &str, extension: &str) -> Result<ValidatedCommand> {
         });
     }
 
-    Err(ClaudineError::ConfigValidation(format!(
+    Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ScriptInterpreterMissing).value(command).text(format!(
         "no interpreter found for script `{command}`; install bun or node"
-    )))
+    ))))
 }
 
 /// Wrap `value` in single quotes, escaping any embedded single quotes.

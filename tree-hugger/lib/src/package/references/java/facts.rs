@@ -8,7 +8,7 @@ use tree_sitter::{Node, Parser};
 
 use super::namespaces::{Local, Member, MemberKind, Scopes, TypeDecl, TypeScope, Vis, all_children, named_children, text};
 use crate::file::extract::text_span_for_node;
-use crate::shared::TextSpan;
+use crate::shared::{ProgrammingLanguage, TextSpan};
 
 #[derive(Debug, Clone)]
 pub(super) struct Import {
@@ -47,7 +47,7 @@ const TYPE_KINDS: &[&str] =
 impl Facts {
     pub fn parse(source: &str, path: &Path) -> Self {
         let mut parser = Parser::new();
-        let tree = parser.set_language(&tree_sitter_java::LANGUAGE.into()).ok().and_then(|()| parser.parse(source, None));
+        let tree = ProgrammingLanguage::Java.tree_sitter_language().ok().and_then(|grammar| parser.set_language(&grammar).ok()).and_then(|()| parser.parse(source, None));
         let mut walker = Walker { source, path, facts: Facts::default() };
         if let Some(tree) = tree {
             let root = tree.root_node();

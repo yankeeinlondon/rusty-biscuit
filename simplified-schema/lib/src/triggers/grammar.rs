@@ -29,7 +29,7 @@
 use biscuit_file::{FileReference, FileReferenceKind, GlobReference, GlobReferenceError};
 use serde_yaml_ng::Value as YamlValue;
 
-use crate::errors::SchemaError;
+use crate::errors::{PathPatternFailure, SchemaError, TriggerMatchRule};
 use crate::simplified::{
     Constraint, PropertyAtom, PropertyDef, TypeExpr,
     grammar::parse_type_expr,
@@ -138,8 +138,10 @@ impl PathGlobs {
     pub fn new(patterns: Vec<String>) -> Result<Self, SchemaError> {
         if patterns.is_empty() {
             return Err(SchemaError::TriggerMatch {
+                rule: TriggerMatchRule::Empty,
                 message: "$path must have at least one glob pattern".into(),
                 span: None,
+                field: None,
             });
         }
         let mut compiled = Vec::with_capacity(patterns.len());
@@ -147,7 +149,7 @@ impl PathGlobs {
             compiled.push(compile_path_pattern(pattern)?);
         }
         if compiled.iter().all(|pattern| pattern.negated) {
-            return Err(path_error(None, "needs at least one pattern that is not a `!` exclusion"));
+            return Err(path_error(TriggerMatchRule::PathPattern { value: None, failure: PathPatternFailure::NoPositivePattern }, None, "needs at least one pattern that is not a `!` exclusion"));
         }
         Ok(Self { patterns, compiled })
     }
@@ -162,6 +164,7 @@ impl PathGlobs {
                         YamlValue::String(s) => out.push(s.clone()),
                         other => {
                             return Err(located(
+                                TriggerMatchRule::WrongShape { expected: "string", actual: yaml_kind(other) },
                                 &format!("{at}[{index}]"),
                                 format!("$path glob list items must be strings, got {}", yaml_kind(other)),
                             ));
@@ -172,6 +175,7 @@ impl PathGlobs {
             }
             other => {
                 return Err(located(
+                    TriggerMatchRule::WrongShape { expected: "string or sequence of strings", actual: yaml_kind(other) },
                     at,
                     format!(
                         "$path must be a glob string or a sequence of glob strings, got {}",
@@ -188,6 +192,7 @@ impl PathGlobs {
 fn compile_path_pattern(authored: &str) -> Result<PathPattern, SchemaError> {
     if authored.contains("{{") {
         return Err(path_error(
+            TriggerMatchRule::PathPattern { value: Some(authored.to_string()), failure: PathPatternFailure::EnvironmentVariable },
             Some(authored),
             "cannot use a `{{VAR}}` environment variable: whether a schema applies must not depend on one",
         ));
@@ -199,20 +204,22 @@ fn compile_path_pattern(authored: &str) -> Result<PathPattern, SchemaError> {
     // Built positive so a lone `!` pattern still compiles; the list-level
     // check above reports a list with no positive pattern.
     let reference = GlobReference::new([body])
-        .map_err(|error| path_error(Some(authored), &glob_error_reason(&error)))?
+        .map_err(|error| path_error(TriggerMatchRule::PathPattern { value: Some(authored.to_string()), failure: PathPatternFailure::of_glob(&error) }, Some(authored), &glob_error_reason(&error)))?
         .with_file_name_view();
     let kind = FileReference::new(body)
         .map(|reference| reference.class().kind)
-        .map_err(|error| path_error(Some(authored), &error.to_string()))?;
+        .map_err(|error| path_error(TriggerMatchRule::PathPattern { value: Some(authored.to_string()), failure: PathPatternFailure::Prefix }, Some(authored), &error.to_string()))?;
     let relative = match kind {
         FileReferenceKind::Magic => {
             return Err(path_error(
+                TriggerMatchRule::PathPattern { value: Some(authored.to_string()), failure: PathPatternFailure::MagicRoot },
                 Some(authored),
                 "cannot use `@`: its roots depend on the launch directory",
             ));
         }
         FileReferenceKind::Vault => {
             return Err(path_error(
+                TriggerMatchRule::PathPattern { value: Some(authored.to_string()), failure: PathPatternFailure::VaultRoot },
                 Some(authored),
                 "cannot use `vault:`: its roots depend on vault configuration",
             ));
@@ -244,13 +251,15 @@ fn glob_error_reason(error: &GlobReferenceError) -> String {
     }
 }
 
-fn path_error(pattern: Option<&str>, reason: &str) -> SchemaError {
+fn path_error(rule: TriggerMatchRule, pattern: Option<&str>, reason: &str) -> SchemaError {
     SchemaError::TriggerMatch {
+        rule,
         message: match pattern {
             Some(pattern) => format!("$path pattern `{pattern}` {reason}"),
             None => format!("$path {reason}"),
         },
         span: None,
+        field: None,
     }
 }
 
@@ -291,7 +300,7 @@ pub fn parse_match_conditions(value: &YamlValue) -> Result<MatchConditions, Sche
         YamlValue::Mapping(_) => Ok(MatchConditions(vec![parse_match_expr("match", value)?])),
         YamlValue::Sequence(items) => {
             if items.is_empty() {
-                return Err(located("match", "a `match:` list must have at least one condition".into()));
+                return Err(located(TriggerMatchRule::Empty, "match", "a `match:` list must have at least one condition".into()));
             }
             let conditions = items
                 .iter()
@@ -301,6 +310,7 @@ pub fn parse_match_conditions(value: &YamlValue) -> Result<MatchConditions, Sche
             Ok(MatchConditions(conditions))
         }
         other => Err(located(
+            TriggerMatchRule::WrongShape { expected: "mapping or sequence of mappings", actual: yaml_kind(other) },
             "match",
             format!("`match:` must be a mapping or a list of condition mappings, got {}", yaml_kind(other)),
         )),
@@ -308,15 +318,15 @@ pub fn parse_match_conditions(value: &YamlValue) -> Result<MatchConditions, Sche
 }
 
 /// A [`SchemaError::TriggerMatch`] whose message starts with the field `at`.
-fn located(at: &str, message: String) -> SchemaError {
-    SchemaError::TriggerMatch { message: format!("`{at}`: {message}"), span: None }
+fn located(rule: TriggerMatchRule, at: &str, message: String) -> SchemaError {
+    SchemaError::TriggerMatch { message: format!("`{at}`: {message}"), span: None, rule, field: Some(at.to_string()) }
 }
 
 /// Re-locates an unlocated [`SchemaError::TriggerMatch`] at `at`; any other
 /// error, or one already located, is returned unchanged.
 fn relocate(at: &str, error: SchemaError) -> SchemaError {
     match error {
-        SchemaError::TriggerMatch { message, .. } if !message.starts_with('`') => located(at, message),
+        SchemaError::TriggerMatch { message, rule, field: None, .. } => located(rule, at, message),
         other => other,
     }
 }
@@ -335,7 +345,7 @@ fn at_condition(at: &str, error: SchemaError) -> SchemaError {
         // A `Grammar` error names only the property, never where its
         // condition sits in a nested list; the field is the one carrier that
         // survives to the trigger's locators.
-        other => located(at, other.to_string()),
+        other => located(TriggerMatchRule::TypeExpression { fault: other.grammar_fault().cloned().map(Box::new) }, at, other.to_string()),
     }
 }
 
@@ -344,6 +354,7 @@ fn at_condition(at: &str, error: SchemaError) -> SchemaError {
 fn parse_list_entry(at: &str, item: &YamlValue) -> Result<MatchExpr, SchemaError> {
     if item.is_sequence() {
         return Err(located(
+            TriggerMatchRule::WrongShape { expected: "mapping", actual: "sequence" },
             at,
             "a list entry cannot itself be a list; write the alternatives as a `group:` mapping".into(),
         ));
@@ -364,19 +375,19 @@ fn parse_list_entry(at: &str, item: &YamlValue) -> Result<MatchExpr, SchemaError
 fn parse_match_expr(at: &str, value: &YamlValue) -> Result<MatchExpr, SchemaError> {
     let map = value
         .as_mapping()
-        .ok_or_else(|| located(at, format!("a match condition must be a mapping, got {}", yaml_kind(value))))?;
+        .ok_or_else(|| located(TriggerMatchRule::WrongShape { expected: "mapping", actual: yaml_kind(value) }, at, format!("a match condition must be a mapping, got {}", yaml_kind(value))))?;
     // An empty mapping would parse as `all([])`, which is always true: under
     // `none:` it silently makes a trigger unmatchable, under `all:` it hides a
     // dropped condition.
     if map.is_empty() {
-        return Err(located(at, "a match condition mapping must have at least one key".into()));
+        return Err(located(TriggerMatchRule::Empty, at, "a match condition mapping must have at least one key".into()));
     }
 
     let mut structural_keys: Vec<&str> = Vec::new();
     let mut property_keys: Vec<&str> = Vec::new();
     for key in map.keys() {
         let Some(k) = key.as_str() else {
-            return Err(located(at, "match condition keys must be strings".into()));
+            return Err(located(TriggerMatchRule::NonStringKey, at, "match condition keys must be strings".into()));
         };
         if let Some((_, replacement)) = RENAMED_COMBINATORS.iter().find(|(removed, _)| *removed == k) {
             return Err(SchemaError::TriggerRenamed {
@@ -440,7 +451,7 @@ fn parse_structural_entry(at: &str, key: &str, value: &YamlValue) -> Result<Matc
         "none" => Ok(MatchExpr::None(parse_child_list(at, value)?)),
         "min-match" => Ok(parse_min_match(at, value)?),
         "$path" => Ok(MatchExpr::Path(PathGlobs::from_yaml(at, value)?)),
-        other => Err(located(at, format!("unknown structural key `{other}`"))),
+        other => Err(located(TriggerMatchRule::UnknownKeys { keys: vec![other.to_string()], allowed: &["all", "group", "none", "min-match", "$path"] }, at, format!("unknown structural key `{other}`"))),
     }
 }
 
@@ -448,13 +459,13 @@ fn parse_structural_entry(at: &str, key: &str, value: &YamlValue) -> Result<Matc
 fn parse_min_match(at: &str, value: &YamlValue) -> Result<MatchExpr, SchemaError> {
     let map = value
         .as_mapping()
-        .ok_or_else(|| located(at, format!("`min-match:` must be a mapping, got {}", yaml_kind(value))))?;
+        .ok_or_else(|| located(TriggerMatchRule::WrongShape { expected: "mapping", actual: yaml_kind(value) }, at, format!("`min-match:` must be a mapping, got {}", yaml_kind(value))))?;
     let mut count: Option<usize> = None;
     let mut of: Option<Vec<MatchExpr>> = None;
     for (k, v) in map {
         let key = k
             .as_str()
-            .ok_or_else(|| located(at, "`min-match:` keys must be strings".into()))?;
+            .ok_or_else(|| located(TriggerMatchRule::NonStringKey, at, "`min-match:` keys must be strings".into()))?;
         match key {
             "count" => {
                 count = Some(parse_count(&format!("{at}.count"), v)?);
@@ -463,17 +474,18 @@ fn parse_min_match(at: &str, value: &YamlValue) -> Result<MatchExpr, SchemaError
                 of = Some(parse_child_list(&format!("{at}.of"), v)?);
             }
             other => {
-                return Err(located(at, format!("`min-match:` supports only `count` and `of`, found `{other}`")));
+                return Err(located(TriggerMatchRule::UnknownKeys { keys: vec![other.to_string()], allowed: &["count", "of"] }, at, format!("`min-match:` supports only `count` and `of`, found `{other}`")));
             }
         }
     }
-    let count = count.ok_or_else(|| located(&format!("{at}.count"), "`min-match:` requires a `count`".into()))?;
-    let children = of.ok_or_else(|| located(&format!("{at}.of"), "`min-match:` requires an `of` list".into()))?;
+    let count = count.ok_or_else(|| located(TriggerMatchRule::MissingKey { key: "count" }, &format!("{at}.count"), "`min-match:` requires a `count`".into()))?;
+    let children = of.ok_or_else(|| located(TriggerMatchRule::MissingKey { key: "of" }, &format!("{at}.of"), "`min-match:` requires an `of` list".into()))?;
     if count == 0 {
-        return Err(located(&format!("{at}.count"), "`min-match.count:` must be at least 1".into()));
+        return Err(located(TriggerMatchRule::CountOutOfRange { count: 0, children: children.len() }, &format!("{at}.count"), "`min-match.count:` must be at least 1".into()));
     }
     if count > children.len() {
         return Err(located(
+            TriggerMatchRule::CountOutOfRange { count, children: children.len() },
             &format!("{at}.count"),
             format!(
                 "`min-match.count:` ({count}) cannot exceed the number of children ({})",
@@ -488,7 +500,7 @@ fn parse_count(at: &str, value: &YamlValue) -> Result<usize, SchemaError> {
     value
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| located(at, format!("`min-match.count:` requires a positive integer, got {}", yaml_kind(value))))
+        .ok_or_else(|| located(TriggerMatchRule::WrongShape { expected: "positive integer", actual: yaml_kind(value) }, at, format!("`min-match.count:` requires a positive integer, got {}", yaml_kind(value))))
 }
 
 /// Parses a combinator's child list at field `at` (a list of condition
@@ -496,9 +508,9 @@ fn parse_count(at: &str, value: &YamlValue) -> Result<usize, SchemaError> {
 fn parse_child_list(at: &str, value: &YamlValue) -> Result<Vec<MatchExpr>, SchemaError> {
     let items = value
         .as_sequence()
-        .ok_or_else(|| located(at, format!("must be a list of condition mappings, got {}", yaml_kind(value))))?;
+        .ok_or_else(|| located(TriggerMatchRule::WrongShape { expected: "sequence of mappings", actual: yaml_kind(value) }, at, format!("must be a list of condition mappings, got {}", yaml_kind(value))))?;
     if items.is_empty() {
-        return Err(located(at, "must have at least one child".into()));
+        return Err(located(TriggerMatchRule::Empty, at, "must have at least one child".into()));
     }
     items
         .iter()
@@ -527,11 +539,13 @@ fn parse_property_condition_atom(name: &str, value: &YamlValue) -> Result<Proper
             Ok(atom)
         }
         PropertyDef::Union(_) => Err(SchemaError::TriggerMatch {
+            rule: TriggerMatchRule::UnionNotAllowed,
             message: format!(
                 "property `{name}` in a match condition may not be a property-level union; use \
                  a `group:` of conditions instead"
             ),
             span: None,
+            field: None,
         }),
     }
 }
@@ -549,12 +563,14 @@ fn parse_property_condition_def(name: &str, value: &YamlValue) -> Result<Propert
         }
         YamlValue::Sequence(_) => Ok(PropertyDef::Union(parse_union_atoms(name, value)?)),
         other => Err(SchemaError::TriggerMatch {
+            rule: TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) },
             message: format!(
                 "property `{name}` value must be a type-expression string or a nested mapping, \
                  got {}",
                 yaml_kind(other)
             ),
             span: None,
+            field: None,
         }),
     }
 }
@@ -570,10 +586,12 @@ fn single_shape_from_yaml(
     match parse_yaml_schema(value)? {
         SchemaRoot::Single(shape) => Ok(shape),
         SchemaRoot::Union(_) => Err(SchemaError::TriggerMatch {
+            rule: TriggerMatchRule::UnionNotAllowed,
             message: format!(
                 "property `{name}` inline object must be a single mapping shape",
             ),
             span: None,
+            field: None,
         }),
     }
 }
@@ -591,26 +609,32 @@ fn parse_union_atoms(name: &str, value: &YamlValue) -> Result<Vec<PropertyAtom>,
                 }
                 SchemaRoot::Union(_) => {
                     return Err(SchemaError::TriggerMatch {
+                        rule: TriggerMatchRule::UnionNotAllowed,
                         message: format!("property `{name}` union arm must be a single shape",),
                         span: None,
+                        field: None,
                     });
                 }
             },
             other => {
                 return Err(SchemaError::TriggerMatch {
+                    rule: TriggerMatchRule::WrongShape { expected: "type string or mapping", actual: yaml_kind(other) },
                     message: format!(
                         "property `{name}` union arm must be a string or mapping, got {}",
                         yaml_kind(other)
                     ),
                     span: None,
+                    field: None,
                 });
             }
         }
     }
     if atoms.is_empty() {
         return Err(SchemaError::TriggerMatch {
+            rule: TriggerMatchRule::Empty,
             message: format!("property `{name}` union must have at least one arm"),
             span: None,
+            field: None,
         });
     }
     Ok(atoms)

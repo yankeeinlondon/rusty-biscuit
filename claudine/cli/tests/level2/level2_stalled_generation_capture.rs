@@ -13,10 +13,9 @@
 //!   (`apply_early_termination_stalled_generation_sets_summary_fields_and_context`)
 //!   proves the summary/error-message mapping.
 //!
-//! Nothing proved that the `AgentNative` error block — the `Agent Error` label
-//! and the `stalled generation: N attempts over Ms ...` message with its safe
-//! context — actually **renders** during a real wrapped OpenCode run. This
-//! closes that gap end-to-end: it drives the real `claudine opencode` wrapper
+//! The test checks the classified session timeout entry, stalled-generation
+//! message, and safe context during a real wrapped OpenCode run. It drives
+//! the real `claudine opencode` wrapper
 //! inside a tmux pane against a fake OpenCode provider whose stderr emits the
 //! retry-churn fingerprint (repeated streamed `llm_call_start` with no
 //! progress), forces the guard to trip, and asserts the rendered pane.
@@ -50,9 +49,8 @@
 //! ## Styling (L2 styling-capture pattern)
 //!
 //! `FORCE_COLOR=1` routes claudine through an optimistic terminal so the
-//! capture reflects production styling. The `AgentNative` error block uses its
-//! red semantic border color; the assertion is anchored on the row carrying
-//! `Agent Error` and accepts the terminal-depth encodings of that color.
+//! capture reflects production styling. The timeout entry uses its red semantic
+//! border color. The assertion matches the heading row’s terminal color.
 //!
 //! ## Pane height (no scrollback)
 //!
@@ -78,22 +76,22 @@ use std::time::{Duration, Instant};
 use tempfile::tempdir;
 use test_toolkit::{Backend, Level, require_level};
 
-const AGENT_ERROR_RED_SGR_FORMS: [&str; 7] = [
-    "38;2;193;0;7",
-    "38:2::193:0:7",
-    "38:2:193:0:7",
-    "38;5;160",
-    "38:5:160",
+const ERROR_RED_SGR_FORMS: [&str; 7] = [
+    "38;2;251;44;54",
+    "38:2::251:44:54",
+    "38:2:251:44:54",
+    "38;5;203",
+    "38:5:203",
     "\x1b[31m",
     "\x1b[91m",
 ];
 
-fn agent_error_row_has_red(raw: &str) -> bool {
+fn timeout_heading_has_red(raw: &str) -> bool {
     let row = raw
         .lines()
-        .find(|line| strip_ansi(line).contains("Agent Error"))
-        .unwrap_or_else(|| panic!("no captured row contains `Agent Error`.\nraw:\n{raw}"));
-    AGENT_ERROR_RED_SGR_FORMS
+        .find(|line| strip_ansi(line).contains("■ Error: Session Timed Out"))
+        .unwrap_or_else(|| panic!("no captured row contains the session timeout heading.\nraw:\n{raw}"));
+    ERROR_RED_SGR_FORMS
         .iter()
         .any(|form| row.contains(form))
 }
@@ -122,7 +120,7 @@ fn completion_status<'a>(plain: &'a str, marker: &str) -> Option<&'a str> {
 
 /// Drive a wrapped OpenCode run whose fake provider emits the stalled-generation
 /// retry-churn fingerprint, force the guard to trip via a tiny `stall_timeout`,
-/// and assert the rendered `AgentNative` stalled-generation block.
+/// and assert the classified stalled-generation entry.
 #[test]
 #[serial(level2_terminal)]
 fn level2_stalled_generation_renders_in_tmux() {
@@ -278,11 +276,10 @@ done
     // artifacts of `live-but-dead`.
     let flattened = collapsed.replace("- ", "-");
 
-    // The `AgentNative` block renders a distinct `Agent Error` label
-    // (recommendation A: a distinct presentation kept on the agent-native
-    // color/style). The body names the live-but-dead retry loop.
+    // The classified entry names the silence timeout and its stalled retry loop.
     for needle in [
-        "Agent Error",
+        "■ Error: Session Timed Out",
+        "(session/timed-out/silence)",
         "stalled generation:",
         "attempts over",
         "no progress",
@@ -329,8 +326,8 @@ done
     // Anchor the color assertion on the block label row so unrelated colored
     // output in the pane cannot satisfy it.
     assert!(
-        agent_error_row_has_red(&last_raw),
-        "the AgentNative stalled-generation block must render with its red \
+        timeout_heading_has_red(&last_raw),
+        "the stalled-generation entry must render with its red \
          semantic border.\nraw:\n{last_raw}",
     );
 }

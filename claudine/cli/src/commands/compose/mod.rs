@@ -25,7 +25,7 @@ use claudine::composition::{
 };
 use claudine::provider::Provider;
 use claudine::system_prompt::SystemPromptArgs;
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::Result;
 
 use crate::provider_values::provider_value_parser;
 
@@ -40,8 +40,8 @@ mod setters;
 
 #[cfg(test)]
 pub(crate) use setters::merge_set_overrides;
-pub(crate) use setters::{has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
-pub(crate) use loop_run::{TriggerWarningDrain, emit_trigger_warnings};
+pub(crate) use setters::{CallerSetterError, InvocationProjection, has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
+pub(crate) use loop_run::{TriggerWarningDrain, emit_compose_warnings, emit_trigger_warnings};
 
 /// The invocation document's declaration, before optional schema cleanup or
 /// caller overlays. An omitted value is available to a later input layer.
@@ -250,13 +250,12 @@ pub struct SharedComposeArgs {
     #[arg(long, value_name = "JSON")]
     pub set: Option<String>,
 
-    /// Caller-input records for values in [`Self::set`] that were authored
-    /// somewhere other than the launch directory. A lifecycle `prep` hands
-    /// its target the `with:` overlay as caller values; a relative file value
-    /// in it resolves from the document that authored the `prep`. Applied by
-    /// [`caller_input_records`]. Not parsed by clap.
+    /// The inputs a lifecycle `prep` captured for this command's document,
+    /// which runs as that call's child: its override values replace the
+    /// command's own setters, and the caller's state and fallbacks sit
+    /// beneath the document's frontmatter. Not parsed by clap.
     #[arg(skip)]
-    pub set_records: darkmatter::markdown::compose::CallerInputRecords,
+    pub handed: Option<std::sync::Arc<claudine::composition::CallerInputLayers>>,
 
     /// Enable Claudine-managed MCP session composition.
     #[arg(long)]
@@ -333,6 +332,43 @@ impl From<OnRateLimitArg> for claudine::composition::OnRateLimit {
     }
 }
 
+/// A caller's duration has no authored file position, unlike harness frontmatter.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid {option} value: {source}")]
+pub(crate) struct DurationFlagError {
+    pub(crate) option: &'static str,
+    pub(crate) value: String,
+    #[source]
+    source: claudine::harness::HarnessError,
+}
+
+impl DurationFlagError {
+    /// The refusal's typed facts: a zero duration, or the duration grammar
+    /// rule the value breaks (with the unit as written). The value is masked.
+    pub(crate) fn event_detail(&self) -> serde_json::Value {
+        let value = claudine::secrets::mask_secrets(&self.value).into_owned();
+        match darkmatter::lifecycle::duration::parse_duration_secs(&self.value) {
+            Ok(_) => serde_json::json!({"reason":"zero_duration", "option":self.option, "value":value}),
+            Err(error) => {
+                let mut detail = serde_json::json!({"reason":"invalid_duration", "option":self.option, "value":value,
+                    "duration_fault":error.rule.token()});
+                if let Some(unit) = &error.unit {
+                    detail["unit"] = claudine::secrets::mask_secrets(unit).into_owned().into();
+                }
+                detail
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_duration_flag(raw: &str, option: &'static str, allow_zero: bool) -> std::result::Result<std::time::Duration, DurationFlagError> {
+    let synthetic = format!("<{option}>");
+    let path = std::path::Path::new(&synthetic);
+    let parsed = if allow_zero { claudine::harness::parse_timeout_allow_zero(raw, path) }
+        else { claudine::harness::parse_timeout(raw, path) };
+    parsed.map_err(|source| DurationFlagError { option, value: raw.to_string(), source })
+}
+
 impl SharedComposeArgs {
     pub(crate) fn excluded(&self) -> BTreeSet<Provider> {
         self.exclude.iter().copied().collect()
@@ -352,9 +388,7 @@ impl SharedComposeArgs {
     pub(crate) fn step_timeout_secs(&self) -> Result<Option<u64>> {
         match self.step_timeout.as_deref() {
             Some(raw) => {
-                let duration =
-                    claudine::harness::parse_timeout(raw, std::path::Path::new("<--step-timeout>"))
-                        .wrap_err("invalid --step-timeout value")?;
+                let duration = parse_duration_flag(raw, "--step-timeout", false)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
@@ -371,11 +405,7 @@ impl SharedComposeArgs {
     pub(crate) fn stall_timeout_secs(&self) -> Result<Option<u64>> {
         match self.stall_timeout.as_deref() {
             Some(raw) => {
-                let duration = claudine::harness::parse_timeout_allow_zero(
-                    raw,
-                    std::path::Path::new("<--stall-timeout>"),
-                )
-                .wrap_err("invalid --stall-timeout value")?;
+                let duration = parse_duration_flag(raw, "--stall-timeout", true)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
@@ -386,20 +416,13 @@ impl SharedComposeArgs {
     /// `--stall-timeout` whose value the duration grammar rejects, in the
     /// order `compose`, `inline-compose`, and `sequence` check them before
     /// they start. The dry run reports it.
-    pub(crate) fn invalid_duration_flag(&self) -> Option<claudine::harness::HarnessError> {
-        let flag = |raw: Option<&str>, flag: &str, allow_zero: bool| {
-            let raw = raw?;
-            let path = std::path::Path::new(flag);
-            let parsed = if allow_zero {
-                claudine::harness::parse_timeout_allow_zero(raw, path)
-            } else {
-                claudine::harness::parse_timeout(raw, path)
-            };
-            parsed.err()
+    pub(crate) fn invalid_duration_flag(&self) -> Option<DurationFlagError> {
+        let flag = |raw: Option<&str>, option: &'static str, allow_zero: bool| {
+            parse_duration_flag(raw?, option, allow_zero).err()
         };
-        flag(self.timeout.as_deref(), "<--timeout>", false)
-            .or_else(|| flag(self.step_timeout.as_deref(), "<--step-timeout>", false))
-            .or_else(|| flag(self.stall_timeout.as_deref(), "<--stall-timeout>", true))
+        flag(self.timeout.as_deref(), "--timeout", false)
+            .or_else(|| flag(self.step_timeout.as_deref(), "--step-timeout", false))
+            .or_else(|| flag(self.stall_timeout.as_deref(), "--stall-timeout", true))
     }
 
     /// Resolve the session interactivity from CLI flags and frontmatter.
@@ -599,9 +622,9 @@ impl CompositionKind {
                 let term = crate::log::terminal();
                 claudine::harness::report::report_prompt_property(false, false, &term);
             }
-            let supplied = prep::layered_keys(set_overrides, None);
+            let supplied = prep::layered_keys(set_overrides);
             return Err(CompositionError::PromptPropertyMissing
-                .enrich_supplied_frontmatter(&source.original_text, &supplied, stderr_is_tty));
+                .enrich_supplied_frontmatter_from_source(source, &supplied, stderr_is_tty));
         }
         Ok(Some(state))
     }
@@ -725,9 +748,9 @@ pub fn run_inline_compose(
 mod tests;
 
 /// The caller-input records of `set_overrides`: each value's record from the
-/// launch context `launch`, unless `shared` carries the record it was authored
-/// with ([`SharedComposeArgs::set_records`]) and the value is still the one
-/// that record holds.
+/// launch context `launch`, unless `shared` was handed inputs
+/// ([`SharedComposeArgs::handed`]), whose overrides `set_overrides` then
+/// holds: a handed value keeps the record it was authored with.
 pub(crate) fn caller_input_records(
     shared: &SharedComposeArgs,
     set_overrides: Option<serde_json::Value>,
@@ -735,11 +758,33 @@ pub(crate) fn caller_input_records(
 ) -> darkmatter::markdown::compose::CallerInputRecords {
     let mut records =
         claudine::composition::CallerInputLayers::from_caller_overrides(set_overrides, launch).caller_input_records;
-    for (key, record) in &mut records {
-        if let Some(authored) = shared.set_records.get(key)
-            && authored.raw() == record.raw()
-        {
-            *record = authored.clone();
+    if let Some(handed) = shared.handed.as_ref() {
+        for (key, record) in &mut records {
+            if let Some(authored) = handed.caller_input_records.get(key) {
+                *record = authored.clone();
+            }
+        }
+    }
+    records
+}
+
+/// `records` after pre-validation turned `before` into `after`: a dropped
+/// value loses its record, and a value collection supplied (absent or `null`
+/// before) is recorded from `launch`, where it was typed, even when it
+/// repeats a handed value's text. A value pre-validation left as it was keeps
+/// its record.
+pub(crate) fn records_after_collection(
+    mut records: darkmatter::markdown::compose::CallerInputRecords,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+    launch: &biscuit_file::FileResolutionContext,
+) -> darkmatter::markdown::compose::CallerInputRecords {
+    let after = after.and_then(serde_json::Value::as_object);
+    records.retain(|key, _| after.is_some_and(|after| after.contains_key(key)));
+    for (key, value) in after.into_iter().flatten() {
+        let supplied = before.and_then(|before| before.get(key)).is_none_or(serde_json::Value::is_null);
+        if supplied || records.get(key).is_none_or(|record| record.raw() != value) {
+            records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), launch.clone()).explicit());
         }
     }
     records

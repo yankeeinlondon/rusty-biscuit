@@ -1,0 +1,89 @@
+---
+source: claudine/cli/tests/l1/error_renderer_corpus.rs
+expression: report
+---
+real entries:
+■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  [TIME]
+┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+┃ correct the reference.
+┃
+┃ doc.md:6:1
+┃   Summarize the notes below.
+┃
+┃ ▶ ::file ./missing.md
+┃   ^
+
+dry report:
+Dry run of doc.md (no commands run)
+
+doc.md
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+    [TIME]
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+  ┃ correct the reference.
+  ┃
+  ┃ doc.md:6:1
+  ┃   Summarize the notes below.
+  ┃
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
+
+doc.md uses Goose model default (provider default)
+
+Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 1 of 1 task.
+
+
+dry preview:
+Summarize the notes below.
+
+
+
+dry JSON:
+{
+  "file": "[ROOT]/cwd/doc.md",
+  "outcome": "failure",
+  "diagnostics": [
+    {
+      "code": "transclude/missing-file",
+      "type": "transclude",
+      "subtype": "missing-file",
+      "severity": "error",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 6,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "missing_local_target",
+        "reference": "./missing.md",
+        "construct": "::file",
+        "failure": "no-match",
+        "base": "[ROOT]/cwd",
+        "resolved": "[ROOT]/cwd/missing.md",
+        "certain": true
+      },
+      "title": "Missing File for Transclusion: ./missing.md",
+      "message": "No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference."
+    }
+  ],
+  "summary": {
+    "errors": 1,
+    "warnings": 0,
+    "info": 0
+  },
+  "models": [
+    {
+      "task": "doc.md",
+      "provider": "goose",
+      "model": "default",
+      "source": "provider default"
+    }
+  ]
+}

@@ -24,6 +24,7 @@ const PROMPT: darkmatter::findings::HostConstruct =
 fn plain() -> Terminal {
     let mut term = Terminal::new_optimistic(80);
     term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+    term.osc_link_support = false;
     term
 }
 
@@ -459,7 +460,7 @@ fn the_human_report_groups_skipped_checks_under_their_subject_and_shows_where_an
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: Some(launch.into()) });
     assert_eq!(
         rendered,
-        "task find (sequence[0])\n  ✗ this task has no executable\n      1. --provider flag  not given\n      at renderers/_fleet.yaml:10:7\n      hint: add `prompt: ./metadata.md`\n  ℹ not checked: provider, inputs (no executable)",
+        "task find (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ this task has no executable\n  ┃\n  ┃ 1. --provider flag  not given\n  ┃\n  ┃ renderers/_fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./metadata.md`\n\n  ℹ not checked: provider, inputs (no executable)",
         "a subject without findings is not shown"
     );
 }
@@ -472,8 +473,9 @@ fn a_long_message_wraps_under_its_text_at_the_layout_width() {
     let rendered = sink.finish().render_human(&plain(), &HumanLayout { width: Some(80), launch_dir: None });
     let lines: Vec<&str> = rendered.lines().collect();
     assert!(lines.iter().all(|line| line.chars().count() <= 80), "{rendered}");
-    assert!(lines[1].starts_with("  ⚠ this task has no executable"));
-    assert!(lines[2].starts_with("    ") && !lines[2].starts_with("     "), "continuation sits under the message: {rendered}");
+    assert_eq!(lines[1], "  ■ Warning (composition.selection_key_as_data)");
+    assert!(lines[2].starts_with("  ┃ this task has no executable"), "{rendered}");
+    assert!(lines[3].starts_with("  ┃ ") && lines[3].len() > 6, "the message continues beside the bar: {rendered}");
 }
 
 #[test]
@@ -571,7 +573,7 @@ fn the_generic_presentation_groups_a_subjects_findings_and_escapes_authored_text
     let rendered = report.presentation().with_launch_dir("/work").render_terminal(&options).unwrap();
     assert_eq!(
         rendered,
-        "task <b>bold</b> (sequence[0])\n  ✗ no executable for <b>x</b>\n      at fleet.yaml:10:7\n      hint: add `prompt: ./a.md`\n  ℹ not checked: inputs (no executable)"
+        "task <b>bold</b> (sequence[0])\n  ■ Error (composition.no_executable)\n  ┃ no executable for <b>x</b>\n  ┃\n  ┃ fleet.yaml:10:7\n  ┃\n  ┃ hint: add `prompt: ./a.md`\n\n  ℹ not checked: inputs (no executable)"
     );
 }
 
@@ -710,10 +712,9 @@ mod reported_codes {
     /// written with `/`, so a snapshot is the same on every OS.
     fn portable(text: &str, root: &Path) -> String {
         let mut text = text.to_string();
-        for spelling in [root.to_string_lossy().into_owned(), biscuit_file::to_forward_slash_string(root)] {
-            for spelling in [spelling.clone(), spelling.replace('\\', "\\\\")] {
-                text = text.replace(&spelling, "[ROOT]");
-            }
+        let native = root.to_string_lossy();
+        for spelling in [native.replace(r"\.", r"\\."), native.into_owned(), biscuit_file::to_forward_slash_string(root)] {
+            text = text.replace(&spelling, "[ROOT]");
         }
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
@@ -726,6 +727,25 @@ mod reported_codes {
         }
         out.push_str(rest);
         out
+    }
+
+    fn portable_json(value: &mut serde_json::Value, root: &Path) {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => *text = portable(text, root),
+            Value::Array(items) => items.iter_mut().for_each(|item| portable_json(item, root)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| portable_json(field, root)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn portable_snapshot_keeps_line_breaks_after_escaped_windows_paths() {
+        let root = Path::new(r"C:\Temp\.tmp");
+        let message = "C:\\Temp\\\\.tmp\\work\\doc.md:3:1\n\nInspect the reference.";
+        let mut value = serde_json::json!({"message": message});
+        portable_json(&mut value, root);
+        assert_eq!(value["message"], "[ROOT]/work/doc.md:3:1\n\nInspect the reference.");
     }
 
     fn snapshot_name(code: &str) -> String {
@@ -742,16 +762,25 @@ mod reported_codes {
         assert_eq!(codes, [code], "{code} produces exactly its finding");
         let mut term = biscuit_terminal::terminal::Terminal::new_optimistic(80);
         term.color_depth = biscuit_terminal::discovery::detection::ColorDepth::None;
+        term.osc_link_support = false;
         // Unwrapped: the temporary root is replaced after rendering, and its
         // length differs by OS, so a wrapped row would break differently.
         let plain = report.render_human(&term, &HumanLayout { width: None, launch_dir: Some(root.join("work")) });
         insta::assert_snapshot!(format!("reported_{}_plain", snapshot_name(code)), portable(&plain, &root));
-        let json = serde_json::to_string_pretty(&serde_json::json!({
+        let mut value = serde_json::json!({
             "diagnostics": report.diagnostics(),
             "counts": report.counts(),
-        }))
-        .unwrap();
-        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), portable(&json, &root));
+        });
+        for record in value["diagnostics"].as_array_mut().unwrap() {
+            if let Some(at) = record.get_mut("at") {
+                let parsed = chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+                assert_eq!(parsed.offset().local_minus_utc(), 0);
+                *at = "<at>".into();
+            }
+        }
+        portable_json(&mut value, &root);
+        let json = serde_json::to_string_pretty(&value).unwrap();
+        insta::assert_snapshot!(format!("reported_{}_json", snapshot_name(code)), json);
     }
 
     macro_rules! reported {
@@ -818,5 +847,32 @@ mod reported_codes {
 
     fn fixtures_case(code: &str, kind: &str) -> PathBuf {
         fixtures().join(code).join(kind)
+    }
+}
+
+#[test]
+fn a_skipped_check_retains_its_classified_blockers_original_reason() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("sequence.yaml");
+    let legacy = "sequence shell source requires approval";
+    for reason in ["denied", "blacklisted"] {
+        let mut sink = FindingSink::new();
+        let task = sink.register_subject(Subject::construct("task", "review", "sequence[0]", None));
+        let mut blocker = Diagnostic::projected("composition.shell_not_approved", Severity::Error, legacy, None)
+            .with_source(DiagnosticSource::at(Some(file.clone()), 4, 9));
+        let detail = json!({"command": "printf denied", "reason": reason});
+        darkmatter::user_events::document::attach(&mut blocker, "shell/not-approved/rejected", detail, true);
+        let blocker = sink.push(task, blocker);
+        sink.not_checked(task, "provider", "shell refused", Some(blocker));
+        let report = sink.finish();
+        let skipped = report.diagnostics().into_iter().find(|record| record.code == NOT_CHECKED_CODE).unwrap();
+        let value = serde_json::to_value(skipped).unwrap();
+        assert_eq!(value["code"], NOT_CHECKED_CODE);
+        let quoted = value["related"][0]["message"].as_str().unwrap();
+        assert!(quoted.contains("printf denied") && quoted != reason && quoted != legacy, "the blocker's rendered explanation is quoted: {quoted}");
+        assert_eq!(skipped.related[0].source.file.as_ref(), Some(&file));
+        assert_eq!(skipped.related[0].source.line, Some(4));
+        assert_eq!(skipped.related[0].source.column, Some(9));
+        assert_eq!(report.counts().info, 1);
     }
 }

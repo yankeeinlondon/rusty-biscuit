@@ -2,9 +2,9 @@
 //! anything, each paired with the dry run that must prove the same:
 //!
 //! - a forwarded provider argument the resolved provider's researched
-//!   switch types refuse (`composition.provider_tail_mismatch`);
+//!   switch types refuse (`agent/unsupported`);
 //! - a command the built-in shell blacklist refuses, which no approval can
-//!   grant (`composition.shell_approval`, reason `blacklisted`): a task
+//!   grant (`shell/not-approved/rejected`): a task
 //!   `shell:` command, a later task's templated command, a root or prompt
 //!   lifecycle `shell` action, a `compose` document's `start` action, a
 //!   body `::shell` line, and a `$( … )` task list;
@@ -15,8 +15,8 @@
 //! real runs use the compiled `claudine-fake-goose`, installed as `goose`
 //! and `claude`, which appends one line per launch to `PROVIDER_MARKER`; no
 //! dry run launches it. A blacklisted command writes `ran.txt` if it ever
-//! runs; no run creates it. Shell rows pass `--yolo` to both runs, so the
-//! controls' `echo` needs no approval.
+//! runs; no run creates it. Shell rows pass `--yolo` to both runs, which
+//! approves no command: [`CONTROL_RULES`] approve the controls' commands.
 //!
 //! The last rows prove that a task that fails to launch reaches the root
 //! `failure` event with the launch failure's own code.
@@ -28,9 +28,9 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const TAIL: &str = "composition.provider_tail_mismatch";
-const SHELL: &str = "composition.shell_approval";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
+const TAIL: &str = "agent/unsupported";
+const SHELL: &str = "shell/not-approved/rejected";
+const EVALUATION: &str = "expression/invalid-type";
 
 /// What the dry run reports and what the real run does.
 enum Expect {
@@ -94,7 +94,15 @@ fn dry_run(fixture: &CliProcessFixture, args: &[&str]) -> (Option<i32>, Vec<Stri
 }
 
 fn cell(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect, mode: RunMode) {
+    cell_approving(name, files, args, expect, mode, None);
+}
+
+/// [`cell`] with `rules` as the user's `permissions.shell-commands`.
+fn cell_approving(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect, mode: RunMode, rules: Option<&str>) {
     let fixture = staged(name, files);
+    if let Some(rules) = rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     match mode {
         RunMode::DryRun => {
             let (status, errors, envelope) = dry_run(&fixture, args);
@@ -224,11 +232,15 @@ fn shell_source(command: &str) -> Vec<(&'static str, String)> {
 const BLACKLISTED: &str = "dd if=seq.yaml of=ran.txt";
 const ALLOWED: &str = "echo allowed";
 
+/// The user's rules for the shell rows: they approve the controls' commands
+/// and the earlier task of [`templated_shell`], never a blacklisted one.
+const CONTROL_RULES: &str = "exact echo allowed\nexact echo seq.yaml\nexact echo step\nexact hostname\n";
+
 fn shell_cell(name: &str, files: Vec<(&'static str, String)>, args_in: &[&str], expect: Expect, mode: RunMode) {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
     let mut args = args_in.to_vec();
     args.push("--yolo");
-    cell(name, &files, &args, expect, mode);
+    cell_approving(name, &files, &args, expect, mode, Some(CONTROL_RULES));
 }
 
 macro_rules! shell_rows {
@@ -267,6 +279,39 @@ shell_rows! {
         document_start(BLACKLISTED), ["compose", "doc.md"], Expect::Refused(SHELL);
     an_allowed_document_start_action_runs:
         document_start(ALLOWED), ["compose", "doc.md"], Expect::Clean(1);
+}
+
+/// A refused `::shell` that is indented, on line 8 at column 3.
+fn indented_body_shell() -> Vec<(&'static str, String)> {
+    vec![
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
+        ("child.md", format!("---\nagent: goose\n---\nDo it.\n\n- item\n\n  ::shell {BLACKLISTED}\n")),
+    ]
+}
+
+/// A refused body `::shell` is published at the directive's own column: an
+/// indented directive is not at column 1.
+#[test]
+fn an_indented_blacklisted_body_shell_line_is_located_at_its_directive_in_a_dry_run() {
+    let files = indented_body_shell();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+    let fixture = staged("an_indented_blacklisted_body_shell_line_dry", &files);
+    let (status, errors, envelope) = dry_run(&fixture, &["sequence", "seq.yaml", "--yolo"]);
+    assert_eq!((status, errors.as_slice()), (Some(2), &[SHELL.to_string()][..]), "{envelope:#}");
+    let row = envelope["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == SHELL).unwrap();
+    assert_eq!((row["location"]["line"].as_u64(), row["location"]["column"].as_u64()), (Some(8), Some(3)), "{row:#}");
+}
+
+/// The real run's report names the same position.
+#[test]
+fn an_indented_blacklisted_body_shell_line_is_located_at_its_directive_in_a_live_run() {
+    let files = indented_body_shell();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+    let fixture = staged("an_indented_blacklisted_body_shell_line_live", &files);
+    let output = command(&fixture).args(["sequence", "seq.yaml", "--yolo"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), launches(&fixture)), (Some(1), 0), "{stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start_matches(['┃', ' ']).trim_end() == "child.md:8:3"), "{stderr}");
 }
 
 /// The root's `loop:`, which ends after two passes.
@@ -322,7 +367,7 @@ fn launch_failure(document: &str, code: &str) -> Vec<(&'static str, String)> {
         (
             "seq.yaml",
             format!(
-                "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.category }}}}\"]\n"
+                "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.type }}}}\"]\n"
             ),
         ),
         ("child.md", document.to_string()),
@@ -342,25 +387,25 @@ const INTERACTIVE_TIMEOUT: &str = "---\nagent: goose\ninteractive: true\ntimeout
 
 #[test]
 fn a_task_without_a_model_reaches_failure_as_model_required() {
-    let launch = launch_failure(NO_MODEL, "composition.model_required");
+    let launch = launch_failure(NO_MODEL, "agent/missing");
     assert_eq!(
         handled("launch-model", launch),
-        (Some(1), 0, Some("composition.model_required composition\n".to_string()))
+        (Some(1), 0, Some("agent/missing agent\n".to_string()))
     );
 }
 
 #[test]
 fn a_task_with_an_interactive_timeout_reaches_failure_with_its_code() {
-    let launch = launch_failure(INTERACTIVE_TIMEOUT, "composition.interactive_timeout_conflict");
+    let launch = launch_failure(INTERACTIVE_TIMEOUT, "session/conflict");
     assert_eq!(
         handled("launch-timeout", launch),
-        (Some(1), 0, Some("composition.interactive_timeout_conflict composition\n".to_string()))
+        (Some(1), 0, Some("session/conflict session\n".to_string()))
     );
 }
 
-/// The catch-all no longer names a launch failure that carried its own code.
+/// An internal-error handler does not catch an author-correctable launch refusal.
 #[test]
-fn a_handler_for_the_catch_all_does_not_see_a_typed_launch_failure() {
-    let launch = launch_failure(NO_MODEL, "composition.failed");
+fn a_handler_for_an_internal_error_does_not_see_a_typed_launch_failure() {
+    let launch = launch_failure(NO_MODEL, "internal/bug");
     assert_eq!(handled("launch-catch-all", launch), (Some(1), 0, None));
 }

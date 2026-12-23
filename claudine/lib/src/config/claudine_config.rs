@@ -427,13 +427,14 @@ impl Default for ClaudineConfig {
 /// A judged document serde could not read: a defect of the schema or the
 /// types, reported against the file rather than panicking.
 fn typed_read_failure(file: Option<&std::path::Path>, error: &serde_json::Error) -> ClaudineError {
-    ClaudineError::ConfigInvalid {
-        problems: vec![super::load::ConfigProblem::whole(
-            file,
-            super::load::ConfigProblemKind::InvalidSetting,
-            format!("the configuration cannot be read: {error}"),
-        )],
-    }
+    let mut problem = super::load::ConfigProblem::whole(
+        file,
+        super::load::ConfigProblemKind::InvalidSetting,
+        format!("the configuration cannot be read: {error}"),
+    );
+    problem.rule = Some(super::load::ConfigRule::TypedRead);
+    problem.parser_message = Some(error.to_string());
+    ClaudineError::ConfigInvalid { problems: vec![problem] }
 }
 
 impl ClaudineConfig {
@@ -518,9 +519,9 @@ fn validate_sound_name(field: &str, name: &Option<String>) -> Result<()> {
         return Ok(());
     };
     if playa::SoundEffect::from_name(name).is_none() {
-        return Err(ClaudineError::ConfigValidation(format!(
+        return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::UnknownSoundEffect).name(field).value(name).text(format!(
             "{field}: unknown sound effect name '{name}'"
-        )));
+        ))));
     }
     Ok(())
 }

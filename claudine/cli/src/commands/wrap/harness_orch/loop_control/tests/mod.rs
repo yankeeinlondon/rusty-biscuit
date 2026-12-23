@@ -115,8 +115,9 @@ impl LifecycleEmitter for RecordingEmitter {
 }
 
 fn materialized(frontmatter: serde_json::Value) -> MaterializedHarnessPrompt {
-    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter);
+    let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter, &Default::default());
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter,
         prompt: String::new(),
         env_overrides: Vec::new(),
@@ -153,7 +154,7 @@ fn unresolvable_commit_error(source_path: &Path) -> claudine::composition::Proxy
             .join("no-such-target.md")
             .display()
             .to_string(),
-        indexmap::IndexMap::new(),
+        no_inputs(),
         claudine::composition::ProxyProvenance::new(
             source_path.to_path_buf(),
             claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),
@@ -222,13 +223,44 @@ fn engine(root: &Path) -> EffectEngine {
 use claudine::composition::lifecycle_executor::{LifecycleEventOutcome, StackControl};
 use claudine::composition::RetryBackoff;
 
+/// The inputs a document holding `sender` as its state hands the document it
+/// calls with `with` as the call's `with:`, in an invocation whose setters
+/// are the ones `received` carries.
+fn call_inputs(
+    received: &claudine::composition::CallerInputLayers,
+    sender: &[(&str, serde_json::Value)],
+    with: &[(&str, serde_json::Value)],
+) -> std::sync::Arc<claudine::composition::CallerInputLayers> {
+    let object = |pairs: &[(&str, serde_json::Value)]| -> serde_json::Map<String, serde_json::Value> {
+        pairs.iter().map(|(key, value)| ((*key).to_string(), value.clone())).collect()
+    };
+    let context = &received.file_resolution_context;
+    let with = object(with);
+    std::sync::Arc::new(claudine::composition::build_child_inputs(
+        &claudine::composition::DocumentInputSnapshot::new(object(sender), context.clone()),
+        claudine::composition::CallInputs::lifecycle("proxy", Some(&with), context),
+        &claudine::composition::InvocationInputLayers::from_layers(received),
+    ))
+}
+
+/// The inputs of a call that carries nothing.
+fn no_inputs() -> std::sync::Arc<claudine::composition::CallerInputLayers> {
+    call_inputs(&claudine::composition::CallerInputLayers::new(crate::request::test_context_at(std::env::temp_dir())), &[], &[])
+}
+
+/// The value `inputs` supplies its document under `key`, above that
+/// document's own frontmatter.
+fn supplied<'a>(inputs: &'a claudine::composition::CallerInputLayers, key: &str) -> Option<&'a serde_json::Value> {
+    inputs.set_overrides.as_ref()?.get(key)
+}
+
 fn prompt_state(source: &Path) -> HarnessPromptState {
     HarnessPromptState {
         mode: HarnessPromptMode::Compose,
         source_path: source.to_path_buf(),
         original_ref: source.display().to_string(),
         base_prompt: None,
-        overlay: Default::default(),
+        sender: None,
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
@@ -291,6 +323,7 @@ mod lifecycle_ordering;
 mod overlay_layering;
 mod proxy;
 mod recovery_identity;
+mod recovery_wait;
 mod requeue;
 mod retry_resume;
 mod shell_approval;

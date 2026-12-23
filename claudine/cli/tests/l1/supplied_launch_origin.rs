@@ -40,20 +40,31 @@ fn refused(name: &str, path: &str, root: &str, extra: &[&str]) -> String {
 }
 
 fn assert_interactive_conflict_from(words: &str, supplier: &str) {
-    for setting in ["interactive", "timeout"] {
-        assert!(words.contains(&format!("{setting}: supplied by {supplier}")), "{setting}: {words}");
+    for setting in ["interactive setting", "timeout"] {
+        assert!(words.contains(&format!("The {setting} was supplied by {supplier}.")), "{setting}: {words}");
     }
 }
 
 #[rstest::rstest]
 #[case::initialize("kind: sequence\nagent: goose\ninitialize:\n  - set: { interactive: true, timeout: 5s }\nsequence:\n  - name: one\n    prompt: ./p.md\n", &[])]
 #[case::earlier_task("kind: sequence\nagent: goose\nsequence:\n  - name: zero\n    side_effect:\n      set: { interactive: true, timeout: 5s }\n  - name: one\n    prompt: ./p.md\n", &[])]
-#[case::setter("kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n", &["interactive=true", "timeout=5s"])]
 fn isolated_launch_settings_stay_in_the_calling_sequence(#[case] root: &str, #[case] extra: &[&str]) {
     let (code, words, prompt) = run("launch-origin-isolated", "root.yaml", root, extra);
 
     assert_eq!(code, Some(0), "{words}");
     assert!(prompt.is_some_and(|prompt| prompt.contains("Task body.")), "{words}");
+}
+
+/// An invocation setter applies to every document of the run, an isolated
+/// key included, so the task's own launch meets both settings and names the
+/// caller as their supplier.
+#[test]
+fn isolated_launch_settings_from_invocation_setters_reach_the_task() {
+    let root = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n";
+    let words = refused("launch-origin-isolated-setter", "root.yaml", root, &["interactive=true", "timeout=5s"]);
+    assert!(words.contains("(session/conflict)"), "{words}");
+    assert!(words.contains("The interactive setting was supplied by the caller (`interactive=…`)."), "{words}");
+    assert!(words.contains("The timeout was supplied by the caller (`timeout=…`)."), "{words}");
 }
 
 #[test]
@@ -78,6 +89,6 @@ fn a_preflight_report_and_its_last_line_name_the_write() {
 fn a_preflight_schema_row_names_the_write_not_the_caller(#[case] path: &str, #[case] root: &str) {
     let words = refused("launch-origin-report-schema", path, root, &[]);
     assert!(words.contains("/count") && words.contains("abc"), "{words}");
-    assert!(words.contains(SET), "{words}");
+    assert!(words.contains("The value comes from a lifecycle `set` earlier in the run."), "{words}");
     assert!(!words.contains("command-line"), "{words}");
 }

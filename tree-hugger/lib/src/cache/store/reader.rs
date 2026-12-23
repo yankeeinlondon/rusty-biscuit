@@ -2,32 +2,42 @@
 //! [`BATCH_LIMIT`] per short read transaction, and answered with owned
 //! bytes once it ends.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::Receiver;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, params, params_from_iter};
 use rusqlite::types::ValueRef;
 
 use super::schema::{self, PROJECTION_REVISION, Projection};
 use super::{
-    AnalysisKey, BATCH_LIMIT, Coverage, Finisher, NameMatch, ReadAnalysis, Reply, SectionKind, StoreError, finisher,
+    AnalysisKey, BATCH_LIMIT, Coverage, Finisher, NameMatch, PathKey, ReadAnalysis, ReadScope, ReadScopeFile, Reply, SectionKind,
+    StoreError, finisher,
 };
 use crate::cache::storage::Frame;
 use crate::file::query::Capability;
 
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
 pub(super) enum ReadJob {
     Read {
         key: AnalysisKey,
         sections: Vec<SectionKind>,
         reply: Reply<Option<ReadAnalysis>>,
     },
-    /// `names` sorted and distinct.
+    /// `keys` distinct; `names` sorted and distinct.
     Lookup {
-        projection: Projection,
+        projections: LookupProjections,
         keys: Vec<AnalysisKey>,
         names: Vec<String>,
         reply: Reply<Vec<(AnalysisKey, NameMatch)>>,
     },
+    /// A scope's published generation, `0` for none.
+    ScopeGeneration(PathKey, Reply<i64>),
+    /// A published scope's mapping with `sections` of each analysis.
+    Scope {
+        scope: PathKey,
+        sections: Vec<SectionKind>,
+        reply: Reply<Option<ReadScope>>,
+    },
+    #[cfg(test)]
     Keys(Reply<Vec<AnalysisKey>>),
 }
 
@@ -38,14 +48,22 @@ impl ReadJob {
                 finisher(reply, read_analysis(connection, key, &sections).map_err(schema::classify))
             }
             ReadJob::Lookup {
-                projection,
+                projections,
                 keys,
                 names,
                 reply,
             } => finisher(
                 reply,
-                lookup(connection, projection, &keys, &names).map_err(schema::classify),
+                lookup(connection, projections.projections(), &keys, &names).map_err(schema::classify),
             ),
+            ReadJob::ScopeGeneration(scope, reply) => finisher(
+                reply,
+                scope_row(connection, &scope).map(|row| row.map_or(0, |(_, generation, _)| generation)).map_err(schema::classify),
+            ),
+            ReadJob::Scope { scope, sections, reply } => {
+                finisher(reply, read_scope(connection, &scope, &sections).map_err(schema::classify))
+            }
+            #[cfg(test)]
             ReadJob::Keys(reply) => finisher(reply, all_keys(connection).map_err(schema::classify)),
         }
     }
@@ -54,11 +72,41 @@ impl ReadJob {
         let finish = match self {
             ReadJob::Read { reply, .. } => finisher(reply, Err(error)),
             ReadJob::Lookup { reply, .. } => finisher(reply, Err(error)),
+            ReadJob::ScopeGeneration(_, reply) => finisher(reply, Err(error)),
+            ReadJob::Scope { reply, .. } => finisher(reply, Err(error)),
+            #[cfg(test)]
             ReadJob::Keys(reply) => finisher(reply, Err(error)),
         };
         finish(None);
     }
 }
+
+/// The name indexes one lookup answers from.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum LookupProjections {
+    /// One index.
+    #[cfg_attr(not(test), allow(dead_code, reason = "the single-index lookups serve the store's own tests"))]
+    One(Projection),
+    /// The use-name and import-name indexes together, as a package
+    /// reference search reads them.
+    References,
+}
+
+impl LookupProjections {
+    fn projections(&self) -> &[Projection] {
+        match self {
+            LookupProjections::One(projection) => std::slice::from_ref(projection),
+            LookupProjections::References => &[Projection::Used, Projection::Import],
+        }
+    }
+}
+
+/// The most analysis keys one name-matching statement binds.
+pub(super) const LOOKUP_KEY_BATCH: usize = 128;
+/// The most names one name-matching statement binds. With
+/// [`LOOKUP_KEY_BATCH`] a statement binds at most 896 parameters, under
+/// SQLite's oldest default limit of 999.
+pub(super) const LOOKUP_NAME_BATCH: usize = 768;
 
 pub(super) fn run(mut connection: Connection, jobs: Receiver<ReadJob>) {
     while let Ok(first) = jobs.recv() {
@@ -89,6 +137,35 @@ fn serve(connection: &mut Connection, batch: Vec<ReadJob>) {
     for finish in finishers {
         finish(end_error.clone());
     }
+}
+
+/// `(id, generation, last_used)` of `scope`'s row.
+fn scope_row(connection: &Connection, scope: &PathKey) -> rusqlite::Result<Option<(i64, i64, i64)>> {
+    connection
+        .prepare_cached("SELECT id, generation, last_used FROM package WHERE root = ?1")?
+        .query_row([&scope.0], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .optional()
+}
+
+pub(super) fn read_scope(connection: &Connection, scope: &PathKey, sections: &[SectionKind]) -> rusqlite::Result<Option<ReadScope>> {
+    let Some((id, generation, last_used)) = scope_row(connection, scope)?.filter(|(_, generation, _)| *generation > 0) else {
+        return Ok(None);
+    };
+    let mut mapped = connection.prepare_cached(
+        "SELECT file.path, file.analysis_key, analysis.language FROM file \
+         LEFT JOIN analysis ON analysis.key = file.analysis_key WHERE file.package_id = ?1 ORDER BY file.path",
+    )?;
+    let rows = mapped.query_map([id], |row| {
+        // A language of another type is damage the caller reports per file.
+        let language = row.get_ref(2)?.as_str().unwrap_or_default().to_owned();
+        Ok((PathKey(row.get(0)?), AnalysisKey(row.get(1)?), language))
+    })?;
+    let mut files = Vec::new();
+    for row in rows {
+        let (path, key, language) = row?;
+        files.push(ReadScopeFile { path, key, language, analysis: read_analysis(connection, key, sections)? });
+    }
+    Ok(Some(ReadScope { generation, last_used, files }))
 }
 
 /// Reads `sections` (in canonical order, each once) of `key` at its stored
@@ -220,39 +297,110 @@ fn marker_trusted(
     Ok(rows == cardinality)
 }
 
+/// Which of `names` each of `keys` (distinct) holds across `projections`,
+/// in the order of `keys`: the union of the matched names, sorted and
+/// distinct, when every projection's marker is trusted at the stored
+/// generation, and [`NameMatch::Unknown`] otherwise. Each key's trust is
+/// decided once, before any of its rows are matched, in the caller's
+/// transaction, so the answer comes from one snapshot.
 fn lookup(
+    connection: &Connection,
+    projections: &[Projection],
+    keys: &[AnalysisKey],
+    names: &[String],
+) -> rusqlite::Result<Vec<(AnalysisKey, NameMatch)>> {
+    crate::analysis::counters::count_name_lookup_keys_checked(keys.len());
+    let mut generation = connection.prepare_cached("SELECT generation FROM analysis WHERE key = ?1")?;
+    let mut trusted: Vec<AnalysisKey> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(stored) = generation.query_row([&key.0[..]], |row| row.get::<_, i64>(0)).optional()? else {
+            continue;
+        };
+        let mut complete = true;
+        for &projection in projections {
+            if !marker_trusted(connection, *key, projection, stored)? {
+                complete = false;
+                break;
+            }
+        }
+        if complete {
+            trusted.push(*key);
+        }
+    }
+    let mut held: HashMap<AnalysisKey, BTreeSet<String>> =
+        trusted.iter().map(|key| (*key, BTreeSet::new())).collect();
+    if !names.is_empty() {
+        let mut statements = 0;
+        for &projection in projections {
+            for key_batch in trusted.chunks(LOOKUP_KEY_BATCH) {
+                for name_batch in names.chunks(LOOKUP_NAME_BATCH) {
+                    match_names(connection, projection, key_batch, name_batch, &mut held)?;
+                    statements += 1;
+                }
+            }
+        }
+        crate::analysis::counters::count_name_match_queries(statements);
+    }
+    Ok(keys
+        .iter()
+        .map(|key| match held.remove(key) {
+            Some(names) => (*key, NameMatch::Known(names.into_iter().collect())),
+            None => (*key, NameMatch::Unknown),
+        })
+        .collect())
+}
+
+/// Adds the rows of `projection` that belong to `keys` and hold one of
+/// `names` to `held`. The key index constrains the search to the requested
+/// analyses; the unary `+` keeps `name` a filter over their rows, so the
+/// statement never probes key/name pairs that no row holds.
+fn match_names(
     connection: &Connection,
     projection: Projection,
     keys: &[AnalysisKey],
     names: &[String],
-) -> rusqlite::Result<Vec<(AnalysisKey, NameMatch)>> {
-    let mut generation = connection.prepare_cached("SELECT generation FROM analysis WHERE key = ?1")?;
-    let mut holds = connection.prepare_cached(&format!(
-        "SELECT EXISTS (SELECT 1 FROM {} WHERE analysis_key = ?1 AND name = ?2)",
-        projection.table()
-    ))?;
-    let mut matches = Vec::with_capacity(keys.len());
-    for key in keys {
-        let stored = generation.query_row([&key.0[..]], |row| row.get::<_, i64>(0)).optional()?;
-        let trusted = match stored {
-            Some(generation) => marker_trusted(connection, *key, projection, generation)?,
-            None => false,
-        };
-        if !trusted {
-            matches.push((*key, NameMatch::Unknown));
+    held: &mut HashMap<AnalysisKey, BTreeSet<String>>,
+) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare_cached(&match_names_sql(projection, keys.len(), names.len()))?;
+    let parameters = keys
+        .iter()
+        .map(|key| &key.0 as &dyn ToSql)
+        .chain(names.iter().map(|name| name as &dyn ToSql));
+    let mut rows = statement.query(params_from_iter(parameters))?;
+    while let Some(row) = rows.next()? {
+        // Only a stored text equal to a requested name can match, so the key
+        // is one of `keys`; a value of another type is left out like damage.
+        let (ValueRef::Blob(key), ValueRef::Text(name)) = (row.get_ref(0)?, row.get_ref(1)?) else {
             continue;
+        };
+        let (Ok(key), Ok(name)) = (<[u8; 32]>::try_from(key), std::str::from_utf8(name)) else {
+            continue;
+        };
+        if let Some(names) = held.get_mut(&AnalysisKey(key)) {
+            names.insert(name.to_owned());
         }
-        let mut held = Vec::new();
-        for name in names {
-            if holds.query_row(params![&key.0[..], name], |row| row.get::<_, bool>(0))? {
-                held.push(name.clone());
-            }
-        }
-        matches.push((*key, NameMatch::Known(held)));
     }
-    Ok(matches)
+    Ok(())
 }
 
+/// The statement [`match_names`] runs for `keys` keys and `names` names.
+pub(super) fn match_names_sql(projection: Projection, keys: usize, names: usize) -> String {
+    let table = projection.table();
+    format!(
+        "SELECT analysis_key, name FROM {table} INDEXED BY {table}_key \
+         WHERE analysis_key IN ({}) AND +name IN ({})",
+        placeholders(keys),
+        placeholders(names)
+    )
+}
+
+fn placeholders(count: usize) -> String {
+    let mut text = "?,".repeat(count);
+    text.pop();
+    text
+}
+
+#[cfg(test)]
 fn all_keys(connection: &Connection) -> rusqlite::Result<Vec<AnalysisKey>> {
     let mut statement = connection.prepare_cached("SELECT key FROM analysis ORDER BY key")?;
     let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0))?;

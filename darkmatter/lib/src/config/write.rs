@@ -211,6 +211,24 @@ pub enum ConfigWriteError {
     },
 }
 
+impl ConfigWriteError {
+    /// The snake_case token a user event carries as `detail.write_failure`.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::PathResolution { .. } => "path_resolution",
+            Self::LockTimeout { .. } => "lock_timeout",
+            Self::Io { .. } => "io",
+            Self::Changed { .. } => "changed",
+            Self::UnsupportedEdit { .. } => "unsupported_edit",
+            Self::ValidationFailed { .. } => "validation_failed",
+            Self::ReplacementFailed { .. } => "replacement_failed",
+            Self::Layout { .. } => "layout",
+            Self::ConflictingChanges { .. } => "conflicting_changes",
+        }
+    }
+}
+
 /// What the caller expects an existing target to hold when it is re-read
 /// under the lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -817,5 +835,23 @@ pub mod test_hooks {
     pub fn fail_replacement_after(succeeding: usize) -> HookGuard {
         FAIL_REPLACEMENT.with(|cell| cell.set(Some(succeeding)));
         HookGuard(|| FAIL_REPLACEMENT.with(|cell| cell.set(None)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_writer_with_no_test_hook_waits_two_seconds_for_a_lock() {
+        assert_eq!(lock_deadline(), Duration::from_secs(2));
+
+        #[cfg(feature = "effects-instrumentation")]
+        {
+            let shortened = test_hooks::lock_deadline(Duration::from_millis(60));
+            assert_eq!(lock_deadline(), Duration::from_millis(60));
+            drop(shortened);
+            assert_eq!(lock_deadline(), Duration::from_secs(2));
+        }
     }
 }

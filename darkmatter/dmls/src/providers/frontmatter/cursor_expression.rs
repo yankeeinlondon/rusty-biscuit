@@ -14,6 +14,11 @@
 //! disagreement) selects nothing rather than a neighbor, and so does a fixed
 //! `file` value's `{{NAME}}`, a biscuit-file environment reference.
 //!
+//! A stack's action slot (a list item, or a stack root's whole value) is
+//! read whole, as the lifecycle action it may be written as
+//! ([`CursorExpression::action`]); its readers tell the outer verb from the
+//! operands ([`super::action_call`]).
+//!
 //! [`ScalarProjection::cursor_offset`]: crate::overlay::expressions::ScalarProjection::cursor_offset
 
 use darkmatter::markdown::span::SourceSpan;
@@ -22,6 +27,7 @@ use super::file_value_hover::file_value_is_static;
 use super::{DocumentContext, cursor_scalar, expression_value, scalar_typing, still_placed};
 use crate::overlay::references::decoded_string;
 use crate::overlay::event_views::{LifecycleHost, StackEvent, scalar_stack_expressions};
+use crate::overlay::error_codes::{self, MemberCursor};
 use crate::overlay::expressions;
 
 /// The frontmatter expression under a cursor.
@@ -40,10 +46,16 @@ pub(super) struct CursorExpression {
     /// (`text[token..at]`), when a map locates it; a completion edits only
     /// this range.
     pub(super) typed: Option<SourceSpan>,
+    /// A member under the cursor and the authored range of its name.
+    pub(super) event_member: Option<(MemberCursor, SourceSpan)>,
     /// The frontmatter entry whose scalar holds the expression.
     pub(super) index: usize,
-    /// When the cursor is inside a string compared with `err.code`
-    /// ([`code_literal_start`](crate::overlay::error_codes::code_literal_start)):
+    /// Whether the expression is a stack action slot's whole scalar
+    /// ([`StackExpression::action_slot`](crate::overlay::event_views::StackExpression::action_slot)):
+    /// a call, a bare verb, or text being typed as one.
+    pub(super) action: bool,
+    /// When the cursor is inside a string compared with a member of `err`
+    /// ([`compared_literal_start`](crate::overlay::error_codes::compared_literal_start)):
     /// where its content starts in [`text`](Self::text), and the authored
     /// range of the content typed before the cursor, when a map locates it.
     pub(super) code_literal: Option<(usize, Option<SourceSpan>)>,
@@ -59,8 +71,12 @@ impl CursorExpression {
     ) -> Self {
         let token = darkmatter::markdown::compose::expression::identifier_prefix_start(&text[..at]);
         let typed = locate(token..at);
-        let code_literal = crate::overlay::error_codes::code_literal_start(&text, at).map(|start| (start, locate(start..at)));
-        Self { text, at, event, reach, typed, index, code_literal }
+        let code_literal = error_codes::compared_literal_start(&text, at).map(|start| (start, locate(start..at)));
+        let event_member = event.as_ref().and_then(|_| MemberCursor::at(&text, at)).and_then(|member| {
+            let span = locate(member.content.clone())?;
+            Some((member, span))
+        });
+        Self { text, at, event, reach, typed, index, code_literal, event_member, action: false }
     }
 
     /// The identifier typed before the cursor.
@@ -105,9 +121,11 @@ pub(super) fn select(ctx: &DocumentContext, offset: usize) -> Option<CursorExpre
         return scalar_stack_expressions(&lifecycle, ctx.text, ast, index).into_iter().find_map(|expression| {
             let at = expression.cursor_offset(offset)?;
             let reach = expression.reach().clone();
-            Some(CursorExpression::new(expression.text.clone(), (at, index), Some(expression.event.clone()), reach, |range| {
+            let mut site = CursorExpression::new(expression.text.clone(), (at, index), Some(expression.event.clone()), reach, |range| {
                 expression.locate(range)
-            }))
+            });
+            site.action = expression.action_slot().is_some();
+            Some(site)
         });
     }
     expressions::scalar_interpolations(ctx.text, entry, index).into_iter().find_map(|interpolation| {

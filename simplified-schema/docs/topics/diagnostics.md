@@ -78,7 +78,15 @@ Byte offsets count line endings as written, so a CRLF document's offsets
 are larger than its LF twin's. A frontmatter that is not YAML at all is a
 `SchemaDocument` whose `span` is the empty range at the YAML parser's
 position in the whole document (its message's line and column still count
-from the frontmatter's first line). An envelope its definition rejects is
+from the frontmatter's first line). Whenever a schema document's JSON or
+YAML does not parse, `parser_message` holds the parser's own words alone
+(the `message` repeats them after its own opening), so a host can quote
+them without stripping the library's wording; it is `None` for every other
+rejection. A YAML document the parser accepts and the loader still refuses
+(a number the value model cannot hold, a mapping key that is not a string)
+has no `parser_message`; `yaml_documents::yaml_load_fault(text)` returns
+that refusal as a `YamlLoadFault` whose `facts()` are a `rule` token and
+the `number` as written. An envelope its definition rejects is
 located too ([below](#an-envelope-its-definition-rejects)). Other document
 failures, such as a malformed `categories` entry or a suggestion list that
 cannot be linted, have no `span`; a lint failure keeps its typed cause in
@@ -127,6 +135,70 @@ To see every problem rather than the reported one, call
 `simplified_schema::envelope::admit_envelope_text`, whose `EnvelopeAdmission`
 lists each located `ValidationProblem`.
 
+### A namespace category refusal
+
+A `kind: namespace-schema` file that writes a
+[`categories:` list](./language/schema-documents.md#namespace-categories) is
+refused with `SchemaError::NamespaceCategory(NamespaceCategoryError)` when
+the list itself is malformed or when a `category(...)` the namespace carries
+is not on it. Match on the typed `reason`, not the message:
+
+| `NamespaceCategoryReason` | When | `site` | `related` |
+| --- | --- | --- | --- |
+| `BlankName` | an entry's name is blank once trimmed | the entry (`categories[1]`) | empty |
+| `BlankDescription` | an entry has nothing after its `->` | the entry | empty |
+| `DuplicateName { name }` | an entry repeats an earlier entry's trimmed name | the repeat | the first entry with that name |
+| `Undeclared { category, property, namespace_file }` | a `category(...)` names a category the list does not, compared exactly | the annotation, in the file that wrote it | the namespace's `categories:` list |
+
+Each location is a `CategorySite { file, path, position }`: the file, the
+authored path in it (`categories[2]`, `types.context.branch`), and, when the
+text was held, a `SitePosition` with its byte span, one-based line and
+column, and the text before the token on its line (so an editor can count
+the column in its own encoding). `CategorySite::related_note()` labels a
+related site the way a report or editor shows it.
+
+An `Undeclared` refusal can point at two files. When the namespace inherits
+a member from a library, the annotation to fix is in the library, while the
+name could instead be added to the namespace's list:
+
+```yaml
+# /work/schemas/ns.yaml
+kind: namespace-schema
+namespace: ctx
+categories:
+    - Repository
+$schema:
+    $extends: context@./lib.yaml
+```
+
+```yaml
+# /work/schemas/lib.yaml
+kind: schema
+types:
+    context:
+        branch: string(category(repository))
+```
+
+```text
+`types.context.branch`: category `repository` is not declared in the `categories:` list of `/work/schemas/ns.yaml`
+```
+
+Here `site` is `lib.yaml` at `types.context.branch` and `related` is
+`ns.yaml` at `categories`. The rendered report adds the hint "Add the
+category to the namespace's `categories:` list, or change the annotation to
+a listed name; names match exactly."
+
+Validating the namespace file as a whole document reports the refusal as one
+`ValidationProblemCode::KindCheck` problem whose `evidence` is
+`ValidationEvidence::NamespaceCategory`, holding the full error. The problem
+is placed at whichever site the validated file holds: the annotation or
+entry itself, or, for an annotation another file wrote, the file's
+`categories:` list. A host may publish the error in its own terms:
+Darkmatter reports `Undeclared` as `schema/unknown` with
+`detail.reason: undeclared_category`, `DuplicateName` as `schema/conflict`
+(`duplicate_category`), and the blank entries as `schema/malformed`
+(`blank_category_name`, `blank_category_description`).
+
 ### When a file is not a schema target
 
 A document's `$schema` may name only a
@@ -172,8 +244,14 @@ structurally:
 
 - **`Grammar`** carries the `property` (or a synthetic `"<root>"` /
   `"<arm[N]>"` for a structural failure), a byte `span` inside that
-  property's type string, and `related` earlier declarations a duplicate
-  conflicts with.
+  property's type string, `related` earlier declarations a duplicate
+  conflicts with, and a `fault`: the rule the text breaks as a
+  `GrammarRule` token with its operands (`GrammarFault`: the construct,
+  option, type name, expected tokens, what was found, a limit). A host
+  words its own message from the fault and never has to quote `message`;
+  `SchemaError::grammar_fault()` finds it through the wrapping variants.
+  A callable catalog's refusal carries a `CatalogFault` (`CatalogRule`
+  token, the callable's name) the same way.
 - **`UnknownNamedType`, `UnionReference`, and `ConstraintConflict`** carry a
   `SchemaReferenceSite`: the `SchemaSourceId` that wrote the reference and the
   `SchemaSourcePath` of the property or named type holding it.
@@ -364,6 +442,14 @@ For a near miss, `ValidationEvidence::NearMissKey { candidate }` gives the
 declared field the advice points to. For example, when `promt` gets a
 suggestion, `offending_property` is `promt` and `candidate` is `prompt`.
 
+A type mismatch whose value is `null` carries `ValidationEvidence::NullValue`.
+Read it, not the validator's `null is not of type …` sentence, to tell "the
+value is null" from any other wrong type:
+
+```rust
+let is_null = problem.evidence == Some(ValidationEvidence::NullValue);
+```
+
 Every suggestion comes from one ranker, `validation::suggest`: lengths under
 three never match, case and `-`/`_` variants always do, otherwise one edit
 (two for keys of five characters or more), where an adjacent transposition
@@ -397,16 +483,62 @@ is reported at (the node at its instance path, or the offending key of an
 unknown-key problem), for a caller that underlines text rather than printing
 a line and column. It is `None` when the map holds no authored tree.
 
-Use `PositionMap::exact_offset(&segments, None)` when an edit must target
-the value at that exact path. For the key token in `{prompt: example}`, pass
-the containing mapping’s segments and `Some("prompt")`. An absent key or a
-descendant supplied by a YAML alias returns `None`.
+Two queries find a place by its path instead of by a problem. Both take the
+path as `segments` (one string per mapping key or list index, outermost
+first) and an optional `key`:
+
+| Call | Returns |
+| --- | --- |
+| `exact_range(&segments, None)` | the byte range of the whole value at that path, every line of a block value included |
+| `exact_range(&segments, Some("key"))` | the byte range of that key's token inside the mapping at `segments` |
+| `exact_offset(&segments, key)` | the start of the same range, for an edit that only needs an insertion point |
+
+Use `exact_range` to quote or mark exactly what an author wrote: the key and
+its value come from the same tree, so the two ranges never overlap and
+together cover the whole property.
+
+```rust
+use simplified_schema::positions::build_position_map;
+
+let yaml = "title: x\npre_checks:\n  - command: test\n  - command: other\nlast: 1\n";
+let positions = build_position_map(yaml);
+
+let key = positions.exact_range(&[], Some("pre_checks")).unwrap();
+assert_eq!(&yaml[key.clone()], "pre_checks");
+
+let value = positions.exact_range(&["pre_checks".to_string()], None).unwrap();
+assert!(yaml[value.clone()].trim_end().ends_with("command: other"));
+assert!(key.end <= value.start);
+```
+
+A list item is addressed by its index as a string, so the `prompt` key of the
+second task is `exact_range(&["sequence".into(), "1".into()], Some("prompt"))`.
+
+Both queries are exact: they return `None` rather than a nearby position
+when nothing was written at that path. That covers an absent key or value, a
+map that holds no authored tree (empty, or top-level keys only), and a
+descendant supplied by a YAML alias. The alias itself is found at its
+`*name` token:
+
+```rust
+let yaml = "original: &value {prompt: wrong}\ncopy: *value\n";
+let positions = build_position_map(yaml);
+let at = |path: &[&str]| positions.exact_range(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None);
+
+assert_eq!(at(&["copy"]).map(|range| &yaml[range]), Some("*value"));
+assert_eq!(at(&["copy", "prompt"]), None);                 // expanded, never written
+assert_eq!(at(&["original", "prompt"]).map(|range| &yaml[range]), Some("wrong"));
+```
+
+This differs from `byte_range`, which reports a problem below an alias at
+the `*name` token so that every problem has somewhere to point.
 
 A caller that may never need a position can hold the text instead of a built
 map. `PositionMap::deferred(Arc<str>)` keeps the text exactly as given (CRLF
 lines and a byte-order mark included) and builds the same map
 `build_position_map` would on the first request for a coordinate: `is_empty`,
-`byte_range`, or `locate_all` with at least one problem. `locate_all` over an
+`byte_range`, `exact_range`, `exact_offset`, or `locate_all` with at least
+one problem. `locate_all` over an
 empty list builds nothing. Clones share the text and that one build, from any
 thread:
 
@@ -568,12 +700,13 @@ wraps it; see [above](#simplifiedschemaerror-wraps-schemaerror)):
 | `RemoteUnsupported`     | `http://` / `https://` `$schema` references are rejected in v1.                                           |
 | `BundleBoundary`        | A bundle scope refused a reference that is not a listed member reached by `./` or `../` (see [Selecting a schema file](./selecting-schema-files.md#resolving-inside-a-bundle)). |
 | `CallableCatalog`       | A callable catalog (`kind: expression-schema` or `kind: mutation-schema`) fails a host's check of its callables (a missing or disagreeing category, a callable mixed with an ordinary type, a duplicate or colliding name, an invalid overload). Carries the catalog `path`, the byte `span` of the failing declaration or field (`None` when only the file is known), and `related`: each other location a conflict involves (`CatalogRelated { message, file, span }`), such as the earlier declaration a duplicate name repeats. The library defines the representation; a host's catalog reader produces it. |
+| `NamespaceCategory`     | A namespace schema's `categories:` list has a blank or repeated entry, or the namespace carries a `category(...)` the list does not name. Carries a `NamespaceCategoryError` with a typed `reason`, the `site` to fix, and `related` sites. See [A namespace category refusal](#a-namespace-category-refusal). |
 | `SchemaDocument`        | A recognized standalone schema document (informal, `kind: schema`, `kind: yaml-schema`, or a callable catalog envelope) fails its envelope definition ([details](#an-envelope-its-definition-rejects)) or has a payload the parser rejects, or a schema document's text is not a schema (not valid YAML or strict JSON, or an untagged `$schema` mapping with an unsupported top-level key, whose message adds the `.json` migration when `$schema` is a `json-schema.org` URI); carries the document `path`, and, for a rejected definition, the typed cause as `source` and its byte `span` in the supplied text ([details](#a-rejected-definition-in-a-schema-document)); an envelope rejection carries a `span` and no `source`. |
 | `FrontmatterShape`      | `$schema` is present but is not a mapping, sequence, or string.                                           |
 | `Baseline`              | Baseline could not be loaded or is not a simple object schema.                                            |
 | `UnresolvedSlots`       | The schema is a [template](./language/slots.md): it holds `{{ … }}` slots and cannot be lowered, validated, or layered yet. Lists every slot (expression, spans, defining file); `pending` is the handle that resolves it when the call that met it can (`None` from lowering alone). |
 | `SlotResult`            | A resolved slot's value cannot fill its position. Carries the `slot` (its `span`, in `slot.origin`'s file when set) and a `SlotResultKind`: `Empty`, `WrongShape { expected, found }`, `Inadmissible(reason)`, or `PatternRejected(reason)` (a slot pattern the linear engine must not take). See [What a Slot's Value Must Be](./language/slots.md#what-a-slots-value-must-be). |
-| `Convert`               | SimplifiedSchema could not be lowered to JSON Schema (e.g. conflicting `default(...)` on a union, contradictory bounds or schemes on one atom, a `$constraints` key the block's object cannot use, an unresolved `@`-import reaching conversion, or a `<pattern::RE>` that cannot be wrapped for literal-key precedence). |
+| `Convert`               | SimplifiedSchema could not be lowered to JSON Schema (e.g. conflicting `default(...)` on a union, contradictory bounds or schemes on one atom, a `$constraints` key the block's object cannot use, an unresolved `@`-import reaching conversion, or a `<pattern::RE>` that cannot be wrapped for literal-key precedence). Carries the `property`, the `message`, and a `cause: Option<ConvertCause>` where the refusal has a typed cause: `ConvertCause::FunctionType` for a description-only `function` type in a position that types a value. |
 | `InvalidDefault`        | A default that a value needs breaks its own property's definition: a definition on its own arm, or every alternative of a union it is declared outside of. Carries the property `path`, the JSON Pointer of the `default` keyword (`pointer`), and the validator's `message`. Reported inside `ValidationFailure::Unprepared`; a default no value needs is never judged. See [Applying defaults](./validation.md#applying-defaults). |
 | `ConflictingDefaults`   | One object location declares different defaults for one property: on two object arms of a union, or in raw JSON Schema. Carries the location's `pointer`, the `property`, and each `default` keyword's pointer (`declarations`). Raised when the schema is lowered or prepared, before any value, except for a key that no schema names and several patterns or catch-alls select with different defaults: that conflict depends on the key, so it is reported by validation, inside `ValidationFailure::Unprepared`, only when the key needs its default. See [Applying defaults](./validation.md#applying-defaults). |
 | `RecursiveDefault`      | Applying defaults would never end: a `$ref` chain returns to itself without describing a child value (`path` is `None`), or a default keeps creating another defaulted parent (`path` names where it repeats). `reference` is the reference, or the `default` keyword's pointer. |

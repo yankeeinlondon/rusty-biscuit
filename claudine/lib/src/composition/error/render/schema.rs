@@ -15,6 +15,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
         CompositionError::SchemaLoad {
             source_path,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             StatusBlock::new(StatusState::Error)
@@ -60,7 +61,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             // line (see `frontmatter_block_spec` → `SchemaSpan`), not the
             // block body; the body names the property and the typed message
             // and OSC8-links the prompt file via `render_file_link`.
-            span: _,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             // A property-scoped failure is a type-and-constraint syntax error
@@ -117,6 +118,21 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("CompositionError", "schema validation"))
                 .body(body)
+        }
+        CompositionError::RequiredProperty { source_path, finding } => {
+            let file_link = render_file_link(source_path);
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "required property"))
+                .body(vec![Prose::new(format!(
+                    "{file_link} was not started: its required property `{}` is missing, and \
+                     nothing before the completion check supplies it.",
+                    finding.property()
+                ))])
+                .hint(
+                    "Mark the property `eager` so the caller is asked for it, supply it with \
+                     `--set`, or write it in `initialize` or `start`. A `blocked` handler can \
+                     match `err.code == 'output/required-property'`.",
+                )
         }
         CompositionError::CompletionBodyUnchanged {
             source_path,

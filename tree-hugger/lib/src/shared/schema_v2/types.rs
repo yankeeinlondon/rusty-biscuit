@@ -45,11 +45,14 @@ impl SchemaVersion {
     /// file-index `reexports` report; no longer emitted.
     pub const V5_2: Self = Self { major: 5, minor: 2 };
     /// Shape with the optional `field_use` on an occurrence (Rust, Go, C
-    /// and C++ field reads, writes, struct-literal and struct-pattern fields).
+    /// and C++ field reads, writes, struct-literal and struct-pattern
+    /// fields); no longer emitted.
     pub const V5_3: Self = Self { major: 5, minor: 3 };
+    /// Shape with the required `visibility.is_runnable_test` flag.
+    pub const V5_4: Self = Self { major: 5, minor: 4 };
     /// The shape records, file indexes, CLI envelopes and cache entries are
     /// written in, and the only one the cache serves.
-    pub const CURRENT: Self = Self::V5_3;
+    pub const CURRENT: Self = Self::V5_4;
 }
 
 /// 1-based text location.

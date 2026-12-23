@@ -523,3 +523,39 @@ fn an_empty_agent_list_fails_selection_where_it_was_written() {
         }
     }
 }
+
+// -- the pre-review message --------------------------------------------------
+
+/// The root's own `agent` decides nothing for a referenced task whose call
+/// masks it: the message describes that task's folded selection (no agent,
+/// which needs no explanation), never the root's invalid `agent`.
+#[test]
+fn the_review_message_never_describes_a_root_agent_a_call_masked() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "sub/target.md", "---\ntitle: t\n---\n\nTarget.\n");
+    write(dir.path(), "sub/rows.yaml", "- name: t\n  prompt: ./target.md\n  with: {agent: null}\n");
+    let selections = select_in(dir.path(), json!("./sub/rows.yaml"), "agent: nope\n", ALL, None).unwrap();
+    let unresolved = selections.first_unresolved().expect("the masked task is unresolved");
+    assert!(matches!(unresolved.target, TaskTarget::Unresolved { state: AgentResolutionState::NoAgent, .. }));
+    assert_eq!(review_message(&selections), None);
+}
+
+/// A nested document's own unusable `agent` is explained at that document,
+/// even when the root's resolves.
+#[test]
+fn the_review_message_names_the_document_that_owns_the_unresolved_selection() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "nested/inner.yaml", "kind: sequence\nagent: nope\nsequence: [first]\n");
+    let selections = select_in(
+        dir.path(),
+        json!([{ "name": "inner", "sequence": "nested/inner.yaml" }]),
+        "agent: claude\n",
+        ALL,
+        None,
+    )
+    .unwrap();
+    let message = review_message(&selections).expect("an invalid agent is explained");
+    assert!(message.contains("nope"), "{message}");
+    assert!(message.contains("nested/inner.yaml"), "{message}");
+    assert!(!message.contains("seq.yaml"), "{message}");
+}

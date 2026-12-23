@@ -1,24 +1,40 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
     {
-      "code": "dm.schema.unknown_key",
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "Additional properties are not allowed ('nmae' was unexpected)",
-      "source": {
+      "app": "md",
+      "at": "<at>",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/work/doc.md",
         "line": 5,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "did you mean `name`?"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "unknown_key",
+        "property": "/nmae",
+        "via": "frontmatter",
+        "schema_path": "/additionalProperties",
+        "suggestions": [
+          "name"
+        ],
+        "offending_properties": [
+          "nmae"
+        ],
+        "certain": true
+      },
+      "title": "Unknown Parameter: /nmae",
+      "message": "The schema does not declare nmae (at `/nmae`). Remove each undeclared key, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `name`\n\nThe value comes from the document's frontmatter."
     }
   ],
   "counts": {

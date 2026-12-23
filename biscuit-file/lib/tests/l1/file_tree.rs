@@ -667,3 +667,68 @@ fn a_tree_root_that_does_not_exist_is_checked_lexically() {
     assert_eq!(reference("../x.md").resolve_in_context(&ctx).unwrap(), None);
     assert_tree_escape(reference("../../x.md").resolve_in_context(&ctx), &repo);
 }
+
+/// A request captured through a symlinked parent (macOS's `/var` against
+/// `/private/var`), then derived to the same directory's real path, still
+/// bounds relative references by the repository: a link leading out of it is
+/// rejected, and an entry inside it resolves.
+#[cfg(unix)]
+#[test]
+fn an_aliased_request_tree_still_bounds_a_cwd_spelled_by_its_real_path() {
+    let temp = TempDir::new().unwrap();
+    let real = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    write(&real.join("outside.md"), "outside");
+    write(&real.join("repo/sub/mod.md"), "inside");
+    std::os::unix::fs::symlink(real.join("outside.md"), real.join("repo/sub/escape.md")).unwrap();
+    link_dir(&real, &alias);
+    let catalog =
+        RepositoryScopeCatalog::new(alias.join("repo"), Vec::new(), Vec::new(), PackageAreaFallback::None).unwrap();
+    // The catalog knows the checkout by its alias, so the real path's own
+    // tree is a fallback: only the request tree can bound it.
+    let ctx = snapshot(&alias.join("repo/sub"), None, &[])
+        .with_repository_scope_catalog(catalog)
+        .for_trusted_external_cwd(real.join("repo/sub"));
+    assert_eq!(ctx.base_dir_origin(), &BaseDirOrigin::Fallback);
+
+    assert!(matches!(
+        reference("escape.md").resolve_in_context(&ctx),
+        Err(FileReferenceError::RelativeTreeEscape { .. })
+    ));
+    assert_eq!(
+        reference("mod.md").resolve_in_context(&ctx).unwrap(),
+        Some(real.join("repo/sub/mod.md"))
+    );
+}
+
+/// A document opened through a symlinked parent of the checkout (macOS's
+/// `/var` against `/private/var`) is inside the request's repository tree:
+/// its context validates, keeps the tree, and spells its folder the way the
+/// tree does. A folder that is really outside the checkout still escapes.
+#[cfg(unix)]
+#[test]
+fn a_source_spelled_through_an_alias_of_the_tree_is_respelled_inside_it() {
+    let temp = TempDir::new().unwrap();
+    let real = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    write(&real.join("repo/seq/sequence.yaml"), "kind: sequence");
+    write(&real.join("repo/prompts/notes.md"), "notes");
+    write(&real.join("elsewhere/doc.md"), "elsewhere");
+    link_dir(&real, &alias);
+    let request = snapshot(&real.join("repo"), None, &[]).with_repository_root(real.join("repo"));
+
+    let ctx = request.for_source(alias.join("repo/seq/sequence.yaml"));
+
+    assert!(ctx.validate().is_ok(), "{:?}", ctx.validate());
+    assert_eq!(ctx.base_dir(), real.join("repo"));
+    assert_eq!(ctx.cwd(), real.join("repo/seq"));
+    assert_eq!(
+        reference("../prompts/notes.md").resolve_in_context(&ctx).unwrap(),
+        Some(real.join("repo/prompts/notes.md"))
+    );
+    assert!(matches!(
+        reference("../../elsewhere/doc.md").resolve_in_context(&ctx),
+        Err(FileReferenceError::RelativeTreeEscape { .. })
+    ));
+    assert!(request.for_source(alias.join("elsewhere/doc.md")).validate().is_err());
+}

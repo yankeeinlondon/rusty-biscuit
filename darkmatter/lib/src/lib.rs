@@ -45,7 +45,7 @@
 //!   every callable function in the expression engine (type predicates, math,
 //!   collection operations, string predicates/mutations, date formatting/validators,
 //!   logical operators, filesystem queries). Descriptors are projected from the embedded
-//!   `darkmatter/schemas/partials/functions.yaml` catalog, one per overload with
+//!   `darkmatter/registration/partials/functions.yaml` catalog, one per overload with
 //!   its typed signature; see
 //!   [`markdown::compose::expression::expression_function_catalog()`] and
 //!   [`markdown::compose::expression::function_descriptors()`].
@@ -77,6 +77,7 @@
 //! - [`testing`] - Testing utilities for terminal output verification
 //! - [`yaml_edit`] - Text-preserving edits of plain YAML files
 
+pub mod blast_radius;
 pub mod catalog;
 pub mod config;
 pub mod diff;
@@ -91,6 +92,7 @@ pub mod prelude;
 pub mod render;
 pub mod style;
 pub mod terminal;
+pub mod user_events;
 pub mod yaml_edit;
 
 pub mod testing;

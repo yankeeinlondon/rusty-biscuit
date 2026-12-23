@@ -99,6 +99,84 @@ using `ComposeOptions::with_external_state`) is merged the same way into the
 root document: the document's keys come first, its values win by default, and keys
 only the external state holds are appended in its order.
 
+### A Caller's Live State (`with_inherited_frontmatter`)
+
+A host that calls one document from another (not by transclusion) can hand
+the called document its caller's state with
+`ComposeOptions::with_inherited_frontmatter`. The called document is the
+receiving document, so the merge is the one described above: its own values
+win, a key it leaves absent or `null` takes the caller's value at any depth of
+a mapping both hold, and the caller's extra keys are appended in the caller's
+order. Claudine uses this option for its sequence calls, `proxy`, and `prep`;
+[What a called document receives](claudine/docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives)
+shows the full precedence with worked examples.
+
+The option takes two things:
+
+- **the values**, as an ordered map;
+- **a source map** (`ValueSources`) that says, for a path into those values,
+  who wrote the value and in which file context. An entry covers everything
+  below its path until a deeper entry says otherwise, and the entry at the
+  empty path covers every value no other entry names.
+
+```rust
+let mut sources = ValueSources::new();
+// Every value is the router's, written in `router/` ...
+sources.record(vec![], ValueSource::new(SourceTier::Document, router_supplier, router_context));
+// ... except one leaf the router itself inherited from `far/`.
+sources.record(
+    vec![ValuePathSegment::Key("inputs".into()), ValuePathSegment::Key("deep".into())],
+    ValueSource::new(SourceTier::Inherited, far_supplier, far_context),
+);
+let options = options.with_inherited_frontmatter(Arc::new(values), Arc::new(sources));
+```
+
+The source map decides two things for each value the document takes:
+
+- **where a file reference resolves.** If the receiving document's schema
+  types an inherited string as a file, it resolves from the source's context.
+  A caller in `router/` passes `inputs.spec: ./spec.md`; a receiving document
+  in `tasks/` that types `inputs.spec` as a file reads `router/spec.md`,
+  while its own `inputs.notes: ./notes.md` still reads `tasks/notes.md`.
+- **what the report says.** `ComposeReport::value_winners()` returns the
+  source of every value the document did not write, by path: its tier
+  (`Inherited`, `Input`, `Invocation`, `Runtime`, `DataDefault`,
+  `SchemaDefault`), its supplier, and its file context. A value with no entry
+  is the document's own. The winner is recorded where it is chosen, so two
+  sources that supplied equal values stay distinct.
+
+A host sometimes needs the merged values without composing the document, for
+example to preview what a called document will read. `inherit_beneath` applies
+the same merge to two plain values:
+
+```rust
+use darkmatter::markdown::compose::inherit_beneath;
+use serde_json::json;
+
+let child = json!({ "topic": null, "inputs": { "notes": "./notes.md" } });
+let inherited = json!({ "topic": "auth", "inputs": { "spec": "./spec.md" } });
+
+assert_eq!(
+    inherit_beneath(&child, &inherited),
+    json!({ "topic": "auth", "inputs": { "notes": "./notes.md", "spec": "./spec.md" } }),
+);
+```
+
+Overrides, setters, and fallback values apply above and below this state
+exactly as they do without it: an override or setter replaces an inherited
+value, and a data override of `null` clears the key so that only a fallback
+can fill it. An inherited value is data, so `{{ … }}` or `$( … )` text in it
+is kept as written.
+
+`ComposeReport::isolated_keys()` returns the keys the composed document never
+passes on, which a host uses to filter the state that document sends to the
+next one. A child the receiving document transcludes is not given the
+caller's state directly. It inherits the receiving document's composed state,
+less that document's isolated keys, and a child fetched over HTTP inherits
+nothing. A string the receiving document itself inherited keeps its source in
+that child: if the child's schema is the first to type `inputs.spec` as a
+file, it still reads `router/spec.md`, beside the caller that wrote it.
+
 ### Fallback Values (`with_data_defaults`)
 
 A library caller can also pass **fallback values**, with

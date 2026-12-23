@@ -1,6 +1,8 @@
 //! Both sides of each changed source file: the bytes on disk today and the
 //! bytes the pinned base commit stored, for the paths the scanner's policy
-//! makes eligible. See [`capture_changed_sources`].
+//! makes eligible. See [`capture_changed_sources`]; a repository report
+//! captures every changed path instead, with read admission, through
+//! [`capture_repository`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -649,4 +651,212 @@ fn nested_checkout(root: &Path, native: &Path) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+/// What a caller allows and learns of the local reads a repository capture
+/// makes. [`Self::admit`] is asked before a path or listing is probed at
+/// all; a refused path is never touched and is reported as
+/// [`CapturedCurrent::Denied`]. [`Self::observe`] hears each outcome.
+pub trait LocalReadObserver: Sync {
+    /// Whether `path` (absolute, under the checkout root) may be probed.
+    fn admit(&self, path: &Path, probe: LocalProbe) -> bool {
+        let _ = (path, probe);
+        true
+    }
+
+    fn observe(&self, path: &Path, outcome: LocalReadOutcome<'_>) {
+        let _ = (path, outcome);
+    }
+}
+
+/// The observer that admits everything and records nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdmitAll;
+
+impl LocalReadObserver for AdmitAll {}
+
+/// What a capture is about to do with a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LocalProbe {
+    /// Inspect and, when it is a regular file, read it.
+    Path,
+    /// List a directory's entries.
+    Listing,
+}
+
+/// What one admitted probe found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LocalReadOutcome<'a> {
+    /// A regular file was read.
+    Read { bytes: usize },
+    /// Nothing is at the path.
+    Missing,
+    /// A directory was listed.
+    Listed { entries: usize },
+    /// The path could not be inspected or read.
+    Failed { message: &'a str },
+}
+
+/// The on-disk side of one changed path in a repository capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapturedCurrent {
+    /// Nothing is on disk at the path, or a directory replaced the file.
+    Absent,
+    /// A regular file the checkout owns.
+    Present {
+        /// The file's [`file_identity`].
+        identity: PathBuf,
+        /// The raw bytes on disk.
+        bytes: Vec<u8>,
+    },
+    /// The observer refused the path; nothing of it was probed.
+    Denied,
+    /// The path holds something that cannot supply bytes: a symbolic link
+    /// (never followed here), a link out of the checkout, or a non-regular
+    /// entry.
+    NotRegular { message: String },
+    /// The path could not be inspected or read, or this host cannot spell
+    /// it.
+    Unreadable { message: String },
+}
+
+/// The pinned base's side of one changed path in a repository capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapturedBase {
+    Absent,
+    /// A regular blob, exactly as stored.
+    Blob { bytes: Vec<u8> },
+    /// A committed symbolic link, or an object that could not be read.
+    Unreadable { message: String },
+}
+
+/// Both sides of one changed path, before any source selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryCapture {
+    pub git_path: GitPath,
+    pub current: CapturedCurrent,
+    pub base: CapturedBase,
+}
+
+/// Captures both sides of every path `checkout` reports, in Git byte order,
+/// with no source selection: a document, a fixture or a file in a language
+/// without a grammar is captured like a source.
+///
+/// Dropped are only paths that are not files on either side: a gitlink in
+/// the base, a nested checkout or independent repository on disk, and a
+/// path neither side holds. Failures never fail the capture; each is the
+/// side's [`CapturedCurrent::Unreadable`] or [`CapturedBase::Unreadable`].
+/// Every on-disk file is read once per resolved identity.
+///
+/// ## Errors
+///
+/// [`ChangeRequestError::BaseNotPinned`] for a file-only observation.
+pub fn capture_repository(
+    checkout: &ChangedCheckout,
+    tree: Option<&BaseTree>,
+    observer: &dyn LocalReadObserver,
+) -> Result<Vec<RepositoryCapture>, ChangeRequestError> {
+    checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
+    let mut reads: HashMap<PathBuf, Result<Vec<u8>, String>> = HashMap::new();
+    let mut captures = Vec::new();
+    for git_path in checkout.changed_paths() {
+        let base = match tree {
+            None => CapturedBase::Absent,
+            Some(tree) => {
+                count_base_source_read();
+                match tree.snapshot().read_git_path(git_path) {
+                    Ok(CommittedEntry::Blob { bytes, .. }) => CapturedBase::Blob { bytes },
+                    Ok(CommittedEntry::Symlink { .. }) => CapturedBase::Unreadable {
+                        message: format!("'{}' is a symbolic link in the base commit", git_path.escaped()),
+                    },
+                    Ok(CommittedEntry::Submodule { .. }) => continue,
+                    Ok(_) => CapturedBase::Absent,
+                    Err(error) => CapturedBase::Unreadable { message: error.to_string() },
+                }
+            }
+        };
+        let current = match capture_current(checkout, git_path, observer, &mut reads) {
+            Some(current) => current,
+            None => continue,
+        };
+        if current == CapturedCurrent::Absent && base == CapturedBase::Absent {
+            continue;
+        }
+        captures.push(RepositoryCapture { git_path: git_path.clone(), current, base });
+    }
+    Ok(captures)
+}
+
+/// The disk side of `git_path`, or `None` when it lies in another
+/// repository.
+fn capture_current(
+    checkout: &ChangedCheckout,
+    git_path: &GitPath,
+    observer: &dyn LocalReadObserver,
+    reads: &mut HashMap<PathBuf, Result<Vec<u8>, String>>,
+) -> Option<CapturedCurrent> {
+    let native = match git_path.to_native_path() {
+        Ok(native) => native,
+        Err(error) => return Some(CapturedCurrent::Unreadable { message: error.to_string() }),
+    };
+    let lexical = checkout.lexical_root().join(&native);
+    if !observer.admit(&lexical, LocalProbe::Path) {
+        return Some(CapturedCurrent::Denied);
+    }
+    let failed = |message: String| {
+        observer.observe(&lexical, LocalReadOutcome::Failed { message: &message });
+        Some(CapturedCurrent::Unreadable { message })
+    };
+    match nested_checkout(checkout.lexical_root(), &native) {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(message) => return failed(message),
+    }
+    let metadata = match std::fs::symlink_metadata(&lexical) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            observer.observe(&lexical, LocalReadOutcome::Missing);
+            return Some(CapturedCurrent::Absent);
+        }
+        Err(error) => return failed(error.to_string()),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_dir() {
+        return match std::fs::symlink_metadata(lexical.join(".git")) {
+            Ok(_) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                observer.observe(&lexical, LocalReadOutcome::Missing);
+                Some(CapturedCurrent::Absent)
+            }
+            Err(error) => failed(error.to_string()),
+        };
+    }
+    let not_regular = |message: &str| {
+        observer.observe(&lexical, LocalReadOutcome::Failed { message });
+        Some(CapturedCurrent::NotRegular { message: message.to_string() })
+    };
+    if file_type.is_symlink() {
+        return not_regular("is a symbolic link, which is not followed");
+    }
+    if !file_type.is_file() {
+        return not_regular("is not a regular file");
+    }
+    let target = match owned_target(&lexical, checkout.root()) {
+        Ok(Some(target)) => target,
+        Ok(None) => return not_regular("resolves outside the checkout"),
+        Err(error) => return failed(error.to_string()),
+    };
+    let read = reads.entry(target.clone()).or_insert_with(|| read_regular(&target));
+    match read {
+        Ok(bytes) => {
+            observer.observe(&lexical, LocalReadOutcome::Read { bytes: bytes.len() });
+            Some(CapturedCurrent::Present { identity: file_identity(&lexical), bytes: bytes.clone() })
+        }
+        Err(message) => {
+            let message = message.clone();
+            failed(message)
+        }
+    }
 }

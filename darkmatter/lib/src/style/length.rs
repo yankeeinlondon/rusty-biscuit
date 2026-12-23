@@ -21,6 +21,19 @@ pub enum HorizontalLengthError {
 }
 
 impl HorizontalLengthError {
+    /// The snake_case token of the refusal, for a consumer that words it
+    /// itself.
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Negative => "negative",
+            Self::MalformedPercent => "malformed_percent",
+            Self::MalformedCh => "malformed_ch",
+            Self::PercentOutOfRange(_) => "percent_range",
+            Self::UnsupportedUnit => "unsupported_unit",
+        }
+    }
+
     /// Human-readable reason. Used both as a `&'static str` for serde
     /// `Error::custom` messages and as the `reason` field on
     /// `StyleParseError::InvalidLength`.

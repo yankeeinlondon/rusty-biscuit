@@ -11,6 +11,7 @@ use crate::markdown::compose::shell_expansion::store::parse_rule_entry;
 use crate::markdown::compose::shell_expansion::types::ShellRuleEntry;
 
 use super::super::schema::ConfigScope;
+use super::error::{ConfigReason, GlobFailure, ShellRuleFailure};
 
 /// A setting's effective value and whether the file wrote it. An absent
 /// setting holds its scope's schema default and `authored` is `false`.
@@ -91,8 +92,8 @@ pub enum PermissionsSetting {
     Reference(PermissionsReference),
 }
 
-/// Why one entry is invalid; the caller locates it.
-pub(super) type EntryProblem = String;
+/// Why one entry is invalid, and its native wording; the caller locates it.
+pub(super) type EntryProblem = (ConfigReason, String);
 
 /// Checks one `file-read` entry for `scope`. `context` supplies the
 /// declared portable variables, the environment, and the repository root.
@@ -106,45 +107,69 @@ pub(super) fn file_read_entry(
         Some(rest) => (true, rest),
         None => (false, authored),
     };
+    let value = || pattern.to_string();
     if pattern.trim().is_empty() {
-        return Err("a `file-read` entry needs a pattern".to_string());
+        return Err((ConfigReason::EmptyPattern, "a `file-read` entry needs a pattern".to_string()));
     }
-    GlobReference::new([pattern]).map_err(|error| error.to_string())?;
-    let reference = FileReference::new(pattern).map_err(|error| format!("`{pattern}` is not a file reference: {error}"))?;
+    GlobReference::new([pattern])
+        .map_err(|error| (ConfigReason::InvalidGlob { value: value(), failure: GlobFailure::of(&error) }, error.to_string()))?;
+    let reference = FileReference::new(pattern).map_err(|error| {
+        (ConfigReason::NotAFileReference { value: value() }, format!("`{pattern}` is not a file reference: {error}"))
+    })?;
     match reference.class().kind {
         FileReferenceKind::Absolute => {
-            return Err(format!("`{pattern}` is an absolute path; permissions must be portable"));
+            return Err((
+                ConfigReason::AbsolutePattern { value: value() },
+                format!("`{pattern}` is an absolute path; permissions must be portable"),
+            ));
         }
         FileReferenceKind::Magic | FileReferenceKind::Vault | FileReferenceKind::Url => {
-            return Err(format!(
-                "`{pattern}` names a search or remote root; use a relative, `&`, `^`, `~/`, or `{{{{VAR}}}}` pattern"
+            return Err((
+                ConfigReason::SearchOrRemoteRoot { value: value() },
+                format!(
+                    "`{pattern}` names a search or remote root; use a relative, `&`, `^`, `~/`, or `{{{{VAR}}}}` pattern"
+                ),
             ));
         }
         FileReferenceKind::Home if scope == ConfigScope::Repository => {
-            return Err(format!("`{pattern}` reads from the home directory, which a repository cannot grant"));
+            return Err((
+                ConfigReason::HomeInRepository { value: value() },
+                format!("`{pattern}` reads from the home directory, which a repository cannot grant"),
+            ));
         }
         _ => {}
     }
     for name in reference.env_variables() {
         if !portable.contains(name) {
-            return Err(format!(
-                "`{{{{{name}}}}}` is not a declared portable variable (list it in `PORTABLE_ENV_VARIABLES`)"
+            return Err((
+                ConfigReason::UndeclaredPortableVariable { name: name.to_string() },
+                format!("`{{{{{name}}}}}` is not a declared portable variable (list it in `PORTABLE_ENV_VARIABLES`)"),
             ));
         }
     }
     if scope == ConfigScope::Repository {
         if climbs_above_start(reference.payload()) {
-            return Err(format!("`{pattern}` uses `..` to leave the repository"));
+            return Err((
+                ConfigReason::LeavesRepository { value: value() },
+                format!("`{pattern}` uses `..` to leave the repository"),
+            ));
         }
         if !reference.env_variables().is_empty() {
-            let expanded = reference
-                .interpolated_payload(context)
-                .map_err(|error| format!("`{pattern}` cannot be expanded: {error}"))?;
+            let expanded = reference.interpolated_payload(context).map_err(|error| {
+                let variable = match &error {
+                    biscuit_file::FileReferenceError::MissingEnvironmentVariable { name } => Some(name.clone()),
+                    _ => None,
+                };
+                (ConfigReason::ExpansionFailed { value: value(), variable }, format!("`{pattern}` cannot be expanded: {error}"))
+            })?;
             let inside = context
                 .repository_root()
                 .is_some_and(|root| !Path::new(&expanded).is_absolute() || Path::new(&expanded).starts_with(root));
             if !inside {
-                return Err(format!("`{pattern}` expands to `{expanded}`, outside the repository"));
+                return Err((
+                    ConfigReason::ExpandsOutsideRepository { value: value(), expanded: expanded.clone() },
+                    format!("`{pattern}` expands to `{expanded}`, outside the repository"),
+                ));
             }
         }
     }
@@ -158,13 +183,28 @@ pub(super) fn shell_command_entry(authored: &str) -> Result<ShellCommandEntry, E
         None => (false, authored.trim()),
     };
     if rule.is_empty() {
-        return Err("a `shell-commands` entry needs a rule".to_string());
+        return Err((ConfigReason::EmptyShellRule, "a `shell-commands` entry needs a rule".to_string()));
     }
-    let parsed = parse_rule_entry(rule)?;
+    let parsed = parse_rule_entry(rule).map_err(|message| {
+        let value = rule.to_string();
+        // The form is read from the rule itself, and a refused shape is
+        // parsed again for the typed rule it breaks.
+        let reason = match rule.split_once(char::is_whitespace) {
+            Some(("template", shape)) if !shape.trim().is_empty() => {
+                let refused = crate::markdown::compose::shell_expansion::template::TemplateShape::parse_rule(shape.trim()).err();
+                let shape = super::error::TemplateShapeFault::of(refused.as_ref());
+                ConfigReason::InvalidShellRule { value, failure: ShellRuleFailure::TemplateShape { shape } }
+            }
+            None if matches!(rule, "exact" | "prefix" | "template") => ConfigReason::NoCommand { value },
+            Some(("exact" | "prefix" | "template", _)) => ConfigReason::NoCommand { value },
+            _ => ConfigReason::InvalidShellRule { value, failure: ShellRuleFailure::UnknownForm },
+        };
+        (reason, message)
+    })?;
     if let ShellRuleEntry::Exact(command) | ShellRuleEntry::Prefix(command) = &parsed
         && command.trim().is_empty()
     {
-        return Err(format!("`{rule}` names no command"));
+        return Err((ConfigReason::NoCommand { value: rule.to_string() }, format!("`{rule}` names no command")));
     }
     Ok(ShellCommandEntry { authored: authored.to_string(), exclude, rule: parsed })
 }
@@ -175,17 +215,22 @@ pub(super) fn permissions_reference(
     declared_in: &Path,
     scope: ConfigScope,
 ) -> Result<PermissionsReference, EntryProblem> {
+    let value = || reference.to_string();
     if reference.trim().is_empty() {
-        return Err("the `permissions` reference is blank".to_string());
+        return Err((ConfigReason::BlankReference, "the `permissions` reference is blank".to_string()));
     }
-    let parsed =
-        FileReference::new(reference).map_err(|error| format!("`{reference}` is not a file reference: {error}"))?;
+    let parsed = FileReference::new(reference).map_err(|error| {
+        (ConfigReason::NotAFileReference { value: value() }, format!("`{reference}` is not a file reference: {error}"))
+    })?;
     let kind = parsed.class().kind;
     if kind == FileReferenceKind::Url {
-        return Err(format!("`{reference}` is remote; the permissions block must be a local file"));
+        return Err((
+            ConfigReason::RemoteReference { value: value() },
+            format!("`{reference}` is remote; the permissions block must be a local file"),
+        ));
     }
     if parsed.class().recursive {
-        return Err(format!("`{reference}` must name one file"));
+        return Err((ConfigReason::RecursiveReference { value: value() }, format!("`{reference}` must name one file")));
     }
     if scope == ConfigScope::Repository {
         let leaves = matches!(
@@ -194,7 +239,10 @@ pub(super) fn permissions_reference(
         ) || !parsed.env_variables().is_empty()
             || climbs_above_start(parsed.payload());
         if leaves {
-            return Err(format!("`{reference}` must name a file inside the repository"));
+            return Err((
+                ConfigReason::ReferenceOutsideRepository { value: value() },
+                format!("`{reference}` must name a file inside the repository"),
+            ));
         }
     }
     let base_dir = declared_in.parent().map(Path::to_path_buf).unwrap_or_default();

@@ -22,7 +22,7 @@ use darkmatter::markdown::compose::target_chain::TargetSelection;
 use darkmatter::markdown::compose::directive_targets::{
     TargetNullability, analyze_directive_targets,
 };
-use darkmatter::markdown::compose::expression::{DeclaredTypes, ExpressionFinder, SpannedExpr, TypeScope};
+use darkmatter::markdown::compose::expression::{DeclaredTypes, ExpressionFinder, SpannedExpr, TypeScope, reserved_root_descriptors};
 use darkmatter::markdown::compose::{
     FRONTMATTER_SHELL_SUFFIXES, FrontmatterShellValue, describe_suffix,
     parse_frontmatter_shell_suffixes, parse_frontmatter_shell_value_spanned,
@@ -30,6 +30,8 @@ use darkmatter::markdown::compose::{
 use darkmatter::markdown::extract_frontmatter_block;
 use darkmatter::markdown::language_grammar::LanguageGrammar;
 use darkmatter::markdown::span::SourceSpan;
+use darkmatter::user_events::inspection::EventTypeCatalog;
+use darkmatter::user_events::interpolation::{UndefinedValue, ValueSite};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic, DiagnosticRelatedInformation,
     DiagnosticSeverity, DocumentLink, Documentation, FoldingRange, Hover, HoverContents, Location,
@@ -53,6 +55,10 @@ use crate::workspace::file_path_to_uri;
 
 /// Directive-name, directive-option, and interpolation completions.
 pub fn completion(ctx: &DocumentContext, offset: usize) -> Vec<CompletionItem> {
+    if crate::overlay::schema::user_event_template_prefix(ctx).is_some() {
+        if offset < body_base(ctx.text) { return Vec::new(); }
+        return frontmatter::user_event_template_completion(ctx, offset).unwrap_or_default();
+    }
     // A type-definition string argument completes as a type definition; in
     // frontmatter the frontmatter provider offers those items.
     if let Some(items) = type_definition_argument::completion(ctx, offset, Site::Body) {
@@ -504,6 +510,19 @@ pub(crate) fn with_site_scope<R>(
     offset: Option<usize>,
     analyze: impl FnOnce(&TypeScope<'_>) -> R,
 ) -> R {
+    if let Some(prefix) = crate::overlay::schema::user_event_template_prefix(ctx)
+        && let Ok(prepared) = darkmatter::user_events::template::PreparedTemplate::parse_declaration(&prefix, ctx.text)
+    {
+        let root = prepared.expression_root();
+        let declared = DeclaredTypes::new(Some(&root));
+        // Claudine reports every active code, so its index types any cause.
+        let declared = EventTypeCatalog::builtin("claudine").map_or(declared, |catalog| declared.with_template_causes(catalog));
+        let unguarded = TypeScope::unguarded(&declared);
+        return analyze(&match offset {
+            Some(offset) => collections::scopes(ctx.text).scope_at(unguarded, offset),
+            None => unguarded,
+        });
+    }
     let empty_frontmatter = serde_json::Value::Object(serde_json::Map::new());
     let bundle = ctx.overlay.and_then(|overlay| overlay.bundle());
     let static_frontmatter = bundle
@@ -542,6 +561,7 @@ pub(crate) fn with_site_scopes<R>(
     let projected = presentation
         .as_ref()
         .map(|overlay| DocumentContext {
+            events: None,
             overlay: Some(overlay),
             host: ctx.host.as_ref().map(crate::overlay::hosts::HostView::presentation),
             ..*ctx
@@ -714,7 +734,7 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
 }
 
 /// A bare interpolation variable's frontmatter-key declaration location, or
-/// where the `current` or host-global member under the cursor is declared.
+/// where the global or member under the cursor is declared.
 fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
     let body_base = body_base(ctx.text);
     let interpolation = expressions::interpolation_at(ctx.text, body_base, offset)?;
@@ -727,49 +747,79 @@ fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Loca
         if expressions::current_member_path(&name).is_some() {
             return current_member_definition(ctx, &name);
         }
-        if let Some(location) = host_global_definition(ctx, &name) {
+        if let Some(location) = host_global_definition(ctx, &name).or_else(|| built_in_global_definition(ctx, &name)) {
             return Some(location);
         }
     }
     let name = expressions::root_identifier(&expr)?;
-    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
-    let entry = ast.entry_by_dotted(&name)?;
-    let range = ctx.source_map.byte_range_to_lsp(entry.key_span.clone()?)?;
-    Some(Location::new(ctx.uri.clone(), range))
+    property_key_location(ctx, &name)
 }
 
 /// Where the `current` member `name` (`current.<member>…`) is declared under
 /// the document's selected host: an extension member at its key in the
-/// installed namespace file, a built-in member at its key in the shipped
-/// context type when the document's repository holds that file. `None` for a
-/// member the catalog does not admit, or a built-in member outside such a
-/// checkout (its hover names the shipped path). Reads no schema file: the
-/// positions are the registration's and the compiled-in partial's.
+/// installed namespace file, a built-in member where
+/// [`built_in_location`] finds it. `None` for a member the catalog does not
+/// admit, or a built-in member outside a matching checkout.
 pub(crate) fn current_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
-    use darkmatter::markdown::schemas::catalog::{CURRENT_BASE_PATH, CurrentMemberOrigin, GlobalCatalog, current_base_position};
+    use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 
     let member = expressions::current_member_path(name)?.split('.').next()?;
     let catalog = call_check::host_catalog(ctx).unwrap_or_else(|| GlobalCatalog::darkmatter());
-    let (path, line, column) = match catalog.current_member(member)?.origin {
+    match catalog.current_member(member)?.origin {
         CurrentMemberOrigin::Extension => {
             let view = ctx.host_view();
             let darkmatter::config::registration::HostSelection::Registered(profile) = view.selection() else {
                 return None;
             };
-            let namespace = profile.namespace(darkmatter::markdown::schemas::catalog::CURRENT_ROOT)?;
+            let namespace = profile.namespace(CURRENT_ROOT)?;
             let at = namespace.members.iter().find(|(key, _)| key == member)?.1.clone()?;
-            (namespace.location.clone(), at.line, at.column)
+            declaration_location(&namespace.location, at.line, at.column, member)
         }
-        CurrentMemberOrigin::Base => {
-            let (line, column) = current_base_position(member)?;
-            let path = ctx.file_context().ok()?.repository_root()?.join(CURRENT_BASE_PATH);
-            if !path.is_file() {
-                return None;
-            }
-            (path, line, column)
+        CurrentMemberOrigin::Base => built_in_location(ctx, expressions::built_in_declaration(CURRENT_ROOT, Some(member))?),
+    }
+}
+
+/// Where the built-in global or member `name` reads (`ctx`, `err.code`) is
+/// declared, when [`built_in_location`] finds its file. A document property
+/// the name reads instead is located in the document (`fm.<key>` it sets) or
+/// nowhere (`fm.<key>` its own schema types, or an `err` or `timing` key of
+/// its own, which those roots shadow only inside an event).
+fn built_in_global_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    let mut segments = name.split('.');
+    let (root, member) = (segments.next()?, segments.next());
+    let declaration = expressions::built_in_declaration(root, member)?;
+    if !reserved_root_descriptors().iter().any(|reserved| reserved.name == root)
+        && property_key_location(ctx, root).is_some()
+    {
+        return None;
+    }
+    if let Some(member) = member.filter(|_| root == expressions::document_root().name) {
+        if let Some(location) = property_key_location(ctx, member) {
+            return Some(location);
         }
-    };
-    declaration_location(&path, line, column, member)
+        let origin = ctx.overlay.and_then(|overlay| overlay.bundle()).and_then(|bundle| bundle.effective.origins.get(member));
+        if origin.is_some_and(|origin| origin.kind != simplified_schema::SchemaOriginKind::Baseline) {
+            return None;
+        }
+    }
+    built_in_location(ctx, declaration)
+}
+
+/// Where the document's frontmatter sets the dotted property `name`.
+fn property_key_location(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
+    let entry = ast.entry_by_dotted(name)?;
+    let range = ctx.source_map.byte_range_to_lsp(entry.key_span.clone()?)?;
+    Some(Location::new(ctx.uri.clone(), range))
+}
+
+/// `declaration`'s place in the document's repository, when that repository
+/// holds a matching copy of the file Darkmatter was compiled from
+/// ([`DocumentContext::shipped_checkout_copy`]).
+fn built_in_location(ctx: &DocumentContext, declaration: expressions::BuiltInDeclaration<'_>) -> Option<Location> {
+    let expressions::BuiltInDeclaration { source, line, column, label } = declaration;
+    let path = ctx.shipped_checkout_copy(std::path::Path::new(source))?;
+    declaration_location(&path, line, column, label)
 }
 
 /// Where the host global or member `name` reads (`seq`, `seq.index`) is
@@ -800,14 +850,15 @@ fn declaration_location(path: &Path, line: usize, column: usize, label: &str) ->
 }
 
 /// Where the member the dotted read `name` selects is declared: a `current`
-/// member ([`current_member_definition`]) or a host global
-/// ([`host_global_definition`]). The one lookup body and frontmatter
+/// member ([`current_member_definition`]), a host global
+/// ([`host_global_definition`]), or a built-in one
+/// ([`built_in_global_definition`]). The one lookup body and frontmatter
 /// expressions share.
 pub(crate) fn expression_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
     if expressions::current_member_path(name).is_some() {
         return current_member_definition(ctx, name);
     }
-    host_global_definition(ctx, name)
+    host_global_definition(ctx, name).or_else(|| built_in_global_definition(ctx, name))
 }
 
 /// Document links for `::file`/`::code`/`::toc-linking` targets and
@@ -907,6 +958,9 @@ pub fn folding_ranges(ctx: &DocumentContext) -> Vec<FoldingRange> {
 
 /// All Layer-3 DSL diagnostics for the document.
 pub fn diagnostics(ctx: &DocumentContext) -> Vec<Diagnostic> {
+    if crate::overlay::schema::user_event_template_prefix(ctx).is_some() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let view = ctx.host_view();
     let _host_functions = enter_view_functions(&view);
@@ -942,13 +996,11 @@ fn unknown_directive_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic
                 let start = offset + indent;
                 let span = start..start + keyword.len();
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                    out.push(diagnostic(
-                        range,
-                        DiagnosticSeverity::WARNING,
-                        code::DIRECTIVE_UNKNOWN,
-                        source::COMPOSE,
-                        format!("unknown directive `{keyword}`"),
-                    ));
+                    let found = diagnostic(range, DiagnosticSeverity::WARNING, code::DIRECTIVE_UNKNOWN, source::COMPOSE,
+                        format!("unknown directive `{keyword}`"));
+                    out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/unknown", serde_json::json!({
+                        "reason": "unknown_directive", "name": keyword,
+                    })));
                 }
             }
         }
@@ -960,15 +1012,16 @@ fn unknown_directive_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic
 /// options whose value composition would reject.
 fn malformed_option_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     for directive in directives::directives(ctx.text) {
-        for (span, reason) in directives::invalid_interpolate_options(ctx.text, &directive) {
+        for (span, reason, value) in directives::invalid_interpolate_options(ctx.text, &directive) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                out.push(diagnostic(
-                    range,
-                    DiagnosticSeverity::ERROR,
-                    code::DIRECTIVE_INVALID_OPTION_VALUE,
-                    source::COMPOSE,
-                    reason,
-                ));
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, code::DIRECTIVE_INVALID_OPTION_VALUE, source::COMPOSE, reason);
+                let mut detail = serde_json::json!({"reason": "missing_value", "option": "interpolate"});
+                if let Some(value) = value {
+                    detail["reason"] = "invalid_value".into();
+                    detail["value"] = value.into();
+                }
+                if let Some(info) = directives::info_for(directive.kind) { detail["directive"] = info.keyword.into(); }
+                out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/invalid-option", detail));
             }
         }
         for option in &directive.options {
@@ -976,17 +1029,12 @@ fn malformed_option_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>
                 continue;
             }
             if let Some(range) = ctx.source_map.byte_range_to_lsp(option.key.span.clone()) {
-                out.push(diagnostic(
-                    range,
-                    DiagnosticSeverity::WARNING,
-                    code::DIRECTIVE_MALFORMED_OPTION,
-                    source::COMPOSE,
-                    format!(
-                        "`{}` is not a recognized option for `{}`",
-                        option.key.value,
-                        directives::info_for(directive.kind).map_or("", |info| info.keyword)
-                    ),
-                ));
+                let keyword = directives::info_for(directive.kind).map_or("", |info| info.keyword);
+                let found = diagnostic(range, DiagnosticSeverity::WARNING, code::DIRECTIVE_MALFORMED_OPTION, source::COMPOSE,
+                    format!("`{}` is not a recognized option for `{keyword}`", option.key.value));
+                out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/invalid-option", serde_json::json!({
+                    "reason": "unknown_option", "option": option.key.value, "directive": keyword,
+                })));
             }
         }
     }
@@ -997,6 +1045,13 @@ fn block_pairing_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     use darkmatter::markdown::compose::directives_api::BlockScanError;
     let Err(error) = directives::blocks(ctx.text) else {
         return;
+    };
+    let (classification, mut detail) = match &error {
+        BlockScanError::UnmatchedEnd { .. } => ("directive/unopened", serde_json::json!({"reason": "unmatched_end", "directive": "end-block"})),
+        BlockScanError::UnterminatedBlock { opening_text, .. } => ("directive/unclosed",
+            serde_json::json!({"reason": "unterminated_block", "directive": "block", "opening": opening_text})),
+        BlockScanError::TrailingContent { content, .. } => ("directive/malformed",
+            serde_json::json!({"reason": "trailing_content", "directive": "end-block", "value": content})),
     };
     let (line, message, code_value) = match error {
         BlockScanError::UnmatchedEnd { line } => {
@@ -1013,28 +1068,24 @@ fn block_pairing_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             code::DIRECTIVE_UNMATCHED_END,
         ),
     };
-    out.push(diagnostic(
-        line_range(line),
-        DiagnosticSeverity::ERROR,
-        code_value,
-        source::COMPOSE,
-        message,
-    ));
+    let found = diagnostic(line_range(line), DiagnosticSeverity::ERROR, code_value, source::COMPOSE, message);
+    if detail["directive"] == "block" && detail["opening"].as_str().is_some_and(|opening| opening.trim_start().starts_with("::shell-block")) {
+        detail["directive"] = "shell-block".into();
+    }
+    out.push(crate::diagnostics::document_events::attach(ctx, found, classification, detail));
 }
 
 /// Structurally malformed `::disclosure` triples.
 fn disclosure_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     use darkmatter::markdown::MarkdownError;
-    if let Err(MarkdownError::MalformedDisclosure { reason, range }) = directives::disclosures(ctx.text)
+    if let Err(MarkdownError::MalformedDisclosure { reason, range, failure }) = directives::disclosures(ctx.text)
         && let Some(lsp_range) = ctx.source_map.byte_range_to_lsp(range)
     {
-        out.push(diagnostic(
-            lsp_range,
-            DiagnosticSeverity::ERROR,
-            code::DIRECTIVE_MALFORMED_DISCLOSURE,
-            source::COMPOSE,
-            format!("malformed disclosure: {reason}"),
-        ));
+        let found = diagnostic(lsp_range, DiagnosticSeverity::ERROR, code::DIRECTIVE_MALFORMED_DISCLOSURE, source::COMPOSE,
+            format!("malformed disclosure: {reason}"));
+        out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/malformed", failure.with_facts(serde_json::json!({
+            "reason": "malformed_disclosure", "directive": "disclosure",
+        }))));
     }
 }
 
@@ -1063,17 +1114,11 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             let keyword = directives::info_for(analysis.kind)
                 .map(|info| info.keyword)
                 .unwrap_or("directive");
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::WARNING,
-                code::TRANSCLUSION_NULLABLE_TARGET,
-                source::COMPOSE,
-                format!(
-                    "`{}` may be null here; a null `{keyword}` target transcludes nothing. Guard with `::block when=\"file_exists({})\"`, bind a non-null value, or make the parameter required.",
-                    root.as_str(),
-                    root.as_str(),
-                ),
-            ));
+            let found = diagnostic(range, DiagnosticSeverity::WARNING, code::TRANSCLUSION_NULLABLE_TARGET, source::COMPOSE,
+                format!("`{}` may be null here; a null `{keyword}` target transcludes nothing. Guard with `::block when=\"file_exists({})\"`, bind a non-null value, or make the parameter required.", root.as_str(), root.as_str()));
+            out.push(crate::diagnostics::document_events::attach(ctx, found, "transclude/missing", serde_json::json!({
+                "reason": "nullable_target", "name": root.as_str(), "directive": keyword.trim_start_matches("::"),
+            })));
         }
     }
 
@@ -1115,7 +1160,19 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
                 ),
             );
             broken.data = Some(resolution_failure_data(failure));
-            out.push(broken);
+            let classification = match failure {
+                biscuit_file::ResolutionFailure::InvalidReference => "transclude/malformed-path",
+                biscuit_file::ResolutionFailure::MissingContext => "transclude/not-ready",
+                biscuit_file::ResolutionFailure::NoMatch => "transclude/missing-file",
+                biscuit_file::ResolutionFailure::Io => "transclude/not-readable",
+                biscuit_file::ResolutionFailure::UnsupportedRemote => "transclude/not-approved/non-interactive",
+            };
+            let mut detail = serde_json::json!({
+                "reason": "unresolved_target", "reference": target.value, "targets": alternatives,
+                "failure": darkmatter::markdown::errors::resolution_failure_name(failure), "directive": directive.kind.keyword().trim_start_matches("::"),
+            });
+            if failure.glob_hint(alternatives.first().map_or("", String::as_str)).is_some() { detail["literal_glob"] = true.into(); }
+            out.push(crate::diagnostics::document_events::attach(ctx, broken, classification, detail));
         }
     }
 
@@ -1138,7 +1195,7 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             .next()
             .and_then(|(_, node)| ctx.source_map.byte_range_to_lsp(node.span.clone()))
             .unwrap_or_else(|| line_range(1));
-        out.push(Diagnostic {
+        let found = Diagnostic {
             range,
             severity: Some(DiagnosticSeverity::ERROR),
             code: Some(NumberOrString::String(code::TRANSCLUSION_CYCLE.to_string())),
@@ -1146,7 +1203,12 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             message: "transclusion cycle detected".to_string(),
             related_information: Some(related),
             ..Default::default()
-        });
+        };
+        let chain = darkmatter::user_events::document_reference::cycle_chain(
+            cycle.iter().filter_map(|&doc| ctx.graph.document(doc)).map(|record| record.path.as_path()));
+        out.push(crate::diagnostics::document_events::attach(ctx, found, "transclude/cycle", serde_json::json!({
+            "reason": "cycle_detected", "chain": chain,
+        })));
     }
 }
 
@@ -1172,13 +1234,13 @@ fn expression_diagnostics(
     let unguarded = TypeScope::unguarded(&declared);
     let guards = collections::scopes(ctx.text);
     let strict = ctx.config.expressions.strict;
-    let calls = |expr: &SpannedExpr, text: &str, at: usize, project: &dyn Fn(SourceSpan) -> SourceSpan| {
+    let calls = |expr: &SpannedExpr, text: &str, at: usize, value_site: ValueSite, project: &dyn Fn(SourceSpan) -> SourceSpan| {
         let site = guards.scope_at(unguarded.clone(), at);
         call_check::call_diagnostics(expr, text, &site, strict)
             .into_iter()
             .filter_map(|found| {
                 let range = ctx.source_map.byte_range_to_lsp(project(found.span.clone()))?;
-                Some(call_check::lsp_diagnostic(range, source::COMPOSE, found))
+                Some(call_check::lsp_diagnostic(ctx, range, source::COMPOSE, found, value_site))
             })
             .collect::<Vec<_>>()
     };
@@ -1205,10 +1267,20 @@ fn expression_diagnostics(
                 Some(2) if authored.get(1..authored.len() - 1) == Some(value.value.as_str()) => Some(value.span.start + 1),
                 _ => None,
             };
-            out.extend(calls(&expr, &value.value, directive.span.start, &|span: SourceSpan| match base {
+            out.extend(calls(&expr, &value.value, directive.span.start, ValueSite::Condition, &|span: SourceSpan| match base {
                 Some(base) => base + span.start..base + span.end,
                 None => value.span.clone(),
             }));
+            if let (Some(known), Some(view)) = (&known_roots, &view) {
+                let site = guards.scope_at(unguarded.clone(), directive.span.start);
+                for finding in known.findings_in(view, &expr, &value.value, expressions::parse, None, Some(&site)) {
+                    let span = finding_span(&finding);
+                    let doc_span = base.map_or_else(|| value.span.clone(), |base| base + span.start..base + span.end);
+                    if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
+                        out.push(undeclared_property_diagnostic(ctx, range, source::COMPOSE, &finding, ValueSite::Condition));
+                    }
+                }
+            }
         }
     }
     collections_provider::diagnostics(ctx, view.as_ref(), &declared, strict, out);
@@ -1220,29 +1292,29 @@ fn expression_diagnostics(
                 let at = (interpolation.inner.start + error.position).min(interpolation.inner.end);
                 let span = at..interpolation.inner.end.max(at);
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                    out.push(diagnostic(
-                        range,
-                        DiagnosticSeverity::WARNING,
-                        error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED),
-                        source::COMPOSE,
+                    let found = diagnostic(
+                        range, DiagnosticSeverity::WARNING,
+                        error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED), source::COMPOSE,
                         format!("malformed expression: {}", error.message),
-                    ));
+                    );
+                    out.push(crate::diagnostics::document_events::attach(ctx, found, "expression/malformed",
+                        darkmatter::markdown::compose::directive_failure::with_syntax_facts(&error.failure, serde_json::json!({
+                            "reason": "parse", "expression": interpolation.text,
+                        }))));
                 }
             }
             Ok(expr) => {
                 let base = interpolation.inner.start;
-                out.extend(calls(&expr, &interpolation.text, base, &|span: SourceSpan| base + span.start..base + span.end));
+                out.extend(calls(&expr, &interpolation.text, base, ValueSite::Interpolation, &|span: SourceSpan| base + span.start..base + span.end));
                 for (name, span) in expressions::unknown_function_calls(&expr, &interpolation.text) {
                     if let Some(range) =
                         ctx.source_map.byte_range_to_lsp(base + span.start..base + span.end)
                     {
-                        out.push(diagnostic(
-                            range,
-                            DiagnosticSeverity::ERROR,
-                            code::EXPRESSION_UNKNOWN_FUNCTION,
-                            source::COMPOSE,
+                        let found = diagnostic(
+                            range, DiagnosticSeverity::ERROR, code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
                             expressions::unknown_function_message(&name),
-                        ));
+                        );
+                        out.push(crate::diagnostics::document_events::unknown_function(ctx, found, &name));
                     }
                 }
                 let (Some(known_roots), Some(view)) = (&known_roots, &view) else {
@@ -1263,7 +1335,7 @@ fn expression_diagnostics(
                     if let Some(range) =
                         ctx.source_map.byte_range_to_lsp(base + span.start..base + span.end)
                     {
-                        out.push(undeclared_property_diagnostic(range, source::COMPOSE, &finding));
+                        out.push(undeclared_property_diagnostic(ctx, range, source::COMPOSE, &finding, ValueSite::Interpolation));
                     }
                 }
             }
@@ -1386,9 +1458,11 @@ pub(crate) fn finding_span(finding: &expressions::UndeclaredPropertyFinding) -> 
 /// the compose runtime uses for the same condition. A proven dash-separated-key
 /// fix rides in `data` as a [`expressions::KeyReferenceFix`].
 pub(crate) fn undeclared_property_diagnostic(
+    ctx: &DocumentContext,
     range: Range,
     source_value: &str,
     finding: &expressions::UndeclaredPropertyFinding,
+    site: ValueSite,
 ) -> Diagnostic {
     let data = match finding {
         expressions::UndeclaredPropertyFinding::DashSeparatedKey { fix: Some(fix), .. } => {
@@ -1396,7 +1470,7 @@ pub(crate) fn undeclared_property_diagnostic(
         }
         _ => None,
     };
-    Diagnostic {
+    let legacy = Diagnostic {
         data,
         ..diagnostic(
             range,
@@ -1405,7 +1479,15 @@ pub(crate) fn undeclared_property_diagnostic(
             source_value,
             expressions::undeclared_property_message(finding),
         )
-    }
+    };
+    let (name, suggestion) = match finding {
+        expressions::UndeclaredPropertyFinding::Property { root, .. } => (root.clone(), None),
+        expressions::UndeclaredPropertyFinding::DashSeparatedKey { authored, key, .. } => (authored.clone(), Some(key.clone())),
+    };
+    crate::diagnostics::user_events::attach(ctx, range, legacy, UndefinedValue {
+        name, suggestion, member: None, declared_type: None, site,
+        consequence: None, certain: false,
+    })
 }
 
 /// Shell commands the built-in blacklist disallows (`::shell`,
@@ -1423,13 +1505,7 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(reason) = shell::builtin_refusal(&parsed)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(command.span.clone())
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, &command.value, &reason));
         }
     }
 
@@ -1438,26 +1514,19 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
         if let Err(error) = parse_frontmatter_shell_suffixes(&ctx.text[tail.clone()], tail.start)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(error.span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SHELL_INVALID_SUFFIX,
-                source::COMPOSE,
-                error.message,
-            ));
+            let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SHELL_INVALID_SUFFIX, source::COMPOSE, error.message.clone());
+            let mut detail = serde_json::json!({"reason": "invalid_suffix", "suffix_failure": error.rule.token()});
+            for (name, fact) in [("suffix", error.suffix), ("other_suffix", error.other)] {
+                if let Some(fact) = fact { detail[name] = fact.into(); }
+            }
+            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed", detail));
         }
         let command = &ctx.text[shift_span(&parsed.inner_span, value_span.start)];
-        if let Some(command) = shell::parse_command(command)
-            && let Some(reason) = shell::builtin_refusal(&command)
+        if let Some(parsed_command) = shell::parse_command(command)
+            && let Some(reason) = shell::builtin_refusal(&parsed_command)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(value_span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, command, &reason));
         }
     }
 
@@ -1469,15 +1538,17 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(reason) = shell::builtin_refusal(&parsed)
             && let Some(range) = ctx.source_map.byte_range_to_lsp(span)
         {
-            out.push(diagnostic(
-                range,
-                DiagnosticSeverity::ERROR,
-                code::SECURITY_DISALLOWED_COMMAND,
-                source::SECURITY,
-                format!("disallowed command: {reason}"),
-            ));
+            out.push(blocked_shell_diagnostic(ctx, range, &command, &reason));
         }
     }
+}
+
+fn blocked_shell_diagnostic(ctx: &DocumentContext, range: Range, command: &str, reason: &str) -> Diagnostic {
+    let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SECURITY_DISALLOWED_COMMAND, source::SECURITY,
+        format!("disallowed command: {reason}"));
+    crate::diagnostics::document_events::attach(ctx, found, "shell/not-approved/rejected", serde_json::json!({
+        "reason": "blacklisted", "command": command,
+    }))
 }
 
 /// Fenced-code info strings whose language token no grammar recognizes.
@@ -1503,16 +1574,14 @@ fn fence_language_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) 
                 let span = token_offset..token_offset + token.len();
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
                     let mut message = format!("unknown fenced-code language `{token}`");
-                    if let Some(suggestion) = nearest_language(token) {
+                    let suggestion = nearest_language(token);
+                    if let Some(suggestion) = &suggestion {
                         message.push_str(&format!(" — did you mean `{suggestion}`?"));
                     }
-                    out.push(diagnostic(
-                        range,
-                        DiagnosticSeverity::WARNING,
-                        code::FENCE_UNKNOWN_LANGUAGE,
-                        source::COMPOSE,
-                        message,
-                    ));
+                    let found = diagnostic(range, DiagnosticSeverity::WARNING, code::FENCE_UNKNOWN_LANGUAGE, source::COMPOSE, message);
+                    let mut detail = serde_json::json!({"reason": "unknown_language", "name": token});
+                    if let Some(suggestion) = suggestion { detail["suggestions"] = serde_json::json!([suggestion]); }
+                    out.push(crate::diagnostics::document_events::attach(ctx, found, "code-block/unknown", detail));
                 }
             }
         }
@@ -1908,8 +1977,10 @@ mod tests {
         assert!(markdown.contains(&block));
         // The interpolation-specific passive note follows the block, and the
         // hover carries no captured value — `ctx.*` is never evaluated here.
-        assert!(markdown
-            .ends_with("The `ctx` variable is evaluated at _compose_ time (rather than now)."));
+        assert!(markdown.ends_with(
+            "The `ctx` variable is evaluated at _compose_ time (rather than now). \
+             Declared in `darkmatter/registration/partials/context-variables.yaml`."
+        ));
         assert!(!markdown.contains("Static value"));
     }
 
@@ -2274,10 +2345,12 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         };
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -2363,10 +2436,12 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         };
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path,
             text,
@@ -2443,6 +2518,7 @@ mod tests {
             supports_selection_range: false,
             supports_linked_editing: false,
             supports_work_done_progress: false,
+            hover_format: lsp_types::MarkupKind::Markdown,
             hover_media: HoverMediaProfile::default(),
             helix_one_char_selection_is_empty: false,
         }
@@ -2462,6 +2538,7 @@ mod tests {
         let config = DmlsConfig::default();
         let profile = bare_profile();
         let ctx = DocumentContext {
+            events: None,
             uri: &uri,
             path: Path::new("/t.md"),
             text,

@@ -25,27 +25,29 @@ expression: envelope
       ]
     },
     {
-      "code": "composition.agent_conditional_set",
-      "severity": "warning",
-      "message": "This task relies on a runtime set to supply its agent.",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "source_path": "/work/seq.yaml",
-        "property": "sequence[1]"
-      },
-      "hint": "Supply an agent in the caller or target document.",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
+      "severity": "warn",
+      "app": "claudine",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "run",
           "property": "sequence[1]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "conditional_set",
+        "property": "sequence[1]",
+        "certain": false
+      },
+      "title": "Agent Selection Is Missing",
+      "message": "This task relies on a `set` that runs later to supply `sequence[1]`, so its agent is unknown until then. Supply an agent in the caller or in the task's target document."
     },
     {
       "code": "dm.check.not_checked",

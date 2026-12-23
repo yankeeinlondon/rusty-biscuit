@@ -9,7 +9,7 @@ use super::helpers::{assert_contains_all, render, test_ctx_lines};
 
 #[test]
 fn parse_directive_shows_line_and_syntax_hint() {
-    let err = ReferenceError::ParseDirective {
+    let err = ReferenceError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         ctx: Box::new(test_ctx_lines(8, "docs/root.md")),
         line: 5,
         message: "unexpected end".into(),
