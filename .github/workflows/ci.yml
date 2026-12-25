@@ -669,9 +669,10 @@ jobs:
           set -euo pipefail
           echo "::warning title=CI planner::main has no planner pin, so this run is planned by the planner built from its own checkout"
           rustup show
-          cargo build --locked -p ci-planner-cli --bin ci-planner --target-dir "$RUNNER_TEMP/planner-build"
-          "$RUNNER_TEMP/planner-build/debug/ci-planner" --version
-          echo "BISCUIT_CI_PLANNER=$RUNNER_TEMP/planner-build/debug/ci-planner" >>"$GITHUB_ENV"
+          # Unoptimized, planning a large pull request takes minutes longer than the build saves.
+          cargo build --locked --release -p ci-planner-cli --bin ci-planner --target-dir "$RUNNER_TEMP/planner-build"
+          "$RUNNER_TEMP/planner-build/release/ci-planner" --version
+          echo "BISCUIT_CI_PLANNER=$RUNNER_TEMP/planner-build/release/ci-planner" >>"$GITHUB_ENV"
 
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
