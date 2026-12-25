@@ -30,7 +30,6 @@ A few more recipes are useful before pushing:
 | `just sanity` | A fast subset of the library and binary tests |
 | `just doctest` | The examples in the Rust API docs |
 | `just bench` | Criterion benchmarks for symbol extraction |
-| `just all` | `sanity`, `lint`, `doctest`, `test` and `test-l2`, in that order |
 
 ## Test levels
 
