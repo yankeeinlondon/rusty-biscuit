@@ -24,7 +24,7 @@ mod supervisor;
 mod watch;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -143,6 +143,24 @@ pub struct ShutdownReport {
     pub unsaved: u64,
 }
 
+/// What the writer has done since the engine started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Activity {
+    /// Messages stored.
+    pub stored: u64,
+    /// Messages dropped because they were over a size limit.
+    pub oversize: u64,
+    /// How long the latest batch took to commit.
+    pub commit_time: Duration,
+}
+
+#[derive(Default)]
+struct ActivityCounters {
+    stored: AtomicU64,
+    oversize: AtomicU64,
+    commit_micros: AtomicU64,
+}
+
 /// Everything the tasks and the handles share.
 struct Shared {
     profiles: Vec<ProfileState>,
@@ -156,6 +174,7 @@ struct Shared {
     fault: Mutex<Option<Error>>,
     /// In microseconds; negative before the first commit of this run.
     last_commit: AtomicI64,
+    activity: ActivityCounters,
     started: Instant,
     ended: tokio::sync::watch::Sender<bool>,
 }
@@ -294,6 +313,7 @@ impl Engine {
             resumed: tokio::sync::watch::Sender::new(0),
             fault: Mutex::new(None),
             last_commit: AtomicI64::new(-1),
+            activity: ActivityCounters::default(),
             started: Instant::now(),
             ended: tokio::sync::watch::Sender::new(false),
         });
@@ -314,6 +334,17 @@ impl Engine {
     #[must_use]
     pub fn handle(&self) -> Handle {
         Handle { shared: Arc::clone(&self.shared.0), reader: self.reader.clone() }
+    }
+
+    /// Wait until part of the engine ends by itself, which only a defect in it
+    /// can cause. Collection is then incomplete and does not recover, so shut
+    /// down and start again. Safe to cancel.
+    pub async fn failed(&mut self) {
+        tokio::select! {
+            Some(_) = self.writer.join_next() => {}
+            Some(_) = self.supervisors.join_next() => {}
+            else => {}
+        }
     }
 
     /// Stop collecting: store what was accepted, send its acknowledgements,
@@ -455,6 +486,17 @@ impl Handle {
         watch::watch(&self.shared, profile, &self.reader, query)
             .await
             .map_err(|error| self.explain(error))
+    }
+
+    /// Totals for a log or a monitor. Reads no archive.
+    #[must_use]
+    pub fn activity(&self) -> Activity {
+        let counters = &self.shared.activity;
+        Activity {
+            stored: counters.stored.load(Ordering::Relaxed),
+            oversize: counters.oversize.load(Ordering::Relaxed),
+            commit_time: Duration::from_micros(counters.commit_micros.load(Ordering::Relaxed)),
+        }
     }
 
     fn running(&self) -> Result<(), Error> {

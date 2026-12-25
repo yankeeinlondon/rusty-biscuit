@@ -124,3 +124,41 @@ async fn one_archive_has_one_engine() {
     assert_eq!(payloads(&engine.stored("venice", 1).await), ["1"]);
     assert_eq!(engine.connection("venice").await.state, ConnectionState::Ready);
 }
+
+#[tokio::test]
+async fn activity_counts_what_was_stored_and_what_was_too_large() {
+    let broker = Broker::new().await;
+    let mut rig = Rig::new();
+    rig.settings = "[limits]\nmessage_bytes = 4".to_string();
+    let engine = rig.start(&[venice(&broker)]).await;
+    let mut peer = broker.serve().await;
+    for payload in [&b"1234"[..], b"12345", b""] {
+        peer.publish(qos0("home/a", payload)).await;
+    }
+    assert_eq!(payloads(&engine.stored("venice", 2).await), ["1234", ""]);
+    engine.until_status(|status| status.queue.messages == 0).await;
+    let activity = engine.handle.activity();
+    assert_eq!((activity.stored, activity.oversize), (2, 1));
+    assert!(activity.commit_time > Duration::ZERO);
+}
+
+/// The clock is the one part of the writer that a test can break from outside.
+#[tokio::test]
+async fn an_engine_that_loses_its_writer_says_so() {
+    let broker = Broker::new().await;
+    let mut rig = Rig::new();
+    let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (inner, switch) = (rig.options.clock.clone(), broken.clone());
+    rig.options.clock = std::sync::Arc::new(move || {
+        assert!(!switch.load(Ordering::Relaxed), "the clock is broken");
+        inner()
+    });
+    rig.options.tuning.heartbeat = Duration::from_millis(20);
+    let mut engine = rig.start(&[venice(&broker)]).await;
+    let healthy = tokio::time::timeout(Duration::from_millis(50), engine.engine.failed()).await;
+    assert!(healthy.is_err(), "a working engine never fails");
+    broken.store(true, Ordering::Relaxed);
+    within("the failure", engine.engine.failed()).await;
+    broken.store(false, Ordering::Relaxed);
+    assert!(!engine.stop().await.clean);
+}

@@ -117,9 +117,10 @@ coverage *args="":
     @just _coverage mqtt-daemon {{args}}
     @just _coverage mqtt-mcp {{args}}
 
-# Doctests for the library; the other packages have no lib target.
+# Doctests for the two packages that have a lib target.
 doctest *args="":
     @just _doctest mqtt --features engine {{args}}
+    @just _doctest mqtt-daemon {{args}}
 
 # not applicable: mqtt has no cargo-fuzz targets
 fuzz:

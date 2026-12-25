@@ -1,0 +1,97 @@
+//! A daemon that answers whatever a test tells it to, over the real local
+//! connection.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mqtt::ipc::{Endpoint, read_frame, write_frame};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::AsyncWriteExt as _;
+use tokio::task::JoinHandle;
+
+pub enum Reply {
+    /// A successful result.
+    Data(Value),
+    /// A registered error code, and whether it is retryable.
+    Refuse(&'static str, bool),
+    /// The whole envelope, which gets the request's ID.
+    Envelope(Value),
+    /// Never answer, and leave the connection open.
+    Silence,
+}
+
+pub struct Fake {
+    pub dir: TempDir,
+    asked: Arc<Mutex<Vec<Value>>>,
+    server: JoinHandle<()>,
+}
+
+impl Fake {
+    pub async fn new(mut answer: impl FnMut(&Value) -> Reply + Send + 'static) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let claim = Endpoint::new(&dir.path().join("run")).unwrap().claim().unwrap();
+        let mut listener = claim.listen().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let server = tokio::spawn(async move {
+            let _claim = claim;
+            let mut silent = Vec::new();
+            loop {
+                let mut stream = listener.accept().await.unwrap();
+                let Ok(body) = read_frame(&mut stream).await else { continue };
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let reply = answer(&request);
+                let mut envelope = match reply {
+                    Reply::Data(data) => json!({ "version": 1, "ok": true, "data": data }),
+                    Reply::Refuse(code, retryable) => json!({
+                        "version": 1, "ok": false,
+                        "error": { "code": code, "message": "scripted", "retryable": retryable },
+                    }),
+                    Reply::Envelope(envelope) => envelope,
+                    Reply::Silence => {
+                        silent.push(stream);
+                        log.lock().unwrap().push(request);
+                        continue;
+                    }
+                };
+                envelope["request_id"] = request["request_id"].clone();
+                log.lock().unwrap().push(request);
+                write_frame(&mut stream, &serde_json::to_vec(&envelope).unwrap()).await.unwrap();
+                let _ = stream.shutdown().await;
+                let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+            }
+        });
+        Self { dir, asked, server }
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+
+    /// An empty directory for the command's own files.
+    pub fn files(&self) -> PathBuf {
+        let files = self.dir.path().join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        files
+    }
+
+    pub fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    pub async fn until_asked(&self, count: usize) {
+        let started = Instant::now();
+        while self.asked().len() < count {
+            assert!(started.elapsed() < Duration::from_secs(20), "asked only {:?}", self.asked());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}

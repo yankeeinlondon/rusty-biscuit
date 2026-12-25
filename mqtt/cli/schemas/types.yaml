@@ -1,0 +1,47 @@
+# Types that several outputs share. Optional facts are left out when absent;
+# no output writes a null.
+kind: schema
+types:
+    failure:
+        code: >-
+            enum(mqtt.config.invalid, mqtt.profile.unknown, mqtt.profile.origin_changed,
+            mqtt.request.invalid, mqtt.topic.invalid, mqtt.filter.invalid, mqtt.limit.exceeded,
+            mqtt.cursor.invalid, mqtt.cursor.expired, mqtt.message.unavailable, mqtt.watch.uncovered,
+            mqtt.daemon.unavailable, mqtt.daemon.busy, mqtt.daemon.incompatible, mqtt.endpoint.owned,
+            mqtt.path.unsafe, mqtt.output.exists, mqtt.output.failed, mqtt.storage.busy,
+            mqtt.storage.failed, mqtt.storage.low_space, mqtt.query.timeout, mqtt.control.denied,
+            mqtt.broker.unavailable, mqtt.broker.rejected, mqtt.publish.unknown; required)
+        message: string(required) -> for people; its wording can change
+        detail: object -> typed facts about the failure; `kind` says which
+        retryable: boolean(required) -> whether the same command can succeed later without a change
+    warning: enum(mqtt.coverage.gap, mqtt.coverage.pruned)
+    coverage: enum(complete, partial, unknown)
+    message:
+        seq: string(required) -> the message's ID, a decimal number
+        topic: string(required)
+        received_at: string(required) -> UTC, RFC 3339, with six fractional digits
+        qos: number(integer; min(0); max(1); required)
+        retained: boolean(required) -> replayed by the broker, so no proof of activity
+        dup: boolean(required)
+        generation: string -> tells apart deliveries from before and after a reconnect
+        encoding: enum(utf8, base64; required) -> how `payload` is written
+        bytes: number(integer; min(0); required) -> the size of the whole original payload
+        truncated: boolean(required) -> whether `payload` holds only the start
+        payload: string(required)
+        properties: message-properties -> what an MQTT 5 broker sent along
+    message-properties:
+        content_type: string
+        payload_is_utf8: boolean -> the sender's claim, not checked
+        expiry_seconds: number(integer; min(0))
+        response_topic: string
+        correlation_data_b64: string
+        user_properties: user-property[]
+        subscription_ids: number(integer; min(0))[]
+    user-property:
+        name: string(required)
+        value: string(required)
+    message-page:
+        profile: string(required)
+        coverage: coverage(required)
+        items: message[](required)
+        next_cursor: string -> present while there is more, even when `items` is empty

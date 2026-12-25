@@ -1,0 +1,22 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: silent-page(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    silent-page:
+        profile: string(required)
+        coverage: coverage(required)@../types.yaml
+        items: silent-topic[](required)
+        next_cursor: string
+    silent-topic:
+        topic: string(required)
+        status: enum(silent, retained_only, uncertain; required)
+        last_live: string

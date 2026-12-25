@@ -2,6 +2,7 @@
 //! collection from a scripted broker.
 
 mod archive;
+#[path = "../common/broker.rs"]
 mod broker;
 mod collection;
 mod common;

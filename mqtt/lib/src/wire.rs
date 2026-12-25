@@ -17,6 +17,8 @@
 //! value.
 
 use std::fmt;
+use std::str::FromStr;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -64,6 +66,13 @@ impl<const MIN: u32, const MAX: u32> Bounded<MIN, MAX> {
     #[must_use]
     pub fn get(self) -> u32 {
         self.0
+    }
+}
+
+impl<const MIN: u32, const MAX: u32> FromStr for Bounded<MIN, MAX> {
+    type Err = Violation;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map_err(|_| Self::RANGE).and_then(Self::new)
     }
 }
 
@@ -125,6 +134,13 @@ impl TryFrom<QueryDuration> for WatchTimeout {
         } else {
             Err(Violation::OutOfRange { min: 1, max: 30 })
         }
+    }
+}
+
+impl FromStr for WatchTimeout {
+    type Err = Violation;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse::<QueryDuration>()?.try_into()
     }
 }
 
@@ -472,6 +488,31 @@ operations! {
     ClearRetained(ClearRetainedRequest) => ControlReceipt, "clear_retained", "clear-retained", "mqtt_clear_retained", control: true;
 }
 
+/// A mutation is left out: `SessionRequest` belongs to two of them.
+macro_rules! observations {
+    ($($arguments:ty => $variant:ident),+ $(,)?) => {
+        $(impl From<$arguments> for Request {
+            fn from(arguments: $arguments) -> Self {
+                Request::$variant(arguments)
+            }
+        })+
+    };
+}
+observations! {
+    StatusQuery => Status,
+    ConnectionsQuery => Connections,
+    TopicsQuery => Topics,
+    LatestQuery => Latest,
+    SearchQuery => Search,
+    HistoryQuery => History,
+    MessageQuery => Message,
+    WatchQuery => Watch,
+    StatsQuery => Stats,
+    SilentQuery => Silent,
+    GapsQuery => Gaps,
+    ExportQuery => Export,
+}
+
 macro_rules! calls {
     ($($arguments:ty => $output:ty),+ $(,)?) => {
         $(impl Call for $arguments { type Output = $output; })+
@@ -493,6 +534,25 @@ calls! {
     SessionRequest => ControlReceipt,
     PublishRequest => ControlReceipt,
     ClearRetainedRequest => ControlReceipt,
+}
+
+impl Request {
+    /// How long the daemon works on this request before it gives up.
+    #[must_use]
+    pub fn time_limit(&self) -> Duration {
+        match self {
+            Request::Watch(query) => query.wait() + Duration::from_secs(5),
+            _ => Duration::from_secs(10),
+        }
+    }
+}
+
+impl WatchQuery {
+    /// How long to wait for messages.
+    #[must_use]
+    pub fn wait(&self) -> Duration {
+        Duration::from_secs(self.timeout.map_or(15, |timeout| timeout.as_secs().unsigned_abs()))
+    }
 }
 
 /// One request as it travels.
@@ -616,6 +676,13 @@ fn check_version(value: &Value) -> Result<(), Error> {
             .with_detail(ErrorDetail::Version { supported: CONTRACT_VERSION }));
     }
     Ok(())
+}
+
+/// A result and the notices that qualify it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer<T> {
+    pub data: T,
+    pub warnings: Vec<WarningCode>,
 }
 
 /// The reply to one request: the CLI's data output, the IPC reply body, and

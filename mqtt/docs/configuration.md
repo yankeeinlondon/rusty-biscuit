@@ -4,8 +4,7 @@
 connect to, and which topics to subscribe to. This page shows a small working
 file, how to check it, and then every key.
 
-The service that collects from the brokers (`mqttd run`) is **planned**. Checking
-a configuration works today, and so does [collecting from Rust](./collection.md).
+Once the file is ready, see [Running mqttd](./daemon.md).
 
 ## A minimal configuration
 
@@ -62,8 +61,8 @@ twice, a value of the wrong type, and a file larger than 1 MiB.
 | Key | Required | Rule |
 | --- | --- | --- |
 | `version` | yes | `1` |
-| `data_dir` | yes | Where history is stored |
-| `runtime_dir` | yes | Where the daemon's private endpoint lives. Must differ from `data_dir` |
+| `data_dir` | yes | Where history is stored. [Private to your user](./daemon.md#who-can-reach-it) |
+| `runtime_dir` | yes | Where local programs find the service. Private like `data_dir`, and a different directory |
 
 A relative path anywhere in the file resolves beside the configuration file,
 not in the directory you run the command from. With `/etc/mqtt/config.toml`,

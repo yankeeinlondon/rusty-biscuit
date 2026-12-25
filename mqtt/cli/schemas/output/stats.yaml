@@ -1,0 +1,27 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: stats(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    stats:
+        profile: string(required)
+        coverage: coverage(required)@../types.yaml
+        window: window(required)
+        messages: number(integer; min(0); required)
+        payload_bytes: number(integer; min(0); required)
+        retained: number(integer; min(0); required)
+        duplicates: number(integer; min(0); required)
+        first_received: string
+        last_received: string
+        next_cursor: string -> present when these totals cover only part of the time range
+    window:
+        since: string(required) -> included
+        until: string(required) -> not included

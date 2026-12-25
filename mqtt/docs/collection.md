@@ -5,9 +5,9 @@ topics you listed, and stores each message it receives. This page shows how to
 run it from Rust, how to tell whether it is working, what happens when something
 fails, and how to wait for new messages.
 
-Collection works today as a Rust library, behind the `engine` feature of the
-`mqtt` crate. The service (`mqttd run`) and the commands that query it are
-**planned**.
+The service, [`mqttd`](./daemon.md), runs the collector for you. You can also embed
+it in a Rust program with the `engine` feature of the `mqtt` crate, as shown here.
+Everything after the first section applies to both.
 
 Some words used on this page:
 

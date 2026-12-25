@@ -1,15 +1,85 @@
 //! `mqtt`: query the history a running `mqttd` has collected.
 //!
-//! The query commands arrive with the daemon's private endpoint. Until then
-//! this binary only identifies itself.
+//! Every command asks the daemon over its private local connection. None starts
+//! a daemon, contacts a broker, or opens the archive.
+//!
+//! Exit codes: 0 for success, 1 for a failure, 2 for unusable arguments, and
+//! 130 when interrupted.
 
-use clap::Parser;
+mod args;
+mod execute;
+mod export;
+mod output;
 
-/// Query MQTT history collected by mqttd
-#[derive(Parser)]
-#[command(name = "mqtt", bin_name = "mqtt", version, arg_required_else_help = true)]
-struct Cli {}
+use std::process::ExitCode;
 
-fn main() {
-    Cli::parse();
+use clap::{CommandFactory as _, Parser as _};
+use clap_complete::CompleteEnv;
+
+use args::{Cli, Command};
+
+/// What shells use for a program that Ctrl-C ended.
+const INTERRUPTED: u8 = 130;
+
+fn main() -> ExitCode {
+    CompleteEnv::with_factory(Cli::command).complete();
+    let cli = Cli::parse();
+    let Some(command) = cli.requested() else { return args::print_completions(cli.completions) };
+    if let Command::Completions { shell } = command {
+        return args::print_completions(Some(*shell));
+    }
+    let output = match output::Printer::new(&cli.output) {
+        Ok(output) => output,
+        Err(error) => args::usage_error(error),
+    };
+    let request = match execute::Plan::new(command) {
+        Ok(request) => request,
+        Err(error) => args::usage_error(error),
+    };
+
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("mqtt: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async {
+        tokio::select! {
+            // A signal wins over a result that arrives with it, and dropping the
+            // other branch cancels the request and removes a partial export.
+            biased;
+            () = interrupted() => ExitCode::from(INTERRUPTED),
+            code = request.run(cli.runtime_dir.as_deref(), &output) => code,
+        }
+    })
+}
+
+/// Resolves when the user or the system asks this program to stop.
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let kinds = [SignalKind::interrupt(), SignalKind::terminate(), SignalKind::hangup()];
+        let [Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)] = kinds.map(signal) else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        let (Ok(mut c), Ok(mut brk), Ok(mut close)) = (ctrl_c(), ctrl_break(), ctrl_close()) else {
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = c.recv() => {}
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+        }
+    }
 }

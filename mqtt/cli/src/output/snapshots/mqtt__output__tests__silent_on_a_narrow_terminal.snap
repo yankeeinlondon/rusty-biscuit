@@ -1,0 +1,25 @@
+---
+source: mqtt/cli/src/output/tests.rs
+expression: silent (& columns(40))
+---
+- Topic: ratgdo/door
+  - Finding: silent
+  - Last live: 2026-12-
+    24T01:00:00.000000Z
+- Topic: ratgdo/light
+  - Finding: only ever replayed by the
+    broker
+  - Last live: never
+- Topic: ratgdo/lock
+  - Finding: uncertain: a message may
+    have been missed
+  - Last live: 2026-12-
+    24T01:00:00.000000Z
+
+Coverage: unknown. mqttd was not
+subscribed to this, so finding nothing
+says nothing about the device.
+
+To see when messages may have been
+missed, run `mqtt gaps --profile
+venice`.

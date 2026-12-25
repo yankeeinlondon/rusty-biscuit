@@ -5,6 +5,7 @@ mod config_loading;
 #[path = "../common/corpus.rs"]
 mod corpus;
 mod fixture_corpus;
+mod local_connection;
 mod request_frames;
 mod results;
 mod test_layout;

@@ -6,15 +6,19 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 
 | Package | Links |
 | --- | --- |
-| `mqtt`, default features | Types and validation only: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror |
-| `mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tokio, tracing, futures-util, fs4 (free disk space), and `biscuit-hash` (ties a cursor to its query) |
-| `mqtt-daemon` | `mqtt` with `engine`, clap |
-| `mqtt-cli` | clap |
+| `mqtt`, default features | Types and validation: serde, serde_json, serde_path_to_error, toml, chrono, uuid, base64, thiserror. The client of a running `mqttd`: tokio, `sniff` (who this user is, and whether two paths are one directory), `biscuit-hash` (names the Windows pipe, and ties a cursor to its query), dirs (the default runtime directory), and on Windows `windows` (access lists) |
+| `mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
+| `mqtt-daemon` | `mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, uuid |
+| `mqtt-cli` | `mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
 | `mqtt-mcp` | `mqtt` without `engine`, clap, rmcp |
 
 `just deps-check`, which `just lint` runs, enforces the split: a front end must
 not link the engine, and the daemon must not link a terminal, GUI, or MCP
 crate.
+
+The rule is about what a program links, not its tests. The tests of `mqtt-cli`
+compare its answers with those of a real collector, so they use the `engine`
+feature and the library half of `mqtt-daemon`, which is its server.
 
 ## Two MQTT clients
 
@@ -42,7 +46,9 @@ An upgrade of the clients must keep these in step:
   WebSocket is no longer recognized. A test covers this.
 - The clients write whole packets, payloads included, to the `log` crate under
   the target `rumqttc` when a packet is invalid. A program that prints logs must
-  silence that target.
+  silence that target. `mqttd` prints only the targets `mqtt` and `mqttd`, and
+  leaves out the `tracing-log` feature of tracing-subscriber, which would collect
+  the `log` crate's messages.
 
 ## One SQLite
 

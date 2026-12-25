@@ -1,0 +1,17 @@
+---
+source: mqtt/cli/src/output/tests.rs
+expression: connections (& columns(40))
+---
+- Profile: venice
+- State: degraded: connected, but not
+  every subscription was accepted
+- Broker: MQTT 3.1.1 over mqtts
+- Reconnects: 2
+
+- Filter: zigbee2mqtt/#
+  - Asked for: qos 1
+  - Broker's answer: accepted with qos 0
+- Filter: #
+  - Asked for: qos 0
+  - Broker's answer: refused with code
+    128

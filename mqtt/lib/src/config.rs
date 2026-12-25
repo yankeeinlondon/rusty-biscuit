@@ -14,9 +14,11 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use sniff::filesystem::query::FileIdentity;
 use toml::Spanned;
 
-use crate::error::{ConfigError, Location, Violation};
+use crate::error::{ConfigError, Error, Location, PathProblem, Violation};
+use crate::private_dir;
 use crate::profile::{
     BrokerUrl, ClientId, ClientIdentity, Login, Profile, ProfileId, Protocol, Qos, Subscription,
     TlsFiles,
@@ -169,6 +171,22 @@ impl Config {
                     return Err(refuse(field, Violation::Empty));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Create the data and runtime directories for this user alone, or confirm
+    /// that the existing ones are private and are not one directory under two
+    /// names.
+    pub fn prepare_directories(&self) -> Result<(), Error> {
+        private_dir::ensure(&self.data_dir)?;
+        private_dir::ensure(&self.runtime_dir)?;
+        let identity = |path: &Path| {
+            FileIdentity::of_path(path, false).map_err(|_| Error::path(path, PathProblem::Unusable))
+        };
+        if identity(&self.data_dir)? == identity(&self.runtime_dir)? {
+            let field = Some("runtime_dir".to_string());
+            return Err(ConfigError::new(&self.path, field, None, Violation::SameDirectory).into());
         }
         Ok(())
     }

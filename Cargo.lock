@@ -8994,6 +8994,7 @@ dependencies = [
  "biscuit-test-harness",
  "chrono",
  "criterion",
+ "dirs",
  "fs4",
  "futures-util",
  "rcgen",
@@ -9003,6 +9004,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sniff",
  "sqlx",
  "tempfile",
  "test-toolkit",
@@ -9012,26 +9014,57 @@ dependencies = [
  "toml 1.1.2+spec-1.1.0",
  "tracing",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
 name = "mqtt-cli"
 version = "0.1.0"
 dependencies = [
+ "async-tungstenite 0.35.0",
+ "base64 0.22.1",
+ "biscuit-file",
+ "biscuit-terminal",
  "biscuit-test-harness",
  "clap 4.6.1",
+ "clap_complete",
+ "csv",
+ "futures-util",
+ "insta",
+ "mqtt",
+ "mqtt-daemon",
+ "rcgen",
+ "renderable",
+ "serde",
+ "serde_json",
+ "simplified-schema",
+ "tempfile",
  "test-toolkit",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
 ]
 
 [[package]]
 name = "mqtt-daemon"
 version = "0.1.0"
 dependencies = [
+ "async-tungstenite 0.35.0",
  "biscuit-test-harness",
  "clap 4.6.1",
+ "futures-util",
  "mqtt",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "sqlx",
  "tempfile",
  "test-toolkit",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

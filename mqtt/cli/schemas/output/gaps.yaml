@@ -1,0 +1,27 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: gap-page(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    gap-page:
+        profile: string(required)
+        coverage: coverage(required)@../types.yaml
+        items: gap[](required)
+        next_cursor: string
+    gap:
+        filter: string -> absent when the whole profile was affected
+        reason: >-
+            enum(collector_down, startup, subscribing, transport_outage, subscription_refused, disabled,
+            overload, storage_failure, oversize, malformed, clock_changed; required)
+        start: string(required)
+        end: string -> absent while the gap is open
+        uncertain: boolean(required) -> whether the times are an estimate
+        lost_count: number(integer; min(0)) -> absent when unknown

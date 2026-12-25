@@ -1,0 +1,28 @@
+---
+source: mqtt/cli/src/output/tests.rs
+expression: topics (& columns(40))
+---
+- Topic: ratgdo/door
+  - Messages: 12
+  - Last ID: 40
+  - Last seen: 2026-12-
+    24T02:15:03.100000Z
+  - Last live: 2026-12-
+    24T02:15:03.100000Z
+- Topic: ratgdo/light
+  - Messages: 1
+  - Last ID: 3
+  - Last seen: 2026-12-
+    24T01:00:00.000000Z
+  - Last live: never
+
+Totals of the topics above:
+
+┌────────┬────────┬──────────┐
+│ Branch │ Topics │ Messages │
+├────────┼────────┼──────────┤
+│ ratgdo │      2 │       13 │
+└────────┴────────┴──────────┘
+
+Coverage: complete. mqttd was
+subscribed the whole time.

@@ -1,0 +1,29 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: topic-page(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    topic-page:
+        profile: string(required)
+        coverage: coverage(required)@../types.yaml
+        items: topic[](required)
+        next_cursor: string
+        branches: branch[](required) -> totals of this page's topics; empty without --depth
+    topic:
+        topic: string(required)
+        count: number(integer; min(0); required)
+        last_seq: string(required)
+        last_seen: string(required)
+        last_live: string -> the last arrival that was not a retained replay
+    branch:
+        prefix: string(required)
+        topics: number(integer; min(0); required)
+        messages: number(integer; min(0); required)

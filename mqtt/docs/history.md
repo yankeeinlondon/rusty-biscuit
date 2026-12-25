@@ -4,9 +4,11 @@ The collector keeps every message it receives in one SQLite database. This page
 explains what is stored, how to read it from Rust, how to tell a quiet device
 from a collector that was not listening, and how old data is removed.
 
-The archive works today as a Rust library, behind the `engine` feature of the
-`mqtt` crate. [The collector](./collection.md) fills it from your brokers. The
-`mqtt` commands that read it are **planned**.
+[The service](./daemon.md) fills it from your brokers and answers questions about
+it. The Rust examples here use the `engine` feature of the `mqtt` crate, which
+opens the archive directly; a running service gives the same answers through its
+[client](./daemon.md#query-it-from-rust). To read it without writing code, use
+[the `mqtt` command](./cli.md).
 
 ## Files
 

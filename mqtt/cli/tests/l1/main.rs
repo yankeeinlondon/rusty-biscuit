@@ -1,4 +1,19 @@
 //! `mqtt` as a process.
 
+#[allow(dead_code)]
+#[path = "../../../lib/tests/common/broker.rs"]
+mod broker;
+#[path = "../common/command.rs"]
+mod command;
+#[path = "../../../lib/tests/common/corpus.rs"]
+mod corpus;
+mod exports;
+mod failures;
+#[path = "../common/fake.rs"]
+mod fake;
+mod parity;
 mod process;
+mod schemas;
+#[path = "../common/service.rs"]
+mod service;
 mod test_layout;

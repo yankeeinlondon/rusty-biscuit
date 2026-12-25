@@ -61,12 +61,7 @@ const ENVELOPE_BYTES: usize = 2 * 1024;
 /// SQLite instructions between checks of the time budget.
 const PROGRESS_OPS: i32 = 1_000;
 
-/// A result and the notices that qualify it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer<T> {
-    pub data: T,
-    pub warnings: Vec<WarningCode>,
-}
+pub use crate::wire::Answer;
 
 /// A cloneable, read-only view of an archive.
 #[derive(Clone)]

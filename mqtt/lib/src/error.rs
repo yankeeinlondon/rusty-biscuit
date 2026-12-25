@@ -6,9 +6,10 @@
 //! a request can carry a password, a control token, or a broker payload.
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::model::Seq;
 use crate::profile::ProfileId;
@@ -65,8 +66,19 @@ error_codes! {
     WatchUncovered => "mqtt.watch.uncovered", retryable: false;
     /// No daemon answers at the endpoint.
     DaemonUnavailable => "mqtt.daemon.unavailable", retryable: true;
+    /// The daemon is already serving as many requests as it allows.
+    DaemonBusy => "mqtt.daemon.busy", retryable: true;
     /// The daemon and its caller speak different contract versions.
     DaemonIncompatible => "mqtt.daemon.incompatible", retryable: false;
+    /// Another daemon serves the same runtime directory.
+    EndpointOwned => "mqtt.endpoint.owned", retryable: true;
+    /// A directory or socket the service needs is not private to this user, or
+    /// cannot be used.
+    PathUnsafe => "mqtt.path.unsafe", retryable: false;
+    /// A file the caller asked for already exists. It is left as it was.
+    OutputExists => "mqtt.output.exists", retryable: false;
+    /// A file the caller asked for cannot be written. Nothing is left behind.
+    OutputFailed => "mqtt.output.failed", retryable: false;
     /// The archive is temporarily locked or overloaded.
     StorageBusy => "mqtt.storage.busy", retryable: true;
     /// The archive cannot be read or written.
@@ -197,6 +209,8 @@ violations! {
     TopicConfirmation => "must repeat the exact topic";
 }
 
+impl std::error::Error for Violation {}
+
 impl Violation {
     /// The error code for a request argument that broke this rule. In a
     /// configuration file every violation is `mqtt.config.invalid`.
@@ -303,6 +317,83 @@ impl fmt::Display for StorageProblem {
     }
 }
 
+/// Why a directory or a socket was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathProblem {
+    /// A symlink can be pointed elsewhere after it was checked.
+    Symlink,
+    NotDirectory,
+    /// It belongs to another user, or another user is serving it.
+    ForeignOwner,
+    /// Other users can read or change it.
+    Shared,
+    /// Something that is not the service's socket has its name.
+    Occupied,
+    /// The operating system limits a socket's path to about 100 bytes.
+    TooLong,
+    /// Any other failure to create or read it.
+    Unusable,
+}
+
+impl fmt::Display for PathProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PathProblem::Symlink => "must not be a symlink",
+            PathProblem::NotDirectory => "is not a directory",
+            PathProblem::ForeignOwner => "belongs to another user",
+            PathProblem::Shared => "can be used by other users; give access to its owner only",
+            PathProblem::Occupied => "is in the way and is not a socket",
+            PathProblem::TooLong => "is too long for a socket; choose a shorter runtime directory",
+            PathProblem::Unusable => "cannot be created or read",
+        })
+    }
+}
+
+/// Why a file the caller asked for was not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputProblem {
+    /// Something already has the name, even if only a broken symlink.
+    Exists,
+    /// The directory to write it in does not exist.
+    NoDirectory,
+    /// The operating system does not allow writing there.
+    Denied,
+    /// The disk is full, or a quota or file size limit is reached.
+    Full,
+    /// Any other failure to write it.
+    Unusable,
+}
+
+impl fmt::Display for OutputProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            OutputProblem::Exists => "already exists and was not changed",
+            OutputProblem::NoDirectory => "the directory to write it in does not exist",
+            OutputProblem::Denied => "you are not allowed to write there",
+            OutputProblem::Full => "there is no room left to write it",
+            OutputProblem::Unusable => "cannot be written",
+        })
+    }
+}
+
+impl From<&io::Error> for OutputProblem {
+    fn from(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::AlreadyExists => OutputProblem::Exists,
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => OutputProblem::NoDirectory,
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                OutputProblem::Denied
+            }
+            io::ErrorKind::StorageFull
+            | io::ErrorKind::QuotaExceeded
+            | io::ErrorKind::FileTooLarge => OutputProblem::Full,
+            _ => OutputProblem::Unusable,
+        }
+    }
+}
+
 /// Why a broker connection failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -393,6 +484,18 @@ pub enum ErrorDetail {
     },
     /// Free space beside the archive, and the configured floor.
     Space { free_bytes: u64, required_bytes: u64 },
+    /// A data directory, runtime directory, or socket.
+    Path {
+        #[serde(serialize_with = "lossy")]
+        path: PathBuf,
+        problem: PathProblem,
+    },
+    /// A file on the caller's side.
+    Output {
+        #[serde(serialize_with = "lossy")]
+        path: PathBuf,
+        problem: OutputProblem,
+    },
     /// The ID to look up a mutation's receipt with.
     Receipt { request_id: uuid::Uuid },
     Connection {
@@ -404,6 +507,11 @@ pub enum ErrorDetail {
     },
     /// The MQTT reason code the broker answered with.
     Broker { profile: ProfileId, reason_code: u8 },
+}
+
+/// A path need not be Unicode, but a report about it must still be writable.
+fn lossy<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 /// A failure as every caller sees it: from an embedded handle, over IPC, in
@@ -441,6 +549,22 @@ impl Error {
         };
         Self::new(violation.request_code(), message)
             .with_detail(ErrorDetail::Request { field: field.map(str::to_string), violation })
+    }
+
+    pub(crate) fn path(path: &Path, problem: PathProblem) -> Self {
+        Self::new(ErrorCode::PathUnsafe, format!("{}: {problem}", path.display()))
+            .with_detail(ErrorDetail::Path { path: path.to_path_buf(), problem })
+    }
+
+    /// A file on the caller's side that could not be written.
+    #[must_use]
+    pub fn output(path: &Path, problem: OutputProblem) -> Self {
+        let code = match problem {
+            OutputProblem::Exists => ErrorCode::OutputExists,
+            _ => ErrorCode::OutputFailed,
+        };
+        Self::new(code, format!("{}: {problem}", path.display()))
+            .with_detail(ErrorDetail::Output { path: path.to_path_buf(), problem })
     }
 
     #[must_use]
@@ -607,6 +731,36 @@ mod tests {
         }
         let range = Violation::OutOfRange { min: 1, max: 200 };
         assert_eq!(Violation::from_serde(&range.to_string()), (range, None));
+    }
+
+    #[test]
+    fn a_failed_write_says_what_to_change() {
+        for (kind, problem) in [
+            (io::ErrorKind::AlreadyExists, OutputProblem::Exists),
+            (io::ErrorKind::NotFound, OutputProblem::NoDirectory),
+            (io::ErrorKind::NotADirectory, OutputProblem::NoDirectory),
+            (io::ErrorKind::PermissionDenied, OutputProblem::Denied),
+            (io::ErrorKind::ReadOnlyFilesystem, OutputProblem::Denied),
+            (io::ErrorKind::StorageFull, OutputProblem::Full),
+            (io::ErrorKind::QuotaExceeded, OutputProblem::Full),
+            (io::ErrorKind::Other, OutputProblem::Unusable),
+        ] {
+            assert_eq!(OutputProblem::from(&kind.into()), problem, "{kind:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_unicode_can_still_be_reported() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/a\xff"));
+        for error in [
+            Error::path(path, PathProblem::Shared),
+            Error::output(path, OutputProblem::Exists),
+        ] {
+            let value = serde_json::to_value(&error).unwrap();
+            assert_eq!(value["detail"]["path"], "/a\u{fffd}");
+        }
     }
 
     #[test]

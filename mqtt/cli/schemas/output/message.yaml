@@ -1,0 +1,32 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: detail(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: receipt(required) -> with --save-to
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    detail:
+        profile: string(required)
+        message: message(required)@../types.yaml
+        range: range -> with --offset or --length
+    range:
+        offset: number(integer; min(0); required)
+        payload_b64: string(required)
+        next_offset: number(integer; min(0)) -> absent at the end of the payload
+    receipt:
+        profile: string(required)
+        id: string(required)
+        file_bytes: number(integer; min(0); required)
+        destination: string(required)

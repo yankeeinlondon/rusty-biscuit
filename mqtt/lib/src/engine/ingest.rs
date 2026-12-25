@@ -10,6 +10,7 @@
 //! and messages reach the archive in order.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -600,9 +601,14 @@ impl Writer {
 
     async fn store_batch(&mut self) -> Result<(), Error> {
         if !self.batch.messages.is_empty() {
+            let started = Instant::now();
             let stored = self.store.append(&self.batch.messages).await;
             match stored {
                 Ok(ids) => {
+                    let activity = &self.shared.activity;
+                    let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                    activity.commit_micros.store(took, Ordering::Relaxed);
+                    activity.stored.fetch_add(ids.len() as u64, Ordering::Relaxed);
                     let mut newest = BTreeMap::new();
                     for (delivery, id) in self.batch.messages.iter().zip(ids) {
                         newest.insert(&delivery.profile, id.get());
@@ -621,6 +627,7 @@ impl Writer {
         while let Some((lane, gap)) = self.batch.oversize.front() {
             self.store.record_gap(self.shared.profile_id(*lane), gap).await?;
             self.batch.oversize.pop_front();
+            self.shared.activity.oversize.fetch_add(1, Ordering::Relaxed);
         }
         let batch = std::mem::take(&mut self.batch);
         for (_, ack) in batch.acks {

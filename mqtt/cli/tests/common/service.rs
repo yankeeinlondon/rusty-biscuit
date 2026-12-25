@@ -1,0 +1,179 @@
+//! The real engine and the real server of `mqttd`, inside the test, with a
+//! clock that stands still. What a front end is told can then be compared with
+//! what the engine itself says.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
+
+use mqtt::engine::{Engine, Handle, Options};
+use mqtt::ipc::Endpoint;
+use mqtt::model::{Connection, ConnectionState, Grant};
+use mqtt::time::Timestamp;
+use mqtt::{Client, Config};
+use mqtt_daemon::server::{Limits, serve};
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::sync::watch;
+
+use crate::broker::{Broker, LIMIT, Peer, Publish};
+use crate::corpus::{Corpus, ProfileCase};
+
+pub struct Service {
+    pub handle: Handle,
+    pub client: Client,
+    dir: TempDir,
+    now: Arc<AtomicI64>,
+    _engine: Engine,
+    _stopping: watch::Sender<bool>,
+    _brokers: Vec<(Broker, Option<Peer>)>,
+}
+
+impl Service {
+    /// Collect the corpus from two brokers, each delivery and outage at its own
+    /// time. The clock then stays at `now`.
+    pub async fn collecting(corpus: &str, now: &str) -> Self {
+        let corpus: Corpus = serde_json::from_str(corpus).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = "version = 1\ndata_dir = 'data'\nruntime_dir = 'run'\n".to_string();
+        let mut brokers = Vec::new();
+        for profile in &corpus.profiles {
+            let broker = Broker::new().await;
+            let filters = profile.subscriptions.iter().map(|wanted| {
+                format!("{{ filter = '{}', qos = {} }}", wanted.filter, i64::from(wanted.requested_qos))
+            });
+            let filters: Vec<String> = filters.collect();
+            text += &format!(
+                "[[profiles]]\nid = '{0}'\nurl = '{1}'\nprotocol = '3.1.1'\nclient_id = 'rb-{0}'\n\
+                 subscriptions = [{2}]\n",
+                profile.id,
+                broker.url(),
+                filters.join(", ")
+            );
+            brokers.push((broker, None));
+        }
+        let path = dir.path().join("mqtt.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = Config::load(&path).unwrap();
+        config.prepare_directories().unwrap();
+        let endpoint = Endpoint::new(&config.runtime_dir).unwrap();
+        let listener = endpoint.claim().unwrap().listen().unwrap();
+
+        let first = corpus.deliveries[0].received_at.as_micros();
+        let clock = Arc::new(AtomicI64::new(first - 60_000_000));
+        let reading = clock.clone();
+        let mut options = Options::new(config.storage);
+        options.clock =
+            Arc::new(move || Timestamp::from_micros(reading.load(Ordering::Relaxed)).unwrap());
+        options.store.free_space = Arc::new(|_| Ok(1 << 40));
+        options.store.query_budget = Duration::from_secs(60);
+        options.tuning.backoff = Duration::from_millis(10);
+        options.tuning.backoff_max = Duration::from_millis(40);
+        // A heartbeat that sees the clock jump reports a suspended host.
+        options.tuning.heartbeat = Duration::from_secs(3600);
+        let engine = Engine::start_with(config, options).await.unwrap();
+        let (stopping, stopped) = watch::channel(false);
+        tokio::spawn(serve(listener, engine.handle(), Limits::default(), stopped));
+
+        let mut service = Self {
+            handle: engine.handle(),
+            client: Client::new(endpoint),
+            dir,
+            now: clock,
+            _engine: engine,
+            _stopping: stopping,
+            _brokers: brokers,
+        };
+        service.replay(&corpus).await;
+        service.now.store(now.parse::<Timestamp>().unwrap().as_micros(), Ordering::Relaxed);
+        service
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+
+    async fn replay(&mut self, corpus: &Corpus) {
+        for index in 0..corpus.profiles.len() {
+            self.connect(index, &corpus.profiles[index]).await;
+        }
+        enum Event {
+            Delivery(usize),
+            Down(usize),
+            Up(usize),
+        }
+        let mut events = Vec::new();
+        for (index, delivery) in corpus.deliveries.iter().enumerate() {
+            events.push((delivery.received_at, Event::Delivery(index)));
+        }
+        for (index, profile) in corpus.profiles.iter().enumerate() {
+            for gap in &profile.gaps {
+                events.push((gap.start, Event::Down(index)));
+                events.push((gap.end.unwrap(), Event::Up(index)));
+            }
+        }
+        events.sort_by_key(|(time, _)| *time);
+
+        let mut stored = 0;
+        for (time, event) in events {
+            self.now.store(time.as_micros(), Ordering::Relaxed);
+            match event {
+                Event::Down(index) => {
+                    self._brokers[index].1 = None;
+                    self.until(index, |connection| connection.state != ConnectionState::Degraded
+                        && connection.state != ConnectionState::Ready).await;
+                }
+                Event::Up(index) => self.connect(index, &corpus.profiles[index]).await,
+                Event::Delivery(index) => {
+                    let delivery = &corpus.deliveries[index];
+                    let broker = corpus.profiles.iter().position(|profile| profile.id == delivery.profile);
+                    let payload = delivery.payload();
+                    let message = Publish {
+                        topic: delivery.topic.as_str(),
+                        payload: &payload,
+                        id: if i64::from(delivery.qos) == 0 { 0 } else { index as u16 + 1 },
+                        retained: delivery.retained,
+                        dup: delivery.dup,
+                        properties: &[],
+                    };
+                    self._brokers[broker.unwrap()].1.as_mut().unwrap().publish(message).await;
+                    stored += 1;
+                    let started = Instant::now();
+                    while self.handle.activity().stored < stored {
+                        assert!(started.elapsed() < LIMIT, "a delivery was not stored");
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Let a profile connect, and answer its subscriptions as the corpus says.
+    async fn connect(&mut self, index: usize, profile: &ProfileCase) {
+        let answer = |filter: &str| {
+            let wanted = profile.subscriptions.iter().find(|wanted| wanted.filter.as_str() == filter);
+            match wanted.unwrap().grant {
+                Grant::Granted { qos } => i64::from(qos) as u8,
+                Grant::Refused { reason_code } => reason_code,
+                Grant::Pending => unreachable!("the corpus holds only answers"),
+            }
+        };
+        let peer = self._brokers[index].0.granting(answer).await;
+        self._brokers[index].1 = Some(peer);
+        self.until(index, |connection| {
+            connection.filters.iter().all(|filter| filter.grant != Grant::Pending)
+                && matches!(connection.state, ConnectionState::Ready | ConnectionState::Degraded)
+        })
+        .await;
+    }
+
+    async fn until(&self, index: usize, expected: impl Fn(&Connection) -> bool) {
+        let query = serde_json::from_value(json!({})).unwrap();
+        let started = Instant::now();
+        while !expected(&self.handle.connections(&query).await.unwrap().data.items[index]) {
+            assert!(started.elapsed() < LIMIT, "the profile never got there");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+}

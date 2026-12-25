@@ -78,7 +78,15 @@ fn error_codes_are_frozen() {
         ErrorCode::ALL.iter().filter(|code| code.retryable()).map(|code| code.as_str()).collect();
     assert_eq!(
         retryable,
-        ["mqtt.daemon.unavailable", "mqtt.storage.busy", "mqtt.storage.low_space", "mqtt.query.timeout", "mqtt.broker.unavailable"]
+        [
+            "mqtt.daemon.unavailable",
+            "mqtt.daemon.busy",
+            "mqtt.endpoint.owned",
+            "mqtt.storage.busy",
+            "mqtt.storage.low_space",
+            "mqtt.query.timeout",
+            "mqtt.broker.unavailable",
+        ]
     );
     let codes: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
     assert_eq!(
@@ -96,7 +104,12 @@ fn error_codes_are_frozen() {
             "mqtt.message.unavailable",
             "mqtt.watch.uncovered",
             "mqtt.daemon.unavailable",
+            "mqtt.daemon.busy",
             "mqtt.daemon.incompatible",
+            "mqtt.endpoint.owned",
+            "mqtt.path.unsafe",
+            "mqtt.output.exists",
+            "mqtt.output.failed",
             "mqtt.storage.busy",
             "mqtt.storage.failed",
             "mqtt.storage.low_space",

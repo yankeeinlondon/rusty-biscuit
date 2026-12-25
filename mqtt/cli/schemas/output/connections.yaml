@@ -1,0 +1,33 @@
+$schema:
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(true; required)
+      data: connection-page(required)
+      warnings: warning[]@../types.yaml -> left out when there are none
+      $constraints: { closed: true }
+    - version: literal(1; required)
+      request_id: string(required)
+      ok: literal(false; required)
+      error: failure(required)@../types.yaml
+      $constraints: { closed: true }
+types:
+    connection-page:
+        items: connection[](required)
+        next_cursor: string
+    connection:
+        profile: string(required)
+        transport: enum(mqtt, mqtts, ws, wss; required)
+        protocol: string(required) -> 3.1.1 or 5
+        state: enum(starting, connecting, subscribing, ready, degraded, backoff, stopping, stopped; required)
+        filters: filter[](required)
+        reconnects: number(integer; min(0); required)
+        generation: string
+        last_error: failure@../types.yaml
+    filter:
+        filter: string(required)
+        requested_qos: number(integer; min(0); max(1); required)
+        grant: grant(required)
+    grant:
+        outcome: enum(pending, granted, refused; required)
+        qos: number(integer; min(0); max(1)) -> present when granted
+        reason_code: number(integer; min(0); max(255)) -> present when refused

@@ -5,8 +5,6 @@
 //! while a watch is reading replaces the one before it, and nothing is lost by
 //! falling behind: the messages themselves are always read from the archive.
 
-use std::time::Duration;
-
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
@@ -18,8 +16,6 @@ use crate::wire::WatchQuery;
 
 pub(super) const WATCHES: usize = 16;
 pub(super) const PROFILE_WATCHES: usize = 8;
-
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Dropping the future cancels the watch and frees its place.
 pub(super) async fn watch(
@@ -36,9 +32,7 @@ pub(super) async fn watch(
             filter: query.filter.clone(),
         }));
     }
-    let timeout =
-        query.timeout.map_or(DEFAULT_TIMEOUT, |timeout| Duration::from_secs(timeout.as_secs() as u64));
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + query.wait();
 
     // Registered first, so a commit from here on is either part of the value
     // read next or announced later.
