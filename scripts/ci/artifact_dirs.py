@@ -17,13 +17,16 @@ it, for zero, one, and many matches:
 
 * `anchor` and `normalize`, around an in-run (current attempt) download. The
   job first uploads its own anchor artifact, whose name is unique to the job
-  and attempt, and adds that name to the download pattern. The in-run service
-  lists the current attempt atomically, so the anchor always matches: the
-  real matches are therefore never alone, and each arrives in its own named
-  directory. With no real match the anchor is the lone match and its member
-  sits at the root, which is how zero matches is told apart. `normalize`
+  and attempt, and adds that name to the download pattern. Once the listing
+  holds the anchor, the real matches are never alone, and each arrives in its
+  own named directory. With no real match the anchor is the lone match and its
+  member sits at the root, which is how zero matches is told apart. `normalize`
   checks that the anchor is there in one of those two shapes, drops it, and
   moves every other directory into the destination.
+* `listed`, between the two. The in-run listing can lag an upload finalized
+  moments earlier, and a listing without the anchor may lack other artifacts
+  too. It prints `true` when the download holds the anchor; otherwise it
+  clears the download and prints `false`, and the action downloads once more.
 * `fetch`, for a run-wide download (`run-id` plus a token). It lists the run's
   artifacts through the REST API exactly as the action's `findBy` path does
   (newest artifact ID per name wins, the same pattern semantics) and extracts
@@ -194,6 +197,16 @@ def normalize(download: Path, anchor: str, dest: Path) -> list[str]:
     return placed
 
 
+def listed(download: Path, anchor: str) -> bool:
+    """Whether the download holds `anchor`; when it does not, the download is cleared."""
+    _checked_name(anchor)
+    if any(_anchor_names(path / ANCHOR_MEMBER, anchor) for path in (download, download / anchor)):
+        return True
+    if download.exists():
+        shutil.rmtree(download)
+    return False
+
+
 def gh_fetch(path: str) -> bytes:
     """`gh api <path>` as bytes; `GH_TOKEN` authenticates it on a runner."""
     try:
@@ -302,6 +315,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     anchor.add_argument("--name", required=True)
     anchor.add_argument("--dir", type=Path, required=True)
     anchor.add_argument("--pattern", required=True)
+    probe = actions.add_parser("listed", help="print whether the download holds the anchor, clearing it when not")
+    probe.add_argument("--download", type=Path, required=True)
+    probe.add_argument("--anchor", required=True)
     place = actions.add_parser("normalize", help="move an anchored in-run download into <dest>/<name>/")
     place.add_argument("--download", type=Path, required=True)
     place.add_argument("--anchor", required=True)
@@ -318,6 +334,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             widened = with_anchor(args.pattern, args.name)
             write_anchor(args.dir, args.name)
             print(widened)
+            return 0
+        if args.action == "listed":
+            print("true" if listed(args.download, args.anchor) else "false")
             return 0
         if args.action == "normalize":
             names = normalize(args.download, args.anchor, args.dest)

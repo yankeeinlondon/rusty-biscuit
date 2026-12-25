@@ -130,6 +130,22 @@ class NormalizeTests(unittest.TestCase):
         with self.assertRaisesRegex(LayoutError, "was not downloaded"):
             artifact_dirs.normalize(download, ANCHOR, self.dest)
 
+    def test_a_listing_with_the_anchor_is_kept_with_or_without_matches(self) -> None:
+        for names in ([], ["status-alpha-L1-ubuntu-latest"]):
+            with self.subTest(names=names):
+                download = download_like_the_action(self.uploaded, [*names, ANCHOR], self.root / f"kept-{len(names)}")
+                self.assertTrue(artifact_dirs.listed(download, ANCHOR))
+                self.assertEqual(names, artifact_dirs.normalize(download, ANCHOR, self.dest))
+
+    def test_a_stale_listing_is_cleared_so_the_second_download_starts_empty(self) -> None:
+        both = ["status-alpha-L1-ubuntu-latest", "status-beta-L1-ubuntu-latest"]
+        for index, names in enumerate((both, both[:1])):
+            with self.subTest(names=names):
+                download = download_like_the_action(self.uploaded, names, self.root / f"stale-{index}")
+                self.assertFalse(artifact_dirs.listed(download, ANCHOR))
+                self.assertFalse(download.exists())
+        self.assertFalse(artifact_dirs.listed(self.root / "never-created", ANCHOR))
+
     def test_another_jobs_anchor_or_a_missing_download_is_refused(self) -> None:
         other = "ci-download-anchor-report-1"
         self.uploaded[other] = anchor_dir(self.root, other)

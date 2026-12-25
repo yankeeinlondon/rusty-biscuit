@@ -89,6 +89,33 @@ runs:
         path: ${{ steps.anchor.outputs.download }}
         merge-multiple: false
 
+    # The listing behind a pattern download can lag an upload finalized
+    # moments earlier (`artifact_dirs.py`, `listed`).
+    - name: Check that the listing had caught up
+      id: listing
+      if: inputs.run-wide != 'true'
+      shell: bash
+      env:
+        ANCHOR: ${{ steps.anchor.outputs.name }}
+        DOWNLOAD: ${{ steps.anchor.outputs.download }}
+      run: |
+        set -euo pipefail
+        listed="$(python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/artifact_dirs.py" listed \
+          --download "$DOWNLOAD" --anchor "$ANCHOR")"
+        echo "listed=$listed" >>"$GITHUB_OUTPUT"
+        if [[ "$listed" != "true" ]]; then
+          echo "::notice title=download-artifacts::GitHub's artifact listing did not yet hold $ANCHOR; downloading once more in 20 seconds"
+          sleep 20
+        fi
+
+    - name: Download again after a stale listing
+      if: inputs.run-wide != 'true' && steps.listing.outputs.listed != 'true'
+      uses: actions/download-artifact@v7
+      with:
+        pattern: ${{ steps.anchor.outputs.pattern }}
+        path: ${{ steps.anchor.outputs.download }}
+        merge-multiple: false
+
     - name: Place each artifact in its own directory
       if: inputs.run-wide != 'true'
       shell: bash
