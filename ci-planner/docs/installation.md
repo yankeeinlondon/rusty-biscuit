@@ -6,7 +6,8 @@ before it plans anything. The `ci.yml` scope and promotion jobs and release
 publication run the action.
 
 > **Not yet live.** The action, the installer, and the pin generator are
-> built and tested, but no pin is committed yet, so those jobs fail at the
+> built and tested, but no pin is committed yet. Until one is, the scope job
+> builds the planner from its own checkout and the other jobs fail at the
 > install step. The pin can only be generated from a published
 > `ci-planner-cli` release, which needs the package's first release from
 > `main` ([Pin the first release](operations.md#pin-the-first-release)).

@@ -115,14 +115,15 @@ release (`.github/actions/setup-ci-planner`). It replaced the Python planner,
 `scripts/ci/affected_scope.py`, which is retired. Its package policy is
 deliberately narrow:
 
-- **Hosted planning installs a pinned release, never a build.** The pin is
+- **Hosted planning installs a pinned release.** The pin is
   `.github/ci/ci-planner-pin.json` (kind `ci_planner_pin`, generated and checked
   by `scripts/ci/ci_planner_pin.py`; validated by the action's `install.py`).
   The pin does **not exist yet**: it can only be generated from the first
-  published planner release, so until it lands every job that installs the
-  planner (scope, promote, release publication) fails at the setup step with
-  `invalid pin … does not exist`, before any plan. That is by design; there is
-  no fallback build. A pin-only change selects `repo-deps`, the `.github/ci/`
+  published planner release. Until `main` has the file, scope builds the
+  planner from its own checkout with a warning, and promote and release
+  publication fail at the setup step with `invalid pin … does not exist`. Once
+  the file exists there is no build: a broken pin fails scope. A pin-only
+  change selects `repo-deps`, the `.github/ci/`
   suite owner (`SUITE_OWNER_PREFIXES` in `ci-planner/lib/src/tables.rs`), so
   its suites run, including `test_setup_ci_planner.py` (the installer and
   generator contract). None of them reads the committed pin's bytes, so run

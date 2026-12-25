@@ -39,8 +39,9 @@ What every caller looks up and publishes, and how to recover when a lookup
 or the pinned planner fails, is in [Operating the CI planner](operations.md).
 
 The hosted path is built but not yet live: no planner release has been
-published, so no pin is committed, and hosted jobs that install the planner
-fail at the install step until the first release is pinned
+published, so no pin is committed. Until the first release is pinned, the
+scope job builds the planner from its own checkout, and the other hosted jobs
+that install it fail at the install step
 ([Pin the first release](operations.md#pin-the-first-release)).
 
 ## What you can do with it

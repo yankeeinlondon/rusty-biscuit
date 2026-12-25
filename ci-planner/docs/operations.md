@@ -15,10 +15,11 @@ cells, see [How the CI planner works](overview.md).
 > this page is built and tested. One production rollout step has not
 > happened yet: no `ci-planner-cli` release has been published, so
 > `.github/ci/ci-planner-pin.json` does not exist. Until the first release
-> is published and its pin is committed to `main`, every hosted job that
-> installs the planner (the `ci.yml` scope and promotion jobs, and release
-> publication) fails at its install step, before any plan exists. There is
-> no fallback that builds the planner from source. See
+> is published and its pin is committed to `main`, the `ci.yml` scope job
+> builds the planner from the checkout it is planning and prints a warning
+> saying so. The other hosted jobs that install the planner (promotion and
+> release publication) fail at their install step. Once `main` has a pin,
+> nothing is built from source: a broken pin fails the scope job. See
 > [Pin the first release](#pin-the-first-release).
 
 ## Terms used on this page
@@ -441,7 +442,7 @@ work from an unverified planner.
 
 Because the scope job installs `main`'s pin, a pull request that adds or
 repairs the pin is itself planned with `main`'s current pin. While `main`'s
-pin is absent or broken, that pull request's own scope job fails as well.
+pin is broken, that pull request's own scope job fails as well.
 
 ### Pin the first release
 
@@ -458,7 +459,8 @@ This is the production rollout step that has not happened yet:
 3. Run the installed binary on Linux, macOS, and inside WSL2.
 4. Commit the pin to `main`.
 
-Until step 4, hosted scope fails at install on every run.
+Until step 4, hosted scope builds the planner from its own checkout, so a
+pull request is planned by its own planner.
 
 ### Update the pin after a new release
 

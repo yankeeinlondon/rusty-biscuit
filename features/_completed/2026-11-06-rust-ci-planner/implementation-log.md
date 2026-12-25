@@ -3161,3 +3161,15 @@ bash scripts under `features/`. Phase 5's Windows, Linux and WSL2 cross-checks c
 - Phase 4 said the canonical-planner description in `CLAUDE.md` was left for the author. Later phases updated it. Verified directly in `CLAUDE.md`'s CI Structure section; the Phase 4 entry now identifies its historical state and the subsequent correction.
 - Current parity summaries confused reference-module test counts with corpus-case counts. There are 19 `case.json` files, 19 entries in the `corpus!` invocation, and five separately declared helper tests. `just reference-replay` on 2026-11-26 ran 24 tests successfully. Current summaries now distinguish 19 cases from the 24-test module; the earlier unregistration failure count is described as tests rather than cases.
 - Correction (R1-F4): Phase 6 recorded the coordinated rollback as `git apply -R cutover.patch`, accepted in `decisions_for_review`, with step g of the rehearsal asserting that the reverse restores scope-note fetching under `r2`, `scope-verify` adoption, and hook publication. Review 1 ruled that reversal is not the plan's rollback. The rollback is now the dedicated `deployment/rollback.patch` (cutover → bootstrap plus `deployment/rollback-hunks.patch`), written by `export-patches.sh`. It restores the Python planner in every caller, keeps the cutover's notes fetch with its `'^refs/notes/ci-local/scope'` exclusion, removes receipt adoption from `ci.yml` and receipt recording and publication from the hook, rewrites the docs and comments that described the receipt as live (they now mark it retired and read only as history), and keeps R2 qualification. Step g applies it and rehearses it with a matching historical receipt present (see `deployment/README.md`, "Rollback"). The Phase 6 entries above stay as written.
+
+## Departure from the spec: source build until the first pin — 2026-12-25
+
+The spec forbids a source-build fallback in hosted scope and orders the first planner release before the cutover merges.
+The author approved an exception so the branch can merge before a planner release exists:
+
+- While `main` has no `.github/ci/ci-planner-pin.json`, `ci.yml`'s scope job builds `ci-planner` from its own checkout and
+  prints a warning. Until then a pull request is planned by its own planner, as it was with the Python planner on `main`.
+- Once `main` has a pin file, the scope job installs that release and never builds. A pin that is present but invalid or
+  unverifiable still fails the job.
+- The `promote` job and `release-publication.yml` keep the pinned install with no fallback.
+- `ci_workflow_contracts` allows the build only in that one step, under that condition.

@@ -29,7 +29,8 @@
   **one** canonical resolved plan with a
   `{package, environment, gate}` cell per unit of work. Every consumer reads
   that document; nothing recalculates scope. Hosted scope installs the release
-  pinned in `.github/ci/ci-planner-pin.json` (no pin until the first release),
+  pinned in `main`'s `.github/ci/ci-planner-pin.json` (until the first release
+  creates that pin, it builds the planner from the run's own checkout),
   reuses a matching published selection, and a pin-only change runs `repo-deps`' suites.
 - **Environments are scheduled by event** (`events` in
   `.github/ci/environments.json`). Pull requests plan Linux and macOS, with

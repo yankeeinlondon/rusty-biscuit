@@ -637,18 +637,41 @@ jobs:
       # The planner every plan of this run comes from: the asset main's pin
       # names, installed by main's own action, so a candidate cannot choose
       # the planner that schedules it (the trusted release comparison above
-      # is planned by it too). A missing or unverifiable pin fails this job
-      # here, before any plan exists; there is no fallback build. It runs
-      # after the release steps, so a failure here still runs the Release
-      # guard, which then fails on the missing plan.
+      # is planned by it too). An unverifiable pin fails this job here, before
+      # any plan exists. It runs after the release steps, so a failure here
+      # still runs the Release guard, which then fails on the missing plan.
+      # Only while main has no pin file at all (no planner release exists yet)
+      # is the planner built from this checkout instead, so a pull request is
+      # then planned by its own planner. Main's first pin ends that.
       - name: Checkout the trusted planner pin
         uses: actions/checkout@v5
         with:
           ref: refs/heads/main
           path: planner-trusted
           persist-credentials: false
+      - name: Look for main's planner pin
+        id: planner_pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e planner-trusted/.github/ci/ci-planner-pin.json ]]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          fi
       - name: Set up the pinned CI planner
+        if: ${{ steps.planner_pin.outputs.present == 'true' }}
         uses: ./planner-trusted/.github/actions/setup-ci-planner
+      - name: Build the CI planner while main has no pin
+        if: ${{ steps.planner_pin.outputs.present == 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::warning title=CI planner::main has no planner pin, so this run is planned by the planner built from its own checkout"
+          rustup show
+          cargo build --locked -p ci-planner-cli --bin ci-planner --target-dir "$RUNNER_TEMP/planner-build"
+          "$RUNNER_TEMP/planner-build/debug/ci-planner" --version
+          echo "BISCUIT_CI_PLANNER=$RUNNER_TEMP/planner-build/debug/ci-planner" >>"$GITHUB_ENV"
 
       # No toolchain step here on purpose: context, lookup, reuse, evidence
       # verification, and the bound overlay need no Rust. The calculate step
@@ -783,11 +806,11 @@ jobs:
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
-          # Main's pinned planner, installed above. Nothing below runs a
-          # planner from this checkout.
+          # The planner set up above: main's pinned one, or this checkout's
+          # while main has no pin.
           planner="${BISCUIT_CI_PLANNER:-}"
           if [[ -z "$planner" || ! -x "$planner" ]]; then
-            echo "::error title=CI scope::the pinned ci-planner is not installed (BISCUIT_CI_PLANNER is unset); no plan is emitted"
+            echo "::error title=CI scope::no ci-planner was set up (BISCUIT_CI_PLANNER is unset); no plan is emitted"
             exit 1
           fi
           release_args=()

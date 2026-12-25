@@ -9134,8 +9134,14 @@ fn every_ci_checkout_pins_the_one_revision_the_plan_names() {
             let trusted = step_named(&job_steps, "Checkout the trusted planner pin").unwrap();
             assert!(trusted.contains("path: planner-trusted") && trusted.contains("persist-credentials: false"));
             let readers: Vec<&String> = job_steps.iter().filter(|step| step.contains("planner-trusted")).collect();
-            assert_eq!(readers.len(), 2, "only the checkout and the setup action read `planner-trusted/`: {readers:?}");
-            assert!(readers[1].contains("uses: ./planner-trusted/.github/actions/setup-ci-planner"), "{}", readers[1]);
+            assert_eq!(readers.len(), 3, "only the checkout, the pin check, and the setup action read `planner-trusted/`: {readers:?}");
+            assert!(readers[1].contains("if [[ -e planner-trusted/.github/ci/ci-planner-pin.json ]]"), "{}", readers[1]);
+            assert!(readers[2].contains("uses: ./planner-trusted/.github/actions/setup-ci-planner"), "{}", readers[2]);
+            // The checkout's own planner is built only while main has no pin
+            // file; any pin, valid or not, goes to the verifying installer.
+            assert!(readers[2].contains("if: ${{ steps.planner_pin.outputs.present == 'true' }}"), "{}", readers[2]);
+            let build = step_named(&job_steps, "Build the CI planner while main has no pin").unwrap();
+            assert!(build.contains("if: ${{ steps.planner_pin.outputs.present == 'false' }}"), "{build}");
             continue;
         }
         let allowed: &[&str] = match (*file, header.as_str()) {
@@ -15872,7 +15878,8 @@ fn the_python_planner_and_its_helpers_are_retired() {
 
 /// Every job that runs `ci-planner` gets it from one of three places, and a
 /// candidate can choose none of them: the asset `main`'s pin names, installed
-/// by `setup-ci-planner` from a checkout of `main`; `scripts/ci/ci-planner.sh`,
+/// by `setup-ci-planner` from a checkout of `main` (while `main` has no pin
+/// file, the scope job builds this revision's own); `scripts/ci/ci-planner.sh`,
 /// which builds this revision's own planner; or, for the area-drift contract
 /// alone, the planner the job builds from the tree it checks. No job runs a
 /// `ci-planner` it found on `PATH`.
