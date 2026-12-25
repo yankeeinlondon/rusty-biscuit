@@ -3205,7 +3205,7 @@ mod anchors {
 
     use super::scope::{
         every_environment_after_merge,
-        BASE, Fixture, HEAD, cell, list, name_status, output, owned, pair, read, record, request, texts,
+        BASE, Fixture, HEAD, cell, list, name_status, output, owned, pair, record, request, texts,
     };
 
     const ANCHOR: &str = "27900815b17bb6e14c912a875a51a044df891863";

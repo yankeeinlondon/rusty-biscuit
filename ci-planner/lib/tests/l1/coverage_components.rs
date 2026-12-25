@@ -21,7 +21,7 @@ use evidence_client::plan_contract::coverage::component_contract;
 
 use crate::selection::scope::{
     every_environment_after_merge,
-    DISTRIBUTION_RECIPE, Fixture, HEAD, Member, cell, list, member, name_status, output, read, record, registered_companions,
+    DISTRIBUTION_RECIPE, Fixture, HEAD, Member, cell, list, member, name_status, output, record, registered_companions,
     request, suite_list,
 };
 
