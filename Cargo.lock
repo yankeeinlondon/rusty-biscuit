@@ -8988,12 +8988,18 @@ dependencies = [
 name = "mqtt"
 version = "0.1.0"
 dependencies = [
+ "async-tungstenite 0.35.0",
  "base64 0.22.1",
+ "biscuit-hash",
  "biscuit-test-harness",
  "chrono",
  "criterion",
+ "fs4",
+ "futures-util",
+ "rcgen",
  "rumqttc-next",
  "rumqttc-v4-next",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -9002,7 +9008,9 @@ dependencies = [
  "test-toolkit",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "toml 1.1.2+spec-1.1.0",
+ "tracing",
  "uuid",
 ]
 

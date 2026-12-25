@@ -176,6 +176,25 @@ impl TopicFilter {
         }
     }
 
+    /// Whether some topic matches both filters.
+    #[must_use]
+    pub fn overlaps(&self, other: &TopicFilter) -> bool {
+        let hides = |wildcard: &str, text: &str| {
+            wildcard.starts_with(['+', '#']) && text.starts_with('$')
+        };
+        if hides(&self.0, &other.0) || hides(&other.0, &self.0) {
+            return false;
+        }
+        let (mut own, mut other) = (self.0.split('/'), other.0.split('/'));
+        loop {
+            match (own.next(), other.next()) {
+                (Some("#"), _) | (_, Some("#")) | (None, None) => return true,
+                (Some(own), Some(other)) if own == "+" || other == "+" || own == other => {}
+                _ => return false,
+            }
+        }
+    }
+
     /// The wildcard-free text every matching topic starts with, for narrowing
     /// an index scan. `home/#` gives `home`, since that filter also matches
     /// `home` itself.

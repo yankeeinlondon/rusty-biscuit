@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::Seq;
 use crate::profile::ProfileId;
 use crate::topic::TopicFilter;
 
@@ -76,6 +77,8 @@ error_codes! {
     QueryTimeout => "mqtt.query.timeout", retryable: true;
     /// Policy does not permit the action.
     ControlDenied => "mqtt.control.denied", retryable: false;
+    /// The broker cannot be reached, or the connection to it failed.
+    BrokerUnavailable => "mqtt.broker.unavailable", retryable: true;
     /// The broker refused the operation.
     BrokerRejected => "mqtt.broker.rejected", retryable: false;
     /// A publish may or may not have reached the broker. Never retryable: a
@@ -96,6 +99,9 @@ pub enum WarningCode {
     /// record does not prove an absent message.
     #[serde(rename = "mqtt.coverage.gap")]
     CoverageGap,
+    /// Retention has removed records from the requested window.
+    #[serde(rename = "mqtt.coverage.pruned")]
+    HistoryPruned,
 }
 
 macro_rules! violations {
@@ -159,6 +165,8 @@ violations! {
     PlaintextCredentials => "would send credentials unencrypted; use mqtts or wss, or set allow_plaintext = true";
     NeedsUsername => "requires username";
     NeedsTls => "requires an mqtts or wss url";
+    Certificate => "holds no usable PEM certificate";
+    PrivateKey => "holds no usable PEM private key for the certificate";
     ClientCertificatePair => "requires cert_file and key_file together";
     SameDirectory => "must differ from data_dir";
     BudgetTooSmall => "is too small to hold one maximum-size message";
@@ -174,6 +182,7 @@ violations! {
     FilterMultiLevel => "# must be the whole last filter level";
     FilterExtension => "shared and exclusive subscriptions are not supported";
     CursorSyntax => "is not a cursor this service issued";
+    CursorScope => "belongs to a different query; repeat the options it was issued for";
     MessageId => "must be a message ID: a decimal string";
     Timestamp => "must be an RFC 3339 time with an offset";
     Duration => "must be a positive whole number followed by s, m, h, or d";
@@ -205,7 +214,7 @@ impl Violation {
             | Violation::FilterSingleLevel
             | Violation::FilterMultiLevel
             | Violation::FilterExtension => ErrorCode::FilterInvalid,
-            Violation::CursorSyntax => ErrorCode::CursorInvalid,
+            Violation::CursorSyntax | Violation::CursorScope => ErrorCode::CursorInvalid,
             _ => ErrorCode::RequestInvalid,
         }
     }
@@ -253,6 +262,103 @@ impl Violation {
     }
 }
 
+/// What is wrong with the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageProblem {
+    /// Another process owns the data directory.
+    Owned,
+    /// The database stayed locked, or every reader stayed busy, for too long.
+    Contended,
+    /// The disk is full.
+    Full,
+    /// A newer version of this program wrote the archive.
+    SchemaNewer,
+    /// The file is not an archive this program made, or was altered.
+    SchemaUnrecognized,
+    /// Upgrading the archive failed. It is unchanged.
+    MigrationFailed,
+    /// The archive holds something that cannot be read back.
+    Corrupt,
+    /// Saving failed in a way that leaves it unknown whether the data was
+    /// stored. Never repeat the write.
+    OutcomeUnknown,
+    /// Any other failure to read or write the archive.
+    Unusable,
+}
+
+impl fmt::Display for StorageProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            StorageProblem::Owned => "another process owns the data directory",
+            StorageProblem::Contended => "the archive is busy",
+            StorageProblem::Full => "the disk is full",
+            StorageProblem::SchemaNewer => "a newer version wrote the archive",
+            StorageProblem::SchemaUnrecognized => "the archive was altered or made by another program",
+            StorageProblem::MigrationFailed => "the archive could not be upgraded and is unchanged",
+            StorageProblem::Corrupt => "the archive is damaged",
+            StorageProblem::OutcomeUnknown => "saving failed and the data may or may not be stored",
+            StorageProblem::Unusable => "the archive cannot be read or written",
+        })
+    }
+}
+
+/// Why a broker connection failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionProblem {
+    /// The host has no address, or no route leads to it.
+    Unreachable,
+    /// Nothing accepts connections at the host and port.
+    Refused,
+    /// The broker did not answer in time.
+    Timeout,
+    /// The broker closed the connection without saying why. A broker does this
+    /// to an MQTT 3.1.1 client when another one connects with its client ID.
+    Closed,
+    /// No trusted authority vouches for the broker's certificate.
+    CertificateUntrusted,
+    /// The certificate was issued for a different host name.
+    CertificateName,
+    /// Any other TLS failure, such as an expired or missing certificate.
+    Tls,
+    /// The server refused the WebSocket, usually because of a wrong path.
+    WebsocketRejected,
+    /// The broker did not follow the MQTT protocol.
+    Protocol,
+    /// The broker sent a packet too large to receive.
+    Oversize,
+    /// The broker never answered a subscription request.
+    SubscribeTimeout,
+    /// Messages arrived faster than they could be stored.
+    Overload,
+    /// The archive cannot be written, so nothing is being collected.
+    Storage,
+    /// The collector's host was suspended.
+    Suspended,
+}
+
+impl fmt::Display for ConnectionProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ConnectionProblem::Unreachable => "the broker's host cannot be reached",
+            ConnectionProblem::Refused => "nothing is listening at the broker's address",
+            ConnectionProblem::Timeout => "the broker did not answer in time",
+            ConnectionProblem::Closed => "the broker closed the connection",
+            ConnectionProblem::CertificateUntrusted => "the broker's certificate is not trusted",
+            ConnectionProblem::CertificateName => "the broker's certificate is for another host name",
+            ConnectionProblem::Tls => "the secure connection failed",
+            ConnectionProblem::WebsocketRejected => "the server refused the WebSocket; check the path",
+            ConnectionProblem::Protocol => "the broker did not follow the MQTT protocol",
+            ConnectionProblem::Oversize => "the broker sent a packet too large to receive",
+            ConnectionProblem::SubscribeTimeout => "the broker did not answer the subscription request",
+            ConnectionProblem::Overload => "messages arrived faster than they could be stored",
+            ConnectionProblem::Storage => "the archive cannot be written",
+            ConnectionProblem::Suspended => "the collector's host was suspended",
+        })
+    }
+}
+
 /// Typed facts about a failure. Never holds a secret, a payload, or the path
 /// of a credential file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,8 +384,24 @@ pub enum ErrorDetail {
     Version { supported: u32 },
     Profile { profile: ProfileId },
     Filter { profile: ProfileId, filter: TopicFilter },
+    Message { profile: ProfileId, id: Seq },
+    Storage {
+        problem: StorageProblem,
+        /// SQLite's extended result code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sqlite_code: Option<u32>,
+    },
+    /// Free space beside the archive, and the configured floor.
+    Space { free_bytes: u64, required_bytes: u64 },
     /// The ID to look up a mutation's receipt with.
     Receipt { request_id: uuid::Uuid },
+    Connection {
+        profile: ProfileId,
+        problem: ConnectionProblem,
+        /// The status of a refused WebSocket request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
+    },
     /// The MQTT reason code the broker answered with.
     Broker { profile: ProfileId, reason_code: u8 },
 }

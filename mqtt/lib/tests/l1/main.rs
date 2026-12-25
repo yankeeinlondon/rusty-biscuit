@@ -2,6 +2,8 @@
 
 mod broker_url;
 mod config_loading;
+#[path = "../common/corpus.rs"]
+mod corpus;
 mod fixture_corpus;
 mod request_frames;
 mod results;

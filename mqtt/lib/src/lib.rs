@@ -6,18 +6,27 @@
 //! frames](wire). It opens no file except the configuration it is asked to
 //! load, and links no database or MQTT client.
 //!
-//! The `engine` feature adds the dependencies that collection and persistence
-//! need. Only the daemon and embedding programs enable it.
+//! The `engine` feature adds collection and persistence: `engine` connects to
+//! the brokers and is the usual entry point, `store` owns the archive, and
+//! `query` reads it. Only the daemon and embedding programs enable it.
 
+#[cfg(feature = "engine")]
+mod broker;
 pub mod config;
+#[cfg(feature = "engine")]
+pub mod engine;
 pub mod error;
 pub mod model;
 pub mod profile;
+#[cfg(feature = "engine")]
+pub mod query;
 pub mod secret;
+#[cfg(feature = "engine")]
+pub mod store;
 mod strict;
 pub mod time;
 pub mod topic;
 pub mod wire;
 
 pub use config::Config;
-pub use error::{ConfigError, Error, ErrorCode, ErrorDetail, Violation};
+pub use error::{ConfigError, ConnectionProblem, Error, ErrorCode, ErrorDetail, StorageProblem, Violation, WarningCode};

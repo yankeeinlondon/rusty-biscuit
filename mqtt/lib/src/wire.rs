@@ -42,6 +42,10 @@ pub const CONTRACT_VERSION: u32 = 1;
 /// The largest frame either side accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
+/// The largest encoded reply to a paged query. A page ends early to stay
+/// within it.
+pub const MAX_RESULT_BYTES: usize = 512 * 1024;
+
 /// The largest payload a publish may carry, decoded.
 pub const MAX_PUBLISH_BYTES: usize = 64 * 1024;
 

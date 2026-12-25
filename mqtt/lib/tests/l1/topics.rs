@@ -77,10 +77,11 @@ fn a_filter_covers_another_only_when_it_matches_all_of_it() {
     }
 }
 
-/// `covers` against its definition: over every topic of up to three levels
-/// from a small alphabet, a covering filter matches whatever the other does.
+/// `covers` and `overlaps` against their definitions: over every topic of up
+/// to four levels from a small alphabet, a covering filter matches whatever
+/// the other does, and overlapping filters both match some topic.
 #[test]
-fn coverage_agrees_with_matching_over_an_exhaustive_small_universe() {
+fn coverage_and_overlap_agree_with_matching_over_an_exhaustive_small_universe() {
     fn extend(shorter: &[String], levels: &[&str]) -> Vec<String> {
         shorter.iter().flat_map(|head| levels.iter().map(move |level| format!("{head}/{level}"))).collect()
     }
@@ -108,6 +109,8 @@ fn coverage_agrees_with_matching_over_an_exhaustive_small_universe() {
         for (requested, requested_matches) in filters.iter().zip(&matched) {
             let includes_all = requested_matches.iter().zip(own_matches).all(|(theirs, ours)| !theirs || *ours);
             assert_eq!(own.covers(requested), includes_all, "{own} covers {requested}");
+            let shares_one = requested_matches.iter().zip(own_matches).any(|(theirs, ours)| *theirs && *ours);
+            assert_eq!(own.overlaps(requested), shares_one, "{own} overlaps {requested}");
         }
     }
 }

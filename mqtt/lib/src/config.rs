@@ -37,6 +37,9 @@ pub const MAX_CERTIFICATE_BYTES: u64 = 4 * 1024 * 1024;
 /// The most a message's MQTT 5 properties may occupy once serialized.
 pub const MAX_PROPERTIES_BYTES: u64 = 32 * 1024;
 
+/// The highest value `limits.message_bytes` may have.
+pub const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;
+
 const MIB: i64 = 1024 * 1024;
 const TIB: i64 = 1024 * 1024 * MIB;
 
@@ -192,7 +195,7 @@ impl Login {
 }
 
 /// Read a regular file of at most `max` bytes.
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, Violation> {
+pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, Violation> {
     let unreadable = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => Violation::NotFound,
         _ => Violation::Unreadable,
@@ -350,7 +353,7 @@ impl Document<'_> {
                 raw.message_bytes.as_ref(),
                 defaults.message_bytes,
                 1,
-                4 * MIB,
+                MAX_MESSAGE_BYTES as i64,
             )?,
             queue_messages: self.number(
                 "limits.queue_messages",

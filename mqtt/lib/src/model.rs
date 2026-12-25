@@ -131,22 +131,23 @@ impl PayloadView {
     /// at a character boundary; anything else is standard base64.
     #[must_use]
     pub fn new(payload: &[u8], limit: usize) -> Self {
-        let mut end = payload.len().min(limit);
-        let (encoding, text) = match std::str::from_utf8(payload) {
-            Ok(text) => {
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                (Encoding::Utf8, text[..end].to_string())
-            }
-            Err(_) => (Encoding::Base64, STANDARD.encode(&payload[..end])),
+        let start = &payload[..payload.len().min(limit)];
+        Self::from_start(start, payload.len() as u64, std::str::from_utf8(payload).is_ok())
+    }
+
+    /// View the first bytes of a payload of `bytes` bytes. `utf8` says whether
+    /// the whole payload is valid UTF-8, which its start alone cannot show.
+    pub(crate) fn from_start(start: &[u8], bytes: u64, utf8: bool) -> Self {
+        let (encoding, shown, payload) = if utf8 {
+            let whole = match std::str::from_utf8(start) {
+                Ok(_) => start.len(),
+                Err(error) => error.valid_up_to(),
+            };
+            (Encoding::Utf8, whole, String::from_utf8_lossy(&start[..whole]).into_owned())
+        } else {
+            (Encoding::Base64, start.len(), STANDARD.encode(start))
         };
-        Self {
-            encoding,
-            bytes: payload.len() as u64,
-            truncated: end < payload.len(),
-            payload: text,
-        }
+        Self { encoding, bytes, truncated: (shown as u64) < bytes, payload }
     }
 }
 
@@ -293,6 +294,9 @@ pub enum GapReason {
     Oversize,
     /// The broker sent a packet that could not be decoded.
     Malformed,
+    /// The host's clock moved backwards, so times in the interval are
+    /// ambiguous.
+    ClockChanged,
 }
 
 /// An interval for which messages may be missing.

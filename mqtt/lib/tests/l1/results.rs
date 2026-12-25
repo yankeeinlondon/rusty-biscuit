@@ -60,6 +60,7 @@ fn a_contradictory_reply_is_refused() {
         (|r| r["data"]["items"][0]["seq"] = json!(482), ErrorCode::RequestInvalid),
         (|r| r["warnings"] = json!(["mqtt.unheard.of"]), ErrorCode::RequestInvalid),
     ];
+    assert!(edit(|r| r["warnings"] = json!(["mqtt.coverage.gap", "mqtt.coverage.pruned"])).is_ok());
     for (index, (change, code)) in rejected.into_iter().enumerate() {
         assert_eq!(edit(change).unwrap_err().code(), code, "edit {index}");
     }
@@ -77,7 +78,7 @@ fn error_codes_are_frozen() {
         ErrorCode::ALL.iter().filter(|code| code.retryable()).map(|code| code.as_str()).collect();
     assert_eq!(
         retryable,
-        ["mqtt.daemon.unavailable", "mqtt.storage.busy", "mqtt.storage.low_space", "mqtt.query.timeout"]
+        ["mqtt.daemon.unavailable", "mqtt.storage.busy", "mqtt.storage.low_space", "mqtt.query.timeout", "mqtt.broker.unavailable"]
     );
     let codes: Vec<&str> = ErrorCode::ALL.iter().map(|code| code.as_str()).collect();
     assert_eq!(
@@ -101,6 +102,7 @@ fn error_codes_are_frozen() {
             "mqtt.storage.low_space",
             "mqtt.query.timeout",
             "mqtt.control.denied",
+            "mqtt.broker.unavailable",
             "mqtt.broker.rejected",
             "mqtt.publish.unknown",
         ]

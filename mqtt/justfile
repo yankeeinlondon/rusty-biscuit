@@ -106,9 +106,9 @@ deps-check:
     check mqtt-daemon "$ui"
     exit $status
 
-# Criterion benches for topic matching.
+# Criterion benches for topic matching and storage.
 bench *args="":
-    @just _bench mqtt --bench topic_matching {{args}}
+    @just _bench mqtt --features engine {{args}}
 
 # Per-package LCOV coverage.
 coverage *args="":
