@@ -3,7 +3,7 @@ kind: plan
 area: mqtt
 created: 2026-12-24
 status: planned
-phase: 1
+phase: 2
 total-phases: 8
 agent: codex/gpt-6
 yolo: false
@@ -12,6 +12,62 @@ packages:
     - mqtt-cli
     - mqtt-daemon
     - mqtt-mcp
+    - test-toolkit
+source_files_during_phase_1:
+    - Cargo.toml
+    - Cargo.lock
+    - justfile
+    - tools/test-toolkit/tests/serializer_guard_coverage.rs
+    - mqtt/justfile
+    - mqtt/cli/Cargo.toml
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/test_layout.rs
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/main.rs
+    - mqtt/daemon/tests/l1/check_command.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/l1/test_layout.rs
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/benches/topic_matching.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/profile.rs
+    - mqtt/lib/src/secret.rs
+    - mqtt/lib/src/strict.rs
+    - mqtt/lib/src/time.rs
+    - mqtt/lib/src/topic.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/fixtures/config/example.toml
+    - mqtt/lib/tests/fixtures/contract/history_reply.json
+    - mqtt/lib/tests/fixtures/two_profiles.json
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1/broker_url.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+    - mqtt/lib/tests/l1/fixture_corpus.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/request_frames.rs
+    - mqtt/lib/tests/l1/results.rs
+    - mqtt/lib/tests/l1/test_layout.rs
+    - mqtt/lib/tests/l1/time_windows.rs
+    - mqtt/lib/tests/l1/topics.rs
+    - mqtt/mcp/Cargo.toml
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/test_layout.rs
+docs_updated_during_phase_1:
+    - README.md
+    - docs/dependencies.md
+    - docs/deployment.yaml
+docs_created_during_phase_1:
+    - mqtt/README.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/dependencies.md
+skills_files_updated_during_phase_1: []
 ---
 
 # Implementation plan for the MQTT package area
@@ -63,19 +119,19 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Register packages**
+- [x] **Register packages**
     - Create the four manifests and minimal targets. Reserve the executable names `mqtt`, `mqttd` and `mqtt-mcp`. Verify `sniff repo package-areas` and `sniff repo packages` discover exactly the intended area and members. Record preexisting files and avoid unrelated branch edits.
     - Create `mqtt/justfile` using area imports and shared recipes. Include `build`, `sanity`, `test`, `lint`, `doctest`, `install` and the repository's explicit non-applicable tiers. Install all three executables. Set benchmark metadata per package. Benchmark matching and storage in the library. Record thin-adapter exemptions with reasons.
-- [ ] **Define contracts**
+- [x] **Define contracts**
     - Add `lib/src/{profile,topic,model,error,wire}.rs` under `mqtt/`. Implement validated names and filters, connection and sequence IDs, payload views, gap types, request IDs, result envelopes, capability sets and a typed error catalog. Freeze the operation names from spec section 6. Use `serde(deny_unknown_fields)` and explicit enums on input.
     - Write test fixtures with two profiles, one repeated topic, two different payloads, a retained-only device, a live sensor, a denied wildcard and an offline interval. Preserve wire bytes and timestamps. Keep credentials synthetic.
-- [ ] **Validate configuration**
+- [x] **Validate configuration**
     - Parse the [sample](./example.toml) into the public configuration type and normalize explicit endpoints and file references. Define redacted `Debug` and error paths. Keep config preflight independent of opening SQLx or a broker.
     - Test one successful baseline per loader. Mutate one field at a time through absent, null where representable, empty, malformed, wrong numeric type, overflow, duplicate, unknown, invalid array element and conflicting values. Assert located error and zero side effects. Test the common validator once and wiring at each boundary.
 
 ### Wave B
 
-- [ ] **Verify graph**
+- [x] **Verify graph**
     - Run the package checks below and `cargo tree -i libsqlite3-sys`. Inspect `cargo tree -p mqtt-daemon -e features` and `cargo tree -p mqtt-mcp`. Reject accidental GUI linkage or a second SQLite linkage requirement. Confirm the client-only build omits SQLx and the broker adapters.
     - Check the resolved manifests against the monorepo distribution and license configuration. Keep the root Rust toolchain pin unchanged.
 
