@@ -3,7 +3,7 @@ kind: plan
 area: mqtt
 created: 2026-12-24
 status: planned
-phase: 4
+phase: 6
 total-phases: 8
 agent: codex/gpt-6
 yolo: false
@@ -153,6 +153,116 @@ docs_created_during_phase_3:
     - mqtt/docs/collection.md
 skills_files_updated_during_phase_3:
     - .claude/skills/os/windows.md
+source_files_during_phase_4:
+    - Cargo.lock
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/config.rs
+    - mqtt/daemon/src/health.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/l1/process.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/watch.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/ipc/codec.rs
+    - mqtt/lib/src/ipc/mod.rs
+    - mqtt/lib/src/ipc/unix.rs
+    - mqtt/lib/src/ipc/windows.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/private_dir.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/l1-engine/broker.rs
+    - mqtt/lib/tests/l1-engine/lifecycle.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1/local_connection.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_4:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+docs_created_during_phase_4:
+    - mqtt/docs/daemon.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/windows.md
+source_files_during_phase_5:
+    - Cargo.lock
+    - mqtt/cli/Cargo.toml
+    - mqtt/cli/schemas/output/connections.yaml
+    - mqtt/cli/schemas/output/export.yaml
+    - mqtt/cli/schemas/output/gaps.yaml
+    - mqtt/cli/schemas/output/history.yaml
+    - mqtt/cli/schemas/output/latest.yaml
+    - mqtt/cli/schemas/output/message.yaml
+    - mqtt/cli/schemas/output/search.yaml
+    - mqtt/cli/schemas/output/silent.yaml
+    - mqtt/cli/schemas/output/stats.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/output/topics.yaml
+    - mqtt/cli/schemas/output/watch.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/export.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/tests.rs
+    - mqtt/cli/src/output/text.rs
+    - mqtt/cli/tests/common/command.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/failures.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/lib.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/justfile
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_5:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+docs_created_during_phase_5:
+    - mqtt/docs/cli.md
+skills_files_updated_during_phase_5: []
 ---
 
 # Implementation plan for the MQTT package area
@@ -266,16 +376,16 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Own lifecycle**
+- [x] **Own lifecycle**
     - Add `daemon/src/{main,config,lifecycle,health}.rs`. Implement `check`, `run` and `health`. Order startup as preflight, directory validation, data and endpoint locks, schema checks, recovery, listener and profile workers. Refuse competing owners before launching workers. Open health reporting even while every broker is offline.
     - Implement signal handling, shutdown budget, logging filters and heartbeat. Track queued bytes, commit latency, last error, accepted filters and oversize counts without logging topics or payloads by default. Stop accepting new work before draining and closing. Return nonzero on unresolved fatal errors.
-- [ ] **Secure transport**
+- [x] **Secure transport**
     - Add `lib/src/ipc/{unix,windows,codec}.rs` and `daemon/src/server.rs`. Derive the same endpoint on each side. Enforce private directory and peer checks before exchanging frames. Handle stale sockets under the ownership lock. Use bounded length decoding, read deadlines, operation timeouts and a fixed inlet semaphore.
     - Implement the local client over one stream per request. Match IDs, reject duplicate keys at every depth and map connection, protocol and version failures to stable codes. Keep an internal liveness probe independent of an expensive SQL query. Reserve capacity for health and cancellation.
 
 ### Wave B
 
-- [ ] **Wire operations**
+- [x] **Wire operations**
     - Dispatch all twelve read operations through the shared handle. Return capabilities with all mutations disabled. Reject mutation frames before touching a broker. Scope task cancellation to the stream. Test a slow reader, stalled handshake, malformed input, watch saturation, peer EOF and server shutdown during a call.
     - Start a subprocess against a test broker and private filesystem. Prove multiple independent clients observe a continuously increasing sequence after the original client exits. Test a clean SIGTERM and a forced kill against the same data directory. Verify clean vs uncertain gaps on restart.
 - [ ] **Exercise isolation**
@@ -287,19 +397,19 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Parse commands**
+- [x] **Parse commands**
     - Add `cli/src/{main,args,execute}.rs`. Implement all read subcommands in spec section 6, global endpoint precedence and shell completions. Parse timestamps, filter arguments, explicit profile IDs, nonzero bounds and cursor conflicts with the library validators. No automatic daemon start, configuration edits or direct database fallback.
     - Return a usage error before calling IPC for bad arguments. Exercise each example in the spec, command help and completion in process tests. Include missing daemon, old daemon, empty result, timeout and partial success.
-- [ ] **Render results**
+- [x] **Render results**
     - Build `cli/src/output/` wrappers and checked schemas in `cli/schemas/output/`. Reuse established terminal width and pipe detection. Include coverage and truncation in human output. Sanitize ANSI, markup and embedded links. Keep raw fields intact in data mode. Test hostile topic names and arbitrary bytes.
     - Snapshot narrow and wide terminals, redirected output and machine results. Parse all supported data formats on both success and error. Assert one stdout object, no progress leakage, correct exit codes and envelope parity.
-- [ ] **Stream exports**
+- [x] **Stream exports**
     - Add `cli/src/export.rs`. Follow cursors through empty pages, reconstruct chunks by ID and offset, check original lengths, and stream JSONL and CSV into private temporary files. Cap resident buffers independently of total export size. Keep all filesystem I/O local to the caller.
     - Simulate interrupted writes, cursor expiry, cancellation, pre-existing targets, races, symlinks, full volume and hostile CSV cells. Verify no target overwrite and round-trip binary, Unicode, empty and multi-chunk payloads.
 
 ### Wave B
 
-- [ ] **Prove parity**
+- [x] **Prove parity**
     - Run `mqtt` against the Phase 4 subprocess with the two-profile fixture. Compare results to the embedded handle using fixed clocks and snapshots. Normalize request IDs and measured time only. Repeat the same corpus over the local client and keep it for Phase 6.
 
 **Checkpoint R5–R6.** A terminal user can distinguish an offline collector from a quiet device, resume paged history and export a full payload with verified byte parity.

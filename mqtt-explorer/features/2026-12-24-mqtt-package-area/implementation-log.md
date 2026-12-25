@@ -160,26 +160,96 @@ decisions-for-review:
         The cost is that `ring` does not support certificates or keys on the P-521 curve, which are rare.
         Alternative: keep `aws-lc-rs` and build it with `AWS_LC_SYS_NO_JITTER_ENTROPY=1`, which every build of the program would have to remember.
         To change it: edit the client features in `mqtt/lib/Cargo.toml` and the provider in `mqtt/lib/src/broker/mod.rs`.
+    - |-
+        Three error codes were added: `mqtt.daemon.busy` (too many requests at once), `mqtt.endpoint.owned` (another service uses this runtime directory), and `mqtt.path.unsafe` (a directory or socket is not private, with a `problem` value that says why).
+        The spec lists no code for these cases, and repository rules forbid a catch-all.
+        Alternative: reuse `mqtt.daemon.unavailable` and `mqtt.storage.busy`, at the cost of a user being unable to tell a busy service from a stopped one, or which directory is taken.
+        To change it: edit the catalog in `mqtt/lib/src/error.rs`, the frozen list in `mqtt/lib/tests/l1/results.rs`, and the table in `mqtt/docs/daemon.md`.
+    - |-
+        An existing data or runtime directory that other users can open is refused. The service does not tighten its permissions.
+        The spec asks for private directories but not what to do with one that is not.
+        Alternative: change the permissions automatically, which is more convenient but could silently lock other programs out of a directory the user pointed at by mistake.
+        One effect: on WSL2, a directory under `/mnt/c` is refused, because it is normally open to everyone.
+        To change it: edit `ensure` in `mqtt/lib/src/private_dir.rs`.
+    - |-
+        "Alive" means that the service answers an empty message. It does not test the collector or the archive.
+        If the collector or the listener stops working entirely, the service exits with an error, so an answer implies that both are running. A part that is stuck, but has not failed, is not noticed.
+        Alternative: have each part report in regularly and call the service dead when one stops. That catches a stuck part, but a slow disk could then cause needless restarts.
+        To change it: edit `Session::converse` in `mqtt/daemon/src/server.rs`.
+    - |-
+        The service handles 64 connections at once, and 8 of them are kept for health checks. A request over the limit is refused at once instead of waiting.
+        The spec asks for a fixed limit and reserved capacity without giving numbers.
+        Alternative: let requests wait in line, which hides short peaks but makes a client unable to tell waiting from hanging.
+        To change it: edit `Limits::default` in `mqtt/daemon/src/server.rs` and the numbers in `mqtt/docs/daemon.md`.
+    - |-
+        Two options were added to `mqttd run`: `--stop-timeout` (20 seconds by default) and `--log-level`. Logs contain only messages from our own code. Messages from the MQTT and database libraries are dropped at every level, because they can contain payloads.
+        The plan asks for a shutdown limit and log filters but not how to set them.
+        Alternative: put both in the configuration file, or accept a `RUST_LOG` filter, which helps debugging but could print private messages.
+        To change it: edit `Command::Run` and `start_logging` in `mqtt/daemon/src/main.rs`.
+    - |-
+        Write speed and the number of oversized messages appear in the log's one-minute summary, and in the Rust call `Handle::activity`. They are not part of the `status` answer.
+        The spec's status type has no field for them.
+        Alternative: add them to `status`, so the CLI and MCP tools can show them. That is easiest before Phase 5 starts using the type.
+        To change it: add fields to `Status` in `mqtt/lib/src/model.rs` and fill them in the engine's `status`.
+    - |-
+        The check that a different user account is refused has not been run with a real second account, and no CI job covers it.
+        The plan allows skipping it only when a named CI job covers it, so the task "Exercise isolation" is still open. Creating a second account needs administrator rights, which this session does not have. Instead, tests tell the check to expect another user, and confirm that a directory owned by the administrator is refused.
+        Recommended: add the check to the container test planned for Phase 7, which can create a second user.
+        Alternative: add a separate CI job now, which gives proof earlier but adds a job for a single test.
+    - |-
+        The tests that compare `mqtt` with the engine run the daemon's real server inside the test, not a separate `mqttd` process as the plan describes.
+        Only one process can own the archive, so an engine in the test and a separate `mqttd` cannot share the same history. One package's tests also cannot find another package's program in CI.
+        This required making the server a small library inside `mqtt-daemon`. `mqttd` as a separate process is tested in its own package.
+        Alternative: start a real `mqttd` and compare with saved answers, which tests the whole program but not against the engine directly.
+        To change it: edit `mqtt/cli/tests/common/service.rs`.
+    - |-
+        Two error codes were added for files that `mqtt` writes: `mqtt.output.exists` and `mqtt.output.failed`.
+        The spec lists no code for either, and repository rules forbid a catch-all.
+        Alternative: one code with the reason in its detail, at the cost of a script having to look deeper to notice an existing file.
+        To change it: edit the catalog in `mqtt/lib/src/error.rs`, the frozen list in `mqtt/lib/tests/l1/results.rs`, `mqtt/cli/schemas/types.yaml`, and `mqtt/docs/cli.md`.
+    - |-
+        A command that is interrupted, for example with Ctrl-C, exits with code 130 and prints nothing on standard output, even with `--output json`.
+        The spec names only the codes 0, 1, and 2.
+        Alternative: exit with 1 and print an error result, which keeps "always one value" true but needs another error code.
+        To change it: edit `main` in `mqtt/cli/src/main.rs` and `mqtt/docs/cli.md`.
+    - |-
+        The export receipt reports two sizes, the payloads and the file, and also the coverage. The spec asks for one byte count.
+        Alternative: only the file size, which is simpler but cannot be compared with `mqtt stats`.
+        To change it: edit `ExportReceipt` in `mqtt/cli/src/export.rs` and `mqtt/cli/schemas/output/export.yaml`.
+    - |-
+        In CSV exports, a topic that a spreadsheet would run as a formula gets a leading `'`. The `payload_b64` column is not changed, although base64 can start with `+`.
+        Changing it would break decoding, and base64 has no characters that could call a function.
+        Alternative: protect every column, which makes each reader undo the change first.
+        To change it: edit `csv_row` in `mqtt/cli/src/export.rs`.
+    - |-
+        `mqtt export` always saves the whole time range, newest first. It has no `--limit` and cannot continue an interrupted export.
+        The spec does not mention either. The order is the one the service returns.
+        Alternative: oldest first, which suits charts better but needs a new query order in the library.
+        To change it: edit `mqtt/cli/src/export.rs`, and `mqtt/lib/src/query/` for the order.
+    - |-
+        A list that is too wide for the terminal is printed as one short list per row instead of a table.
+        The spec asks for narrow terminals to work but not how. The shared table component prints an error in that case.
+        Alternative: drop columns until the table fits, which stays compact but hides facts.
+        To change it: edit `table` in `mqtt/cli/src/output/results.rs`.
 message-to-agent: |-
-    Phase 3 is complete on Linux, native Windows, and WSL2. macOS is UNTESTED for Phases 1, 2, and 3: `ssh bolt` fails with "Host key verification failed" on this machine. Once a person has trusted that host, run `just cross-check` with `--os macos` for the four mqtt packages. TLS, sockets, and file locking are new since the start, so it matters.
+    Phase 5 is implemented and passes on Linux, native Windows, and WSL2. Still open from earlier phases:
+    - macOS is UNTESTED for Phases 1 to 5: SSH to the macOS host fails with "Host key verification failed" on this machine. Once a person has trusted that host, run `just cross-check` with `--os macos` for the four MQTT packages.
+    - The Phase 4 task "Exercise isolation" is not checked off: no test uses a real second user account. The Phase 7 container test can create one: check that a second user can neither open the socket nor pose as the service.
 
-    For Phase 4:
-    - `mqtt::engine::Engine` is the whole collector: `Engine::start(config)`, `handle()`, `shutdown(deadline)`. `mqtt/lib/examples/collect.rs` shows a complete program. `mqtt/docs/collection.md` explains the behavior.
-    - `Handle` has one async method per read operation (twelve). Each returns an `Answer` with `data` and `warnings`, which fits the reply frame. Dropping the future of a call cancels it, including `watch`, so tie it to the client's connection.
-    - `Engine::start` already checks the credential and certificate files, takes the archive lock, repairs the last run, and returns before any broker answers. The daemon must take its own endpoint lock and check its directories first.
-    - `shutdown` returns a report. Exit nonzero when `clean` is false. After it starts, every handle answers `mqtt.daemon.unavailable`.
-    - Readiness is `status.ready`. Liveness needs a check that does not query the archive.
-    - The MQTT clients log whole packets, payloads included, to the `log` crate under the target `rumqttc` when a packet is invalid. The daemon's log filter must silence that target. The engine itself logs only profile names, codes, and counts, through `tracing`.
-    - The library no longer needs a process-wide rustls provider. It uses one if installed, and `ring` otherwise. Do not switch it back to `aws-lc-rs`: that provider aborted the process on native Windows under CPU load (see `mqtt/docs/dependencies.md`). Before adding a daemon dependency, check that it does not install `aws-lc-rs` as the process-wide provider.
-    - The data and runtime directories are compared by spelling only, so the daemon must also catch symlinks and case-insensitive aliases of one directory. The store makes new directories private but does not reject an existing one with loose permissions. `mqttd check` already exists.
-    - For tests, reuse `mqtt/lib/tests/l1-engine/broker.rs` (a scripted broker for both versions and all four transports) and `rig.rs` (an engine with short timeouts). Move them to a shared place if the daemon needs them.
-    - On native Windows a connection to a closed local port takes about two seconds to fail. Do not write tests that wait for several such failures.
+    For Phase 6:
+    - `mqtt/cli/tests/common/service.rs` runs the real engine and server inside a test, fills them from `mqtt/lib/tests/fixtures/two_profiles.json`, and stops the clock. `mqtt/cli/tests/common/fake.rs` is a daemon that gives scripted answers, for expired cursors, old versions, and calls that never end. Include both with `#[path]`.
+    - The questions to repeat are the rows of `parity!` in `mqtt/cli/tests/l1/parity.rs`. Compare structured content with `serde_json::to_value` of the `Envelope`, after replacing the request ID and `uptime_seconds`.
+    - Request types do not derive JSON Schema yet. Add it behind an optional library feature. `mqtt/cli/schemas/output/` describes the results and all error codes.
+    - `mqtt::Client` has the same twelve methods as the engine's `Handle`. For `export`, expose pages; writing files belongs to `mqtt` only.
+    - Topics and payloads are chosen by whoever can publish. `visible` in `mqtt/cli/src/output/text.rs` shows which characters are hidden or control a terminal.
+    - On Windows, starting processes and loading schemas is slow under load. Do each once per test.
+    - `mqtt/docs/cli.md` describes each command and the error format. `mqtt/docs/daemon.md` and `mqtt/README.md` still mark the MCP tools as **planned**.
 
     For later phases:
-    - Phase 5: `mqtt-cli` depends only on clap so far. Add the library, renderable, and biscuit-terminal when they are used. An empty page can still have a next page, so follow the cursor and not the row count.
-    - Phase 6: request types do not derive JSON Schema yet. Add it behind an optional library feature.
-    - Phase 7: `mqtt/docs/history.md` and `mqtt/docs/collection.md` explain coverage, silence, retention, and connection problems for users; build the skill from them.
-    - Phase 8: `control.enabled = true` and `[[control.grants]]` are refused with `ControlUnavailable`. Replace `Document::control` in `mqtt/lib/src/config.rs` with the policy parser and update `mqtt/docs/configuration.md`. The `control_log` table exists and is unused. `Handle::status` always returns no receipt.
+    - Phase 7: `mqttd health --live` is the liveness check and `mqttd health` the readiness check. Give the container more stop time than `--stop-timeout`. Both directories must be private to the service's user. Build the caller skill from `cli.md`, `daemon.md`, `collection.md`, and `history.md`.
+    - Phase 8: the server refuses all control operations in `Session::answer` in `mqtt/daemon/src/server.rs`, before the engine sees them. `control.enabled = true` and `[[control.grants]]` are refused with `ControlUnavailable`; replace `Document::control` in `mqtt/lib/src/config.rs`. The `control_log` table is unused, `Handle::status` returns no receipt, and `status --request-id` belongs to this phase.
+    - Keep TLS on `ring`: `aws-lc-rs` aborted the process on native Windows under CPU load.
+    - On Windows, a pipe's name stays until its last open connection closes, and a connection to a closed local port takes about two seconds to fail.
 source_files_during_phase_2:
     - Cargo.lock
     - mqtt/justfile
@@ -265,6 +335,116 @@ docs_created_during_phase_3:
     - mqtt/docs/collection.md
 skills_files_updated_during_phase_3:
     - .claude/skills/os/windows.md
+source_files_during_phase_4:
+    - Cargo.lock
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/config.rs
+    - mqtt/daemon/src/health.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/l1/process.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/watch.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/ipc/codec.rs
+    - mqtt/lib/src/ipc/mod.rs
+    - mqtt/lib/src/ipc/unix.rs
+    - mqtt/lib/src/ipc/windows.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/private_dir.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/l1-engine/broker.rs
+    - mqtt/lib/tests/l1-engine/lifecycle.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1/local_connection.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_4:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+docs_created_during_phase_4:
+    - mqtt/docs/daemon.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/windows.md
+source_files_during_phase_5:
+    - Cargo.lock
+    - mqtt/cli/Cargo.toml
+    - mqtt/cli/schemas/output/connections.yaml
+    - mqtt/cli/schemas/output/export.yaml
+    - mqtt/cli/schemas/output/gaps.yaml
+    - mqtt/cli/schemas/output/history.yaml
+    - mqtt/cli/schemas/output/latest.yaml
+    - mqtt/cli/schemas/output/message.yaml
+    - mqtt/cli/schemas/output/search.yaml
+    - mqtt/cli/schemas/output/silent.yaml
+    - mqtt/cli/schemas/output/stats.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/output/topics.yaml
+    - mqtt/cli/schemas/output/watch.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/export.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/tests.rs
+    - mqtt/cli/src/output/text.rs
+    - mqtt/cli/tests/common/command.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/failures.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/lib.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/justfile
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_5:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+docs_created_during_phase_5:
+    - mqtt/docs/cli.md
+skills_files_updated_during_phase_5: []
 ---
 
 # Implementation Log for 2026-12-24-mqtt-package-area (8 phases)
@@ -454,3 +634,139 @@ One Windows fix round was needed. Before it, one or two TLS tests per full run a
 ### Departures from the spec and plan
 
 See the Phase 3 entries in `decisions-for-review`: oversized messages, the added error code, the advertised packet size, the WebSocket bound, disconnecting while storage is unavailable, where the writer is paused, and the TLS provider.
+
+## Phase 4
+
+Built the service `mqttd run`, `mqttd health`, the private local connection, and the Rust client for it. No commit was made. Three of the four plan tasks are complete. "Exercise isolation" is open; see "Not verified".
+
+### Requirements and their tests
+
+`running` is `mqtt/daemon/tests/l1/running.rs` and starts the real binary. `server` is `mqtt/daemon/src/server/tests.rs`. `local` is `mqtt/lib/tests/l1/local_connection.rs`. `lifecycle` is `mqtt/lib/tests/l1-engine/lifecycle.rs`.
+
+| Requirement | Tests |
+| --- | --- |
+| Nothing is created from a bad configuration | `running`: `an_unusable_configuration_stops_the_start_before_anything_is_created` |
+| Competing owners are refused before contacting a broker | `running`: `a_second_daemon_for_the_same_archive_is_refused`, `a_second_daemon_for_the_same_endpoint_is_refused`; `local`: `an_endpoint_has_one_owner_at_a_time` |
+| Health works while brokers are offline; alive differs from ready | `running`: `a_daemon_whose_broker_is_offline_is_alive_but_not_ready` |
+| Exit code 1 when a stop loses messages or a part fails | `running`: `a_stop_that_cannot_save_everything_fails`; `lifecycle`: `an_engine_that_loses_its_writer_says_so` (the engine's signal; the exit code after it has no process test) |
+| Counts without topics or payloads in the log | `running`: `logs_count_messages_and_never_show_them`; `lifecycle`: `activity_counts_what_was_stored_and_what_was_too_large` |
+| History grows across clients, a clean stop, and a forced kill; clean and uncertain gaps | `running`: `history_grows_across_clients_a_clean_stop_and_a_crash` |
+| All 12 reads equal the engine's answer | `server`: `every_observation_gives_a_client_the_answer_of_the_engine`, `an_engine_error_reaches_the_client_unchanged` |
+| Mutations never reach a broker | `server`: `every_mutation_is_denied_before_it_reaches_a_broker` |
+| Malformed input, duplicate keys, wrong version, oversized frame | `server`: `a_malformed_request_is_refused_with_its_reason` |
+| Stalled handshake; slow reader | `server`: `a_client_that_sends_nothing_useful_is_hung_up_on`, `a_client_that_does_not_take_its_answer_is_hung_up_on` |
+| Watch saturation, reserved health capacity, cancellation when a client leaves | `server`: `health_is_answered_while_every_query_place_is_taken`, `a_client_that_hangs_up_frees_its_watch` |
+| Stop during a call | `server`: `a_stop_answers_open_calls_and_removes_the_endpoint` |
+| Client: ID matching, broken or missing replies, time limit | `local`: `a_reply_that_breaks_the_contract_is_refused`, `a_daemon_that_hangs_up_or_floods_is_reported`, `a_daemon_that_never_answers_is_given_up_on` |
+| Insecure directories, symlinks, stale sockets, overlong paths, one directory under two names | `local`: the `unix` module (8 tests), the `windows` module, `a_runtime_directory_must_be_a_real_directory`, `a_directory_that_differs_only_in_case_is_recognized_where_it_is_the_same`; `running`: `a_data_directory_that_others_can_read_is_refused` |
+| Foreign peer | `ipc::unix`: `a_peer_that_is_not_the_expected_user_is_disconnected` (simulated, see "Not verified") |
+| Windows pipe: owner, exclusive name, remote client | `ipc::windows` (3 tests) |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| Bracket 1: `claudine blast-radius select-tests --base head`, then the selected tests | 127 selected, all passed (110 + 17) |
+| Bracket 2: `just test --no-fail-fast` in `mqtt/` (all four packages) | 218 passed, 0 skipped, none at or above 5 s |
+| Bracket 3: dependents | only `mqtt-daemon` and `mqtt-mcp` depend on `mqtt`; both are in bracket 2 |
+| `serializer_guard_coverage` in test-toolkit, which lists these manifests | 1 passed |
+| `just lint`, including `deps-check` | pass |
+| `just doctest` | 2 passed |
+| `just check-tier-coverage mqtt` | nothing stranded |
+
+The installed `claudine` has no `blast-radius` command, so it was built from this worktree. Four of the paths it reached have no runnable test, and 110 could not be placed in a test target; all are in `mqtt/`, which bracket 2 runs in full.
+
+`mqttd` was also run by hand with an offline broker: `health`, `health --live`, a second start, a stop by SIGTERM, and a start with a directory open to others gave the output quoted in `mqtt/docs/daemon.md`.
+
+### Operating systems
+
+| OS | Result |
+| --- | --- |
+| Native Windows | pass after two fix rounds: `mqtt` 182, `mqtt-daemon` 23, `mqtt-cli` 3, `mqtt-mcp` 3 |
+| WSL2 | pass: `mqtt` 188, `mqtt-daemon` 24, `mqtt-cli` 3, `mqtt-mcp` 3 |
+| macOS | **not tested**: SSH to the host fails with "Host key verification failed" (tried for `mqtt` and `mqtt-daemon`) |
+
+### Problems found and fixed
+
+- On Windows, a client that connected just as the listener was dropped was never hung up on, and the pipe's name stayed taken. The async runtime started a new read on the dropped pipe. The listener now disconnects the waiting pipe when dropped. Test: `ipc::windows::tests::a_client_that_was_not_accepted_is_hung_up_on`.
+- The stop test waited for the endpoint to vanish before stopping the engine. On Windows a pipe's name lasts until the last connection closes, so the wait used up the time for open calls. The test now stops the engine at once, as the service does.
+
+Both facts are in the `os` skill.
+
+### Not verified
+
+- macOS, as above.
+- A real second user account. It needs administrator rights, or the `newuidmap` tool, and this machine offers neither to the session. No CI job covers it, which the plan requires for skipping it.
+
+### Departures from the spec and plan
+
+See the Phase 4 entries in `decisions-for-review`. The scripted broker moved from `mqtt/lib/tests/l1-engine/broker.rs` to `mqtt/lib/tests/common/broker.rs`, unchanged, so that the daemon's tests can use it.
+
+## Phase 5
+
+The `mqtt` command is complete: twelve read commands, nine output formats, exports, shell completions, and `docs/cli.md`.
+
+### Requirements and tests
+
+Test names are in `mqtt/cli/tests/l1/` unless noted.
+
+| Requirement | Tests |
+| --- | --- |
+| Bad arguments are refused before anything is asked | `process::an_unusable_argument_is_named_before_anything_is_asked`, `process::names_filters_and_bounds_follow_the_rules_of_the_library`, `process::a_width_from_the_environment_is_checked_when_it_is_used` |
+| Each example in the spec works | `process::every_documented_example_is_a_valid_command`, and `parity::*` for the answers |
+| Help and completion | `process::help_describes_each_command_on_standard_output`, `process::completions_print_the_script_a_shell_asks_for`, `process::tab_completes_commands_and_fixed_values` |
+| Endpoint precedence | `failures::the_flag_outranks_the_environment`, `failures::without_a_setting_the_users_own_data_directory_is_used` (Linux) |
+| Missing daemon, old daemon, timeout, empty result, partial result | `failures::a_missing_daemon_is_a_failure_and_not_a_quiet_device`, `failures::an_old_daemon_is_told_apart_from_a_missing_one`, `failures::an_error_of_the_daemon_is_passed_on_with_the_requests_id`, `failures::finding_nothing_is_a_success_that_says_whether_anyone_was_listening`, `failures::an_empty_page_with_more_to_come_is_not_the_end` |
+| Narrow, wide, and redirected output | 14 snapshots in `mqtt/cli/src/output/snapshots/` (40 and 120 columns); process tests cover redirected output |
+| Hostile text | `failures::hostile_text_is_inert_in_every_format_and_intact_in_data`, `output::tests::a_topic_and_a_payload_cannot_control_a_styled_terminal` |
+| Data formats agree on success and error | `output::tests::every_data_format_holds_the_same_value` |
+| Every output has a schema that knows every error | `schemas::*` |
+| Exports keep every byte | `exports::jsonl_keeps_every_byte_of_every_payload`, `exports::csv_keeps_every_byte_and_starts_no_formula`, `exports::properties_travel_as_one_column`, `exports::a_saved_payload_is_the_original_bytes` |
+| A failed export leaves nothing | `exports::*_leaves_no_file` (cursor expiry, message expiry, four kinds of wrong range, no room, interruption) |
+| An existing target is never touched | `exports::an_existing_file_is_never_touched`, `exports::a_file_that_appears_meanwhile_is_never_touched`, `exports::a_symlink_is_not_written_through` |
+| The same answer from the engine, the local client, and `mqtt` | one test per command in `parity`, with `every_read_command_is_compared` as the guard |
+
+### Test runs on Linux
+
+| Run | Result |
+| --- | --- |
+| Changed code (`claudine blast-radius select-tests --base head`) | 198 selected, 198 passed (131 + 67). Two later edits to test code were covered by the full run |
+| Whole area (`just test --no-fail-fast`) | 298 passed |
+| Dependents | none outside `mqtt/`: only the four MQTT packages use the changed library, and the area run covers them |
+| `just lint` with `deps-check` | pass |
+| `just doctest` | 2 passed |
+| `just check-tier-coverage mqtt` | nothing stranded. A run over the whole workspace filled the disk and stopped listing tests at `tree-hugger`, `unchained-ai`, and `worktree`, so those three are unchecked. The build files it created were deleted |
+
+`select-tests` listed 152 entries it could not place, for example tests that exist only on Windows and tests generated by macros. The area run and the runs on Windows and WSL2 cover them.
+
+### Operating systems
+
+| OS | Result |
+| --- | --- |
+| Native Windows | pass: `mqtt-cli` 77, `mqtt` 183, `mqtt-daemon` 23, `mqtt-mcp` 3 |
+| WSL2 | pass: `mqtt-cli` 81, `mqtt` 190, `mqtt-daemon` 24, `mqtt-mcp` 3 |
+| macOS | **not tested**: SSH to the host fails with "Host key verification failed" |
+
+After the first run on Windows and WSL2, only code of `mqtt-cli` changed, so only that package ran again.
+
+### Slow tests
+
+On Linux no test reaches 5 seconds. On native Windows the first run had 23 slow tests of `mqtt-cli`; the slowest, `parity::gaps`, took 19 s in the package run. Each test started `mqtt` and loaded a schema up to four times. Two changes fixed it: data formats are now compared in one unit test, and schemas load once per test. No test reaches 5 seconds there now. `parity::latest` takes 1.5 s alone.
+
+On WSL2 three older tests of `mqtt` took 5 to 8 s in the package run and were left alone, since this phase did not change them: `paging::statistics_accumulate_across_pages`, `paging::a_long_scan_returns_empty_pages_that_still_advance`, and `queries::history_equals_the_oracle_at_every_page_size`.
+
+### Problems found and fixed
+
+- A payload without spaces, such as JSON, was too wide for the table, and the whole table was replaced by an error message even at 120 columns. A payload now gets the room the other columns leave. When a table still does not fit, each row is printed as a list.
+- TOML, JSON, and JSON5 output left the control characters U+007F to U+009F raw, which some terminals obey. They are now escaped and decode to the same value.
+- `mqtt --completions bash status` ignored `status`. It is now a usage error.
+
+### Not verified
+
+- macOS, as above.
+- A disk that is really full. The test uses a file size limit, which fails a write halfway in the same way.
+- The completion lines for Fish, Elvish, and PowerShell. The scripts are checked for their registration command, and only Bash and Zsh loaded them.
+
+### Departures from the spec and plan
+
+See the Phase 5 entries in `decisions-for-review`.
