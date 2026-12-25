@@ -9,7 +9,7 @@ use mqtt311::{
     Transport,
 };
 
-use super::session::{Client, End, Events, Fate, Link, Requests, Token, connect, ipv6_address, websocket_failure};
+use super::session::{Client, End, Events, Fate, Link, Requests, Token, connect, io_failure, ipv6_address, websocket_failure};
 use super::{
     Accepts, Ack, Event, Failure, LinkOptions, MAX_PACKET_BYTES, Outgoing, Publish, Target, io_problem, tls_problem, topic,
 };
@@ -165,7 +165,7 @@ fn end(error: &ConnectionError) -> End {
         ConnectionError::NetworkTimeout
         | ConnectionError::FlushTimeout
         | ConnectionError::DisconnectTimeout => ConnectionProblem::Timeout.into(),
-        ConnectionError::Io(error) => io_problem(error).into(),
+        ConnectionError::Io(error) => io_failure(error),
         ConnectionError::Tls(TlsError::Io(error)) => io_problem(error).into(),
         ConnectionError::Tls(TlsError::TLS(error)) => tls_problem(error).into(),
         ConnectionError::Tls(_) => ConnectionProblem::Tls.into(),
@@ -173,7 +173,7 @@ fn end(error: &ConnectionError) -> End {
         ConnectionError::ResponseValidation(_) => ConnectionProblem::WebsocketRejected.into(),
         ConnectionError::MqttState(error) => match error {
             StateError::Io(error) | StateError::Deserialization(CodecError::Io(error)) => {
-                io_problem(error).into()
+                io_failure(error)
             }
             StateError::ConnectionAborted => ConnectionProblem::Closed.into(),
             StateError::AwaitPingResp => ConnectionProblem::Timeout.into(),

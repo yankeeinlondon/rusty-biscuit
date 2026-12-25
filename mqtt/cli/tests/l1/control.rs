@@ -2,13 +2,12 @@
 //! what became of it.
 
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use serde_json::{Value, json};
 
 use crate::answers::NOW;
 use crate::command::{Ran, ask, command, mqtt};
-use crate::exports::interrupt;
 use crate::fake::{Fake, Reply};
 use crate::schemas::assert_conforms;
 use crate::service::Service;
@@ -72,7 +71,6 @@ async fn a_publish_sends_the_bytes_it_was_given() {
     assert_eq!(service.published(VENICE).await.payload, b"\x00\xff\n");
 }
 
-// Building a schema is slow in a debug build, so each of these checks one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_receipt_of_a_publish_fits_its_schema() {
     let service = service().await;
@@ -252,24 +250,4 @@ async fn a_lost_answer_is_an_unknown_outcome_with_the_id_to_look_up() {
     assert_eq!(asked.len(), 2, "each command asked once");
     let id = &asked[1]["request_id"];
     assert_eq!((&value["request_id"], &value["error"]["detail"]["request_id"]), (id, id));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_interrupted_change_names_the_request() {
-    let fake = Fake::new(|_| Reply::Silence).await;
-    let arguments = publish_with(&fake);
-    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let mut command = command(Some(&fake.runtime_dir()), &arguments);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    // Its own process group, so that the interruption reaches only it.
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x200);
-    let child = command.spawn().unwrap();
-    fake.until_asked(1).await;
-    interrupt(child.id());
-    let output = tokio::task::spawn_blocking(move || child.wait_with_output()).await.unwrap().unwrap();
-    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(130), &b""[..]));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    let id: Value = fake.asked()[0]["request_id"].clone();
-    assert!(stderr.contains(id.as_str().unwrap()), "{stderr}");
 }

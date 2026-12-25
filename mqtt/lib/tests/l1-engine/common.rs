@@ -121,6 +121,60 @@ impl Archive {
         store
     }
 
+    /// Store many messages without properties in an archive that has none yet,
+    /// and return their IDs. The result is what [`Store::append`] leaves, but it
+    /// takes a few statements instead of two per message, each of which waits
+    /// for another thread. That adds up to seconds on Windows.
+    pub async fn fill(&self, batch: &[Delivery]) -> Vec<i64> {
+        let rows: Vec<serde_json::Value> = batch
+            .iter()
+            .map(|delivery| {
+                assert_eq!(delivery.properties, StoredProperties::default());
+                let payload: String = delivery.payload.iter().map(|byte| format!("{byte:02x}")).collect();
+                serde_json::json!([
+                    delivery.profile, delivery.generation.get(), delivery.topic, delivery.received_at.as_micros(),
+                    i64::from(delivery.qos), i64::from(delivery.retained), i64::from(delivery.dup),
+                    i64::from(std::str::from_utf8(&delivery.payload).is_ok()), payload,
+                ])
+            })
+            .collect();
+        let mut db = self.raw().await;
+        let mut tx = db.begin().await.unwrap();
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM messages").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(stored, 0, "only an empty archive can be filled");
+        sqlx::query(
+            "INSERT INTO messages (profile_id, generation, topic, received_us, qos, retained, dup, utf8, payload)
+             SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 5, value ->> 6,
+                 value ->> 7, unhex(value ->> 8)
+             FROM json_each(?) ORDER BY key",
+        )
+        .bind(serde_json::to_string(&rows).unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO topics (profile_id, topic, latest_seq, last_live_seq, last_live_us, n)
+             SELECT m.profile_id, m.topic, m.latest, m.live, l.received_us, m.n FROM (
+                 SELECT profile_id, topic, max(seq) AS latest, max(iif(retained, NULL, seq)) AS live, count(*) AS n
+                 FROM messages GROUP BY profile_id, topic
+             ) m LEFT JOIN messages l ON l.seq = m.live",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE profiles SET payload_bytes =
+                 coalesce((SELECT sum(length(payload)) FROM messages WHERE profile_id = id), 0)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let ids = sqlx::query_scalar("SELECT seq FROM messages ORDER BY seq").fetch_all(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_consistent(&mut db).await;
+        ids
+    }
+
     /// A second connection that can break the rules the store keeps.
     pub async fn raw(&self) -> SqliteConnection {
         let options = SqliteConnectOptions::new().filename(self.data().join(DATABASE_FILE));

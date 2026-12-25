@@ -6,9 +6,25 @@ how to run the ones that need a container engine.
 | Command, in `mqtt/` | What it runs | Needs |
 | --- | --- | --- |
 | `just test` | Everything that needs only this machine, against scripted brokers | nothing |
+| `just test-l2` | `mqtt` in real terminals, against a scripted daemon | [tmux](https://github.com/tmux/tmux) |
 | `just test-real` | The container image with real Mosquitto brokers, about two minutes after the build | Docker or Podman |
 | `just release-check` | 60,000 messages at 100 per second, with the time until each one can be queried | the same, about 11 minutes |
 | `just soak 480` | 480 minutes of collecting with nothing else connected and a one-minute broker outage | the same |
+
+## The terminal tests
+
+`just test` compares the text that `mqtt` prints. It cannot show what a terminal
+makes of it: where a row really ends, whether the borders of a table line up, or
+whether a hostile topic clears the screen. The tests in `mqtt/cli/tests/level2`
+therefore run the program in a tmux pane of a given width and read the screen.
+
+There is one test per layout and not per command. Add one when a result gets a new
+layout, not when a command is added. A test reads a result with `Pane::run`, and
+checks a value that people copy, such as a topic or a cursor, with
+`Screen::assert_exact`.
+
+tmux runs in the background: no window opens. Where it is not installed, such as on
+Windows, the tests are skipped and say so.
 
 ## The container tests
 

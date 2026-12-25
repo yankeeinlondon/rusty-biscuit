@@ -111,6 +111,7 @@ A retained message and `clear-retained` also need the same topic as
 | `mqtt.profile.unknown` | Take an ID from `connections` |
 | `mqtt.watch.uncovered` | The service does not subscribe to this. It cannot be added from here |
 | `mqtt.cursor.expired` | Start the query again without the cursor |
+| `mqtt.request.canceled` | The command was stopped. Repeat a query if it is still wanted. After a change with a `request_id` in the detail, look at the receipt first |
 | `mqtt.query.timeout` | Ask for a shorter time or a narrower filter |
 | `mqtt.control.denied` | The service does not allow this change with this token, or any at all. Tell the user; do not look for a way around it |
 

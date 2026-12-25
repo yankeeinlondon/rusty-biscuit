@@ -148,12 +148,19 @@ stateDiagram-v2
 A gap marked `uncertain` is an estimate. After a crash, for example, the
 collector only knows when it last recorded that it was alive.
 
-Three rules are worth knowing:
+Four rules are worth knowing:
 
 - **A refusal does not affect other filters.** If a broker refuses `#` but
   accepts `home/#`, topics under `home` can still be `complete`.
 - **Several narrow subscriptions do not add up to a wide one.** With `home/a` and
   `home/b` subscribed, `home/#` is `partial`.
+- **`#` leaves out topics that start with `$`**, such as `$SYS/broker/uptime`. So
+  does the coverage of `latest '#'`. `search`, and `topics` without a prefix, can
+  find those topics too. They are `partial` when something is missing from any
+  `$` topic that the profile subscribes to. If it subscribes to none, they can
+  still be `complete`. To ask about one group, use `topics --prefix '$SYS/'`; for
+  `'$SYS'` without the `/`, the answer is never `complete`, because it also stands
+  for names such as `$SYSTEM`.
 - **For `latest` and `topics`**, coverage runs from the oldest message on the page
   until now. `partial` means a newer value may have been missed.
 

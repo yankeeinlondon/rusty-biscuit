@@ -52,6 +52,11 @@ filter.
 | `connecting`, `subscribing` | A normal start | Wait a few seconds |
 | `stopped` | Someone disconnected it on request | [`mqtt connect`](./control.md#use-it), or restart `mqttd` |
 
+If a profile keeps returning to `backoff` with the `problem` `oversize`, the
+broker sends it a message over a size limit, often a retained one.
+[A message that is too large](./collection.md#a-message-that-is-too-large) lists
+what you can do.
+
 Two cases over WebSockets look alike and are not:
 
 - The **path** in `url` is wrong. A proxy or broker that checks it answers with
@@ -94,6 +99,9 @@ explains each one. The two that surprise people most:
   `docker inspect --format '{{.State.OOMKilled}}' mqtt-history`.
 - `overload`: messages came faster than the disk could store them. Subscribe to
   less, or raise `limits.queue_messages`.
+
+An `oversize` gap names the topic of a message that was larger than
+`limits.message_bytes` allows.
 
 ## `mqtt` cannot reach the service
 

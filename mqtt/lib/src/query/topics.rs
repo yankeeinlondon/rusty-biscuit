@@ -8,7 +8,7 @@ use super::{
     Answer, Ids, PageBuilder, Paged, Pruning, Reader, Step, TopicRange, count, cursor, integer,
     message, message_columns, optional_time, qualify, seq, timestamp, topic,
 };
-use crate::error::{Error, Violation};
+use crate::error::Error;
 use crate::model::{BranchSummary, Message, Page, TopicPage, TopicSummary};
 use crate::store::corrupt;
 use crate::time::Timestamp;
@@ -112,7 +112,7 @@ impl Reader {
         let oldest = page.items.iter().map(|item| item.last_seen).min();
         let window = since_seen(oldest, snapshot.observed)?;
         let observed = Observed::load(&mut session, window, snapshot.observed).await?;
-        let (coverage, warnings) = qualify(observed.coverage(&filter_for_prefix(prefix)?), false);
+        let (coverage, warnings) = qualify(observed.coverage_of_prefix(prefix), false);
         let next_cursor = last
             .filter(|_| more)
             .map(|last| cursor::encode(paged.operation, &paged.binding, &snapshot, TopicKey::new(&last)))
@@ -144,7 +144,7 @@ impl Reader {
             pruning: Pruning::Any,
             ids: Ids::Messages,
         };
-        let page = LatestPage { profile: &query.profile, filter: &query.filter, limit: query.limit };
+        let page = LatestPage { profile: &query.profile, filter: Some(&query.filter), limit: query.limit };
         self.latest_matching(&paged, page, now, |message| query.filter.matches(&message.topic)).await
     }
 
@@ -160,7 +160,7 @@ impl Reader {
         let mut session = self.session(profile).await?;
         let (snapshot, key) = session.resume::<TopicKey>(paged, now).await?;
         let mut last = key.map(|key| key.topic()).transpose()?;
-        let range = TopicRange::of(filter).after(last.as_ref());
+        let range = filter.map_or_else(|| TopicRange::starting_with(""), TopicRange::of).after(last.as_ref());
 
         let deadline = session.begin_scan().await?;
         let mut page = PageBuilder::new(profile, limit, deadline);
@@ -191,7 +191,11 @@ impl Reader {
         let oldest = page.items.iter().map(|item| item.received_at).min();
         let window = since_seen(oldest, snapshot.observed)?;
         let observed = Observed::load(&mut session, window, snapshot.observed).await?;
-        let (coverage, warnings) = qualify(observed.coverage(filter), false);
+        let coverage = match filter {
+            Some(filter) => observed.coverage(filter),
+            None => observed.coverage_of_prefix(""),
+        };
+        let (coverage, warnings) = qualify(coverage, false);
         let next_cursor = last
             .filter(|_| more)
             .map(|last| cursor::encode(paged.operation, &paged.binding, &snapshot, TopicKey::new(&last)))
@@ -204,7 +208,8 @@ impl Reader {
 /// What to page through in [`Reader::latest_matching`].
 pub(super) struct LatestPage<'a> {
     pub(super) profile: &'a crate::profile::ProfileId,
-    pub(super) filter: &'a TopicFilter,
+    /// `None` for every topic, which `#` is not.
+    pub(super) filter: Option<&'a TopicFilter>,
     pub(super) limit: Option<crate::wire::PageLimit>,
 }
 
@@ -215,16 +220,6 @@ fn branch<'t>(topic: &'t str, prefix: &str, depth: usize) -> Option<&'t str> {
     let base = prefix.rfind('/').map_or(0, |slash| slash + 1);
     let (slash, _) = topic[base..].match_indices('/').nth(depth - 1)?;
     Some(&topic[..=base + slash])
-}
-
-/// The narrowest filter that matches every topic starting with `prefix`.
-fn filter_for_prefix(prefix: &str) -> Result<TopicFilter, Error> {
-    let level = prefix.rfind('/').map_or("", |slash| &prefix[..=slash]);
-    // A literal `$share/` is an ordinary topic start but not a valid filter;
-    // `#` never covers `$` topics, so such a page is never called complete.
-    TopicFilter::new(format!("{level}#"))
-        .or_else(|_| TopicFilter::new("#"))
-        .map_err(|violation: Violation| Error::request(Some("args.prefix"), violation))
 }
 
 #[cfg(test)]
@@ -247,15 +242,6 @@ mod tests {
             ("/a//b", "", 3, Some("/a//")),
         ] {
             assert_eq!(branch(topic, prefix, depth), expected, "{topic} {prefix} {depth}");
-        }
-    }
-
-    #[test]
-    fn a_prefix_filter_matches_everything_under_the_prefix() {
-        for (prefix, filter) in
-            [("", "#"), ("home/", "home/#"), ("home/kit", "home/#"), ("zig", "#"), ("/", "/#")]
-        {
-            assert_eq!(filter_for_prefix(prefix).unwrap().as_str(), filter);
         }
     }
 

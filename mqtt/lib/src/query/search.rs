@@ -7,10 +7,9 @@ use super::{
     Answer, Ids, PageBuilder, Paged, Pruning, Reader, Step, cursor, last_hour, message,
     message_columns, qualify,
 };
-use crate::error::{Error, Violation};
+use crate::error::Error;
 use crate::model::{Encoding, Message, Page};
 use crate::time::Timestamp;
-use crate::topic::TopicFilter;
 use crate::wire::{Operation, SearchQuery, SearchScope};
 
 pub(super) const TIMELINE: &str = concat!(
@@ -42,7 +41,6 @@ impl Reader {
         now: Timestamp,
     ) -> Result<Answer<Page<Message>>, Error> {
         let needle = Needle(query.query.to_ascii_lowercase());
-        let all = TopicFilter::new("#").map_err(|violation: Violation| Error::request(None, violation))?;
         let mut paged = Paged {
             operation: Operation::Search,
             binding: cursor::binding(&SearchQuery { limit: None, cursor: None, ..query.clone() })?,
@@ -52,7 +50,7 @@ impl Reader {
             ids: Ids::Messages,
         };
         if query.scope.unwrap_or_default() == SearchScope::Latest {
-            let page = LatestPage { profile: &query.profile, filter: &all, limit: query.limit };
+            let page = LatestPage { profile: &query.profile, filter: None, limit: query.limit };
             return self.latest_matching(&paged, page, now, |message| needle.is_in(message)).await;
         }
 
@@ -98,7 +96,7 @@ impl Reader {
 
         session.end_scan().await?;
         let observed = Observed::load(&mut session, window, snapshot.observed).await?;
-        let (coverage, warnings) = qualify(observed.coverage(&all), session.is_pruned(window.since));
+        let (coverage, warnings) = qualify(observed.coverage_of_prefix(""), session.is_pruned(window.since));
         let next_cursor = remaining
             .map(|range| cursor::encode(paged.operation, &paged.binding, &snapshot, range))
             .transpose()?;

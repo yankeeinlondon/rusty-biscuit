@@ -62,7 +62,11 @@ impl<'a, T: Present + Serialize> CommandOutput for Success<'a, T> {
             columns,
             warnings: &self.envelope.warnings,
         };
-        Document::new(RenderNode::root(self.result.present(&view)))
+        let mut nodes = self.result.present(&view);
+        if let Some(columns) = columns {
+            nodes.iter_mut().for_each(|node| text::keep_whole(node, columns));
+        }
+        Document::new(RenderNode::root(nodes))
     }
 
     fn as_data(&self) -> Self::Data {
@@ -105,8 +109,13 @@ impl Printer {
                 return ExitCode::FAILURE;
             }
         };
-        let written =
-            rendered.map_err(io::Error::other).and_then(|text| write_stdout(text.as_bytes()));
+        let written = rendered.map_err(io::Error::other).and_then(|mut text| {
+            // Else the next prompt would continue the last line.
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            write_stdout(text.as_bytes())
+        });
         if let Err(error) = written {
             eprintln!("mqtt: {error}");
             return ExitCode::FAILURE;
@@ -123,7 +132,7 @@ impl Printer {
 }
 
 /// How to find out what became of a request.
-pub fn look_up(request_id: Uuid) -> String {
+fn look_up(request_id: Uuid) -> String {
     format!("Check the device, or `mqtt status --request-id {request_id} --control-token-file FILE`.")
 }
 
@@ -157,6 +166,10 @@ fn explain(error: &Error) -> String {
             };
             return format!("{}\n  Do not simply repeat it. {advice}", visible(&error.to_string()));
         }
+        ErrorCode::RequestCanceled => match error.detail() {
+            Some(ErrorDetail::Receipt { request_id }) => &look_up(*request_id),
+            _ => return visible(&error.to_string()),
+        },
         ErrorCode::OutputExists => "Choose another name, or remove the file first.",
         _ => return visible(&error.to_string()),
     };

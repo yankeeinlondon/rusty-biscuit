@@ -204,8 +204,8 @@ async fn qos_0_messages_over_the_limit_are_dropped_and_counted() {
     for number in 0..10 {
         peer.publish(qos0("home/a", format!("{number}").as_bytes())).await;
     }
-    // A refusal by the full queue would show here as a closed connection.
-    peer.publish(qos1(1, "home/huge", &vec![0; 2 << 20])).await;
+    // The full queue refuses this one, which ends the connection.
+    peer.publish(qos1(1, "home/a", b"10")).await;
     assert_eq!(peer.next().await, Sent::Nothing);
     assert_eq!(engine.status().await.queue.messages, 4);
     pause.release().await;
@@ -246,27 +246,94 @@ async fn a_qos_1_message_without_room_closes_only_its_own_connection() {
     assert_eq!(engine.stored("venice", 2).await.len(), 2);
 }
 
-/// Over the configured limit, but small enough to read. The loss is recorded
-/// under its topic, and the connection goes on.
-#[tokio::test]
-async fn an_oversize_message_is_a_loss_of_its_topic_alone() {
-    let broker = Broker::new().await;
+/// Messages over a configured or fixed limit, but small enough to read: the
+/// protocol version, the payload, and the MQTT 5 properties.
+fn oversize_cases() -> [(&'static str, &'static [u8], Vec<u8>); 3] {
+    let mut property = vec![0x26, 0, 1, b'k', 0x80, 0];
+    property.extend([b'v'; 0x8000]);
+    [("3.1.1", b"123456789", vec![]), ("5", b"123456789", vec![]), ("5", b"x", property)]
+}
+
+async fn with_small_limit(broker: &Broker, protocol: &str) -> Running {
     let mut rig = Rig::new();
     rig.settings = "[limits]\nmessage_bytes = 8".to_string();
-    let engine = rig.start(&[venice(&broker)]).await;
-    let mut peer = broker.serve().await;
-    engine.ready("venice").await;
-    peer.publish(qos1(1, "home/small", b"12345678")).await;
-    peer.publish(qos1(2, "home/big", b"123456789")).await;
-    peer.publish(qos1(3, "home/small", b"")).await;
-    for id in 1..=3 {
-        assert_eq!(peer.next().await, Sent::Puback(id));
-    }
-    assert_eq!(payloads(&engine.stored("venice", 2).await), ["12345678", ""]);
+    rig.start(&[profile("venice", &broker.url(), protocol, &[("#", 1)])]).await
+}
+
+async fn assert_loss_of_home_big(engine: &Running, case: &str) {
     let gaps = engine.until_gaps("venice", GapReason::Oversize, 1).await;
+    assert_eq!(gaps.len(), 1, "{case}");
     assert_eq!(gaps[0].filter.as_ref().unwrap().as_str(), "home/big");
     assert_eq!((gaps[0].lost_count, gaps[0].uncertain), (Some(1), false));
-    assert_eq!(engine.connection("venice").await.reconnects, 0);
+    assert_eq!(engine.handle.activity().oversize, 1, "{case}");
+}
+
+/// An acknowledgement would tell the broker that the message is safe.
+#[tokio::test]
+async fn an_oversize_qos_1_message_ends_the_connection_unacknowledged() {
+    for (protocol, payload, properties) in oversize_cases() {
+        let case = format!("{protocol}, {} bytes of properties", properties.len());
+        let broker = Broker::new().await;
+        let engine = with_small_limit(&broker, protocol).await;
+        let mut peer = broker.serve().await;
+        engine.ready("venice").await;
+        peer.publish(qos1(1, "home/small", b"12345678")).await;
+        assert_eq!(peer.next().await, Sent::Puback(1), "{case}");
+        peer.publish(Publish { properties: &properties, ..qos1(2, "home/big", payload) }).await;
+        peer.publish(qos1(3, "home/small", b"late")).await;
+        assert_eq!(peer.next().await, Sent::Nothing, "{case}");
+        let connection = engine.until("venice", |found| found.last_error.is_some()).await;
+        assert!(is_problem(&connection, ConnectionProblem::Oversize), "{case} {connection:?}");
+
+        let mut peer = broker.serve().await;
+        assert_eq!(engine.ready("venice").await.reconnects, 1, "{case}");
+        peer.publish(qos1(1, "home/small", b"")).await;
+        assert_eq!(peer.next().await, Sent::Puback(1), "{case}");
+        assert_eq!(payloads(&engine.stored("venice", 2).await), ["12345678", ""], "{case}");
+        assert_loss_of_home_big(&engine, &case).await;
+    }
+}
+
+/// Nobody waits for an acknowledgement, so the connection can go on.
+#[tokio::test]
+async fn an_oversize_qos_0_message_is_a_loss_of_its_topic_alone() {
+    for (protocol, payload, properties) in oversize_cases() {
+        let case = format!("{protocol}, {} bytes of properties", properties.len());
+        let broker = Broker::new().await;
+        let engine = with_small_limit(&broker, protocol).await;
+        let mut peer = broker.serve().await;
+        engine.ready("venice").await;
+        peer.publish(Publish { properties: &properties, ..qos0("home/big", payload) }).await;
+        peer.publish(qos1(1, "home/small", b"12345678")).await;
+        assert_eq!(peer.next().await, Sent::Puback(1), "{case}");
+        assert_loss_of_home_big(&engine, &case).await;
+        assert_eq!(payloads(&engine.stored("venice", 1).await), ["12345678"], "{case}");
+        assert_eq!(engine.connection("venice").await.reconnects, 0, "{case}");
+    }
+}
+
+/// The WebSocket library has limits of its own, and reports them, like a frame
+/// it cannot read, as a failed read.
+#[tokio::test]
+async fn a_websocket_frame_that_cannot_be_read_is_a_recorded_loss() {
+    for protocol in ["3.1.1", "5"] {
+        for (header, reason, problem) in [
+            // A binary frame that announces 256 MiB.
+            (&[0x82, 127, 0, 0, 0, 0, 0x10, 0, 0, 0][..], GapReason::Oversize, ConnectionProblem::Oversize),
+            // A reserved opcode.
+            (&[0x83, 0], GapReason::Malformed, ConnectionProblem::Protocol),
+        ] {
+            let broker = Broker::at(([127, 0, 0, 1], 0).into(), "ws", None).await;
+            let engine = Rig::new().start(&[profile("venice", &broker.url(), protocol, &[("#", 1)])]).await;
+            let peer = broker.serve().await;
+            engine.ready("venice").await;
+            peer.unframed(header);
+            let connection = engine.until("venice", |found| found.last_error.is_some()).await;
+            assert!(is_problem(&connection, problem), "{protocol} {connection:?}");
+            let gaps = engine.until_gaps("venice", reason, 1).await;
+            assert!(gaps[0].uncertain && gaps[0].filter.is_none(), "{protocol} {gaps:?}");
+        }
+    }
 }
 
 #[tokio::test]

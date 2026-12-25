@@ -62,6 +62,12 @@ fn traffic(count: u64) -> Vec<Delivery> {
 struct Oracle(Vec<(i64, Delivery)>);
 
 impl Oracle {
+    fn of(mut stored: Vec<(i64, Delivery)>) -> Self {
+        stored.retain(|(_, delivery)| delivery.profile == id("venice"));
+        stored.reverse();
+        Self(stored)
+    }
+
     fn matching(&self, filter: &TopicFilter) -> Vec<&(i64, Delivery)> {
         self.0.iter().filter(|(_, delivery)| filter.matches(&delivery.topic)).collect()
     }
@@ -95,9 +101,7 @@ async fn store_traffic(store: &mut Store, count: u64) -> Oracle {
         let ids = numbers(store.append(batch).await.unwrap());
         stored.extend(ids.into_iter().zip(batch.iter().cloned()));
     }
-    stored.retain(|(_, delivery)| delivery.profile == id("venice"));
-    stored.reverse();
-    Oracle(stored)
+    Oracle::of(stored)
 }
 
 fn take(answer: Result<Answer<Page<Message>>, Error>) -> (Vec<Message>, Option<Cursor>) {
@@ -153,30 +157,68 @@ const FILTERS: &[&str] = &[
     "homeassistant/#", "\u{10FFFF}/#", "nothing/here",
 ];
 
-#[tokio::test]
-async fn history_equals_the_oracle_at_every_page_size() {
+async fn history_equals_the_oracle(topic: &str) {
     let archive = Archive::new();
-    let mut store = archive.open(&two_profiles(), 0).await;
-    let oracle = store_traffic(&mut store, 1_200).await;
+    let store = archive.open(&two_profiles(), 0).await;
+    let deliveries = traffic(1_200);
+    let oracle = Oracle::of(archive.fill(&deliveries).await.into_iter().zip(deliveries).collect());
     let reader = store.reader();
-    for topic in TOPICS {
-        for (since, until) in [(-100, 1_000), (100, 200), (150, 151), (500, 600)] {
-            let expected = oracle.between(&filter(topic), since, until);
-            for size in [1, 7, 200] {
-                let found = history(&reader, topic, since, until, size).await;
-                let case = format!("{topic} {since}..{until} by {size}");
-                assert_eq!(numbers(found.iter().map(|m| m.seq)), ids(&expected), "{case}");
-                for (message, (_, delivery)) in found.iter().zip(&expected) {
-                    assert_eq!(message.topic, delivery.topic, "{case}");
-                    assert_eq!(message.received_at, delivery.received_at, "{case}");
-                    assert_eq!((message.retained, message.dup), (delivery.retained, delivery.dup), "{case}");
-                    let view = mqtt::model::PayloadView::new(&delivery.payload, 4096);
-                    assert_eq!(message.payload, view, "{case}");
-                }
+    for (since, until) in [(-100, 1_000), (100, 200), (150, 151), (500, 600)] {
+        let expected = oracle.between(&filter(topic), since, until);
+        for size in [1, 7, 200] {
+            let found = history(&reader, topic, since, until, size).await;
+            let case = format!("{topic} {since}..{until} by {size}");
+            assert_eq!(numbers(found.iter().map(|m| m.seq)), ids(&expected), "{case}");
+            for (message, (_, delivery)) in found.iter().zip(&expected) {
+                assert_eq!(message.topic, delivery.topic, "{case}");
+                assert_eq!(message.received_at, delivery.received_at, "{case}");
+                assert_eq!((message.retained, message.dup), (delivery.retained, delivery.dup), "{case}");
+                let view = mqtt::model::PayloadView::new(&delivery.payload, 4096);
+                assert_eq!(message.payload, view, "{case}");
             }
         }
     }
-    // An export pages through the same records.
+}
+
+/// One test per topic, so that they run side by side.
+macro_rules! histories {
+    ($($name:ident: $topic:literal;)+) => {
+        $(#[tokio::test]
+        async fn $name() {
+            history_equals_the_oracle($topic).await;
+        })+
+
+        #[test]
+        fn every_topic_has_a_history_test() {
+            assert_eq!([$($topic),+], TOPICS);
+        }
+    };
+}
+
+histories! {
+    history_of_a_parent: "home";
+    history_of_an_empty_last_level: "home/";
+    history_of_a_child: "home/a";
+    history_of_another_case: "home/A";
+    history_of_a_grandchild: "home/a/b";
+    history_of_an_empty_middle_level: "home//b";
+    history_of_a_name_after_the_separator: "home0";
+    history_of_a_longer_name: "homeassistant/x";
+    history_of_two_empty_levels: "/";
+    history_of_an_empty_first_level: "/home";
+    history_of_a_percent_sign: "%";
+    history_of_an_underscore: "h_me/a";
+    history_of_a_letter_beyond_ascii: "Küche/Licht";
+    history_of_a_system_topic: "$SYS/broker/load";
+    history_of_the_last_character: "\u{10FFFF}/x";
+}
+
+#[tokio::test]
+async fn an_export_pages_through_the_same_records() {
+    let archive = Archive::new();
+    let store = archive.open(&two_profiles(), 0).await;
+    archive.fill(&traffic(1_200)).await;
+    let reader = store.reader();
     let query = ExportQuery {
         profile: id("venice"),
         topic: "home/a".parse().unwrap(),
@@ -186,6 +228,7 @@ async fn history_equals_the_oracle_at_every_page_size() {
         cursor: None,
     };
     let (exported, _) = take(reader.export(&query, at(9_000)).await);
+    assert!(!exported.is_empty());
     assert_eq!(exported, history(&reader, "home/a", 100, 200, 200).await);
 }
 

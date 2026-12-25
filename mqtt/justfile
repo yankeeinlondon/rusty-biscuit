@@ -52,9 +52,9 @@ test *args="":
 slow-tests *args="":
     @just _slow_tests {{args}}
 
-# not applicable: mqtt has no real-terminal (Level-2) tests
-test-l2:
-    @echo "test-l2: not applicable for mqtt"
+# Run `mqtt` in real terminals (tmux) and check what is on the screen
+test-l2 *args="":
+    @just _test_l2 mqtt-cli --features terminal-tests {{args}}
 
 # not applicable: mqtt has no OS-keyboard-injection (Level-3) tests
 test-l3:
@@ -104,6 +104,7 @@ lint:
     @just _lint mqtt
     @just _lint_engine
     @just _lint mqtt-cli
+    @just _lint_terminal_tests
     @just _lint mqtt-daemon
     @just _lint mqtt-mcp
     @just deps-check
@@ -111,6 +112,10 @@ lint:
 # `_lint` takes no features, so the engine half of the library needs its own pass.
 _lint_engine:
     @cargo clippy -p mqtt --features engine --all-targets -- -D warnings
+
+# The same for the CLI's terminal tests.
+_lint_terminal_tests:
+    @cargo clippy -p mqtt-cli --features terminal-tests --all-targets -- -D warnings
 
 # Fail when a front end links the engine, or the daemon links a user interface.
 deps-check:

@@ -64,6 +64,14 @@ exists only with `--features engine`. The tests of the front ends compile shared
 files from `mqtt/lib/tests/common` and `mqtt/cli/tests/common`, so a change there
 needs all four packages.
 
+`just test-l2` runs the CLI in tmux panes (`mqtt/cli/tests/level2`). Change a layout
+in `mqtt/cli/src/output/results.rs`, and its test there needs a look. Two traps:
+
+- With styles on, the shared renderer hyphenates long words and cuts wide code rows
+  without a mark. Plain snapshots do not show the second. `keep_whole` in
+  `output/text.rs` prevents both.
+- tmux passes a new pane size to the program with a delay, so `Pane::run` waits for it.
+
 The container tests need an engine: `just test-real`, `just release-check`, and
 `just soak`, explained in `mqtt/docs/testing.md`. CI does not run them. Facts that
 cost time:

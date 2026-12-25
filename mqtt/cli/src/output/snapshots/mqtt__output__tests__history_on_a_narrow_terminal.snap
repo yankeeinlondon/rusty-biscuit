@@ -3,18 +3,16 @@ source: mqtt/cli/src/output/tests.rs
 expression: history (& columns(40))
 ---
 - ID: 5
-  - Received: 2026-12-
-    24T02:15:03.100000Z
+  - Received:
+    2026-12-24T02:15:03.100000Z
   - Topic: zigbee2mqtt/kitchen
   - Flags: qos 1
   - Size: 80 B
   - Payload:
-    {"temperature":21.5,"humidity":40-
-    ,"battery":97,"linkquality":120,"-
-    voltage":3000}
+    {"temperature":21.5,"humidity":40,"battery":97,"linkquality":120,"voltage":3000}
 - ID: 2
-  - Received: 2026-12-
-    24T02:15:03.100000Z
+  - Received:
+    2026-12-24T02:15:03.100000Z
   - Topic: zigbee2mqtt/kitchen
   - Flags: qos 1, retained
   - Size: 0 B
@@ -28,8 +26,8 @@ Older messages have expired and are not
 included.
 
 To see when messages may have been
-missed, run `mqtt gaps --profile
-venice`.
+missed, run
+`mqtt gaps --profile venice`.
 
 There is more. Repeat the command with
 the same options and add:

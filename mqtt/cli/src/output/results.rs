@@ -11,6 +11,7 @@ use mqtt::profile::ProfileId;
 use mqtt::time::Timestamp;
 use renderable::tree::{ColumnAlign, RenderNode};
 use serde::Serialize;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::text::{visible, visible_lines};
 use super::{Present, View};
@@ -33,10 +34,20 @@ fn paragraph(value: impl Into<String>) -> RenderNode {
     RenderNode::paragraph(vec![text(value)])
 }
 
-/// Rows as a table, or as a list of records where a table would be too wide.
+/// Whether terminals disagree about the width of `text`: some draw joined emoji
+/// as one character, and others as their parts.
+fn is_ambiguous(text: &str) -> bool {
+    u32::try_from(text.width()) != Ok(visible_width(text))
+}
+
+/// Rows as a table, or as a list of records where a table would be too wide or
+/// its borders could not be aligned.
 fn table(view: &View<'_>, columns: &[(&str, ColumnAlign)], rows: impl IntoIterator<Item = Vec<String>>) -> RenderNode {
     let rows: Vec<Vec<String>> = rows.into_iter().collect();
-    if view.columns.is_some_and(|available| table_width(columns, &rows) > available) {
+    let is_unfit = |available| {
+        table_width(columns, &rows) > available || rows.iter().flatten().any(|cell| is_ambiguous(cell))
+    };
+    if view.columns.is_some_and(is_unfit) {
         let records = rows.into_iter().map(|cells| {
             let named = columns.iter().map(|(name, _)| *name).zip(cells).filter(|(_, cell)| !cell.is_empty());
             let mut named = named.collect::<Vec<_>>().into_iter();
@@ -142,8 +153,8 @@ fn coverage(profile: &ProfileId, coverage: Coverage, view: &View<'_>) -> Vec<Ren
     nodes
 }
 
-/// How to get the next page. The cursor has a block of its own so that no line
-/// break lands inside it.
+/// How to get the next page. The cursor has a block of its own, which is easy to
+/// copy.
 fn more(cursor: Option<&Cursor>) -> Vec<RenderNode> {
     let Some(cursor) = cursor else { return Vec::new() };
     vec![

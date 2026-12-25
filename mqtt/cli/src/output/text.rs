@@ -6,6 +6,8 @@
 use std::fmt::Write as _;
 
 use biscuit_terminal::output::{OutputError, OutputTarget, serialize_data};
+use biscuit_terminal::utils::block_constraint::{unbreakable, visible_width};
+use renderable::tree::{NodeKind, RenderNode};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -43,6 +45,42 @@ pub fn visible_lines(text: &str) -> String {
         })
         .collect();
     lines.join("\n")
+}
+
+/// Prepare text for lines of at most `columns`, so that what a person copies
+/// from the terminal is what was meant.
+///
+/// The renderer hyphenates a word that is too long for a line, and cuts such a
+/// line of code without a mark. Here the word or line runs over the edge, where
+/// the terminal continues it on the next row without changing it. Commands stay
+/// in one piece as well. The marks are zero-width characters that the terminal
+/// renderer removes, so this must not be used for any other output. [`visible`]
+/// spells them out where they are part of the data.
+pub fn keep_whole(node: &mut RenderNode, columns: u32) {
+    match &mut node.kind {
+        NodeKind::Text { value } => {
+            let words = value.split(' ').map(|word| {
+                if word.is_empty() { String::new() } else { unbreakable(word) }
+            });
+            *value = words.collect::<Vec<_>>().join(" ");
+        }
+        NodeKind::InlineCode { value } => *value = unbreakable(value),
+        NodeKind::Code { value, .. } if value.lines().any(|line| visible_width(line) > columns) => {
+            let mut lines = Vec::new();
+            for line in value.lines() {
+                if !lines.is_empty() {
+                    lines.push(RenderNode::hard_break());
+                }
+                lines.push(RenderNode::text(if line.is_empty() { String::new() } else { unbreakable(line) }));
+            }
+            *node = RenderNode::paragraph(lines);
+        }
+        _ => {
+            for child in node.children_mut().into_iter().flatten() {
+                keep_whole(child, columns);
+            }
+        }
+    }
 }
 
 /// `data` in a data format, with every control character written as an escape,

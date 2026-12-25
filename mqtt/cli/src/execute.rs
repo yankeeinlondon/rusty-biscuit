@@ -204,9 +204,18 @@ impl Plan {
         Ok(Self::AskAs(token, request))
     }
 
-    /// Whether interrupting this can leave a change behind.
-    pub fn is_change(&self) -> bool {
-        matches!(self, Self::AskAs(_, request) if request.operation().is_control())
+    /// The failure to report when the user interrupts this. It has the ID of a
+    /// request that may have changed something.
+    pub fn interruption(&self, id: Uuid) -> Error {
+        match self {
+            Self::AskAs(_, Request::Publish(_) | Request::ClearRetained(_)) => Error::publish_unknown(id),
+            Self::AskAs(_, request) if request.operation().is_control() => {
+                let message = "interrupted; the change may have been made all the same";
+                Error::new(ErrorCode::RequestCanceled, message)
+                    .with_detail(ErrorDetail::Receipt { request_id: id })
+            }
+            _ => Error::new(ErrorCode::RequestCanceled, "interrupted before there was a result"),
+        }
     }
 
     /// `id` names every request that this sends.

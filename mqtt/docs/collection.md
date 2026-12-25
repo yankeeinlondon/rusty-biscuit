@@ -173,7 +173,8 @@ gaps.
 | --- | --- | --- |
 | QoS 0 messages arrive faster than the disk can store them | The extra messages are dropped and counted | `overload` |
 | The same with QoS 1 | The connection is closed without acknowledging, then opened again | `overload` |
-| A payload over `limits.message_bytes`, or more than 32 KiB of properties | The message is dropped and counted under its exact topic. The connection continues | `oversize` |
+| A QoS 0 message with a payload over `limits.message_bytes`, or with more than 32 KiB of properties | The message is dropped and counted under its exact topic. The connection continues | `oversize` |
+| The same with QoS 1 | The loss is recorded under its exact topic. The connection is closed without acknowledging, then opened again | `oversize`, then `transport_outage` |
 | A packet of more than about 4 MiB | The connection is closed before the packet is read | `oversize` |
 | A packet that is not valid MQTT | The connection is closed | `malformed` |
 | The disk is full, or the archive cannot be written | All connections close until the archive works again. Messages already accepted are kept and stored later if possible | `storage_failure` |
@@ -186,6 +187,27 @@ between profiles, so one busy broker cannot hold back the others.
 Over WebSockets, a server can make the collector hold up to 64 MiB of one
 WebSocket message in memory before the limits above apply. The WebSocket library
 sets that number. Connect only to servers you trust.
+
+### A message that is too large
+
+An acknowledgement tells the broker that a message is safe. `mqttd` therefore
+never acknowledges a QoS 1 message that it had to reject, and the only way to
+refuse one is to close the connection. `last_error` then has the `problem`
+`oversize`, and `mqtt gaps` names the topic.
+
+If that message is *retained*, the broker sends it again on every new
+connection. The profile then keeps reconnecting, after a while about once a
+minute, and collects almost nothing in between. To stop that, do one of these:
+
+- raise `limits.message_bytes`, up to 4 MiB, if you want to keep such messages
+- delete the retained message, for example with
+  [`mqtt clear-retained`](./control.md#use-it) while the profile is connected, or
+  with another program
+- subscribe to narrower filters that leave the topic out
+- subscribe with `qos = 0`: such a message is then dropped and counted, and the
+  connection continues
+
+The 32 KiB for properties cannot be changed.
 
 ## Wait for new messages
 

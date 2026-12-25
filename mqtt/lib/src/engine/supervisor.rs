@@ -7,6 +7,7 @@
 use std::hash::BuildHasher as _;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot, watch};
@@ -14,7 +15,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::control::Command;
-use super::ingest::{Gate, Offer, Op, unseen};
+use super::ingest::{Gate, Offer, Op, oversize, unseen};
 use super::{Shared, Tuning};
 use crate::broker::{Accepts, Client, End, Event, Failure, Notice, Outgoing, Unsent};
 use crate::error::ConnectionProblem;
@@ -345,6 +346,12 @@ impl<'a> Session<'a> {
                         Offer::Accepted | Offer::Dropped | Offer::Closed => {}
                         Offer::Refused(at) => {
                             return self.fail_at(at, ConnectionProblem::Overload, GapReason::Overload);
+                        }
+                        Offer::Oversize { topic, at } => {
+                            let gap = oversize(&topic, at);
+                            self.owner.report(Op::Lost { lane: self.owner.lane, gap });
+                            self.owner.shared.activity.oversize.fetch_add(1, Ordering::Relaxed);
+                            return self.fail_at(at, ConnectionProblem::Oversize, GapReason::TransportOutage);
                         }
                     }
                 }

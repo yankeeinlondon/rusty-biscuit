@@ -5,7 +5,8 @@ types:
     failure:
         code: >-
             enum(mqtt.config.invalid, mqtt.profile.unknown, mqtt.profile.origin_changed,
-            mqtt.request.invalid, mqtt.topic.invalid, mqtt.filter.invalid, mqtt.limit.exceeded,
+            mqtt.request.invalid, mqtt.request.canceled, mqtt.topic.invalid, mqtt.filter.invalid,
+            mqtt.limit.exceeded,
             mqtt.cursor.invalid, mqtt.cursor.expired, mqtt.message.unavailable, mqtt.watch.uncovered,
             mqtt.daemon.unavailable, mqtt.daemon.busy, mqtt.daemon.incompatible, mqtt.endpoint.owned,
             mqtt.path.unsafe, mqtt.output.exists, mqtt.output.failed, mqtt.storage.busy,

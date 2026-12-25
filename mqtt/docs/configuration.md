@@ -138,7 +138,7 @@ message_bytes = 1048576
 | `storage.min_free_bytes` | 536870912 (512 MiB) | 1 MiB–1 TiB | Free disk space below which storing stops |
 | `storage.batch_messages` | 100 | 1–500 | Most messages written at once |
 | `storage.batch_ms` | 50 | 1–1000 | Longest wait before a write, in milliseconds |
-| `limits.message_bytes` | 1048576 (1 MiB) | 1 byte–4 MiB | Largest payload accepted |
+| `limits.message_bytes` | 1048576 (1 MiB) | 1 byte–4 MiB | Largest payload accepted. A larger one is recorded as lost, and with QoS 1 it also [ends the connection](./collection.md#a-message-that-is-too-large) |
 | `limits.queue_messages` | 2048 | 1–8192 | Messages waiting to be stored, per profile |
 | `limits.queue_bytes` | 33554432 (32 MiB) | 1–128 MiB | Bytes waiting to be stored, per profile |
 

@@ -190,7 +190,7 @@ async fn a_silent_broker_is_given_up_on() {
     for protocol in ["3.1.1", "5"] {
         let broker = Broker::new().await;
         let mut rig = Rig::new();
-        rig.options.tuning.connect_timeout = std::time::Duration::from_millis(50);
+        rig.options.tuning.connect_timeout = std::time::Duration::from_millis(500);
         let engine = rig.start(&[profile("venice", &broker.url(), protocol, &[("#", 1)])]).await;
         let mut peer = broker.accept().await;
         let connection = engine.until("venice", |found| found.last_error.is_some()).await;

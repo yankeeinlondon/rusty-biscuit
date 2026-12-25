@@ -141,7 +141,8 @@ mqtt history --profile venice testing/lamp/state --since 1m
 | `mqtt.control.denied` | No grant of this token allows it, or control is off | Change the configuration, if it should be allowed |
 | `mqtt.broker.unavailable` | The profile is not connected. Nothing was sent | Try again when `mqtt connections` says `ready` |
 | `mqtt.broker.rejected` | The broker refused it, or announced a limit that it exceeds. `reason_code` is its number, such as 135 for *not authorized* | Give the login the right to write |
-| `mqtt.publish.unknown` | The message may have been sent, but the answer was lost | Look at the device or the receipt first. Do not simply repeat it |
+| `mqtt.publish.unknown` | The message may have been sent, but the answer was lost or you stopped the command | Look at the device or the receipt first. Do not simply repeat it |
+| `mqtt.request.canceled` | You stopped the command. With a `request_id` in the detail, the profile may have been connected or disconnected all the same. Without one, nothing was sent | Look at `mqtt connections` or the receipt first |
 | `mqtt.daemon.busy` | Four changes are already under way | Try again in a moment |
 | `mqtt.storage.busy`, `mqtt.storage.low_space`, `mqtt.storage.failed` | The request could not be recorded, so nothing was sent | See [Troubleshooting](./troubleshooting.md#it-stopped-storing) |
 

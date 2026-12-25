@@ -17,5 +17,6 @@ mod queries;
 mod retention;
 mod rig;
 mod subscriptions;
+mod system_topics;
 mod transports;
 mod watching;

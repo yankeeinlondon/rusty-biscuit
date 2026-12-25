@@ -96,6 +96,7 @@ fn error_codes_are_frozen() {
             "mqtt.profile.unknown",
             "mqtt.profile.origin_changed",
             "mqtt.request.invalid",
+            "mqtt.request.canceled",
             "mqtt.topic.invalid",
             "mqtt.filter.invalid",
             "mqtt.limit.exceeded",

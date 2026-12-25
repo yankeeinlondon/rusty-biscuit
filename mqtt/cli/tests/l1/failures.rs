@@ -3,7 +3,9 @@
 use mqtt::ErrorCode;
 use serde_json::{Value, json};
 
-use crate::command::{ask, command, finish, mqtt};
+use crate::command::{ask, mqtt};
+#[cfg(target_os = "linux")]
+use crate::command::{command, finish};
 use crate::fake::{Fake, Reply};
 
 const HISTORY: [&str; 4] = ["history", "--profile", "venice", "a"];
@@ -87,6 +89,7 @@ async fn finding_nothing_is_a_success_that_says_whether_anyone_was_listening() {
         let ran = ask(&fake.runtime_dir(), &HISTORY).await;
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(0), ""));
         assert!(ran.stdout.contains("No messages.") && ran.stdout.contains(meaning), "{ran:?}");
+        assert!(ran.stdout.ends_with('\n'), "the next prompt starts on its own row: {ran:?}");
     }
 }
 

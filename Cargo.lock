@@ -9032,6 +9032,7 @@ dependencies = [
  "csv",
  "futures-util",
  "insta",
+ "libc",
  "mqtt",
  "mqtt-daemon",
  "rcgen",
@@ -9043,6 +9044,7 @@ dependencies = [
  "test-toolkit",
  "tokio",
  "tokio-rustls",
+ "unicode-width 0.2.2",
  "uuid",
 ]
 

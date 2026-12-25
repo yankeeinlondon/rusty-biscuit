@@ -16,6 +16,7 @@ use async_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use futures_util::StreamExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::{ServerConfig, crypto::ring};
@@ -117,11 +118,14 @@ impl Broker {
             }
             None => Box::new(stream),
         };
-        let (stream, path) = match self.scheme {
-            "ws" | "wss" => websocket(stream).await,
-            _ => (stream, None),
+        let (stream, path, unframed) = match self.scheme {
+            "ws" | "wss" => {
+                let (stream, path, unframed) = websocket(stream).await;
+                (stream, path, Some(unframed))
+            }
+            _ => (stream, None, None),
         };
-        let mut peer = Peer { stream, version: 0, path, connect: Connect::default() };
+        let mut peer = Peer { stream, unframed, version: 0, path, connect: Connect::default() };
         let (first, body) = peer.packet().await.expect("a CONNECT");
         assert_eq!(first, 0x10);
         peer.connect = Connect::read(&body);
@@ -146,7 +150,11 @@ impl Broker {
 }
 
 /// Carry MQTT bytes in binary frames. Also returns the path asked for.
-async fn websocket(stream: Box<dyn Stream>) -> (Box<dyn Stream>, Option<String>) {
+///
+/// Bytes sent to the third value go to the network as they are, between frames.
+async fn websocket(
+    stream: Box<dyn Stream>,
+) -> (Box<dyn Stream>, Option<String>, mpsc::UnboundedSender<Vec<u8>>) {
     let path = OnceLock::new();
     let accept = |request: &Request, mut response: Response| {
         path.set(request.uri().path().to_string()).unwrap();
@@ -156,6 +164,7 @@ async fn websocket(stream: Box<dyn Stream>) -> (Box<dyn Stream>, Option<String>)
     let accepted = async_tungstenite::tokio::accept_hdr_async(stream, accept);
     let mut socket = within("a WebSocket", accepted).await.unwrap();
     let (near, mut far) = tokio::io::duplex(1 << 16);
+    let (unframed, mut bytes) = mpsc::unbounded_channel::<Vec<u8>>();
     // Ends when either side closes, which happens when the test drops the peer.
     tokio::spawn(async move {
         let mut buffer = vec![0; 1 << 16];
@@ -167,6 +176,9 @@ async fn websocket(stream: Box<dyn Stream>) -> (Box<dyn Stream>, Option<String>)
                     }
                     _ => break,
                 },
+                Some(bytes) = bytes.recv() => {
+                    if socket.get_mut().get_mut().write_all(&bytes).await.is_err() { break }
+                }
                 frame = socket.next() => match frame {
                     Some(Ok(Frame::Binary(bytes))) => {
                         if far.write_all(&bytes).await.is_err() { break }
@@ -177,7 +189,7 @@ async fn websocket(stream: Box<dyn Stream>) -> (Box<dyn Stream>, Option<String>)
             }
         }
     });
-    (Box::new(near), path.into_inner())
+    (Box::new(near), path.into_inner(), unframed)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -270,6 +282,8 @@ pub enum Sent {
 /// One connected subscriber. Dropping it closes the connection.
 pub struct Peer {
     stream: Box<dyn Stream>,
+    /// Below the frames of a WebSocket.
+    unframed: Option<mpsc::UnboundedSender<Vec<u8>>>,
     version: u8,
     /// Where a WebSocket was opened.
     pub path: Option<String>,
@@ -304,6 +318,11 @@ impl Peer {
             let _ = self.stream.flush().await;
         };
         within("sending", send).await;
+    }
+
+    /// Send bytes to a WebSocket that are not in a frame.
+    pub fn unframed(&self, bytes: &[u8]) {
+        self.unframed.as_ref().expect("a WebSocket").send(bytes.to_vec()).unwrap();
     }
 
     async fn send(&mut self, first: u8, body: &[u8]) {

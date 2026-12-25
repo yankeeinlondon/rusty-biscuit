@@ -10,6 +10,8 @@
 //! filter, while loss such as an overload counts against every filter that
 //! shares a topic with it.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use sqlx::Row as _;
 
@@ -138,6 +140,61 @@ impl Observed {
         if lossless && spans(covering, self.window) { Coverage::Complete } else { Coverage::Partial }
     }
 
+    /// Coverage of all topics that start with `prefix`.
+    ///
+    /// `#` leaves out the topics that start with `$`, and no filter matches all
+    /// of those. They are held to what the profile was meant to collect: a
+    /// healthy subscription to `#` alone is complete for the empty prefix, but
+    /// one to `$SYS/#` that was refused or lost something makes it partial.
+    pub(super) fn coverage_of_prefix(&self, prefix: &str) -> Coverage {
+        if prefix.is_empty() {
+            return self.coverage_of_everything();
+        }
+        let level = prefix.rfind('/').map_or("", |slash| &prefix[..=slash]);
+        match TopicFilter::new(format!("{level}#")) {
+            Ok(filter) if !level.is_empty() || !prefix.starts_with('$') => self.coverage(&filter),
+            _ if !prefix.starts_with('$') => self.coverage(&ordinary()),
+            // No filter stands for this prefix, so nothing shows that all of
+            // it was covered.
+            _ => {
+                let holds = |filter: &TopicFilter| {
+                    let first = filter.as_str().split('/').next().unwrap_or_default();
+                    match prefix.split_once('/') {
+                        Some((level, _)) => first == level,
+                        None => first.starts_with(prefix),
+                    }
+                };
+                let seen = self.subscribed.iter().any(|s| self.is_seen(s) && holds(&s.filter));
+                if seen { Coverage::Partial } else { Coverage::Unknown }
+            }
+        }
+    }
+
+    fn coverage_of_everything(&self) -> Coverage {
+        let is_system = |filter: &TopicFilter| filter.as_str().starts_with('$');
+        let lost = self.interruptions.iter().any(|gap| {
+            !gap.is_unaccepted() && gap.filter.as_ref().is_some_and(is_system)
+        });
+        if lost {
+            // A loss implies that something was collected.
+            return Coverage::Partial;
+        }
+        let refused = self.interruptions.iter().filter(|gap| gap.is_unaccepted());
+        let wanted: BTreeSet<&str> = self
+            .subscribed
+            .iter()
+            .filter(|subscribed| self.is_seen(subscribed))
+            .map(|subscribed| &subscribed.filter)
+            .chain(refused.filter_map(|gap| gap.filter.as_ref()))
+            .filter(|filter| is_system(filter))
+            .map(TopicFilter::as_str)
+            .collect();
+        let system = wanted.into_iter().filter_map(|filter| TopicFilter::new(filter).ok());
+        system.map(|filter| self.coverage(&filter)).fold(self.coverage(&ordinary()), |all, one| {
+            if all == one { all } else { Coverage::Partial }
+        })
+    }
+
     /// Coverage of the profile as a whole: every configured filter was
     /// collected without a recorded interruption.
     fn profile_coverage(&self) -> Coverage {
@@ -174,6 +231,11 @@ impl Observed {
         }
         parts
     }
+}
+
+/// Matches every topic that does not start with `$`.
+fn ordinary() -> TopicFilter {
+    TopicFilter::new("#").unwrap_or_else(|_| unreachable!("a valid filter"))
 }
 
 /// Whether `intervals` together cover every instant of `window`.
@@ -343,6 +405,60 @@ mod tests {
             (&[], "home/+", Unknown),
         ] {
             assert_eq!(coverage(&observed(subscribed, &[]), requested), expected, "{subscribed:?}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_is_covered_by_a_filter_for_all_of_it() {
+        use Coverage::{Complete, Partial, Unknown};
+        for (subscribed, prefix, expected) in [
+            ("home/#", "home/", Complete),
+            ("home/#", "home/kit", Complete),
+            ("home/#", "home", Partial),
+            ("#", "zig", Complete),
+            ("/#", "/", Complete),
+            ("#", "$", Unknown),
+            ("#", "$SYS/", Unknown),
+            ("$SYS/#", "$SYS/", Complete),
+            ("$SYS/#", "$SYS/bro", Complete),
+            ("$SYS/broker/+", "$SYS/", Partial),
+            // There may be other topics, such as `$SYSTEM/x`.
+            ("$SYS/#", "$SYS", Partial),
+            ("$SYS/#", "$", Partial),
+            ("$SYS/#", "$SYSTEM", Unknown),
+            ("#", "$share/", Unknown),
+            ("$SYS/#", "$share/group/", Unknown),
+            ("$SYS/#", &format!("$SYS/{}/", "x".repeat(65_529)), Partial),
+        ] {
+            let observed = observed(&[(subscribed, 0, 300)], &[]);
+            assert_eq!(observed.coverage_of_prefix(prefix), expected, "{subscribed} {:.20}", prefix);
+        }
+    }
+
+    #[test]
+    fn everything_includes_the_system_topics_that_were_to_be_collected() {
+        use Coverage::{Complete, Partial, Unknown};
+        use GapReason::{Oversize, Subscribing, SubscriptionRefused, TransportOutage};
+        const BOTH: &[(&str, i64, i64)] = &[("#", 0, 300), ("$SYS/#", 0, 300)];
+        for (subscribed, gaps, expected) in [
+            (&BOTH[..1], &[][..], Complete),
+            (BOTH, &[], Complete),
+            (&BOTH[1..], &[], Partial),
+            (&[("home/#", 0, 300)], &[], Partial),
+            (&[], &[], Unknown),
+            // No longer subscribed, before the window and within it.
+            (&[("#", 0, 300), ("$SYS/#", 0, 100)], &[], Complete),
+            (&[("#", 0, 300), ("$SYS/#", 0, 150)], &[], Partial),
+            (BOTH, &[("$SYS/a", Oversize, 150, 150)], Partial),
+            (BOTH, &[("home/a", Oversize, 150, 150)], Partial),
+            (BOTH, &[("", TransportOutage, 150, 160)], Partial),
+            (BOTH, &[("$SYS/#", SubscriptionRefused, 0, 300)], Partial),
+            (&BOTH[..1], &[("$SYS/#", SubscriptionRefused, 0, 300)], Partial),
+            (&[], &[("#", Subscribing, 0, 300), ("$SYS/#", Subscribing, 0, 300)], Unknown),
+            // Another accepted filter covers the refused one.
+            (BOTH, &[("$SYS/broker/#", SubscriptionRefused, 0, 300)], Complete),
+        ] {
+            assert_eq!(observed(subscribed, gaps).coverage_of_prefix(""), expected, "{subscribed:?} {gaps:?}");
         }
     }
 

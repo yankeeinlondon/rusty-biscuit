@@ -199,6 +199,24 @@ pub(super) async fn connect(address: String) -> std::io::Result<TcpStream> {
     TcpStream::connect(address).await
 }
 
+/// Classify a failed read or write on a connection. A WebSocket hides its own
+/// errors in that of the stream.
+pub(super) fn io_failure(error: &std::io::Error) -> End {
+    use tungstenite::error::ProtocolError::ResetWithoutClosingHandshake;
+    match error.get_ref().and_then(|inner| inner.downcast_ref::<tungstenite::Error>()) {
+        None => io_problem(error).into(),
+        Some(tungstenite::Error::Capacity(_)) => {
+            End::lost(ConnectionProblem::Oversize, GapReason::Oversize)
+        }
+        Some(
+            tungstenite::Error::ConnectionClosed
+            | tungstenite::Error::AlreadyClosed
+            | tungstenite::Error::Protocol(ResetWithoutClosingHandshake),
+        ) => ConnectionProblem::Closed.into(),
+        Some(_) => End::lost(ConnectionProblem::Protocol, GapReason::Malformed),
+    }
+}
+
 pub(super) fn websocket_failure(error: &tungstenite::Error) -> Failure {
     let problem = match error {
         tungstenite::Error::Http(response) => {

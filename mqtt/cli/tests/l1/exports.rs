@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::command::{Ran, ask, command};
+use crate::command::{Ran, ask};
 use crate::fake::{Fake, Reply};
 use crate::schemas::assert_conforms;
 
@@ -304,46 +304,6 @@ async fn an_exported_file_is_private() {
     let to = fake.files().join("a.csv");
     export(&fake, &to).await;
     assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o600);
-}
-
-#[tokio::test]
-async fn an_interrupted_export_leaves_no_file() {
-    let fake = Fake::new(|request| match request["args"].get("cursor") {
-        None => Reply::Data(page(vec![message(1, "a", b"1")], Some("v1.next"))),
-        Some(_) => Reply::Silence,
-    })
-    .await;
-    let to = fake.files().join("a.jsonl");
-    let mut command = command(Some(&fake.runtime_dir()), &["export", "--profile", "venice", "a", "--to", to.to_str().unwrap()]);
-    command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    // Its own process group, so that the interruption reaches only it.
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x200);
-    let child = command.spawn().unwrap();
-    fake.until_asked(2).await;
-    assert_eq!(names(&fake.files()).len(), 1, "the partial file is there");
-    interrupt(child.id());
-    let output = tokio::task::spawn_blocking(move || child.wait_with_output()).await.unwrap().unwrap();
-    assert_eq!((output.status.code(), output.stdout.as_slice()), (Some(130), &b""[..]));
-    assert_eq!(names(&fake.files()), Vec::<PathBuf>::new());
-}
-
-#[cfg(unix)]
-pub fn interrupt(process: u32) {
-    let sent = std::process::Command::new("kill").args(["-INT", &process.to_string()]).status();
-    assert!(sent.unwrap().success());
-}
-
-#[cfg(windows)]
-pub fn interrupt(process: u32) {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
-    }
-    const CTRL_BREAK_EVENT: u32 = 1;
-    // SAFETY: plain integers; the group is that of a child of this test.
-    let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, process) };
-    assert_ne!(sent, 0, "{}", std::io::Error::last_os_error());
 }
 
 #[tokio::test]

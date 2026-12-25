@@ -51,6 +51,9 @@ error_codes! {
     ProfileOriginChanged => "mqtt.profile.origin_changed", retryable: false;
     /// The request frame or one of its arguments breaks the contract.
     RequestInvalid => "mqtt.request.invalid", retryable: false;
+    /// The caller was interrupted before it had a result. Not retryable: a
+    /// change may have been made all the same.
+    RequestCanceled => "mqtt.request.canceled", retryable: false;
     /// A concrete topic name or literal topic prefix is not valid.
     TopicInvalid => "mqtt.topic.invalid", retryable: false;
     /// An MQTT topic filter is not valid.
@@ -424,7 +427,7 @@ pub enum ConnectionProblem {
     WebsocketRejected,
     /// The broker did not follow the MQTT protocol.
     Protocol,
-    /// The broker sent a packet too large to receive.
+    /// The broker sent a message over a size limit, configured or fixed.
     Oversize,
     /// The broker never answered a subscription request.
     SubscribeTimeout,
@@ -448,7 +451,7 @@ impl fmt::Display for ConnectionProblem {
             ConnectionProblem::Tls => "the secure connection failed",
             ConnectionProblem::WebsocketRejected => "the server refused the WebSocket; check the path",
             ConnectionProblem::Protocol => "the broker did not follow the MQTT protocol",
-            ConnectionProblem::Oversize => "the broker sent a packet too large to receive",
+            ConnectionProblem::Oversize => "the broker sent a message over a size limit",
             ConnectionProblem::SubscribeTimeout => "the broker did not answer the subscription request",
             ConnectionProblem::Overload => "messages arrived faster than they could be stored",
             ConnectionProblem::Storage => "the archive cannot be written",
@@ -559,7 +562,8 @@ impl Error {
     }
 
     /// Nobody can tell whether the broker has the message of this request.
-    pub(crate) fn publish_unknown(request_id: Uuid) -> Self {
+    #[must_use]
+    pub fn publish_unknown(request_id: Uuid) -> Self {
         let message = "the broker may or may not have the message";
         Self::new(ErrorCode::PublishUnknown, message)
             .with_detail(ErrorDetail::Receipt { request_id })

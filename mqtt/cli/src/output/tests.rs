@@ -163,6 +163,43 @@ fn a_topic_and_a_payload_cannot_control_a_styled_terminal() {
     }
 }
 
+/// The edge of a terminal continues a row without changing it, so what is copied
+/// is the value. No other output may have the marks that arrange this.
+#[test]
+fn values_longer_than_a_row_stay_whole() {
+    let topic = "zigbee2mqtt/upstairs-bedroom-window_contact_sensor_left";
+    let cursor = format!("v1.{}-end", "0123456789abcdef-".repeat(6));
+    let page = json!({
+        "profile": "venice", "coverage": "partial", "next_cursor": cursor,
+        "items": [message("5", topic, "on")],
+    });
+    let line = format!("  {{\"reading\":\"{}\"}}", "x".repeat(60));
+    let detail = json!({ "profile": "venice", "message": message("5", topic, &format!("a\n\n{line}\nb")) });
+    let styled = OutputOptions::new(Width::Columns(40), Terminal::new_optimistic(40).output_profile());
+    let is_mark = |c: char| ('\u{2060}'..='\u{206f}').contains(&c);
+    for options in [styled, columns(40)] {
+        let page = show::<Page<Message>>(page.clone(), vec![WarningCode::CoverageGap], &options);
+        for whole in [topic, &format!("--cursor {cursor}"), "mqtt gaps --profile venice", "2026-12-24T02:15:03.100000Z"] {
+            assert!(page.contains(whole), "{whole} in {page}");
+        }
+        let detail = show::<MessageDetail>(detail.clone(), Vec::new(), &options);
+        assert!(detail.contains(&format!("a\n\n{line}\nb")), "{detail}");
+        assert!(!page.contains(is_mark) && !detail.contains(is_mark));
+    }
+    let envelope = Envelope::<Page<Message>> {
+        request_id: Uuid::nil(),
+        outcome: Ok(serde_json::from_value(page).unwrap()),
+        warnings: Vec::new(),
+    };
+    for target in [OutputTarget::Markdown, OutputTarget::MarkdownPlus, OutputTarget::Html] {
+        let options = columns(40);
+        let result = envelope.outcome.as_ref().unwrap();
+        let success = Success { envelope: &envelope, result, options: &options, target };
+        let text = render_output(&success, target, &options).unwrap().text;
+        assert!(text.contains(&cursor) && !text.contains(is_mark), "{target}: {text}");
+    }
+}
+
 /// Success and failure alike, with characters that each format has to escape.
 #[test]
 fn every_data_format_holds_the_same_value() {

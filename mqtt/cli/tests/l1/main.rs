@@ -14,6 +14,7 @@ mod exports;
 mod failures;
 #[path = "../common/fake.rs"]
 mod fake;
+mod interruption;
 mod parity;
 mod process;
 mod schemas;

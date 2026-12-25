@@ -216,10 +216,10 @@ async fn a_cursor_expires_when_a_prune_reaches_its_results() {
 #[tokio::test]
 async fn a_long_scan_returns_empty_pages_that_still_advance() {
     let archive = Archive::new();
-    let mut store = archive.collecting(&two_profiles(), 0).await;
+    let store = archive.collecting(&two_profiles(), 0).await;
     let mut batch = vec![message("venice", "x/needle", 0, b"")];
     batch.extend((0..4_500).map(|n| message("venice", &format!("x/{n:04}"), 1, b"")));
-    store.append(&batch).await.unwrap();
+    archive.fill(&batch).await;
     let reader = store.reader();
     let sizes = |pages: &[Vec<i64>]| pages.iter().map(Vec::len).collect::<Vec<_>>();
 
@@ -250,11 +250,11 @@ async fn a_long_scan_returns_empty_pages_that_still_advance() {
 #[tokio::test]
 async fn statistics_accumulate_across_pages() {
     let archive = Archive::new();
-    let mut store = archive.collecting(&two_profiles(), 0).await;
+    let store = archive.collecting(&two_profiles(), 0).await;
     // One topic too large for a page, then many small ones.
     let mut batch: Vec<_> = (0..2_500).map(|n| message("venice", "a/busy", n % 60, b"12")).collect();
     batch.extend((0..1_000).map(|n| message("venice", &format!("a/{n:04}"), 30, b"1")));
-    store.append(&batch).await.unwrap();
+    archive.fill(&batch).await;
     let query = StatsQuery {
         profile: id("venice"),
         filter: filter("a/#"),
@@ -341,11 +341,11 @@ async fn the_longest_topics_fit_and_an_unrepresentable_one_is_named() {
 async fn running_out_of_time_shortens_a_page_or_reports_a_timeout() {
     let mut archive = Archive::new();
     archive.options.query_budget = Duration::ZERO;
-    let mut store = archive.collecting(&two_profiles(), 0).await;
+    let store = archive.collecting(&two_profiles(), 0).await;
     let mut batch = readings("a", 1..5);
     // Finding that none of these is live takes a walk through all of them.
     batch.extend((0..3_000).map(|n| retained(message("venice", "replayed", n % 9, b""))));
-    store.append(&batch).await.unwrap();
+    archive.fill(&batch).await;
     let reader = store.reader();
     let found = pages(&reader, async |reader, cursor| {
         let page =

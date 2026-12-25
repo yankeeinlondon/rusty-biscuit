@@ -11,6 +11,10 @@ autotests = false
 name = "mqtt"
 path = "src/main.rs"
 
+[features]
+# Builds the tests that need a real terminal, `just test-l2`.
+terminal-tests = []
+
 [dependencies]
 base64 = "0.22"
 biscuit-terminal = { path = "../../biscuit-terminal/lib" }
@@ -23,6 +27,8 @@ serde_json = "1.0"
 # Private temporary files that replace nothing when they get their final name.
 tempfile = "3"
 tokio = { version = "1.48", features = ["macros", "rt", "signal"] }
+# Finds text whose width depends on the terminal.
+unicode-width = "0.2"
 uuid = "1"
 
 [dev-dependencies]
@@ -42,9 +48,28 @@ futures-util = { version = "0.3", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# Asks a pipe whether the program under test has read from it.
+libc = "0.2"
+
 [[test]]
 name = "l1"
 path = "tests/l1/main.rs"
+
+[[test]]
+name = "level2"
+path = "tests/level2/main.rs"
+required-features = ["terminal-tests"]
+
+# CI policy: mqtt-cli owns the area's L2 (real-terminal) tests.
+[package.metadata.ci.tests]
+tiers = ["L1", "L2"]
+l2-backends = ["tmux"]
+# Binaries of other packages that a declared backend needs; a consumer of the
+# test archive has no Cargo to build them with.
+sidecars = ["backend-proof", "harness-broker"]
+features = ["terminal-tests"]
+local-features = []
 
 [package.metadata.benchmarks]
 required = false

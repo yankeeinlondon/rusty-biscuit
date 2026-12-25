@@ -53,7 +53,7 @@ pub(super) enum Gate {
 }
 
 /// What became of an offered message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Offer {
     /// It will be stored, or recorded as lost.
     Accepted,
@@ -62,6 +62,9 @@ pub(super) enum Offer {
     /// There is no room for a QoS 1 message, received at this time. The caller
     /// must close the connection, since the message stays unacknowledged.
     Refused(Timestamp),
+    /// A QoS 1 message was over a size limit. The caller must record the loss
+    /// and close the connection, since the message stays unacknowledged.
+    Oversize { topic: TopicName, at: Timestamp },
     /// The gate is not open.
     Closed,
 }
@@ -110,20 +113,20 @@ struct Item {
     lane: usize,
     bytes: u64,
     queued: Instant,
-    ack: Option<Ack>,
     content: Content,
 }
 
 enum Content {
-    Message(Delivery),
-    /// Over a size limit. Only the loss is recorded.
+    /// With the acknowledgement of a QoS 1 message, to send once it is stored.
+    Message(Delivery, Option<Ack>),
+    /// A QoS 0 message over a size limit. Only the loss is recorded.
     Oversize { topic: TopicName, at: Timestamp },
 }
 
 impl Item {
     fn payload(&self) -> u64 {
         match &self.content {
-            Content::Message(delivery) => delivery.payload.len() as u64,
+            Content::Message(delivery, _) => delivery.payload.len() as u64,
             Content::Oversize { .. } => 0,
         }
     }
@@ -177,7 +180,8 @@ impl Queue {
         let at = (self.clock)();
         let topic_bytes = publish.topic.as_str().len() as u64;
         let fits = publish.payload.len() as u64 <= self.limits.message_bytes;
-        let qos = if publish.ack.is_some() { Qos::AtLeastOnce } else { Qos::AtMostOnce };
+        let acknowledged = publish.ack.is_some();
+        let qos = if acknowledged { Qos::AtLeastOnce } else { Qos::AtMostOnce };
         let (bytes, content) = match publish.properties {
             Some(properties) if fits => {
                 let bytes = topic_bytes + publish.payload.len() as u64 + properties.size() as u64;
@@ -192,8 +196,9 @@ impl Queue {
                     payload: publish.payload,
                     properties,
                 };
-                (bytes, Content::Message(delivery))
+                (bytes, Content::Message(delivery, publish.ack))
             }
+            _ if acknowledged => return Offer::Oversize { topic: publish.topic, at },
             _ => (topic_bytes, Content::Oversize { topic: publish.topic, at }),
         };
 
@@ -203,7 +208,7 @@ impl Queue {
             && target.bytes + bytes <= self.limits.queue_bytes
             && total + bytes <= MAX_QUEUED_BYTES;
         if !room {
-            if publish.ack.is_some() {
+            if acknowledged {
                 return Offer::Refused(at);
             }
             let drops = target.drops.get_or_insert(Drops { since: at, count: 0, recorded: false });
@@ -214,7 +219,7 @@ impl Queue {
             return Offer::Dropped;
         }
 
-        let item = Item { lane, bytes, queued: Instant::now(), ack: publish.ack, content };
+        let item = Item { lane, bytes, queued: Instant::now(), content };
         let was_due = self.is_full_batch(&state);
         let was_empty = state.waiting == 0;
         state.waiting += 1;
@@ -388,13 +393,24 @@ pub(super) fn unseen(reason: GapReason, at: Timestamp) -> Gap {
     Gap { filter: None, reason, start: at, end: Some(at), uncertain: true, lost_count: None }
 }
 
+/// The loss of one message that was over a size limit.
+pub(super) fn oversize(topic: &TopicName, at: Timestamp) -> Gap {
+    Gap {
+        // `$share/x` is a topic, but no filter.
+        filter: TopicFilter::new(topic.as_str()).ok(),
+        uncertain: false,
+        lost_count: Some(1),
+        ..unseen(GapReason::Oversize, at)
+    }
+}
+
 /// Messages taken from the queue whose fate is not yet recorded.
 #[derive(Default)]
 struct Batch {
     messages: Vec<Delivery>,
     oversize: VecDeque<(usize, Gap)>,
-    /// In the order received, with whether each belongs to a stored message.
-    acks: Vec<(bool, Ack)>,
+    /// Of `messages`, in the order received.
+    acks: Vec<Ack>,
     held: Vec<(usize, u64)>,
 }
 
@@ -667,18 +683,13 @@ impl Writer {
         let mut batch = Batch::default();
         for item in self.shared.queue.take() {
             batch.held.push((item.lane, item.bytes));
-            let is_message = matches!(item.content, Content::Message(_));
-            batch.acks.extend(item.ack.map(|ack| (is_message, ack)));
             match item.content {
-                Content::Message(delivery) => batch.messages.push(delivery),
+                Content::Message(delivery, ack) => {
+                    batch.messages.push(delivery);
+                    batch.acks.extend(ack);
+                }
                 Content::Oversize { topic, at } => {
-                    let gap = Gap {
-                        filter: Some(topic.into()),
-                        uncertain: false,
-                        lost_count: Some(1),
-                        ..unseen(GapReason::Oversize, at)
-                    };
-                    batch.oversize.push_back((item.lane, gap));
+                    batch.oversize.push_back((item.lane, oversize(&topic, at)));
                 }
             }
         }
@@ -716,7 +727,7 @@ impl Writer {
             self.shared.activity.oversize.fetch_add(1, Ordering::Relaxed);
         }
         let batch = std::mem::take(&mut self.batch);
-        for (_, ack) in batch.acks {
+        for ack in batch.acks {
             ack.send();
         }
         self.shared.queue.release(&batch.held);
@@ -748,7 +759,7 @@ impl Writer {
             };
             self.pending.push_back(Op::Lost { lane, gap });
         }
-        self.batch.acks.retain(|(is_message, _)| !is_message);
+        self.batch.acks.clear();
     }
 
     /// Wait until something may be due.

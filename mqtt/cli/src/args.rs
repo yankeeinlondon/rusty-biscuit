@@ -31,10 +31,9 @@ Examples:
 Quote a filter that contains # or +, so that the shell leaves it alone.
 
 Exit codes:
-  0    success, even when nothing was found
-  1    the command failed
-  2    the command line is wrong; nothing was asked
-  130  interrupted";
+  0  success, even when nothing was found
+  1  the command failed, or was interrupted
+  2  the command line is wrong; nothing was asked";
 
 /// Query the MQTT history that a running mqttd has collected
 ///

@@ -92,8 +92,10 @@ longest preview the daemon sends (4 KiB), or save the whole payload:
 mqtt message --profile venice 4711 --save-to ./photo.jpg
 ```
 
-When a table is too wide for the terminal, each row is printed as a short list
-instead.
+When a table is too wide for the terminal, or holds emoji that terminals draw in
+different widths, each row is printed as a short list instead. A topic, cursor, or
+payload that is longer than a line continues at the edge of the terminal without a
+hyphen, so you can copy it as it is.
 
 Anyone who can publish to your broker chooses topics and payloads. Characters in
 them that could control your terminal are therefore printed as text, such as
@@ -158,9 +160,32 @@ jq -r '.data.items[]? | select(.status == "silent") | .topic' <<< "$result"
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success, even when nothing was found |
-| 1 | The command failed. `error.code` says why |
+| 1 | The command failed or was interrupted. `error.code` says why |
 | 2 | The command line is wrong. Nothing was asked. The explanation is on standard error, whatever the format |
-| 130 | Interrupted, for example with Ctrl-C. Nothing is printed on standard output. A change may have been made all the same, and standard error says how to look it up |
+
+#### Interrupted commands
+
+A command that you stop, for example with Ctrl-C, still prints its one value. A
+script can then tell it from an answer:
+
+```json
+{
+  "version": 1,
+  "request_id": "6f0c0a55-3c39-4f3c-9d52-5a3f3a0c7f0e",
+  "ok": false,
+  "error": {
+    "code": "mqtt.request.canceled",
+    "message": "interrupted before there was a result",
+    "retryable": false
+  }
+}
+```
+
+Stopping a query changes nothing, so you can simply run it again. A command that
+[changes a broker](./control.md) may have done so before it was stopped. Its error
+then has a `detail` with the `request_id` to
+[look up](./control.md#look-it-up-later), and for `publish` and `clear-retained` the
+code is `mqtt.publish.unknown`. Without a `detail`, no change was asked for.
 
 ## Export a topic
 
