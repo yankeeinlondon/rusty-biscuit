@@ -78,6 +78,9 @@ impl Fixture {
         let output = command
             .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"])
             .args(["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+            // `commit` starts maintenance in the background, whose lock file would
+            // come and go between two snapshots.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .output()
             .expect("spawn git");

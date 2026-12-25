@@ -56,3 +56,7 @@ path = "tests/l1/main.rs"
 
 [package.metadata.ci.tests]
 tiers = ["L1"]
+# The workspace audits run `cargo metadata`. Without this, a hosted runner's
+# tests race to install the pinned toolchain on first use. Environments without
+# one render a governed ACCEPTED GAP instead of a red cell.
+requires-toolchain = true

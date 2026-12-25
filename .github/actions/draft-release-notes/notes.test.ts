@@ -117,7 +117,14 @@ function recorder(...answers: (Response | Error | "hang")[]): { transport: Trans
     const answer = answers.shift();
     if (answer === undefined) throw new Error("unexpected request");
     if (answer === "hang") {
-      return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+      return new Promise((_, reject) => {
+        // `AbortSignal.timeout` alone does not keep Node alive; a real pending request's socket does.
+        const socket = setInterval(() => {}, 1_000);
+        init.signal?.addEventListener("abort", () => {
+          clearInterval(socket);
+          reject(init.signal?.reason);
+        });
+      });
     }
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   };
