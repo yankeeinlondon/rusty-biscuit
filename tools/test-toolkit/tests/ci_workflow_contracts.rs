@@ -4726,6 +4726,9 @@ fn an_unmeasured_consumer_stage_is_omitted_rather_than_published_as_zero() {
                     ("steps.verified.outputs.extract_ms", "12"),
                 ],
             )
+        } else if key == "CARGO_WORK" {
+            // A Bash-only row has no archive stages to time.
+            "true".to_owned()
         } else if value.contains("runner.temp") {
             temp.path().join("absent.json").display().to_string()
         } else if value.contains("${{") {
@@ -4765,6 +4768,9 @@ fn an_unmeasured_consumer_stage_is_omitted_rather_than_published_as_zero() {
     for (key, value) in step_env(status) {
         let resolved = if key == "DOWNLOAD_SECONDS" {
             String::new()
+        } else if key == "CONSUMES_ARCHIVE" {
+            // A row without an archive has no archive stages to time.
+            "true".to_owned()
         } else if value.contains("${{") {
             "success".to_owned()
         } else {

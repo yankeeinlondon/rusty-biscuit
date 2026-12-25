@@ -308,7 +308,7 @@ fn a_sweep_only_pull_request_selects_its_focused_checks_and_no_owner_rust_work()
     assert_eq!(companion(lint, "sweep").str_of("recipe"), Some("bash -n scripts/sweep.sh"));
     let l1 = cell(&plan, "repo-deps", "macos-latest", "L1").expect("macOS L1");
     let attachment = companion(l1, "sweep").object_of("maintenance").expect("attachment");
-    assert_eq!(attachment.strings_of("cases").map(|cases| cases.len()), Some(16));
+    assert_eq!(attachment.strings_of("cases").map(|cases| cases.len()), Some(7));
     assert_eq!(l1.str_of("compile_coverage_from"), Some(""));
     assert!(list(&plan, "builds").is_empty(), "no Rust archive is built for a Bash check");
     let owner = record(&plan, "repo-deps").expect("the owner's record");

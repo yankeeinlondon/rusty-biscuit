@@ -169,6 +169,17 @@ rerun: list the binaries with `cargo nextest list -p <pkg> --message-format
 json` (`rust-suites.*.binary-path`), run each with `--list` once (about
 3 min for 31 binaries), then the same `just test` passes at normal speed.
 
+**First suspect the size of the executable's directory.** `syspolicyd` does
+work proportional to it on every first exec. Measured 2026-12-24 with
+1,744,408 entries in `target/debug/deps` (1,691,192 of them loose `.o` debug
+files): the same freshly signed copy of `/usr/bin/true` started in 0.09 s from
+an empty directory and in 68.84 s from `deps`, using 63 s of `syspolicyd` CPU.
+Restarting `syspolicyd` does not help, and programs already waiting on the old
+one never resume (end them and rerun). Repeat the two-directory comparison to
+confirm, then build into a small directory (`CARGO_TARGET_DIR` on the same
+volume). `split-debuginfo = "packed"` stops new loose `.o` files; it does not
+remove old ones.
+
 Nextest's own listing already runs every test binary once with no timeout,
 so it absorbs the test binaries' first-exec cost: with four freshly
 re-created binaries under a flood of 150 fresh execs, listing took 69 s and

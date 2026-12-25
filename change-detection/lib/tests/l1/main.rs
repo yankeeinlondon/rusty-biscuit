@@ -21,3 +21,4 @@ mod root_interpretation;
 mod target_discovery;
 mod test_identities;
 mod test_layout;
+mod yaml_serializer_guard;

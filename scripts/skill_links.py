@@ -27,9 +27,11 @@ import sys
 REPOSITORY_URL = "https://github.com/yankeeinlondon/rusty-biscuit"
 
 # Link destinations: inline `](dest "title")`, reference definitions, and
-# HTML `href`/`src` attributes. Group `dest` is the destination alone.
+# HTML `href`/`src` attributes. Group `dest` is the destination alone; only an
+# inline destination in angle brackets may hold spaces.
 DESTINATION = re.compile(
-    r'(?P<lead>\]\(\s*<?)(?P<dest>[^)\s>]+)'
+    r'(?P<anglelead>\]\(\s*<)(?P<angledest>[^<>\n]+)'
+    r'|(?P<lead>\]\(\s*)(?P<dest>[^)\s<>]+)'
     r'|(?P<deflead>^\s{0,3}\[[^\]]+\]:\s*<?)(?P<defdest>[^\s>]+)'
     r'|(?P<attrlead>\b(?:href|src)=")(?P<attrdest>[^"]+)'
 )
@@ -80,7 +82,7 @@ def rewrite_text(text, rewrite):
 
 
 def replace(match, rewrite):
-    for lead, dest in (('lead', 'dest'), ('deflead', 'defdest'), ('attrlead', 'attrdest')):
+    for lead, dest in (('anglelead', 'angledest'), ('lead', 'dest'), ('deflead', 'defdest'), ('attrlead', 'attrdest')):
         if match.group(dest) is not None:
             return match.group(lead) + rewrite(match.group(dest))
     return match.group(0)

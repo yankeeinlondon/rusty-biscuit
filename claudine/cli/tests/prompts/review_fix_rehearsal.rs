@@ -259,13 +259,13 @@ fn write_frontmatter(path: &Path, map: &Mapping, body: &str) {
 }
 
 fn spec_iterations(spec: &Path) -> u64 {
-    frontmatter(spec).0.get("review_iterations").and_then(Value::as_u64).unwrap_or(0)
+    frontmatter(spec).0.get("review-iterations").and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn write_spec(spec: &Path, iterations: u64, completed: bool) {
     let mut map = Mapping::new();
     map.insert("implemented".into(), true.into());
-    map.insert("review_iterations".into(), iterations.into());
+    map.insert("review-iterations".into(), iterations.into());
     map.insert("completed".into(), completed.into());
     write_frontmatter(spec, &map, "# Demo spec\n");
 }

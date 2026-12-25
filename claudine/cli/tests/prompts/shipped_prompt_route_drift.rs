@@ -6,7 +6,7 @@
 //! The fixtures keep the target's schema, routing values, loop, initialize,
 //! and body. Their events leave out audio and the success commit.
 //!
-//! After reviewing a change and refreshing both fixture copies, update the
+//! After reviewing a change and refreshing the fixture copy, update the
 //! pins with `CLAUDINE_UPDATE_SHIPPED_PROMPT_HASHES=1 just test-prompts shipped_implement`.
 
 use darkmatter::markdown::Markdown;
@@ -145,11 +145,7 @@ fn shipped_implement_fixture_preserves_the_schema_and_loop_semantics() {
 #[test]
 fn shipped_implement_fixture_body_matches_the_shipped_body() {
     let shipped: Markdown = read_doc(&repo_root().join(SHIPPED_PLAN)).into();
-    let source = read_doc(&fixture_dir().join("_implement/implement-plan.md"));
-    let frozen = biscuit_test_harness::manifest_dir!()
-        .join("tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md");
-    assert_eq!(read_doc(&frozen), source);
-    let fixture: Markdown = source.into();
+    let fixture: Markdown = read_doc(&fixture_dir().join("_implement/implement-plan.md")).into();
 
     assert_eq!(
         fixture.content(),

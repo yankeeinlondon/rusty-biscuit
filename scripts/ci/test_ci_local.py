@@ -2564,7 +2564,7 @@ class MaintenanceRoutingTests(unittest.TestCase):
         self.assertNotIn("ci-infra", run["output"])
 
     def test_a_failing_case_fails_the_gate_and_the_run(self) -> None:
-        run = self.run_plan("sweep", failing_case="space_empty")
+        run = self.run_plan("sweep", failing_case="preflight")
         self.assertEqual(1, run["result"].returncode, run["output"])
         self.assertIn("checks repo-deps/macos-latest/L1 (sweep): not complete", run["output"])
         self.assertIn("gate(s) would fail in CI", run["output"])

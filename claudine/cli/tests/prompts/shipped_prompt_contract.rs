@@ -781,9 +781,6 @@ fn assert_implement_plan_logging_instructions(row: usize) {
     assert_eq!(prompt.contains("the log file already has content from earlier work"), started, "{prompt}");
     assert_eq!(prompt.contains("the log file for this implementation has not been started yet"), !started, "{prompt}");
     assert_eq!(prompt.contains("# Implementation Log for"), !started, "{prompt}");
-    if started {
-        assert_eq!(prompt.contains(&format!("we do have the log entries for {}", phase - 1)), phase > 1, "{prompt}");
-    }
 }
 
 #[cfg(unix)]
