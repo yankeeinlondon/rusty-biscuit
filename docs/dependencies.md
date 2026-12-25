@@ -273,6 +273,16 @@
   `darkmatter`, so the lockfile gains one edge and no package. Its tests parse
   the output of `renderable::markdown::code_span` with a real CommonMark
   parser to prove every value round-trips as one code span.
+- `mqtt`, `mqtt-cli`, `mqtt-daemon`, and `mqtt-mcp` join the workspace
+  (2026-12-24). Behind `mqtt`'s off-by-default `engine` feature are two MQTT
+  clients, `rumqttc-next` and `rumqttc-v4-next` (both `=0.35.0`), and `sqlx`
+  `=0.8.0`, the version `research` already locks and the one whose
+  `libsqlite3-sys` 0.28 matches `rusqlite` 0.31, so the workspace still links one
+  SQLite. `mqtt-mcp` adds `rmcp` `=3.17.0` beside the 0.13 that `rig-core` pins.
+  The lockfile gains 18 third-party packages, all under permissive licenses, and
+  moves no existing version. `just deps-check` in `mqtt/` fails the lint when a
+  front end links the engine or the daemon links a user interface. See
+  `mqtt/docs/dependencies.md`.
 - `content-policy` (library) and `content-policy-cli` join the workspace
   (2026-09-29). No crate is new to the graph. The
   library takes `biscuit-file` with `default-features = false` and only `yaml`,
@@ -708,6 +718,10 @@ This is a Rust workspace with the following modules:
 - `model-citizen/lib/Cargo.toml` - Local LLM model management library
 - `model-citizen/cli/Cargo.toml` - Model management CLI (`model`)
 - `unchained-ai/model_id/Cargo.toml` - Proc-macro for model ID derivation
+- `mqtt/lib/Cargo.toml` - MQTT history contract, plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, toml, uuid)
+- `mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap)
+- `mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap)
+- `mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp)
 - `playa/lib/Cargo.toml` - Native-first audio playback, host-player fallback, metadata probing, and completion reports
 - `playa/cli/Cargo.toml` - Audio player CLI (`playa`)
 - `queue/lib/Cargo.toml` - TUI command scheduler library
@@ -888,6 +902,30 @@ This is a Rust workspace with the following modules:
     _Proc-macro for deriving model ID types._
 
     _Tags: workspace, proc-macro_
+
+- [mqtt](./mqtt/lib) _v0.1.0_
+
+    _MQTT history: broker profiles, topic semantics, the request contract, and (with `engine`) collection and storage. The default build links no database or MQTT client; see [`mqtt/docs/dependencies.md`](./mqtt/docs/dependencies.md)._
+
+    _Tags: workspace, library, mqtt_
+
+- [mqtt-cli](./mqtt/cli) _v0.1.0_
+
+    _CLI (`mqtt`) for querying collected MQTT history._
+
+    _Tags: workspace, cli, mqtt_
+
+- [mqtt-daemon](./mqtt/daemon) _v0.1.0_
+
+    _Headless collector (`mqttd`) that owns the history archive._
+
+    _Tags: workspace, daemon, mqtt_
+
+- [mqtt-mcp](./mqtt/mcp) _v0.1.0_
+
+    _MCP stdio server that gives an agent collected MQTT history._
+
+    _Tags: workspace, mcp, mqtt_
 
 - [playa](./playa) _v0.1.0_
 

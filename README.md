@@ -31,6 +31,7 @@ It being 2026, it feels wrong not to have a more AI related package areas, and l
 Everyone knows that _naming_ is hard but no one talks about how _grouping_ is equally as hard. Due to this we have decided not to name the category/group of the remaining packages:
 
 - [homelab](./homelab/README.md) - integrations with popular automation platforms and standards as well as some AV equipment for those with universal remotes.
+- [mqtt](./mqtt/README.md) - records MQTT broker traffic to a local history that a CLI and an MCP server query (under construction)
 - [tabby](./tabby/README.md)
 - [queue](./queue/README.md) - a TUI for queuing work to start later
 

@@ -1,0 +1,697 @@
+//! The versioned request and reply frames, and the operation registry.
+//!
+//! A request is one JSON object:
+//!
+//! ```json
+//! {
+//!     "version": 1,
+//!     "request_id": "2da691f2-048c-4dfe-b646-e6f2a715fc28",
+//!     "op": "history",
+//!     "args": { "profile": "venice", "topic": "zigbee2mqtt/kitchen", "since": "15m" }
+//! }
+//! ```
+//!
+//! [`RequestFrame::decode`] is the only way in. It refuses unknown and repeated
+//! keys, explicit nulls, and out-of-range values, so a decoded request needs no
+//! further syntax checks. An error names the field and the rule but never the
+//! value.
+
+use std::fmt;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde::de::{self, DeserializeOwned, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::error::{Error, ErrorCode, ErrorDetail, Violation, WarningCode};
+use crate::model::{
+    ConnectionPage, ControlReceipt, Cursor, Gap, Message, MessageDetail, Page, Seq, SilentTopic,
+    Stats, Status, TopicPage, WatchBatch,
+};
+use crate::profile::{ProfileId, Qos};
+use crate::secret::{ControlToken, Redacted};
+use crate::strict::{decode, parse, present};
+use crate::time::{QueryDuration, TimeBound};
+use crate::topic::{TopicFilter, TopicName, TopicPrefix};
+
+/// The contract version in every request and reply.
+pub const CONTRACT_VERSION: u32 = 1;
+
+/// The largest frame either side accepts.
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// The largest payload a publish may carry, decoded.
+pub const MAX_PUBLISH_BYTES: usize = 64 * 1024;
+
+/// An integer within inclusive bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Bounded<const MIN: u32, const MAX: u32>(u32);
+
+impl<const MIN: u32, const MAX: u32> Bounded<MIN, MAX> {
+    const RANGE: Violation = Violation::OutOfRange { min: MIN as i64, max: MAX as i64 };
+
+    pub fn new(value: u32) -> Result<Self, Violation> {
+        if (MIN..=MAX).contains(&value) { Ok(Self(value)) } else { Err(Self::RANGE) }
+    }
+
+    #[must_use]
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<'de, const MIN: u32, const MAX: u32> Deserialize<'de> for Bounded<MIN, MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Integer<const MIN: u32, const MAX: u32>;
+
+        impl<const MIN: u32, const MAX: u32> Visitor<'_> for Integer<MIN, MAX> {
+            type Value = Bounded<MIN, MAX>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an integer")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                u32::try_from(value)
+                    .map_err(|_| Bounded::<MIN, MAX>::RANGE)
+                    .and_then(Bounded::new)
+                    .map_err(E::custom)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map_err(|_| E::custom(Bounded::<MIN, MAX>::RANGE))
+                    .and_then(|value| self.visit_u64(value))
+            }
+        }
+
+        deserializer.deserialize_any(Integer::<MIN, MAX>)
+    }
+}
+
+/// Records per page: 50 unless given.
+pub type PageLimit = Bounded<1, 200>;
+/// Topic levels to roll up.
+pub type TopicDepth = Bounded<1, 32>;
+/// Messages per watch: 5 unless given.
+pub type WatchCount = Bounded<1, 100>;
+/// Bytes per payload range.
+pub type RangeLength = Bounded<1, { 128 * 1024 }>;
+
+/// How long a watch waits, from `1s` to `30s`. 15 seconds unless given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "QueryDuration", into = "QueryDuration")]
+pub struct WatchTimeout(QueryDuration);
+
+impl WatchTimeout {
+    #[must_use]
+    pub fn as_secs(self) -> i64 {
+        self.0.as_secs()
+    }
+}
+
+impl TryFrom<QueryDuration> for WatchTimeout {
+    type Error = Violation;
+    fn try_from(value: QueryDuration) -> Result<Self, Self::Error> {
+        if value.as_secs() <= 30 {
+            Ok(Self(value))
+        } else {
+            Err(Violation::OutOfRange { min: 1, max: 30 })
+        }
+    }
+}
+
+impl From<WatchTimeout> for QueryDuration {
+    fn from(value: WatchTimeout) -> Self {
+        value.0
+    }
+}
+
+/// Defines request arguments. An optional argument may be left out but not
+/// `null`, and an unknown one is refused.
+macro_rules! arguments {
+    ($($(#[$doc:meta])* $name:ident {
+        $($(#[$required_doc:meta])* $required:ident: $required_type:ty,)*
+        $(; $($(#[$optional_doc:meta])* $optional:ident: $optional_type:ty,)*)?
+    })+) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            $($(#[$required_doc])* pub $required: $required_type,)*
+            $($(
+                $(#[$optional_doc])*
+                #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+                pub $optional: Option<$optional_type>,
+            )*)?
+        }
+    )+};
+}
+
+arguments! {
+    StatusQuery {
+        ;
+        /// Also look up the receipt of this earlier mutation.
+        request_id: Uuid,
+    }
+    ConnectionsQuery {
+        ;
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    TopicsQuery {
+        profile: ProfileId,
+        ;
+        prefix: TopicPrefix,
+        depth: TopicDepth,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    LatestQuery {
+        profile: ProfileId,
+        filter: TopicFilter,
+        ;
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    /// A literal, ASCII-case-insensitive search of topics and payload starts.
+    SearchQuery {
+        profile: ProfileId,
+        query: String,
+        ;
+        /// `latest` unless given.
+        scope: SearchScope,
+        /// Only with scope `history`; the last hour unless given.
+        since: TimeBound,
+        until: TimeBound,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    /// Messages of one exact topic, newest first.
+    HistoryQuery {
+        profile: ProfileId,
+        topic: TopicName,
+        ;
+        /// The last hour unless given.
+        since: TimeBound,
+        until: TimeBound,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    /// One message, with a byte range when `offset` or `length` is given.
+    MessageQuery {
+        profile: ProfileId,
+        id: Seq,
+        ;
+        offset: u64,
+        length: RangeLength,
+    }
+    WatchQuery {
+        profile: ProfileId,
+        filter: TopicFilter,
+        ;
+        count: WatchCount,
+        timeout: WatchTimeout,
+        /// Catch up on stored messages after this one before waiting.
+        after_seq: Seq,
+    }
+    StatsQuery {
+        profile: ProfileId,
+        filter: TopicFilter,
+        ;
+        /// The last hour unless given.
+        since: TimeBound,
+        until: TimeBound,
+        cursor: Cursor,
+    }
+    SilentQuery {
+        profile: ProfileId,
+        filter: TopicFilter,
+        since: TimeBound,
+        ;
+        until: TimeBound,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    GapsQuery {
+        profile: ProfileId,
+        ;
+        /// The last day unless given.
+        since: TimeBound,
+        until: TimeBound,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    /// One page of an export. Clients assemble the file.
+    ExportQuery {
+        profile: ProfileId,
+        topic: TopicName,
+        ;
+        /// The last hour unless given.
+        since: TimeBound,
+        until: TimeBound,
+        limit: PageLimit,
+        cursor: Cursor,
+    }
+    SessionRequest {
+        profile: ProfileId,
+    }
+    /// Exactly one of `payload` and `payload_b64` is required.
+    PublishRequest {
+        profile: ProfileId,
+        topic: TopicName,
+        ;
+        payload: Redacted,
+        payload_b64: Redacted,
+        /// 0 unless given.
+        qos: Qos,
+        /// False unless given.
+        retain: bool,
+        /// Required for a retained publish; must equal `topic`.
+        confirm_topic: TopicName,
+    }
+    ClearRetainedRequest {
+        profile: ProfileId,
+        topic: TopicName,
+        /// Must equal `topic`.
+        confirm_topic: TopicName,
+    }
+}
+
+/// Which records a search reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScope {
+    #[default]
+    Latest,
+    History,
+}
+
+impl PublishRequest {
+    /// The payload bytes to send.
+    ///
+    /// ## Errors
+    ///
+    /// The field and rule when no payload, both payloads, invalid base64, or
+    /// more than [`MAX_PUBLISH_BYTES`] were given.
+    pub fn payload_bytes(&self) -> Result<Vec<u8>, (&'static str, Violation)> {
+        let (field, bytes) = match (&self.payload, &self.payload_b64) {
+            (Some(text), None) => ("payload", text.expose().as_bytes().to_vec()),
+            (None, Some(encoded)) => {
+                let decoded = STANDARD.decode(encoded.expose());
+                ("payload_b64", decoded.map_err(|_| ("payload_b64", Violation::Base64))?)
+            }
+            _ => return Err(("payload", Violation::PayloadChoice)),
+        };
+        if bytes.len() > MAX_PUBLISH_BYTES {
+            return Err((field, Violation::OutOfRange { min: 0, max: MAX_PUBLISH_BYTES as i64 }));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Rules that involve more than one argument.
+trait CrossCheck {
+    fn cross_check(&self) -> Result<(), (&'static str, Violation)> {
+        Ok(())
+    }
+}
+
+macro_rules! no_cross_check {
+    ($($name:ident),+) => { $(impl CrossCheck for $name {})+ };
+}
+no_cross_check!(
+    StatusQuery, ConnectionsQuery, TopicsQuery, LatestQuery, HistoryQuery, MessageQuery, WatchQuery,
+    StatsQuery, SilentQuery, GapsQuery, ExportQuery, SessionRequest
+);
+
+impl CrossCheck for SearchQuery {
+    fn cross_check(&self) -> Result<(), (&'static str, Violation)> {
+        if self.query.is_empty() {
+            return Err(("query", Violation::Empty));
+        }
+        if self.scope.unwrap_or_default() == SearchScope::Latest {
+            if self.since.is_some() {
+                return Err(("since", Violation::NeedsHistoryScope));
+            }
+            if self.until.is_some() {
+                return Err(("until", Violation::NeedsHistoryScope));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CrossCheck for PublishRequest {
+    fn cross_check(&self) -> Result<(), (&'static str, Violation)> {
+        let payload = self.payload_bytes()?;
+        if self.retain == Some(true) {
+            if payload.is_empty() {
+                return Err(("payload", Violation::RetainedEmpty));
+            }
+            if self.confirm_topic.as_ref() != Some(&self.topic) {
+                return Err(("confirm_topic", Violation::TopicConfirmation));
+            }
+        } else if self.confirm_topic.as_ref().is_some_and(|confirmed| *confirmed != self.topic) {
+            return Err(("confirm_topic", Violation::TopicConfirmation));
+        }
+        Ok(())
+    }
+}
+
+impl CrossCheck for ClearRetainedRequest {
+    fn cross_check(&self) -> Result<(), (&'static str, Violation)> {
+        if self.confirm_topic == self.topic {
+            Ok(())
+        } else {
+            Err(("confirm_topic", Violation::TopicConfirmation))
+        }
+    }
+}
+
+/// Ties a request's arguments to the result a caller gets back.
+pub trait Call: Serialize + DeserializeOwned {
+    type Output: Serialize + DeserializeOwned;
+}
+
+macro_rules! operations {
+    ($($(#[$doc:meta])* $variant:ident($arguments:ty) => $output:ty, $wire:literal, $cli:literal, $mcp:literal, control: $control:literal;)+) => {
+        /// Every operation of the contract. Names are frozen.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum Operation {
+            $($(#[$doc])* #[serde(rename = $wire)] $variant,)+
+        }
+
+        impl Operation {
+            pub const ALL: &'static [Operation] = &[$(Operation::$variant),+];
+
+            /// The name in a request frame's `op`.
+            #[must_use]
+            pub const fn wire_name(self) -> &'static str {
+                match self { $(Operation::$variant => $wire),+ }
+            }
+
+            #[must_use]
+            pub const fn cli_name(self) -> &'static str {
+                match self { $(Operation::$variant => $cli),+ }
+            }
+
+            #[must_use]
+            pub const fn mcp_name(self) -> &'static str {
+                match self { $(Operation::$variant => $mcp),+ }
+            }
+
+            /// Whether the operation can change a broker or a session, and so
+            /// needs an explicit grant.
+            #[must_use]
+            pub const fn is_control(self) -> bool {
+                match self { $(Operation::$variant => $control),+ }
+            }
+        }
+
+        /// A request with its typed arguments.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum Request {
+            $($(#[$doc])* $variant($arguments),)+
+        }
+
+        impl Request {
+            #[must_use]
+            pub fn operation(&self) -> Operation {
+                match self { $(Request::$variant(_) => Operation::$variant),+ }
+            }
+
+            fn decode(operation: Operation, args: Value) -> Result<Self, (Option<String>, Violation)> {
+                match operation {
+                    $(Operation::$variant => decode(args, "args").map(Request::$variant),)+
+                }
+            }
+
+            /// Check the rules that involve more than one argument. Decoding
+            /// does this already; call it on a request built in code.
+            pub fn validate(&self) -> Result<(), Error> {
+                match self { $(Request::$variant(arguments) => arguments.cross_check(),)+ }
+                    .map_err(|(field, violation)| {
+                        Error::request(Some(&format!("args.{field}")), violation)
+                    })
+            }
+        }
+
+        impl Serialize for Request {
+            /// Writes the arguments alone; the frame writes `op`.
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self { $(Request::$variant(arguments) => arguments.serialize(serializer),)+ }
+            }
+        }
+    };
+}
+
+operations! {
+    Status(StatusQuery) => Status, "status", "status", "mqtt_status", control: false;
+    Connections(ConnectionsQuery) => ConnectionPage, "connections", "connections", "mqtt_connections", control: false;
+    Topics(TopicsQuery) => TopicPage, "topics", "topics", "mqtt_topics", control: false;
+    Latest(LatestQuery) => Page<Message>, "latest", "latest", "mqtt_latest", control: false;
+    Search(SearchQuery) => Page<Message>, "search", "search", "mqtt_search", control: false;
+    History(HistoryQuery) => Page<Message>, "history", "history", "mqtt_history", control: false;
+    Message(MessageQuery) => MessageDetail, "message", "message", "mqtt_message", control: false;
+    Watch(WatchQuery) => WatchBatch, "watch", "watch", "mqtt_watch", control: false;
+    Stats(StatsQuery) => Stats, "stats", "stats", "mqtt_stats", control: false;
+    Silent(SilentQuery) => Page<SilentTopic>, "silent", "silent", "mqtt_silent", control: false;
+    Gaps(GapsQuery) => Page<Gap>, "gaps", "gaps", "mqtt_gaps", control: false;
+    Export(ExportQuery) => Page<Message>, "export", "export", "mqtt_export", control: false;
+    Connect(SessionRequest) => ControlReceipt, "connect", "connect", "mqtt_connect", control: true;
+    Disconnect(SessionRequest) => ControlReceipt, "disconnect", "disconnect", "mqtt_disconnect", control: true;
+    Publish(PublishRequest) => ControlReceipt, "publish", "publish", "mqtt_publish", control: true;
+    ClearRetained(ClearRetainedRequest) => ControlReceipt, "clear_retained", "clear-retained", "mqtt_clear_retained", control: true;
+}
+
+macro_rules! calls {
+    ($($arguments:ty => $output:ty),+ $(,)?) => {
+        $(impl Call for $arguments { type Output = $output; })+
+    };
+}
+calls! {
+    StatusQuery => Status,
+    ConnectionsQuery => ConnectionPage,
+    TopicsQuery => TopicPage,
+    LatestQuery => Page<Message>,
+    SearchQuery => Page<Message>,
+    HistoryQuery => Page<Message>,
+    MessageQuery => MessageDetail,
+    WatchQuery => WatchBatch,
+    StatsQuery => Stats,
+    SilentQuery => Page<SilentTopic>,
+    GapsQuery => Page<Gap>,
+    ExportQuery => Page<Message>,
+    SessionRequest => ControlReceipt,
+    PublishRequest => ControlReceipt,
+    ClearRetainedRequest => ControlReceipt,
+}
+
+/// One request as it travels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestFrame {
+    pub request_id: Uuid,
+    pub request: Request,
+    pub control_token: Option<ControlToken>,
+}
+
+/// A refused frame. `request_id` is present when it could be read, so the
+/// refusal can still be matched to its request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{error}")]
+pub struct FrameError {
+    pub request_id: Option<Uuid>,
+    pub error: Error,
+}
+
+#[derive(Serialize)]
+struct FrameOut<'a> {
+    version: u32,
+    request_id: Uuid,
+    op: Operation,
+    args: &'a Request,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_token: Option<&'a ControlToken>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrameIn {
+    #[serde(rename = "version")]
+    _version: Value,
+    request_id: Uuid,
+    op: Operation,
+    args: Value,
+    #[serde(default, deserialize_with = "present")]
+    control_token: Option<ControlToken>,
+}
+
+impl RequestFrame {
+    /// A frame with a fresh ID and no control token.
+    #[must_use]
+    pub fn new(request: Request) -> Self {
+        Self { request_id: Uuid::new_v4(), request, control_token: None }
+    }
+
+    /// The JSON body of this frame.
+    ///
+    /// ## Errors
+    ///
+    /// `mqtt.limit.exceeded` when the body is over [`MAX_FRAME_BYTES`].
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        encode(&FrameOut {
+            version: CONTRACT_VERSION,
+            request_id: self.request_id,
+            op: self.request.operation(),
+            args: &self.request,
+            control_token: self.control_token.as_ref(),
+        })
+    }
+
+    /// Decode and validate a request body.
+    ///
+    /// The version is checked before the rest of the frame, so a newer
+    /// client's unknown fields are reported as `mqtt.daemon.incompatible`.
+    pub fn decode(bytes: &[u8]) -> Result<Self, FrameError> {
+        let value = parse_body(bytes).map_err(|error| FrameError { request_id: None, error })?;
+        let request_id = value.get("request_id").and_then(Value::as_str);
+        let request_id = request_id.and_then(|id| id.parse().ok());
+        Self::from_value(value).map_err(|error| FrameError { request_id, error })
+    }
+
+    fn from_value(value: Value) -> Result<Self, Error> {
+        check_version(&value)?;
+        let frame: FrameIn = decode(value, "").map_err(refuse)?;
+        let request = Request::decode(frame.op, frame.args).map_err(refuse)?;
+        request.validate()?;
+        Ok(Self {
+            request_id: frame.request_id,
+            request,
+            control_token: frame.control_token,
+        })
+    }
+}
+
+fn refuse((field, violation): (Option<String>, Violation)) -> Error {
+    Error::request(field.as_deref(), violation)
+}
+
+fn encode(body: &impl Serialize) -> Result<Vec<u8>, Error> {
+    let bytes = serde_json::to_vec(body).map_err(|_| Error::request(None, Violation::Syntax))?;
+    check_size(bytes.len())?;
+    Ok(bytes)
+}
+
+fn check_size(length: usize) -> Result<(), Error> {
+    if length > MAX_FRAME_BYTES {
+        let max = MAX_FRAME_BYTES as i64;
+        return Err(Error::request(None, Violation::OutOfRange { min: 1, max }));
+    }
+    Ok(())
+}
+
+fn parse_body(bytes: &[u8]) -> Result<Value, Error> {
+    check_size(bytes.len())?;
+    let value = parse(bytes).map_err(refuse)?;
+    if value.is_object() { Ok(value) } else { Err(Error::request(None, Violation::WrongType)) }
+}
+
+fn check_version(value: &Value) -> Result<(), Error> {
+    let version = value.get("version");
+    let version = version.ok_or_else(|| Error::request(Some("version"), Violation::MissingField))?;
+    if version.as_u64().is_none() {
+        return Err(Error::request(Some("version"), Violation::WrongType));
+    }
+    if version.as_u64() != Some(u64::from(CONTRACT_VERSION)) {
+        let message = format!("version: {}", Violation::UnsupportedVersion);
+        return Err(Error::new(ErrorCode::DaemonIncompatible, message)
+            .with_detail(ErrorDetail::Version { supported: CONTRACT_VERSION }));
+    }
+    Ok(())
+}
+
+/// The reply to one request: the CLI's data output, the IPC reply body, and
+/// the MCP structured result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Envelope<T> {
+    pub request_id: Uuid,
+    pub outcome: Result<T, Error>,
+    /// Notices about a successful result.
+    pub warnings: Vec<WarningCode>,
+}
+
+#[derive(Serialize)]
+struct EnvelopeOut<'a, T> {
+    version: u32,
+    request_id: Uuid,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<&'a T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a Error>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    warnings: &'a [WarningCode],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvelopeIn {
+    #[serde(rename = "version")]
+    _version: Value,
+    request_id: Uuid,
+    ok: bool,
+    #[serde(default, deserialize_with = "present")]
+    data: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    error: Option<Value>,
+    #[serde(default)]
+    warnings: Vec<WarningCode>,
+}
+
+impl<T: Serialize> Serialize for Envelope<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        EnvelopeOut {
+            version: CONTRACT_VERSION,
+            request_id: self.request_id,
+            ok: self.outcome.is_ok(),
+            data: self.outcome.as_ref().ok(),
+            error: self.outcome.as_ref().err(),
+            warnings: &self.warnings,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<T: Serialize> Envelope<T> {
+    /// The JSON body of this reply.
+    ///
+    /// ## Errors
+    ///
+    /// `mqtt.limit.exceeded` when the body is over [`MAX_FRAME_BYTES`].
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        encode(self)
+    }
+}
+
+impl<T: DeserializeOwned> Envelope<T> {
+    /// Decode a reply body. `ok` must agree with whether `data` or `error` is
+    /// present.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let value = parse_body(bytes)?;
+        check_version(&value)?;
+        let envelope: EnvelopeIn = decode(value, "").map_err(refuse)?;
+        let outcome = match (envelope.ok, envelope.data, envelope.error) {
+            (true, Some(data), None) => Ok(decode(data, "data").map_err(refuse)?),
+            (false, None, Some(error)) => Err(decode(error, "error").map_err(refuse)?),
+            _ => {
+                let with = "data and error".to_string();
+                return Err(Error::request(Some("ok"), Violation::Conflict { with }));
+            }
+        };
+        Ok(Self { request_id: envelope.request_id, outcome, warnings: envelope.warnings })
+    }
+}

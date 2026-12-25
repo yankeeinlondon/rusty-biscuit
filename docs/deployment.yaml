@@ -762,6 +762,78 @@ packages:
             install: false,
             snap: false,
         }
+    mqtt:
+        {
+            crate: mqtt,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
+    mqtt-cli:
+        {
+            crate: mqtt-cli,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
+    mqtt-daemon:
+        {
+            crate: mqtt-daemon,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
+    mqtt-mcp:
+        {
+            crate: mqtt-mcp,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
     playa:
         {
             crate: null,

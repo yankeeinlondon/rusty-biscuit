@@ -1,0 +1,24 @@
+{
+    "version": 1,
+    "request_id": "2da691f2-048c-4dfe-b646-e6f2a715fc28",
+    "ok": true,
+    "data": {
+        "profile": "venice",
+        "coverage": "partial",
+        "items": [
+            {
+                "seq": "482",
+                "topic": "zigbee2mqtt/kitchen",
+                "received_at": "2026-12-24T02:15:03.100000Z",
+                "qos": 1,
+                "retained": false,
+                "dup": false,
+                "encoding": "utf8",
+                "bytes": 2,
+                "truncated": false,
+                "payload": "21"
+            }
+        ]
+    },
+    "warnings": ["mqtt.coverage.gap"]
+}

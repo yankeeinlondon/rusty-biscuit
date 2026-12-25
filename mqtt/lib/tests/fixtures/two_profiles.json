@@ -1,0 +1,33 @@
+{
+    "profiles": [
+        {
+            "id": "venice",
+            "subscriptions": [
+                { "filter": "zigbee2mqtt/#", "requested_qos": 1, "grant": { "outcome": "granted", "qos": 1 } },
+                { "filter": "#", "requested_qos": 1, "grant": { "outcome": "refused", "reason_code": 128 } }
+            ],
+            "gaps": [
+                {
+                    "reason": "transport_outage",
+                    "start": "2026-12-24T02:14:00.000000Z",
+                    "end": "2026-12-24T02:15:00.000000Z",
+                    "uncertain": false
+                }
+            ]
+        },
+        {
+            "id": "london",
+            "subscriptions": [
+                { "filter": "zigbee2mqtt/#", "requested_qos": 1, "grant": { "outcome": "granted", "qos": 1 } }
+            ],
+            "gaps": []
+        }
+    ],
+    "deliveries": [
+        { "profile": "venice", "topic": "zigbee2mqtt/garage", "received_at": "2026-12-24T02:00:00.000001Z", "qos": 1, "retained": true, "dup": false, "payload_b64": "b3Blbg==" },
+        { "profile": "venice", "topic": "zigbee2mqtt/kitchen", "received_at": "2026-12-24T02:13:59.999999Z", "qos": 1, "retained": false, "dup": false, "payload_b64": "MjE=" },
+        { "profile": "london", "topic": "zigbee2mqtt/kitchen", "received_at": "2026-12-24T02:14:10.000000Z", "qos": 1, "retained": false, "dup": false, "payload_b64": "/wAB" },
+        { "profile": "london", "topic": "zigbee2mqtt/kitchen", "received_at": "2026-12-24T02:14:20.000000Z", "qos": 0, "retained": false, "dup": false, "payload_b64": "" },
+        { "profile": "venice", "topic": "zigbee2mqtt/kitchen", "received_at": "2026-12-24T02:15:03.100000Z", "qos": 1, "retained": false, "dup": true, "payload_b64": "MjI=" }
+    ]
+}

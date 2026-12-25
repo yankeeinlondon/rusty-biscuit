@@ -1,0 +1,27 @@
+[package]
+name = "mqtt-cli"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "CLI (`mqtt`) for querying the MQTT history a running mqttd has collected."
+publish = false
+autotests = false
+
+[[bin]]
+name = "mqtt"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+test-toolkit = { path = "../../tools/test-toolkit" }
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.benchmarks]
+required = false
+reason = "Thin CLI adapter over the mqtt library; time is spent in local IPC and rendering, and matching is benchmarked in `mqtt`."

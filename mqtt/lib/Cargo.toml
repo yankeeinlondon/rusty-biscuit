@@ -1,0 +1,63 @@
+[package]
+name = "mqtt"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "MQTT history: broker profiles, topic semantics, and the request contract shared by the mqtt CLI, daemon, and MCP server."
+publish = false
+autotests = false
+
+[lib]
+name = "mqtt"
+path = "src/lib.rs"
+bench = false
+
+[features]
+default = []
+# Collection and persistence. Without it the crate holds only types, validation,
+# and the request contract: no SQLite, no MQTT client, no TLS stack.
+engine = ["dep:mqtt311", "dep:mqtt5", "dep:sqlx"]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# Names the offending field in a rejected configuration or request.
+serde_path_to_error = "0.1"
+thiserror = "2.0"
+toml = "1.0"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+# Both MQTT clients name their library `rumqttc`, so each needs an alias. The
+# aliases are private: no public type of this crate mentions them.
+mqtt311 = { package = "rumqttc-v4-next", version = "=0.35.0", features = ["websocket"], optional = true }
+mqtt5 = { package = "rumqttc-next", version = "=0.35.0", features = ["websocket"], optional = true }
+# Pinned to `research`'s version: 0.8.0 is the release whose `libsqlite3-sys`
+# matches `rusqlite` 0.31, and only one crate may link `sqlite3`.
+sqlx = { version = "=0.8.0", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"], optional = true }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+criterion = "0.5"
+tempfile = "3"
+test-toolkit = { path = "../../tools/test-toolkit" }
+tokio = { version = "1.48", features = ["macros", "rt"] }
+
+# `autotests = false` above, so a `tests/` file reaches a binary only through a
+# declared root.
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[[test]]
+name = "l1-engine"
+path = "tests/l1-engine/main.rs"
+required-features = ["engine"]
+
+[[bench]]
+name = "topic_matching"
+harness = false
+
+[package.metadata.ci.tests]
+features = ["engine"]

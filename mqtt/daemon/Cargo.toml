@@ -1,0 +1,29 @@
+[package]
+name = "mqtt-daemon"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Headless collector (`mqttd`) that subscribes to MQTT brokers and owns the local history archive."
+publish = false
+autotests = false
+
+[[bin]]
+name = "mqttd"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+mqtt = { path = "../lib", features = ["engine"] }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+tempfile = "3"
+test-toolkit = { path = "../../tools/test-toolkit" }
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.benchmarks]
+required = false
+reason = "Process lifecycle around the mqtt library engine; matching and storage are benchmarked in `mqtt`."

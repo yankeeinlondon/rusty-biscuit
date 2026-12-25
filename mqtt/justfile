@@ -1,0 +1,143 @@
+set dotenv-load
+set positional-arguments
+# set allow-duplicate-recipes
+# `env CYG_SYS_BASHRC=1` guards against Cygwin's /etc/bash.bashrc tripping `-u`;
+# see the root justfile for the full explanation.
+set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
+
+import "../just/lifecycle.just"
+import "../just/plan.just"
+import "../just/review.just"
+import "../just/notify.just"
+import "../just/ai.just"
+import "../just/devops.just"
+
+BOLD := '\033[1m'
+DIM := '\033[2m'
+ITALIC := '\033[3m'
+RESET := '\033[0m'
+RED := '\033[31m'
+
+default:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    echo "MQTT Library, CLI, Daemon & MCP Server"
+    echo "======================================"
+    echo
+    just --list | grep -v 'default'
+
+# build the library and all three binaries
+build *args="":
+    @just _build mqtt "MQTT Library" --features engine {{args}}
+    @just _build mqtt-cli "MQTT CLI" {{args}}
+    @just _build mqtt-daemon "MQTT Daemon" {{args}}
+    @just _build mqtt-mcp "MQTT MCP Server" {{args}}
+
+# --- Canonical lifecycle recipe set ----------------------------------------
+
+# `--features engine` on the library throughout: collection and persistence sit
+# behind it, and the `l1-engine` test binary is not built without it.
+
+# Fast confidence subset (≤15s, lib + bin, !slow). Doctests live in `doctest`.
+sanity:
+    @just _sanity_all "mqtt --features engine; mqtt-cli; mqtt-daemon; mqtt-mcp"
+
+# test the library and all three binaries
+test *args="":
+    @just _test_all "mqtt --features engine; mqtt-cli; mqtt-daemon; mqtt-mcp" {{args}}
+
+# Show this area's slow-test history; `import <run-id>` adds a CI run (see `_slow_tests`)
+slow-tests *args="":
+    @just _slow_tests {{args}}
+
+# not applicable: mqtt has no real-terminal (Level-2) tests
+test-l2:
+    @echo "test-l2: not applicable for mqtt"
+
+# not applicable: mqtt has no OS-keyboard-injection (Level-3) tests
+test-l3:
+    @echo "test-l3: not applicable for mqtt"
+
+# not applicable: mqtt has no browser tests
+test-browser:
+    @echo "test-browser: not applicable for mqtt"
+
+# not applicable: mqtt has no real-resource tier yet
+test-real:
+    @echo "test-real: not applicable for mqtt"
+
+# Lint all four packages, then check what the client-only build links
+lint:
+    @just _lint mqtt
+    @just _lint_engine
+    @just _lint mqtt-cli
+    @just _lint mqtt-daemon
+    @just _lint mqtt-mcp
+    @just deps-check
+
+# `_lint` takes no features, so the engine half of the library needs its own pass.
+_lint_engine:
+    @cargo clippy -p mqtt --features engine --all-targets -- -D warnings
+
+# Fail when a front end links the engine, or the daemon links a user interface.
+deps-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    status=0
+    check() {
+        local package="$1" forbidden="$2" crates offenders
+        crates=$(cargo tree -p "$package" -e normal,build --prefix none --format '{p}' | awk '{print $1}' | sort -u)
+        offenders=$(grep -E "$forbidden" <<< "$crates" || true)
+        if [ -n "$offenders" ]; then
+            echo -e "{{RED}}deps-check: forbidden crates in the $package graph:{{RESET}}"
+            printf '  %s\n' $offenders
+            status=1
+        else
+            echo "deps-check: $package links nothing forbidden"
+        fi
+    }
+    engine='^(sqlx|sqlx-.*|rusqlite|libsqlite3-sys|rumqttc-.*)$'
+    ui='^(biscuit-terminal|renderable|ratatui|crossterm|winit|wry|tao|gtk|rmcp)$'
+    check mqtt "$engine|$ui"
+    check mqtt-cli "$engine"
+    check mqtt-mcp "$engine|^(biscuit-terminal|renderable)$"
+    check mqtt-daemon "$ui"
+    exit $status
+
+# Criterion benches for topic matching.
+bench *args="":
+    @just _bench mqtt --bench topic_matching {{args}}
+
+# Per-package LCOV coverage.
+coverage *args="":
+    @just _coverage mqtt --features engine {{args}}
+    @just _coverage mqtt-cli {{args}}
+    @just _coverage mqtt-daemon {{args}}
+    @just _coverage mqtt-mcp {{args}}
+
+# Doctests for the library; the other packages have no lib target.
+doctest *args="":
+    @just _doctest mqtt --features engine {{args}}
+
+# not applicable: mqtt has no cargo-fuzz targets
+fuzz:
+    @echo "fuzz: not applicable for mqtt"
+
+# Canonical PR-gate runner: sanity → lint → doctest → test → test-l2 → test-browser.
+all:
+    @just sanity
+    @just lint
+    @just doctest
+    @just test
+    @just test-l2
+    @just test-browser
+
+# ----------------------------------------------------------------------------
+
+# install the mqtt, mqttd, and mqtt-mcp executables
+install *args="":
+    @just _install cli "MQTT CLI" mqtt {{args}}
+    @just _install daemon "MQTT Daemon" mqttd {{args}}
+    @just _install mcp "MQTT MCP Server" mqtt-mcp {{args}}

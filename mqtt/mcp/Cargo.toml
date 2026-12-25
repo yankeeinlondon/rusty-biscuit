@@ -1,0 +1,31 @@
+[package]
+name = "mqtt-mcp"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "MCP stdio server that gives an agent the MQTT history a running mqttd has collected."
+publish = false
+autotests = false
+
+[[bin]]
+name = "mqtt-mcp"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
+mqtt = { path = "../lib" }
+# Newer than the 0.13 that rig-core brings into the AI crates. The two never
+# meet: no rmcp type crosses a package boundary.
+rmcp = { version = "=3.17.0", default-features = false, features = ["server", "macros", "transport-io", "schemars"] }
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+test-toolkit = { path = "../../tools/test-toolkit" }
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.benchmarks]
+required = false
+reason = "Thin MCP adapter over the mqtt library; time is spent in local IPC, and matching is benchmarked in `mqtt`."

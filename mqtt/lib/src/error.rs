@@ -1,0 +1,495 @@
+//! The typed error catalog.
+//!
+//! Every failure has a registered [`ErrorCode`] and, where one helps, a typed
+//! [`ErrorDetail`]. Rejected input is described by a [`Violation`], which says
+//! which rule the value broke and never repeats the value: a configuration or
+//! a request can carry a password, a control token, or a broker payload.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::profile::ProfileId;
+use crate::topic::TopicFilter;
+
+macro_rules! error_codes {
+    ($($(#[$doc:meta])* $variant:ident => $code:literal, retryable: $retryable:literal;)+) => {
+        /// A stable, registered error code.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum ErrorCode {
+            $($(#[$doc])* #[serde(rename = $code)] $variant,)+
+        }
+
+        impl ErrorCode {
+            pub const ALL: &'static [ErrorCode] = &[$(ErrorCode::$variant),+];
+
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self { $(ErrorCode::$variant => $code),+ }
+            }
+
+            /// Whether repeating the identical request can succeed without
+            /// anyone changing it.
+            #[must_use]
+            pub const fn retryable(self) -> bool {
+                match self { $(ErrorCode::$variant => $retryable),+ }
+            }
+        }
+    };
+}
+
+error_codes! {
+    /// The configuration file cannot be used.
+    ConfigInvalid => "mqtt.config.invalid", retryable: false;
+    /// The profile ID is not configured and has no archived history.
+    ProfileUnknown => "mqtt.profile.unknown", retryable: false;
+    /// An archived profile ID now points at a different broker.
+    ProfileOriginChanged => "mqtt.profile.origin_changed", retryable: false;
+    /// The request frame or one of its arguments breaks the contract.
+    RequestInvalid => "mqtt.request.invalid", retryable: false;
+    /// A concrete topic name or literal topic prefix is not valid.
+    TopicInvalid => "mqtt.topic.invalid", retryable: false;
+    /// An MQTT topic filter is not valid.
+    FilterInvalid => "mqtt.filter.invalid", retryable: false;
+    /// A size or count is outside its documented bounds.
+    LimitExceeded => "mqtt.limit.exceeded", retryable: false;
+    /// The cursor is malformed or belongs to a different query.
+    CursorInvalid => "mqtt.cursor.invalid", retryable: false;
+    /// Pruning removed records the cursor depends on; start the query again.
+    CursorExpired => "mqtt.cursor.expired", retryable: false;
+    /// The message was pruned or never existed.
+    MessageUnavailable => "mqtt.message.unavailable", retryable: false;
+    /// No accepted subscription covers the watched filter.
+    WatchUncovered => "mqtt.watch.uncovered", retryable: false;
+    /// No daemon answers at the endpoint.
+    DaemonUnavailable => "mqtt.daemon.unavailable", retryable: true;
+    /// The daemon and its caller speak different contract versions.
+    DaemonIncompatible => "mqtt.daemon.incompatible", retryable: false;
+    /// The archive is temporarily locked or overloaded.
+    StorageBusy => "mqtt.storage.busy", retryable: true;
+    /// The archive cannot be read or written.
+    StorageFailed => "mqtt.storage.failed", retryable: false;
+    /// Free space is below the configured floor.
+    StorageLowSpace => "mqtt.storage.low_space", retryable: true;
+    /// The query ran out of time before it could make resumable progress.
+    QueryTimeout => "mqtt.query.timeout", retryable: true;
+    /// Policy does not permit the action.
+    ControlDenied => "mqtt.control.denied", retryable: false;
+    /// The broker refused the operation.
+    BrokerRejected => "mqtt.broker.rejected", retryable: false;
+    /// A publish may or may not have reached the broker. Never retryable: a
+    /// repeat could deliver the command twice.
+    PublishUnknown => "mqtt.publish.unknown", retryable: false;
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A registered notice attached to a successful result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WarningCode {
+    /// Collection was interrupted during the requested window, so an absent
+    /// record does not prove an absent message.
+    #[serde(rename = "mqtt.coverage.gap")]
+    CoverageGap,
+}
+
+macro_rules! violations {
+    ($($(#[$doc:meta])* $variant:ident => $text:literal;)+) => {
+        /// The rule a rejected value broke.
+        ///
+        /// The `Display` text of each variant is unique. [`Violation::recover`]
+        /// depends on that: serde carries a custom error only as text, and
+        /// this is how a typed rule survives a trip through a deserializer.
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(tag = "rule", rename_all = "snake_case")]
+        pub enum Violation {
+            /// The number lies outside an inclusive range.
+            OutOfRange { min: i64, max: i64 },
+            /// Two settings cannot be combined; `with` is the other field.
+            Conflict { with: String },
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl Violation {
+            const FIXED: &'static [Violation] = &[$(Violation::$variant),+];
+        }
+
+        impl fmt::Display for Violation {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self {
+                    Violation::OutOfRange { min, max } => write!(f, "must be between {min} and {max}"),
+                    Violation::Conflict { with } => write!(f, "cannot be combined with {with}"),
+                    $(Violation::$variant => f.write_str($text),)+
+                }
+            }
+        }
+    };
+}
+
+violations! {
+    NotFound => "the file does not exist";
+    Unreadable => "the file cannot be read";
+    NotRegularFile => "is not a regular file";
+    FileTooLarge => "the file is larger than its size limit";
+    NotUtf8 => "is not valid UTF-8";
+    Syntax => "the document is malformed";
+    DuplicateKey => "the key appears more than once";
+    UnknownField => "is not a recognized field";
+    MissingField => "is required";
+    WrongType => "has the wrong type";
+    UnknownVariant => "is not one of the accepted values";
+    UnsupportedVersion => "is not a supported version";
+    Empty => "must not be empty";
+    DuplicateValue => "repeats a value that must be unique";
+    ProfileId => "must be 1 to 32 characters: a lowercase letter, then lowercase letters, digits, `_`, or `-`";
+    ClientId => "must be 1 to 128 bytes without a NUL character";
+    NulCharacter => "must not contain a NUL character";
+    UrlSyntax => "must be a broker URL such as mqtts://broker.example.com:8883";
+    UrlScheme => "must use the mqtt, mqtts, ws, or wss scheme";
+    UrlHost => "must name a DNS host or IP address";
+    UrlPort => "must state a port from 1 to 65535";
+    UrlUserinfo => "must not contain credentials; use username and password_file";
+    UrlQueryOrFragment => "must not contain a query or fragment";
+    UrlPath => "has a path this scheme does not allow";
+    PlaintextCredentials => "would send credentials unencrypted; use mqtts or wss, or set allow_plaintext = true";
+    NeedsUsername => "requires username";
+    NeedsTls => "requires an mqtts or wss url";
+    ClientCertificatePair => "requires cert_file and key_file together";
+    SameDirectory => "must differ from data_dir";
+    BudgetTooSmall => "is too small to hold one maximum-size message";
+    ControlUnavailable => "broker control is not available in this version; remove the section or set enabled = false";
+    TopicEmpty => "a topic must not be empty";
+    TopicTooLong => "a topic is limited to 65535 bytes";
+    TopicNul => "a topic must not contain a NUL character";
+    TopicWildcard => "a topic must not contain the wildcards + or #";
+    FilterEmpty => "a filter must not be empty";
+    FilterTooLong => "a filter is limited to 65535 bytes";
+    FilterNul => "a filter must not contain a NUL character";
+    FilterSingleLevel => "+ must occupy a whole filter level";
+    FilterMultiLevel => "# must be the whole last filter level";
+    FilterExtension => "shared and exclusive subscriptions are not supported";
+    CursorSyntax => "is not a cursor this service issued";
+    MessageId => "must be a message ID: a decimal string";
+    Timestamp => "must be an RFC 3339 time with an offset";
+    Duration => "must be a positive whole number followed by s, m, h, or d";
+    TimeBound => "must be a duration such as 15m or an RFC 3339 time with an offset";
+    TimeOrder => "must be later than since";
+    NeedsHistoryScope => "requires scope history";
+    Uuid => "must be a UUID";
+    ControlToken => "must be 64 lowercase hexadecimal digits";
+    Base64 => "must be standard base64";
+    PayloadChoice => "requires exactly one of payload or payload_b64";
+    RetainedEmpty => "an empty retained publish deletes the retained message; use clear_retained";
+    TopicConfirmation => "must repeat the exact topic";
+}
+
+impl Violation {
+    /// The error code for a request argument that broke this rule. In a
+    /// configuration file every violation is `mqtt.config.invalid`.
+    #[must_use]
+    pub fn request_code(&self) -> ErrorCode {
+        match self {
+            Violation::OutOfRange { .. } => ErrorCode::LimitExceeded,
+            Violation::TopicEmpty
+            | Violation::TopicTooLong
+            | Violation::TopicNul
+            | Violation::TopicWildcard => ErrorCode::TopicInvalid,
+            Violation::FilterEmpty
+            | Violation::FilterTooLong
+            | Violation::FilterNul
+            | Violation::FilterSingleLevel
+            | Violation::FilterMultiLevel
+            | Violation::FilterExtension => ErrorCode::FilterInvalid,
+            Violation::CursorSyntax => ErrorCode::CursorInvalid,
+            _ => ErrorCode::RequestInvalid,
+        }
+    }
+
+    /// The violation whose `Display` text is `message`.
+    fn recover(message: &str) -> Option<Self> {
+        if let Some(found) = Self::FIXED.iter().find(|violation| violation.to_string() == message) {
+            return Some(found.clone());
+        }
+        let (min, max) = message.strip_prefix("must be between ")?.split_once(" and ")?;
+        Some(Violation::OutOfRange { min: min.parse().ok()?, max: max.parse().ok()? })
+    }
+
+    /// Classify a deserializer's message, returning the rule and the field
+    /// serde names in it.
+    ///
+    /// The message itself is discarded, because serde quotes the offending
+    /// value (`invalid type: string "hunter2"`).
+    pub(crate) fn from_serde(message: &str) -> (Self, Option<String>) {
+        if let Some(violation) = Self::recover(message) {
+            return (violation, None);
+        }
+        let quoted = || {
+            let (_, rest) = message.split_once('`')?;
+            Some(rest.split_once('`')?.0.to_string())
+        };
+        if message.starts_with("missing field") {
+            (Violation::MissingField, quoted())
+        } else if message.starts_with("unknown field") {
+            (Violation::UnknownField, quoted())
+        } else if message.starts_with("duplicate") {
+            (Violation::DuplicateKey, quoted())
+        } else if message.starts_with("unknown variant") {
+            (Violation::UnknownVariant, None)
+        } else if message.starts_with("invalid type")
+            || message.starts_with("invalid value")
+            || message.starts_with("invalid length")
+        {
+            (Violation::WrongType, None)
+        } else if message.starts_with("UUID parsing failed") {
+            (Violation::Uuid, None)
+        } else {
+            (Violation::Syntax, None)
+        }
+    }
+}
+
+/// Typed facts about a failure. Never holds a secret, a payload, or the path
+/// of a credential file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ErrorDetail {
+    /// Where the configuration breaks a rule. Line and column start at 1.
+    Config {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u64>,
+        violation: Violation,
+    },
+    /// Which request argument breaks a rule.
+    Request {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        violation: Violation,
+    },
+    /// The contract version this side speaks.
+    Version { supported: u32 },
+    Profile { profile: ProfileId },
+    Filter { profile: ProfileId, filter: TopicFilter },
+    /// The ID to look up a mutation's receipt with.
+    Receipt { request_id: uuid::Uuid },
+    /// The MQTT reason code the broker answered with.
+    Broker { profile: ProfileId, reason_code: u8 },
+}
+
+/// A failure as every caller sees it: from an embedded handle, over IPC, in
+/// CLI data output, and in an MCP result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(try_from = "RawError", into = "RawError")]
+#[error("{message} ({code})")]
+pub struct Error {
+    code: ErrorCode,
+    message: String,
+    // Boxed to keep every `Result` in this crate small.
+    detail: Option<Box<ErrorDetail>>,
+}
+
+impl Error {
+    /// `message` is for people. It must not contain a secret or a payload.
+    #[must_use]
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), detail: None }
+    }
+
+    #[must_use]
+    pub fn with_detail(mut self, detail: ErrorDetail) -> Self {
+        self.detail = Some(Box::new(detail));
+        self
+    }
+
+    /// A request argument, or the frame itself when `field` is `None`, that
+    /// broke `violation`.
+    #[must_use]
+    pub fn request(field: Option<&str>, violation: Violation) -> Self {
+        let message = match field {
+            Some(field) => format!("{field}: {violation}"),
+            None => format!("request: {violation}"),
+        };
+        Self::new(violation.request_code(), message)
+            .with_detail(ErrorDetail::Request { field: field.map(str::to_string), violation })
+    }
+
+    #[must_use]
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> Option<&ErrorDetail> {
+        self.detail.as_deref()
+    }
+
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        self.code.retryable()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawError {
+    code: ErrorCode,
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<ErrorDetail>,
+    retryable: bool,
+}
+
+impl From<Error> for RawError {
+    fn from(error: Error) -> Self {
+        Self {
+            retryable: error.retryable(),
+            code: error.code,
+            message: error.message,
+            detail: error.detail.map(|detail| *detail),
+        }
+    }
+}
+
+impl TryFrom<RawError> for Error {
+    type Error = &'static str;
+
+    fn try_from(raw: RawError) -> Result<Self, Self::Error> {
+        if raw.retryable != raw.code.retryable() {
+            return Err("retryable contradicts the error code");
+        }
+        Ok(Self { code: raw.code, message: raw.message, detail: raw.detail.map(Box::new) })
+    }
+}
+
+/// A line and column in a configuration file, both starting at 1. The column
+/// counts characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Location {
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Location {
+    /// The location of byte `offset` in `text`.
+    pub(crate) fn of(text: &str, offset: usize) -> Self {
+        let mut end = offset.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let before = &text[..end];
+        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        Self {
+            line: before.matches('\n').count() + 1,
+            column: before[line_start..].chars().count() + 1,
+        }
+    }
+}
+
+/// Why a configuration was refused, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    path: PathBuf,
+    field: Option<String>,
+    location: Option<Location>,
+    violation: Violation,
+}
+
+impl ConfigError {
+    pub(crate) fn new(
+        path: &Path,
+        field: Option<String>,
+        location: Option<Location>,
+        violation: Violation,
+    ) -> Self {
+        Self { path: path.to_path_buf(), field, location, violation }
+    }
+
+    /// The configuration file, never a credential file it names.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The rejected key, such as `profiles[1].subscriptions[0].qos`.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
+    #[must_use]
+    pub fn location(&self) -> Option<Location> {
+        self.location
+    }
+
+    #[must_use]
+    pub fn violation(&self) -> &Violation {
+        &self.violation
+    }
+
+    #[must_use]
+    pub fn code(&self) -> ErrorCode {
+        ErrorCode::ConfigInvalid
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.path.display())?;
+        if let Some(Location { line, column }) = self.location {
+            write!(f, ":{line}:{column}")?;
+        }
+        if let Some(field) = &self.field {
+            write!(f, ": {field}")?;
+        }
+        write!(f, ": {} ({})", self.violation, self.code())
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl From<ConfigError> for Error {
+    fn from(error: ConfigError) -> Self {
+        Error::new(error.code(), error.to_string()).with_detail(ErrorDetail::Config {
+            line: error.location.map(|location| location.line as u64),
+            column: error.location.map(|location| location.column as u64),
+            field: error.field,
+            violation: error.violation,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn every_violation_text_is_unique_and_recoverable() {
+        let mut texts = HashSet::new();
+        for violation in Violation::FIXED {
+            assert!(texts.insert(violation.to_string()), "duplicate text: {violation}");
+            assert_eq!(Violation::from_serde(&violation.to_string()), (violation.clone(), None));
+        }
+        let range = Violation::OutOfRange { min: 1, max: 200 };
+        assert_eq!(Violation::from_serde(&range.to_string()), (range, None));
+    }
+
+    #[test]
+    fn a_location_counts_characters_not_bytes() {
+        assert_eq!(Location::of("a\né = 1", 5), Location { line: 2, column: 3 });
+        assert_eq!(Location::of("a", 99), Location { line: 1, column: 2 });
+    }
+}
