@@ -210,9 +210,11 @@ mod request_validation {
         assert_eq!(
             usage(request.validate()),
             "--full-recovery-anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
-             --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
+             --all-environments, --deleted, --renamed-from, or a file list"
         );
         assert_eq!(recovery("api-failure").validate(), Ok(()));
+        let request = SelectRequest { proven_event: Some("pull_request".into()), ..recovery("policy-uncertified") };
+        assert_eq!(request.validate(), Ok(()));
     }
 
     #[test]
@@ -3541,12 +3543,12 @@ mod anchors {
         let table = every_environment_after_merge();
         let environments = ci_planner::policy::load_environments(&Fixture::new(&table, &pair()), ".github/ci/environments.json", super::scope::today())
             .expect("a table");
-        let input = full_recovery_anchor_input(&environments, Some("pull_request"), "bootstrap-no-run").expect("an input");
+        let input = full_recovery_anchor_input(&environments, Some("pull_request"), None, "bootstrap-no-run").expect("an input");
         let anchors = input.as_object().and_then(|input| input.array_of("anchors")).expect("anchors");
         let named: Vec<&str> = anchors.iter().filter_map(|entry| entry.as_object()?.str_of("environment")).collect();
         assert_eq!(named, ["ubuntu-latest", "macos-latest"]);
         assert!(evidence_client::plan_contract::validate_anchor_input(&input).is_empty());
-        let error = full_recovery_anchor_input(&environments, None, "because").expect_err("refused").to_string();
+        let error = full_recovery_anchor_input(&environments, None, None, "because").expect_err("refused").to_string();
         assert!(error.starts_with("--full-recovery-anchors reason 'because' is not a full-scope fallback reason"), "{error}");
     }
 
@@ -3562,6 +3564,42 @@ mod anchors {
         let recovered = fixture.select(&recovery).expect("a plan");
         let (explicit, _) = plan_of(&fixture, document(ENVIRONMENTS.iter().map(|name| full(name)).collect()));
         assert_eq!(recovered.plan, Json::Object(explicit));
+    }
+
+    #[test]
+    fn a_full_recovery_push_omits_the_environments_its_pull_request_proved() {
+        let table = super::scope::read(biscuit_test_harness::manifest_dir!().join("../../.github/ci/environments.json"));
+        let fixture = fixture(&table, &[], "[]");
+        let recovery = |proven: Option<&str>| {
+            let request = SelectRequest {
+                full_recovery_anchors: Some("policy-uncertified".to_owned()),
+                proven_event: proven.map(str::to_owned),
+                resolved_plan: true,
+                ..request(&[], Some("push"))
+            };
+            fixture.select(&request).expect("a plan").plan.as_object().cloned().expect("an object")
+        };
+        let whole = recovery(None);
+        let proven = recovery(Some("pull_request"));
+        let environments = |plan: &Object| -> BTreeSet<String> {
+            list(plan, "cells").iter().filter_map(|cell| cell.str_of("environment").map(str::to_owned)).collect()
+        };
+        let named = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+        assert_eq!(environments(&whole), named(&["ubuntu-latest", "windows-latest", "wsl2-ubuntu"]));
+        assert_eq!(environments(&proven), named(&["windows-latest", "wsl2-ubuntu"]));
+        let anchored: Vec<&str> = list(&proven, "coverage_anchors").iter().filter_map(|row| row.str_of("environment")).collect();
+        assert_eq!(anchored, ["windows-latest", "wsl2-ubuntu"], "no fallback stands for a proven environment");
+        let kept = |plan: &Object| -> Vec<(String, String, String)> {
+            list(plan, "cells")
+                .iter()
+                .filter(|cell| cell.str_of("environment") != Some("ubuntu-latest"))
+                .map(|cell| {
+                    let text = |name: &str| cell.str_of(name).unwrap_or_default().to_owned();
+                    (text("package"), text("environment"), text("gate"))
+                })
+                .collect()
+        };
+        assert_eq!(kept(&whole), kept(&proven), "the other environments' work is unchanged");
     }
 
     #[test]

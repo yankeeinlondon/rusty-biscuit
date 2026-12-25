@@ -231,9 +231,8 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
         || args.files
         || args.deleted
         || args.renamed_from
-        || args.all_environments
-        || args.proven_event;
-    if args.anchors && derives_diffs {
+        || args.all_environments;
+    if args.anchors && (derives_diffs || args.proven_event) {
         return refuse(
             "--anchors derives every diff itself: it cannot be combined with --apply-to, --all, \
              --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
@@ -259,7 +258,7 @@ pub fn check_flags(args: &RequestFlags<'_>) -> Result<()> {
         if derives_diffs {
             return refuse(
                 "--full-recovery-anchors derives every diff itself: it cannot be combined with --apply-to, \
-                 --all, --all-environments, --proven-event, --deleted, --renamed-from, or a file list"
+                 --all, --all-environments, --deleted, --renamed-from, or a file list"
                     .to_owned(),
             );
         }

@@ -1345,14 +1345,21 @@ pub fn coverage_anchor_groups(document: &Json, head: &str, root: &Path, tools: &
 
 /// An anchor input holding one full-scope fallback per environment `event`
 /// schedules (`full_recovery_anchor_input`), standing in for an anchor read
-/// that failed or an unavailable evidence authority. Unvalidated here;
-/// [`coverage_anchor_groups`] validates it as it validates a read document.
+/// that failed or an unavailable evidence authority. An environment a
+/// `proven_event` run validated owes nothing, so it gets no fallback.
+/// Unvalidated here; [`coverage_anchor_groups`] validates it as it validates a
+/// read document.
 ///
 /// # Errors
 ///
 /// A runtime error for a reason outside [`FULL_RECOVERY_REASONS`], or as
 /// [`schedule_environments`].
-pub fn full_recovery_anchor_input(environments: &[Object], event: Option<&str>, reason: &str) -> Result<Json> {
+pub fn full_recovery_anchor_input(
+    environments: &[Object],
+    event: Option<&str>,
+    proven_event: Option<&str>,
+    reason: &str,
+) -> Result<Json> {
     if !FULL_RECOVERY_REASONS.contains(&reason) {
         let listed: Vec<String> = FULL_RECOVERY_REASONS.iter().map(|name| repr_str(name)).collect();
         return Err(PlanError::Runtime(format!(
@@ -1368,7 +1375,7 @@ pub fn full_recovery_anchor_input(environments: &[Object], event: Option<&str>, 
         "source" => crate::obj! { "kind" => "none", "run_id" => Json::Null, "head" => Json::Null },
         "covered_cells" => Json::Null,
     };
-    let scheduled = schedule_environments(environments, event, false, None, None)?.scheduled;
+    let scheduled = schedule_environments(environments, event, false, proven_event, None)?.scheduled;
     let mut anchors = Vec::with_capacity(scheduled.len());
     for environment in &scheduled {
         let mut entry = Object::new();

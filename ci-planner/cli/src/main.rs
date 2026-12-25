@@ -108,7 +108,8 @@ Options:
   --all-environments             plan every environment regardless of --event (ci:all-os)
   --environment NAME             plan exactly this environment; repeatable; requires --all
                                  and --resolved-plan
-  --proven-event EVENT           an event whose run already validated this tree
+  --proven-event EVENT           an event whose run already validated this tree; excludes
+                                 --anchors
   --anchors FILE                 per-environment comparison anchors
   --full-recovery-anchors REASON plan one full-scope fallback per scheduled environment
   --release-packages-file FILE   resolve a release-readiness plan for these candidates

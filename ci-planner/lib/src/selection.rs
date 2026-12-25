@@ -94,6 +94,7 @@ pub fn select(request: &SelectRequest, workspace: &dyn Workspace, tools: &dyn To
             None => full_recovery_anchor_input(
                 &environments,
                 request.event.as_deref(),
+                request.proven_event.as_deref(),
                 request.full_recovery_anchors.as_deref().unwrap_or_default(),
             )?,
         };
