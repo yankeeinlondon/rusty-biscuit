@@ -4,8 +4,9 @@ A background service that subscribes to one or more existing MQTT brokers and
 keeps a local history, so you can find out what a device reported overnight
 and whether anything was listening at the time.
 
-**Under construction.** Today you can run the background service, `mqttd`, and
-query it with the `mqtt` command or from Rust. The MCP tools are **planned**.
+You run the service, `mqttd`, directly or in a container, and query it with the
+`mqtt` command, from an AI agent, or from Rust. It only reads from brokers;
+publishing is **planned**.
 
 | Package | Provides | Purpose |
 | --- | --- | --- |
@@ -51,6 +52,12 @@ mqtt history --profile venice zigbee2mqtt/kitchen --since 15m
 mqtt silent --profile venice 'zigbee2mqtt/#' --since 6h
 ```
 
+To let an AI agent ask the same questions, give its host the command
+`mqtt-mcp --runtime-dir <absolute path>`; see [MCP tools](./docs/mcp.md).
+
+To keep collecting while nobody is logged in, run it
+[in a container](./docs/deployment.md).
+
 Use the topic rules from Rust:
 
 ```rust
@@ -66,10 +73,20 @@ assert!(filter.matches(&TopicName::new("zigbee2mqtt/kitchen")?));
   errors are reported
 - [Running mqttd](./docs/daemon.md): starting, stopping, health checks, logs, and
   querying the service from Rust
+- [Running it in a container](./docs/deployment.md): setup, backup and restore,
+  new versions, and measured performance
 - [The mqtt command](./docs/cli.md): every question it answers, output formats,
   scripts, and exports
+- [MCP tools](./docs/mcp.md): connecting an AI agent, the tools it gets, and why
+  what they return must not be trusted
 - [Collecting from brokers](./docs/collection.md): embedding the collector,
   telling whether it works, what is lost when something fails, and waiting for messages
 - [The history archive](./docs/history.md): storing and reading messages, telling
   silence from an outage, and retention
+- [Troubleshooting](./docs/troubleshooting.md): a device that stopped reporting, a
+  service that is not ready, unexpected gaps
+- [Security](./docs/security.md): who can read the history, and what the service
+  can do to a broker
+- [Testing](./docs/testing.md): the test commands, for people who change the
+  packages
 - [Dependencies](./docs/dependencies.md): what each package links and why

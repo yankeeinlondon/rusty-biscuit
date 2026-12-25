@@ -10,15 +10,17 @@ What each of the four packages links, why, and the rules an upgrade must keep.
 | `mqtt`, `engine` feature | The above, two MQTT clients, async-tungstenite (names their WebSocket errors), rustls-native-certs (the system's certificate authorities), SQLx with bundled SQLite, tracing, futures-util, and fs4 (free disk space) |
 | `mqtt-daemon` | `mqtt` with `engine`, clap, tokio, tracing, tracing-subscriber (writes the log), serde, uuid |
 | `mqtt-cli` | `mqtt` without `engine`, clap and clap_complete, tokio, uuid. Printing: biscuit-terminal, renderable, serde, serde_json. Exports: tempfile (a private file that gets its name only when it is complete), base64 |
-| `mqtt-mcp` | `mqtt` without `engine`, clap, rmcp |
+| `mqtt-mcp` | `mqtt` without `engine`, clap, rmcp (the protocol, server side only), tokio, tokio-util (ends waiting calls when the host goes away), serde, serde_json, uuid, tracing, tracing-subscriber (writes the log to standard error) |
 
 `just deps-check`, which `just lint` runs, enforces the split: a front end must
 not link the engine, and the daemon must not link a terminal, GUI, or MCP
 crate.
 
 The rule is about what a program links, not its tests. The tests of `mqtt-cli`
-compare its answers with those of a real collector, so they use the `engine`
-feature and the library half of `mqtt-daemon`, which is its server.
+and `mqtt-mcp` compare their answers with those of a real collector, so they use
+the `engine` feature and the library half of `mqtt-daemon`, which is its server.
+Those of `mqtt-mcp` also use the client half of rmcp, and `jsonschema`, which
+checks each tool's argument schema.
 
 ## Two MQTT clients
 
@@ -76,4 +78,27 @@ Two known issues were reviewed on 2026-12-24:
 ## Two rmcp versions
 
 `mqtt-mcp` uses `rmcp` 3.17 while the AI packages get 0.13 through `rig-core`.
-They coexist because no rmcp type crosses a package boundary.
+They coexist because no rmcp type crosses a package boundary. The argument
+schemas of the tools come from `mqtt` as plain JSON for the same reason.
+
+## What the container image contains
+
+`mqtt/deploy/Dockerfile` builds from `Cargo.lock` with the compiler version in
+`rust-toolchain.toml`. Every base image is named by its digest, so a build next
+year starts from the same files. A test fails when the compiler versions differ
+or a digest is missing.
+
+| In the image | From | Why |
+| --- | --- | --- |
+| `mqttd`, `mqtt`, `mqtt-mcp` | this repository | each built by its own `cargo build`, so that the front ends do not get the engine |
+| glibc and the C runtime | `gcr.io/distroless/cc-debian13` | the programs link them; SQLite is compiled into `mqttd` |
+| Certificate authorities | the same image | to verify brokers |
+| `/usr/share/licenses` | this repository and every crate in the build | AGPL-3.0 and the notices that the crates' licenses require |
+
+The programs are licensed under AGPL-3.0-only. Anyone you give the image to, or
+let use a modified version over a network, is entitled to the source of that
+version.
+
+The container tests use Eclipse Mosquitto as the broker, also named by its
+digest. It is not part of the image. The tests of `mqtt-daemon` read
+`compose.yaml` and `rust-toolchain.toml` with `serde_yaml_ng` and `toml`.

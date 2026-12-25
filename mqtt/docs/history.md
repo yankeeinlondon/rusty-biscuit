@@ -183,7 +183,9 @@ files are larger. Removing messages makes room inside the database file;
 `Store::reclaim` gives that room back to the file system.
 
 Storing messages stops with `mqtt.storage.low_space` when free disk space falls
-below `min_free_bytes`. Reading, pruning, and recording gaps continue.
+below `min_free_bytes`. Reading, pruning, and recording gaps continue. From the
+moment storing stops until it works again, no result is `complete`, even if the
+disk is so full that the gap itself cannot be saved yet.
 
 ## Errors
 

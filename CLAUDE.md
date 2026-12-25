@@ -237,7 +237,7 @@ Update alongside code changes:
 - **Repo skills** (`.claude/skills/<name>/`, e.g. `darkmatter`, `claudine`)
   are for agents working on this repository's source: internals, module
   layout, invariants, tests. They may link into `docs/`.
-- **Caller skills** (`use-darkmatter`, `use-dmls`, `use-claudine`, …) are for
+- **Caller skills** (`use-darkmatter`, `use-dmls`, `use-claudine`, `use-mqtt`, …) are for
   agents in *other* repositories that use these tools: commands, flags,
   document syntax, library APIs, never internals.
     - their canonical source is `{package-area}/docs/use-skills/<skill>/`;

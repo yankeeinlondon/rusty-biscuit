@@ -5,9 +5,9 @@ without a desktop or an open terminal, and it is the only program that writes th
 history. This page shows how to start and stop it, how to tell whether it works,
 and how a Rust program can query it.
 
-To query it from a terminal or a script, use [the `mqtt` command](./cli.md). The
-MCP tools for AI agents are **planned**, and so is a ready-made container or
-system service.
+To query it from a terminal or a script, use [the `mqtt` command](./cli.md). To
+let an AI agent query it, use [the MCP server](./mcp.md). To run it unattended, use
+[the container](./deployment.md).
 
 ## Start it
 

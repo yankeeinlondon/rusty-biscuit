@@ -1,0 +1,42 @@
+# Testing the MQTT packages
+
+This page is for people who change these packages. It says which tests exist and
+how to run the ones that need a container engine.
+
+| Command, in `mqtt/` | What it runs | Needs |
+| --- | --- | --- |
+| `just test` | Everything that needs only this machine, against scripted brokers | nothing |
+| `just test-real` | The container image with real Mosquitto brokers, about two minutes after the build | Docker or Podman |
+| `just release-check` | 60,000 messages at 100 per second, with the time until each one can be queried | the same, about 11 minutes |
+| `just soak 480` | 480 minutes of collecting with nothing else connected and a one-minute broker outage | the same |
+
+## The container tests
+
+They are in `mqtt/daemon/tests/real`. Each test creates its own brokers, logins,
+volumes, and network, and removes them at the end. The network has only a loopback
+interface, so nothing outside can be reached and no port is opened. The limits
+come from `mqtt/deploy/compose.yaml`, so the tests check what is shipped.
+
+Without a container engine they are skipped, and say so. Set
+`MQTT_CONTAINERS_REQUIRED=1` to make that a failure.
+
+| Variable | Meaning |
+| --- | --- |
+| `MQTT_CONTAINER_ENGINE` | The program to use, `docker` unless set |
+| `MQTT_CONTAINER_BUILD_ARGS` | More options for `build` |
+| `MQTT_CONTAINER_RUN_ARGS` | More options for `run`, for the containers of the service's user |
+| `MQTT_BROKER_IMAGE` | Another broker image than the pinned Mosquitto |
+
+CI does not run them.
+
+## How losses are checked
+
+`mqtt/lib/examples/load.rs` publishes numbered messages with QoS 1 and remembers
+when the broker accepted each one. Afterwards it reads the whole archive back. A
+number that is missing must fall into a gap that `mqttd` reported, with one
+second of tolerance, because the service notices a lost connection slightly
+after the broker is gone. Any other missing number is an *unreported* loss and
+fails the test.
+
+For the delay, the same process reads with `watch` while it publishes and takes
+the time from sending a message to first seeing it in an answer.

@@ -289,7 +289,11 @@
   `tracing`, and `tracing-subscriber` without `tracing-log`, because the MQTT
   clients write payloads to the `log` crate. `mqtt-cli` adds `biscuit-terminal`,
   `renderable`, `clap_complete`, `tempfile`, `base64`, and `tokio`, and its tests
-  `csv`, `insta`, and `simplified-schema`. All were already in the graph. `just deps-check` in
+  `csv`, `insta`, and `simplified-schema`. `mqtt-mcp` also takes `tokio`,
+  `tokio-util`, `tracing`, and `tracing-subscriber` without `tracing-log`, and its
+  tests `jsonschema`, `insta`, and rmcp's client. The container tests of
+  `mqtt-daemon` read YAML and TOML with `serde_yaml_ng` and `toml`. All were
+  already in the graph. `just deps-check` in
   `mqtt/` fails the lint when a
   front end links the engine or the daemon links a user interface. See
   `mqtt/docs/dependencies.md`.
@@ -731,7 +735,7 @@ This is a Rust workspace with the following modules:
 - `mqtt/lib/Cargo.toml` - MQTT history contract and `mqttd` client (tokio, sniff), plus collection and storage behind `engine` (rumqttc-next, rumqttc-v4-next, sqlx, toml, uuid)
 - `mqtt/cli/Cargo.toml` - MQTT history CLI (`mqtt`) (clap, clap_complete, biscuit-terminal, renderable, tempfile, tokio)
 - `mqtt/daemon/Cargo.toml` - MQTT collector daemon (`mqttd`) (clap, tokio, tracing-subscriber)
-- `mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp)
+- `mqtt/mcp/Cargo.toml` - MQTT history MCP server (`mqtt-mcp`) (clap, rmcp, tokio, tracing-subscriber)
 - `playa/lib/Cargo.toml` - Native-first audio playback, host-player fallback, metadata probing, and completion reports
 - `playa/cli/Cargo.toml` - Audio player CLI (`playa`)
 - `queue/lib/Cargo.toml` - TUI command scheduler library
