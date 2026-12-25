@@ -10,7 +10,7 @@ reviewed-by: codex/gpt-6.2-astra
 reviewed-on: 2026-12-24
 review-iterations: 0
 clarified: false
-implemented: false
+implemented: true
 ready: false
 needs-rulings: false
 $schema:
@@ -34,6 +34,7 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+implemented-by: "claude/opus"
 ---
 
 # MQTT for Rusty Biscuit

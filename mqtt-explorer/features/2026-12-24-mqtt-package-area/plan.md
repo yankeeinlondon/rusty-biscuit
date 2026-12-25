@@ -3,7 +3,7 @@ kind: plan
 area: mqtt
 created: 2026-12-24
 status: planned
-phase: 8
+phase: 9
 total-phases: 8
 agent: codex/gpt-6
 yolo: false
@@ -349,6 +349,305 @@ skills_files_updated_during_phase_7:
     - mqtt/docs/use-skills/use-mqtt/SKILL.md
     - mqtt/docs/use-skills/use-mqtt/commands.md
     - mqtt/docs/use-skills/use-mqtt/service.md
+source_files_during_phase_8:
+    - Cargo.lock
+    - mqtt/cli/schemas/output/clear-retained.yaml
+    - mqtt/cli/schemas/output/connect.yaml
+    - mqtt/cli/schemas/output/disconnect.yaml
+    - mqtt/cli/schemas/output/publish.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/control.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/check_command.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/daemon/tests/real/control.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/deploy/config.example.toml
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/src/broker/mod.rs
+    - mqtt/lib/src/broker/session.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/control/authorize.rs
+    - mqtt/lib/src/control/mod.rs
+    - mqtt/lib/src/control/policy.rs
+    - mqtt/lib/src/control/receipt.rs
+    - mqtt/lib/src/engine/control.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/supervisor.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/secret.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/l1-engine/control.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/control.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__control__the_changing_tools_are_described_as_what_they_are.snap
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/tools.rs
+docs_updated_during_phase_8:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/cli.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+    - mqtt/docs/security.md
+    - mqtt/docs/troubleshooting.md
+docs_created_during_phase_8:
+    - mqtt/docs/control.md
+skills_files_updated_during_phase_8:
+    - .claude/skills/mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/control.md
+source-code:
+    - .config/nextest.toml
+    - Cargo.lock
+    - Cargo.toml
+    - justfile
+    - mqtt/cli/Cargo.toml
+    - mqtt/cli/schemas/output/clear-retained.yaml
+    - mqtt/cli/schemas/output/connect.yaml
+    - mqtt/cli/schemas/output/connections.yaml
+    - mqtt/cli/schemas/output/disconnect.yaml
+    - mqtt/cli/schemas/output/export.yaml
+    - mqtt/cli/schemas/output/gaps.yaml
+    - mqtt/cli/schemas/output/history.yaml
+    - mqtt/cli/schemas/output/latest.yaml
+    - mqtt/cli/schemas/output/message.yaml
+    - mqtt/cli/schemas/output/publish.yaml
+    - mqtt/cli/schemas/output/search.yaml
+    - mqtt/cli/schemas/output/silent.yaml
+    - mqtt/cli/schemas/output/stats.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/output/topics.yaml
+    - mqtt/cli/schemas/output/watch.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/export.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/tests.rs
+    - mqtt/cli/src/output/text.rs
+    - mqtt/cli/tests/common/answers.rs
+    - mqtt/cli/tests/common/command.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/control.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/failures.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/cli/tests/l1/test_layout.rs
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/config.rs
+    - mqtt/daemon/src/health.rs
+    - mqtt/daemon/src/lib.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/check_command.rs
+    - mqtt/daemon/tests/l1/deployment.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/l1/process.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/daemon/tests/l1/test_layout.rs
+    - mqtt/daemon/tests/real/control.rs
+    - mqtt/daemon/tests/real/load.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/operation.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/daemon/tests/real/trouble.rs
+    - mqtt/deploy/.gitignore
+    - mqtt/deploy/Dockerfile
+    - mqtt/deploy/Dockerfile.dockerignore
+    - mqtt/deploy/compose.yaml
+    - mqtt/deploy/config.example.toml
+    - mqtt/justfile
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/benches/storage.rs
+    - mqtt/lib/benches/topic_matching.rs
+    - mqtt/lib/build.rs
+    - mqtt/lib/examples/collect.rs
+    - mqtt/lib/examples/load.rs
+    - mqtt/lib/migrations/0001_history.sql
+    - mqtt/lib/src/broker/mod.rs
+    - mqtt/lib/src/broker/session.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/control/authorize.rs
+    - mqtt/lib/src/control/mod.rs
+    - mqtt/lib/src/control/policy.rs
+    - mqtt/lib/src/control/receipt.rs
+    - mqtt/lib/src/engine/control.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/supervisor.rs
+    - mqtt/lib/src/engine/watch.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/ipc/codec.rs
+    - mqtt/lib/src/ipc/mod.rs
+    - mqtt/lib/src/ipc/unix.rs
+    - mqtt/lib/src/ipc/windows.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/private_dir.rs
+    - mqtt/lib/src/profile.rs
+    - mqtt/lib/src/query/connections.rs
+    - mqtt/lib/src/query/coverage.rs
+    - mqtt/lib/src/query/cursor.rs
+    - mqtt/lib/src/query/history.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/query/search.rs
+    - mqtt/lib/src/query/silent.rs
+    - mqtt/lib/src/query/stats.rs
+    - mqtt/lib/src/query/tail.rs
+    - mqtt/lib/src/query/topics.rs
+    - mqtt/lib/src/schema.rs
+    - mqtt/lib/src/secret.rs
+    - mqtt/lib/src/store/migrations.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/retention.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/src/store/writer.rs
+    - mqtt/lib/src/strict.rs
+    - mqtt/lib/src/time.rs
+    - mqtt/lib/src/topic.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/common/corpus.rs
+    - mqtt/lib/tests/fixtures/contract/history_reply.json
+    - mqtt/lib/tests/fixtures/two_profiles.json
+    - mqtt/lib/tests/fixtures/two_profiles_answers.json
+    - mqtt/lib/tests/l1-engine/archive.rs
+    - mqtt/lib/tests/l1-engine/collection.rs
+    - mqtt/lib/tests/l1-engine/common.rs
+    - mqtt/lib/tests/l1-engine/control.rs
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/lib/tests/l1-engine/lifecycle.rs
+    - mqtt/lib/tests/l1-engine/linked_libraries.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1-engine/paging.rs
+    - mqtt/lib/tests/l1-engine/queries.rs
+    - mqtt/lib/tests/l1-engine/retention.rs
+    - mqtt/lib/tests/l1-engine/rig.rs
+    - mqtt/lib/tests/l1-engine/subscriptions.rs
+    - mqtt/lib/tests/l1-engine/transports.rs
+    - mqtt/lib/tests/l1-engine/watching.rs
+    - mqtt/lib/tests/l1/broker_url.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+    - mqtt/lib/tests/l1/fixture_corpus.rs
+    - mqtt/lib/tests/l1/local_connection.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/request_frames.rs
+    - mqtt/lib/tests/l1/results.rs
+    - mqtt/lib/tests/l1/test_layout.rs
+    - mqtt/lib/tests/l1/time_windows.rs
+    - mqtt/lib/tests/l1/topics.rs
+    - mqtt/mcp/Cargo.toml
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/control.rs
+    - mqtt/mcp/tests/l1/documentation.rs
+    - mqtt/mcp/tests/l1/failures.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/parity.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/protocol.rs
+    - mqtt/mcp/tests/l1/separation.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__control__the_changing_tools_are_described_as_what_they_are.snap
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/test_layout.rs
+    - mqtt/mcp/tests/l1/tools.rs
+    - tools/test-toolkit/tests/serializer_guard_coverage.rs
+documentation:
+    - .claude/skills/mqtt/SKILL.md
+    - .claude/skills/os/windows.md
+    - CLAUDE.md
+    - README.md
+    - docs/dependencies.md
+    - docs/deployment.yaml
+    - mqtt/README.md
+    - mqtt/cli/README.md
+    - mqtt/daemon/README.md
+    - mqtt/docs/cli.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/control.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+    - mqtt/docs/security.md
+    - mqtt/docs/testing.md
+    - mqtt/docs/troubleshooting.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/commands.md
+    - mqtt/docs/use-skills/use-mqtt/control.md
+    - mqtt/docs/use-skills/use-mqtt/service.md
+    - mqtt/lib/README.md
+    - mqtt/mcp/README.md
+completed-phase: 8
+implemented: true
 ---
 
 # Implementation plan for the MQTT package area
@@ -545,19 +844,19 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Enforce grants**
+- [x] **Enforce grants**
     - Add `lib/src/control/{policy,authorize,receipt}.rs`. Parse grants, load mounted tokens and authorize a complete action against one grant. Match the authenticated principal and profile, validate byte limits and retained confirmation, and restrict session actions independently. A disabled, stale, malformed or insufficient grant fails closed. No runtime subscriptions, endpoint changes or profile creation.
     - Test shadowed prefixes, wildcards, empty suffixes, repeated slashes, case and Unicode differences, action mixing, cross-profile requests, malformed base64, duplicate grants, forged principal names and retained deletes via empty ordinary publish. Assert the broker receives nothing on every denial.
-- [ ] **Track outcomes**
+- [x] **Track outcomes**
     - Implement durable intents and receipts through the sole SQLx writer. Reject reused request IDs before enqueueing. Add the principal-bound receipt lookup to `status` and test unknown IDs, expiry and cross-principal denial. Track the original connection generation through admission, local send and broker acknowledgement. Never place a failed control send into a reconnect queue. Keep a pending operation alive to finish its audit after the caller disconnects.
     - Simulate failure before intent, after intent, after send and after PUBACK. Confirm no automatic replay, accurate unknown outcomes, recorded rejection, and no disclosure of tokens, payloads or credential paths. Exercise the observable distinction between wire completion and device action.
-- [ ] **Expose controls**
+- [x] **Expose controls**
     - Extend clap and rmcp using the shared request types. Make CLI control credentials file-only. At MCP startup intersect the requested mode and daemon capability set. Omit unauthorized tools and independently enforce permissions for every call. Refresh discovery on restart. Require exact topic confirmation for retained writes. Add command examples using synthetic test topics only.
     - Update schemas and skills. Include exact profile, topic, QoS, retain and payload explanation before any agent action. Advise checking the receipt or device state before any manual follow-up to an ambiguous command.
 
 ### Wave B
 
-- [ ] **Verify controls**
+- [x] **Verify controls**
     - Run a disposable broker with distinct subscriber-only and narrowly authorized identities. Test CLI and MCP both with and without token access. Subscribe the fixture observer before a command. Verify at most one application send per request ID within audit retention and observed bytes for authorized sends. Check retained deletion on a fresh subscription and continued availability of the old local history.
     - Exercise `disconnect` across backoff, reconnect with `connect`, broker refusal and grant removal on restart. Re-run Phase 7 with the original disabled policy and confirm no new access or read regressions. Rehearse a controls-only rollback by restoring the disabled config, revoking broker write ACLs and restarting.
 

@@ -301,26 +301,52 @@ decisions-for-review:
     - |-
         The 1 GiB limit on the volume was checked by looking at the size of the files, not enforced.
         The engine that was available cannot limit the size of a volume. The files reached 28 MB, so the limit was never near.
+    - |-
+        A control section that is switched off is still checked, but its grants do nothing.
+        The spec only says that an enabled section needs a grant. This way a mistake shows before control is switched on, and `enabled = false` is a complete off switch. The cost: a missing token file stops the service even while control is off.
+        To change it: `Config::control_tokens` in `mqtt/lib/src/config.rs`.
+    - |-
+        One grant holds either topic actions (`publish`, `clear_retained`) or session actions (`connect`, `disconnect`), never both, and a `clear_retained` grant must set `max_qos = 1` and `allow_retain = true`.
+        Topic limits mean nothing for a session, and deleting a retained message is a retained publish at QoS 1. Refusing a contradictory grant is safer than ignoring part of it. The cost: a longer file for someone who needs both.
+        To change it: `mqtt/lib/src/control/policy.rs`.
+    - |-
+        The configuration accepts at most 64 grants, and `anonymous` is not allowed as a principal, because denials without a valid token are recorded under that name.
+        Neither is in the spec. To change it: `mqtt/lib/src/control/policy.rs`.
+    - |-
+        A request ID that was used before is refused with `mqtt.request.invalid`, and the IDs of denied requests count as used.
+        The alternative was a new error code or returning the earlier receipt. A new code would change the frozen list of codes, and the earlier receipt could belong to someone else.
+        To change it: `Violation::RequestIdUsed` in `mqtt/lib/src/error.rs` and `lib/src/engine/control.rs`.
+    - |-
+        A publish to a profile that is not connected fails at once with `mqtt.broker.unavailable`, and its request ID stays unused.
+        Nothing was attempted, so the same ID may be sent again. The alternative, recording it as rejected, would fill the record while a broker is away.
+    - |-
+        The outcome `rejected` also covers a message that was certainly not sent, for example because it exceeds a limit that the broker announced.
+        The spec lists no outcome for this. A separate one would be more exact, but would add a value to the published schema.
+    - |-
+        At most four changes run at once, for all profiles together, and a fifth fails with `mqtt.daemon.busy`.
+        A limit for each profile would keep one slow broker from blocking the others, but needs more code. Each publish waits at most 5 s, so a blocked place is free again soon.
+        To change it: `CONTROLS` in `mqtt/lib/src/engine/control.rs`.
+    - |-
+        Asking for a receipt without a token is an error, and a receipt that the token may not see is reported like one that does not exist.
+        The command `mqtt status --request-id` then says on standard error that the request is unknown and still exits with 0, because the question was answered. A script has to read `receipt`, not the exit code.
+    - |-
+        An MCP server that cannot reach `mqttd` at its start offers only the reading tools and says so on standard error. An unusable token file ends it.
+        The alternative was to end in both cases, but then an agent could not read the history after a restart of the service either. The cost: the MCP server has to be restarted to get the changing tools.
+        To change it: `granted` in `mqtt/mcp/src/server.rs`.
+    - |-
+        `mqtt_status` sends the control token only when it is asked for a receipt.
+        Everything else in the status is the same for everybody, so the token is not used more often than needed. As a result `capabilities` in a plain status lists only the reading operations.
+    - |-
+        Configuration errors no longer print their code twice.
+        `mqttd check` printed `(mqtt.config.invalid) (mqtt.config.invalid)` since Phase 1, unlike the documentation. The text inside the JSON field `message` lost the code as well; the field `code` is unchanged.
 message-to-agent: |-
-    Phase 7 is built, but three of its tasks could not be finished on this host. The image, the guides, both skills, and the container tests exist; the load target of the spec is met.
+    All eight phases are built. Three earlier tasks stay unticked, because each needs a host that this one is not:
+    - "Exercise isolation" (Phase 4): the test `real_another_user_can_neither_ask_nor_pose_as_the_service` skips where the container engine has only one user ID. Any normal Docker host runs it.
+    - "Measure reliability": the overnight soak. On a host with Docker or Podman: `just soak 480` in `mqtt/`.
+    - "Release collector": Docker itself and arm64. Run `just test-real` and `just release-check` on an amd64 Docker host and on an arm64 one, then correct "Not tried yet" in `mqtt/docs/deployment.md`.
+    - macOS is UNTESTED for all eight phases: SSH to the build host fails with "Host key verification failed". Once its key is trusted, run `just cross-check <package> --os macos` for `mqtt`, `mqtt-cli`, `mqtt-daemon`, and `mqtt-mcp`.
 
-    Open from Phase 7, each needs a host this one is not:
-    - "Measure reliability": only the overnight soak is missing (one hour was run). On a host with Docker or Podman: `just soak 480` in `mqtt/`.
-    - "Release collector": arm64 and Docker itself are untried. Run `just test-real` and `just release-check` on an amd64 Docker host and on an arm64 one, then correct "Not tried yet" in `mqtt/docs/deployment.md`. macOS is UNTESTED for Phases 1 to 7: SSH to the build host fails with "Host key verification failed". Once it is trusted, run `just cross-check` with `--os macos` for the four packages.
-    - "Exercise isolation" (Phase 4): the test `real_another_user_can_neither_ask_nor_pose_as_the_service` exists and skips where the engine has only one user ID. Any normal Docker host runs it.
-
-    To run the container tests on this host: a Podman without special rights is in `/tmp/mqtt-p7`, if nobody has cleaned `/tmp`. `/tmp/mqtt-p7/bin/ns sh /tmp/mqtt-p7/buildall.sh` builds the images (about 5 minutes the first time), `cargo test -p mqtt-daemon --test real --no-run` builds the tests, and `/tmp/mqtt-p7/bin/realtest real_a_fresh` runs one.
-
-    For Phase 8:
-    - Control is refused in `Session::answer` (`mqtt/daemon/src/server.rs`). `control.enabled` and `[[control.grants]]` are refused with `ControlUnavailable`; replace `Document::control` in `mqtt/lib/src/config.rs`. The `control_log` table exists and is unused.
-    - `offered` and `named` in `mqtt/mcp/src/tools.rs` decide which tools exist. The schemas of the control operations already come from `Operation::argument_schema`.
-    - `mqtt_status` already advertises `request_id`, but `Handle::status` returns no receipt yet. `mqtt status --request-id` belongs to the same work.
-    - Keep TLS on `ring`. On Windows, a pipe name persists until its last connection closes, and a connection to a closed local port takes about 2 s to fail.
-    - `mqtt/mcp/tests/l1` compiles shared files from `mqtt/cli/tests/common` and `mqtt/lib/tests/common`. After a change there, run the tests of all four packages.
-    - Pages that say publishing is **planned** or off, to change with the code: `mqtt/README.md`, `mqtt/docs/configuration.md`, `mqtt/docs/security.md`, the comment in `mqtt/deploy/config.example.toml`, `.claude/skills/mqtt/SKILL.md` ("Control is off"), and the caller skill in `mqtt/docs/use-skills/use-mqtt`. Run `just publish-skills` after the last one.
-    - The container tests already have a broker with users and permissions (`mqtt/daemon/tests/real/rig.rs`); use it to prove that a publish reaches the broker once.
-    - After a change to the service, rebuild the image and repeat `just release-check`: the published numbers name one image digest.
-    - An example that needs the `engine` feature must say so in `mqtt/lib/Cargo.toml`, or `just lint` fails.
+    For the review: start with `mqtt/lib/src/control/authorize.rs` (who may do what), `mqtt/lib/src/engine/control.rs` (record, then send), and `obey` and `publish` in `mqtt/lib/src/engine/supervisor.rs`. After a change to the service, rebuild the image and repeat `just release-check`: the published numbers name one image digest.
 source_files_during_phase_2:
     - Cargo.lock
     - mqtt/justfile
@@ -602,6 +628,305 @@ skills_files_updated_during_phase_7:
     - mqtt/docs/use-skills/use-mqtt/SKILL.md
     - mqtt/docs/use-skills/use-mqtt/commands.md
     - mqtt/docs/use-skills/use-mqtt/service.md
+source_files_during_phase_8:
+    - Cargo.lock
+    - mqtt/cli/schemas/output/clear-retained.yaml
+    - mqtt/cli/schemas/output/connect.yaml
+    - mqtt/cli/schemas/output/disconnect.yaml
+    - mqtt/cli/schemas/output/publish.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/control.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/check_command.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/daemon/tests/real/control.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/deploy/config.example.toml
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/src/broker/mod.rs
+    - mqtt/lib/src/broker/session.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/control/authorize.rs
+    - mqtt/lib/src/control/mod.rs
+    - mqtt/lib/src/control/policy.rs
+    - mqtt/lib/src/control/receipt.rs
+    - mqtt/lib/src/engine/control.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/supervisor.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/secret.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/l1-engine/control.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/control.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__control__the_changing_tools_are_described_as_what_they_are.snap
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/tools.rs
+docs_updated_during_phase_8:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/cli.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+    - mqtt/docs/security.md
+    - mqtt/docs/troubleshooting.md
+docs_created_during_phase_8:
+    - mqtt/docs/control.md
+skills_files_updated_during_phase_8:
+    - .claude/skills/mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/control.md
+source-code:
+    - .config/nextest.toml
+    - Cargo.lock
+    - Cargo.toml
+    - justfile
+    - mqtt/cli/Cargo.toml
+    - mqtt/cli/schemas/output/clear-retained.yaml
+    - mqtt/cli/schemas/output/connect.yaml
+    - mqtt/cli/schemas/output/connections.yaml
+    - mqtt/cli/schemas/output/disconnect.yaml
+    - mqtt/cli/schemas/output/export.yaml
+    - mqtt/cli/schemas/output/gaps.yaml
+    - mqtt/cli/schemas/output/history.yaml
+    - mqtt/cli/schemas/output/latest.yaml
+    - mqtt/cli/schemas/output/message.yaml
+    - mqtt/cli/schemas/output/publish.yaml
+    - mqtt/cli/schemas/output/search.yaml
+    - mqtt/cli/schemas/output/silent.yaml
+    - mqtt/cli/schemas/output/stats.yaml
+    - mqtt/cli/schemas/output/status.yaml
+    - mqtt/cli/schemas/output/topics.yaml
+    - mqtt/cli/schemas/output/watch.yaml
+    - mqtt/cli/schemas/types.yaml
+    - mqtt/cli/src/args.rs
+    - mqtt/cli/src/execute.rs
+    - mqtt/cli/src/export.rs
+    - mqtt/cli/src/main.rs
+    - mqtt/cli/src/output/mod.rs
+    - mqtt/cli/src/output/results.rs
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__connections_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__gaps_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__history_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__payload_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__silent_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__status_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_narrow_terminal.snap
+    - mqtt/cli/src/output/snapshots/mqtt__output__tests__topics_on_a_wide_terminal.snap
+    - mqtt/cli/src/output/tests.rs
+    - mqtt/cli/src/output/text.rs
+    - mqtt/cli/tests/common/answers.rs
+    - mqtt/cli/tests/common/command.rs
+    - mqtt/cli/tests/common/fake.rs
+    - mqtt/cli/tests/common/service.rs
+    - mqtt/cli/tests/l1/control.rs
+    - mqtt/cli/tests/l1/exports.rs
+    - mqtt/cli/tests/l1/failures.rs
+    - mqtt/cli/tests/l1/main.rs
+    - mqtt/cli/tests/l1/parity.rs
+    - mqtt/cli/tests/l1/process.rs
+    - mqtt/cli/tests/l1/schemas.rs
+    - mqtt/cli/tests/l1/test_layout.rs
+    - mqtt/daemon/Cargo.toml
+    - mqtt/daemon/src/config.rs
+    - mqtt/daemon/src/health.rs
+    - mqtt/daemon/src/lib.rs
+    - mqtt/daemon/src/lifecycle.rs
+    - mqtt/daemon/src/main.rs
+    - mqtt/daemon/src/server.rs
+    - mqtt/daemon/src/server/tests.rs
+    - mqtt/daemon/tests/l1/check_command.rs
+    - mqtt/daemon/tests/l1/deployment.rs
+    - mqtt/daemon/tests/l1/main.rs
+    - mqtt/daemon/tests/l1/process.rs
+    - mqtt/daemon/tests/l1/running.rs
+    - mqtt/daemon/tests/l1/test_layout.rs
+    - mqtt/daemon/tests/real/control.rs
+    - mqtt/daemon/tests/real/load.rs
+    - mqtt/daemon/tests/real/main.rs
+    - mqtt/daemon/tests/real/operation.rs
+    - mqtt/daemon/tests/real/rig.rs
+    - mqtt/daemon/tests/real/trouble.rs
+    - mqtt/deploy/.gitignore
+    - mqtt/deploy/Dockerfile
+    - mqtt/deploy/Dockerfile.dockerignore
+    - mqtt/deploy/compose.yaml
+    - mqtt/deploy/config.example.toml
+    - mqtt/justfile
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/benches/storage.rs
+    - mqtt/lib/benches/topic_matching.rs
+    - mqtt/lib/build.rs
+    - mqtt/lib/examples/collect.rs
+    - mqtt/lib/examples/load.rs
+    - mqtt/lib/migrations/0001_history.sql
+    - mqtt/lib/src/broker/mod.rs
+    - mqtt/lib/src/broker/session.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/client.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/control/authorize.rs
+    - mqtt/lib/src/control/mod.rs
+    - mqtt/lib/src/control/policy.rs
+    - mqtt/lib/src/control/receipt.rs
+    - mqtt/lib/src/engine/control.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/supervisor.rs
+    - mqtt/lib/src/engine/watch.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/ipc/codec.rs
+    - mqtt/lib/src/ipc/mod.rs
+    - mqtt/lib/src/ipc/unix.rs
+    - mqtt/lib/src/ipc/windows.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/private_dir.rs
+    - mqtt/lib/src/profile.rs
+    - mqtt/lib/src/query/connections.rs
+    - mqtt/lib/src/query/coverage.rs
+    - mqtt/lib/src/query/cursor.rs
+    - mqtt/lib/src/query/history.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/query/search.rs
+    - mqtt/lib/src/query/silent.rs
+    - mqtt/lib/src/query/stats.rs
+    - mqtt/lib/src/query/tail.rs
+    - mqtt/lib/src/query/topics.rs
+    - mqtt/lib/src/schema.rs
+    - mqtt/lib/src/secret.rs
+    - mqtt/lib/src/store/migrations.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/retention.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/src/store/writer.rs
+    - mqtt/lib/src/strict.rs
+    - mqtt/lib/src/time.rs
+    - mqtt/lib/src/topic.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/tests/common/broker.rs
+    - mqtt/lib/tests/common/corpus.rs
+    - mqtt/lib/tests/fixtures/contract/history_reply.json
+    - mqtt/lib/tests/fixtures/two_profiles.json
+    - mqtt/lib/tests/fixtures/two_profiles_answers.json
+    - mqtt/lib/tests/l1-engine/archive.rs
+    - mqtt/lib/tests/l1-engine/collection.rs
+    - mqtt/lib/tests/l1-engine/common.rs
+    - mqtt/lib/tests/l1-engine/control.rs
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/lib/tests/l1-engine/lifecycle.rs
+    - mqtt/lib/tests/l1-engine/linked_libraries.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1-engine/paging.rs
+    - mqtt/lib/tests/l1-engine/queries.rs
+    - mqtt/lib/tests/l1-engine/retention.rs
+    - mqtt/lib/tests/l1-engine/rig.rs
+    - mqtt/lib/tests/l1-engine/subscriptions.rs
+    - mqtt/lib/tests/l1-engine/transports.rs
+    - mqtt/lib/tests/l1-engine/watching.rs
+    - mqtt/lib/tests/l1/broker_url.rs
+    - mqtt/lib/tests/l1/config_loading.rs
+    - mqtt/lib/tests/l1/fixture_corpus.rs
+    - mqtt/lib/tests/l1/local_connection.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/request_frames.rs
+    - mqtt/lib/tests/l1/results.rs
+    - mqtt/lib/tests/l1/test_layout.rs
+    - mqtt/lib/tests/l1/time_windows.rs
+    - mqtt/lib/tests/l1/topics.rs
+    - mqtt/mcp/Cargo.toml
+    - mqtt/mcp/src/main.rs
+    - mqtt/mcp/src/results.rs
+    - mqtt/mcp/src/server.rs
+    - mqtt/mcp/src/tools.rs
+    - mqtt/mcp/tests/l1/control.rs
+    - mqtt/mcp/tests/l1/documentation.rs
+    - mqtt/mcp/tests/l1/failures.rs
+    - mqtt/mcp/tests/l1/main.rs
+    - mqtt/mcp/tests/l1/parity.rs
+    - mqtt/mcp/tests/l1/process.rs
+    - mqtt/mcp/tests/l1/protocol.rs
+    - mqtt/mcp/tests/l1/separation.rs
+    - mqtt/mcp/tests/l1/session.rs
+    - mqtt/mcp/tests/l1/snapshots/l1__control__the_changing_tools_are_described_as_what_they_are.snap
+    - mqtt/mcp/tests/l1/snapshots/l1__tools__the_tools_are_the_read_operations_and_need_no_daemon.snap
+    - mqtt/mcp/tests/l1/test_layout.rs
+    - mqtt/mcp/tests/l1/tools.rs
+    - tools/test-toolkit/tests/serializer_guard_coverage.rs
+documentation:
+    - .claude/skills/mqtt/SKILL.md
+    - .claude/skills/os/windows.md
+    - CLAUDE.md
+    - README.md
+    - docs/dependencies.md
+    - docs/deployment.yaml
+    - mqtt/README.md
+    - mqtt/cli/README.md
+    - mqtt/daemon/README.md
+    - mqtt/docs/cli.md
+    - mqtt/docs/collection.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/control.md
+    - mqtt/docs/daemon.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/deployment.md
+    - mqtt/docs/history.md
+    - mqtt/docs/mcp.md
+    - mqtt/docs/security.md
+    - mqtt/docs/testing.md
+    - mqtt/docs/troubleshooting.md
+    - mqtt/docs/use-skills/use-mqtt/SKILL.md
+    - mqtt/docs/use-skills/use-mqtt/commands.md
+    - mqtt/docs/use-skills/use-mqtt/control.md
+    - mqtt/docs/use-skills/use-mqtt/service.md
+    - mqtt/lib/README.md
+    - mqtt/mcp/README.md
+completed-phase: 8
+implemented: true
 ---
 
 # Implementation Log for 2026-12-24-mqtt-package-area (8 phases)
@@ -1081,3 +1406,106 @@ No L1 test took 5 s. Container tests take 14 to 25 s each, mostly starting conta
 
 - Podman instead of Docker; one hour instead of a night; the example configuration moved from the test fixtures.
 - The plan calls this file `implementation.md`; it is `implementation-log.md`, as in earlier phases.
+
+## Phase 8
+
+Started 2026-12-25. The packages are `mqtt`, `mqtt-daemon`, `mqtt-cli`, and `mqtt-mcp`.
+
+### Behavior to test map
+
+Written before the code. The tests are named by file; the names of single tests follow when they exist.
+
+| Behavior that changes | Where it is proved |
+| --- | --- |
+| `[control]` accepts grants, and refuses a malformed one at its key and line | `lib/tests/l1/config_loading.rs` |
+| A token file must hold one token, which belongs to one principal | `lib/tests/l1/config_loading.rs`, `daemon/tests/l1/check_command.rs` |
+| One grant has to allow the whole action, and nothing is combined | `lib/src/control/authorize.rs` (unit) |
+| A denied request sends the broker nothing and leaves an audit record without topic text of strangers | `lib/tests/l1-engine/control.rs` |
+| The intent is on disk before the broker hears anything; without it, nothing is sent | `lib/tests/l1-engine/control.rs` |
+| A request ID works once | `lib/tests/l1-engine/control.rs` |
+| Each outcome: sent, acknowledged, no subscribers, rejected, unknown | `lib/tests/l1-engine/control.rs`, both MQTT versions |
+| A publish is never sent on a later connection | `lib/tests/l1-engine/control.rs` |
+| Losing the caller, a stop, and a crash each leave a truthful receipt | `lib/tests/l1-engine/control.rs`, `daemon/src/server/tests.rs` |
+| `disconnect` holds a profile offline until `connect` or a restart | `lib/tests/l1-engine/control.rs` |
+| A receipt is shown only to its principal | `lib/tests/l1-engine/control.rs` |
+| The commands and their usage errors | `cli/tests/l1/control.rs` |
+| The tools appear only with a granted token, and are checked on every call | `mcp/tests/l1/control.rs` |
+| The same with the shipped image and a real broker | `daemon/tests/real/control.rs` |
+| Without a policy, everything is as before | the tests of phases 1 to 7 |
+
+A profile can now be published to, cleared, disconnected, and connected again, through `mqtt`, `mqtt-mcp`, and a Rust handle, wherever a grant in the configuration allows it. Without a grant nothing changes: the service is as read-only as before.
+
+### Requirements and tests
+
+`control::` means `mqtt/lib/tests/l1-engine/control.rs` unless another place is named.
+
+| Requirement | Evidence |
+| --- | --- |
+| Grants are parsed strictly | `config_loading::{grants_load_as_they_are_written, a_malformed_grant_is_refused_at_its_key, a_malformed_list_of_grants_is_refused, control_is_off_unless_it_is_turned_on}` |
+| Tokens: exact form, one per principal, never shared, never shown | `config_loading::{a_token_file_holds_one_token_and_nothing_else, a_token_belongs_to_exactly_one_principal}`, `check_command::a_control_token_is_checked_and_never_shown` (daemon), `process::an_unusable_control_token_ends_it_without_naming_the_file` (MCP) |
+| One grant allows the whole action; case, slashes, Unicode, shadowed prefixes | unit tests in `lib/src/control/authorize.rs`: `grants_do_not_add_up`, `a_topic_must_continue_the_exact_prefix`, `a_prefix_is_not_normalized`, `a_broader_prefix_neither_hides_nor_widens_a_narrower_one`, `deleting_a_retained_message_is_a_permission_of_its_own` |
+| Identity comes from the token alone | `authorize::a_principal_is_known_by_its_token_alone` |
+| The broker gets nothing on any denial, and the denial is recorded | `control::{a_denied_request_sends_nothing_and_is_recorded, a_policy_that_is_off_denies_everyone_even_with_grants}` |
+| No record, no change | `control::nothing_is_sent_when_the_request_cannot_be_recorded` |
+| One request ID, at most one message | `control::a_request_id_can_cause_only_one_message` |
+| Truthful outcomes | `control::{a_message_reaches_the_broker_as_it_was_given_and_leaves_a_receipt, a_message_is_acknowledged_only_when_the_broker_says_so, a_message_that_the_broker_refuses_is_a_typed_failure, a_message_beyond_the_brokers_announced_limits_is_not_sent}` |
+| Failure after sending, no answer, crash, stop | `control::{a_message_whose_fate_is_unclear_is_reported_so_and_never_sent_again, a_broker_that_never_answers_leaves_the_outcome_unknown, a_restart_ends_what_was_pending_as_unknown_and_sends_nothing, a_stop_waits_for_the_answer_and_records_it}` |
+| Nothing is kept for a later connection | `control::a_message_for_an_offline_profile_is_refused_and_not_kept_for_later` |
+| The record is finished after the caller left | `control::a_caller_that_leaves_does_not_stop_the_record`, `server::tests::a_client_that_hangs_up_does_not_stop_its_change` |
+| Receipts belong to their principal | `control::a_receipt_is_shown_only_to_whoever_may_still_do_the_same` |
+| Old records expire, open ones stay | `retention::old_records_expire_but_open_ones_and_the_last_stop_remain` |
+| No token, payload, or path in the record or the log | `control::the_record_holds_neither_token_nor_payload_nor_the_path_of_a_token`, `running::logs_say_that_something_was_changed_and_not_what` (daemon) |
+| Sessions, also between attempts | `control::{a_disconnected_profile_stays_so_until_it_is_connected_again, a_change_of_session_ends_the_wait_between_attempts, a_disconnect_while_connecting_abandons_the_attempt}` |
+| Overload | `control::too_many_changes_at_once_are_turned_away` |
+| Commands | 11 tests in `cli/tests/l1/control.rs` |
+| Tools offered only with a token, and checked on every call | 5 tests in `mcp/tests/l1/control.rs` |
+| Shipped image and real broker: authorized bytes once, seen by an earlier subscriber; retained deletion on a new subscription; old history kept | `real_a_granted_change_reaches_the_broker_exactly_once`, MQTT 3.1.1 and 5 |
+| Refusal by the broker; an MQTT 3.1.1 broker stays silent | `real_a_refusal_of_the_broker_is_reported_as_far_as_it_says_so` |
+| Disconnect, connect, and taking control away: grants off, broker rights revoked, restart | `real_a_disconnected_profile_stays_so_and_control_can_be_taken_away` |
+| The read-only deployment is unchanged | the container tests of Phase 7 with control off, and all earlier tests |
+
+### Test runs on Linux
+
+| Check | Result |
+| --- | --- |
+| `claudine blast-radius select-tests --base head` | selected 200 of 280 (its limit); both filters passed, 115 and 85. The full run covers the rest |
+| `just test --no-fail-fast` in `mqtt/`, final code | 404 passed, 0 failed; the 12 container tests are not part of it |
+| `just lint` with `deps-check`, `just doctest`, `git diff --check`, final code | passed |
+| `just check-tier-coverage mqtt` | passed |
+| Container tests, final image | 11 passed, 1 skipped (second user, needs another engine) |
+| Tests elsewhere that read a changed file, as `affected_scope.py` selects them (`darkmatter`, `sniff`, `test-toolkit`) | 6 passed |
+| Dependents outside `mqtt/` | none |
+
+The Rust example and the grant in `docs/control.md` were compiled and loaded once by hand. No test repeats that.
+
+### Operating systems
+
+| System | Result |
+| --- | --- |
+| Windows, `just cross-check` | mqtt 219, mqtt-cli 92, mqtt-daemon 32, mqtt-mcp 49: all passed, from the first round on |
+| WSL2, `just cross-check` | mqtt 226, mqtt-cli 96, mqtt-daemon 33 (12 container tests skipped), mqtt-mcp 49: all passed, from the first round on |
+| macOS | **not tested**, for any phase: "Host key verification failed" |
+
+`mqtt` and `mqtt-cli` ran a second time on both, after the last fix below and after the slow tests were split. Only documentation and the log changed after these runs.
+
+### Slow tests
+
+The first Windows round showed three new CLI tests above 5 s, the worst at 18.3 s. Each check against an output schema builds that schema, which takes about 2.5 s there in a debug build. The tests now check one schema each: at most 3.1 s on Windows, 0.6 s on Linux.
+
+Two older tests, unchanged in this phase, take longer than 5 s on WSL2 only: `queries::history_equals_the_oracle_at_every_page_size` (7.2 s) and `paging::a_long_scan_returns_empty_pages_that_still_advance` (5.4 s).
+
+The new container tests take 15 to 36 s, mostly starting containers.
+
+### Measurements
+
+The 10-minute load ran again on the final image, `sha256:0c7805dbefc5255257e1c1942f06a5ed302ebc2ca1aaefcbff5c91ed63ce9c28`, with control off: 60,000 sent and stored, no duplicate, no gap. Delay p50 / p95 / p99 / max: 76 / 135 / 156 / 209 ms. Peak memory 18,580 KiB, history files 27.4 MB. Tests and lint ran on the same host meanwhile. The one-hour run was not repeated.
+
+### Problems found and fixed
+
+- Configuration errors printed their code twice, since Phase 1. `check_command::an_invalid_value_is_reported_at_its_location` now counts it.
+- The disk of the host was full. Only `target/debug/incremental` of this worktree was deleted, 28 GB of compiler cache that is rebuilt when needed. `target/tier-coverage` (60 GB) is still there.
+
+### Departures from the spec and plan
+
+- One limit for all changes at once, and none for each profile. The other choices are in `decisions-for-review`.
+- `mqtt/docs/control.md` is a page that the plan does not name.
