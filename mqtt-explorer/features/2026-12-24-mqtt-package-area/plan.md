@@ -3,7 +3,7 @@ kind: plan
 area: mqtt
 created: 2026-12-24
 status: planned
-phase: 2
+phase: 4
 total-phases: 8
 agent: codex/gpt-6
 yolo: false
@@ -68,6 +68,91 @@ docs_created_during_phase_1:
     - mqtt/docs/configuration.md
     - mqtt/docs/dependencies.md
 skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+    - Cargo.lock
+    - mqtt/justfile
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/build.rs
+    - mqtt/lib/benches/storage.rs
+    - mqtt/lib/migrations/0001_history.sql
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/model.rs
+    - mqtt/lib/src/topic.rs
+    - mqtt/lib/src/wire.rs
+    - mqtt/lib/src/query/coverage.rs
+    - mqtt/lib/src/query/cursor.rs
+    - mqtt/lib/src/query/history.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/query/search.rs
+    - mqtt/lib/src/query/silent.rs
+    - mqtt/lib/src/query/stats.rs
+    - mqtt/lib/src/query/topics.rs
+    - mqtt/lib/src/store/migrations.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/retention.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/src/store/writer.rs
+    - mqtt/lib/tests/common/corpus.rs
+    - mqtt/lib/tests/l1-engine/archive.rs
+    - mqtt/lib/tests/l1-engine/collection.rs
+    - mqtt/lib/tests/l1-engine/common.rs
+    - mqtt/lib/tests/l1-engine/linked_libraries.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1-engine/paging.rs
+    - mqtt/lib/tests/l1-engine/queries.rs
+    - mqtt/lib/tests/l1-engine/retention.rs
+    - mqtt/lib/tests/l1/fixture_corpus.rs
+    - mqtt/lib/tests/l1/main.rs
+    - mqtt/lib/tests/l1/results.rs
+    - mqtt/lib/tests/l1/topics.rs
+docs_updated_during_phase_2:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/dependencies.md
+docs_created_during_phase_2:
+    - mqtt/docs/history.md
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - Cargo.lock
+    - mqtt/lib/Cargo.toml
+    - mqtt/lib/examples/collect.rs
+    - mqtt/lib/src/broker/mod.rs
+    - mqtt/lib/src/broker/session.rs
+    - mqtt/lib/src/broker/v4.rs
+    - mqtt/lib/src/broker/v5.rs
+    - mqtt/lib/src/config.rs
+    - mqtt/lib/src/engine/ingest.rs
+    - mqtt/lib/src/engine/mod.rs
+    - mqtt/lib/src/engine/supervisor.rs
+    - mqtt/lib/src/engine/watch.rs
+    - mqtt/lib/src/error.rs
+    - mqtt/lib/src/lib.rs
+    - mqtt/lib/src/query/connections.rs
+    - mqtt/lib/src/query/mod.rs
+    - mqtt/lib/src/query/tail.rs
+    - mqtt/lib/src/store/mod.rs
+    - mqtt/lib/src/store/runs.rs
+    - mqtt/lib/tests/l1-engine/broker.rs
+    - mqtt/lib/tests/l1-engine/collection.rs
+    - mqtt/lib/tests/l1-engine/ingestion.rs
+    - mqtt/lib/tests/l1-engine/lifecycle.rs
+    - mqtt/lib/tests/l1-engine/main.rs
+    - mqtt/lib/tests/l1-engine/rig.rs
+    - mqtt/lib/tests/l1-engine/subscriptions.rs
+    - mqtt/lib/tests/l1-engine/transports.rs
+    - mqtt/lib/tests/l1-engine/watching.rs
+    - mqtt/lib/tests/l1/results.rs
+docs_updated_during_phase_3:
+    - docs/dependencies.md
+    - mqtt/README.md
+    - mqtt/docs/configuration.md
+    - mqtt/docs/dependencies.md
+    - mqtt/docs/history.md
+docs_created_during_phase_3:
+    - mqtt/docs/collection.md
+skills_files_updated_during_phase_3:
+    - .claude/skills/os/windows.md
 ---
 
 # Implementation plan for the MQTT package area
@@ -141,19 +226,19 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Create archive**
+- [x] **Create archive**
     - Put the [migration draft](./schema.sql) in `mqtt/lib/migrations/0001_history.sql`. Embed via `sqlx::migrate!` with a migration change trigger in `build.rs`. Create `store/{mod,writer,migrations}.rs`. Enforce exclusive ownership and all connection pragmas. Verify an empty create, repeat open, migration checksum mismatch, failed migration rollback and future-schema refusal.
     - Use one transaction for message insert, topic upsert and byte accounting. Store MQTT properties as bounded JSON and raw payload as BLOB. Verify dependent pointers at commit. Roll back failure at each step. A receipt is issued only after commit.
-- [ ] **Build queries**
+- [x] **Build queries**
     - Add `query/{history,topics,search,stats,coverage,cursor}.rs`. Bind arguments with SQLx. Use literal prefix bounds, byte-order pagination, a common matcher, scope validation and high-water snapshots. Test SQL wildcard characters, empty levels, Unicode, leading dollar names, exact vs nested matches and multiple consecutive slashes.
     - Verify newest-first history and snapshot latest under concurrent insertions, equal and backward timestamps, zero-length bytes and repeated packets. Compare whole results against an in-memory oracle. Assert expected indexes with `EXPLAIN QUERY PLAN` on representative data.
 
 ### Wave B
 
-- [ ] **Manage retention**
+- [x] **Manage retention**
     - Build `store/{retention,runs}.rs`. Implement chunked age and byte pruning with deferred pointer constraints, last-live recalculation, global byte accounting, per-profile prune bounds and epoch invalidation. Avoid long WAL readers. Test deleting the latest row when a previous timestamp lies ahead, profile isolation, full cleanup and reopen.
     - Persist `filter_coverage` rows on individual SUBACK grants and close them at disconnect or recovery. Track connection downtime, coverage start, subscription refusal and uncertain crashes. Use a fake clock. Include active filters with no messages. Suppress false silent-device claims on every overlapping gap.
-- [ ] **Exercise recovery**
+- [x] **Exercise recovery**
     - Use a temporary on-disk database for WAL and crash cases. Inject a writer refusal and a low-space signal without filling a real disk. Prove commit atomicity, reader isolation, no double counting after reopen and no secrets in errors. Test stale cursors before and after pruning.
 
 **Checkpoint R2, R4, R6.** A deterministic fixture reopens byte-for-byte. A mixed live and retained stream reports the correct silence status. A failed transaction advances no cached or durable counters.
@@ -162,16 +247,16 @@ The locked SQLx version predates [RUSTSEC-2024-0363](https://rustsec.org/advisor
 
 ### Wave A
 
-- [ ] **Implement adapters**
+- [x] **Implement adapters**
     - Add `broker/{v4,v5,session}.rs`. Convert protocol events into the shared metadata model. Drive event loops continuously and correlate SUBACK and PUBACK outcomes with the original session generation. Use the nonblocking manual ACK pattern. Resolve v5 aliases and clear mappings on session reset.
     - Set transport-specific options for TCP, verified TLS, WS and WSS. Preserve the configured path. Bound network packets and error text. Keep failing profiles independent. Test correct CA, wrong CA and hostname mismatch without disabling verification.
-- [ ] **Bound ingestion**
+- [x] **Bound ingestion**
     - Add `engine/{supervisor,ingest,watch}.rs`. Allocate byte and entry permits per profile and globally. Rotate active queues fairly. Batch on count, bytes and time. Keep storage waits out of network poll loops. Hold QoS 1 ACKs until commit. Reject stale generation ACKs. Surface every drop.
     - Implement register-before-snapshot watch with durable catch-up, timeout, deadline, cancellation and lag handling. The event feed carries committed IDs only. Prove that no new SUBSCRIBE is issued for a watch.
 
 ### Wave B
 
-- [ ] **Integrate engine**
+- [x] **Integrate engine**
     - Exercise the public engine with a scripted loopback broker. Force unavailable-first startup, broken transport, refused `#`, successful `zigbee2mqtt/#`, lower QoS, partial SUBACK, duplicated retained replays and duplicate client-ID disconnects. Check only the affected profile degrades.
     - Pause the writer between insert and commit. Assert the broker sees no early PUBACK and a watch sees no provisional row. Resume and verify both. Crash after commit before ACK, then replay. Preserve the second delivery and the DUP flag. Test QoS 0 pressure and QoS 1 disconnect policy.
 
