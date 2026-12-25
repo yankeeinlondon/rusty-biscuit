@@ -1,0 +1,4 @@
+# Made by whoever deploys from this checkout; `secrets` holds passwords.
+/config.toml
+/secrets/
+/exports/

@@ -100,6 +100,10 @@ required-features = ["engine"]
 name = "collect"
 required-features = ["engine"]
 
+[[example]]
+name = "load"
+required-features = ["engine"]
+
 [[bench]]
 name = "topic_matching"
 harness = false

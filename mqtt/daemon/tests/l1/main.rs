@@ -5,6 +5,7 @@
 #[path = "../../../lib/tests/common/broker.rs"]
 mod broker;
 mod check_command;
+mod deployment;
 mod process;
 mod running;
 mod test_layout;

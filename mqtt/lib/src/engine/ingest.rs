@@ -424,6 +424,7 @@ impl Writer {
                     if self.halted.take().is_some() {
                         info!("the archive can be written again");
                         self.shared.set_fault(None);
+                        self.store.reader().set_blind(None);
                         self.shared.queue.reopen();
                     } else if self.shared.queue.is_draining() && self.is_idle() {
                         break;
@@ -463,6 +464,7 @@ impl Writer {
         self.halted = Some(Halted { low_space: error.code() == ErrorCode::StorageLowSpace, delay });
         self.shared.set_fault(Some(error));
         self.shared.queue.halt();
+        self.store.reader().set_blind(Some(self.shared.queue.halted_at()));
     }
 
     /// Do everything that is due. An error leaves the unfinished work in place
@@ -479,10 +481,13 @@ impl Writer {
                 self.store.reclaim().await?;
             }
             self.heartbeat(now).await?;
-            self.store.check_space()?;
         }
         self.apply_ops().await?;
         self.record_drops().await?;
+        // Messages need more room than the record of who was listening.
+        if self.halted.is_some() {
+            self.store.check_space()?;
+        }
 
         let flush = self.halted.is_some()
             || self.shared.queue.is_draining()

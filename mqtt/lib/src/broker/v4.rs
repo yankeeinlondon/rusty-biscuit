@@ -153,7 +153,9 @@ fn end(error: &ConnectionError) -> End {
         ConnectionError::Websocket(error) => websocket_failure(error).into(),
         ConnectionError::ResponseValidation(_) => ConnectionProblem::WebsocketRejected.into(),
         ConnectionError::MqttState(error) => match error {
-            StateError::Io(error) => io_problem(error).into(),
+            StateError::Io(error) | StateError::Deserialization(CodecError::Io(error)) => {
+                io_problem(error).into()
+            }
             StateError::ConnectionAborted => ConnectionProblem::Closed.into(),
             StateError::AwaitPingResp => ConnectionProblem::Timeout.into(),
             StateError::Deserialization(CodecError::PayloadSizeLimitExceeded(_)) => {

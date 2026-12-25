@@ -1,5 +1,6 @@
-# Proposed MQTT v1 configuration. Synthetic addresses, no live credentials.
-# For the container, mount this file as /etc/mqtt/config.toml.
+# Two brokers, for the container of compose.yaml. Copy it to config.toml and
+# replace the addresses, client IDs, and subscriptions.
+# mqtt/docs/configuration.md explains every key.
 version = 1
 data_dir = "/data"
 runtime_dir = "/run/mqtt"
@@ -38,6 +39,6 @@ username = "historian"
 password_file = "/run/secrets/london"
 subscriptions = [{ filter = "zigbee2mqtt/#", qos = 1 }]
 
-# Broker control is off. A separate policy is needed for any mutation.
+# Nothing may publish or change a session.
 [control]
 enabled = false

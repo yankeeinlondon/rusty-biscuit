@@ -1,5 +1,7 @@
 //! `mqtt` as a process.
 
+#[path = "../common/answers.rs"]
+mod answers;
 #[allow(dead_code)]
 #[path = "../../../lib/tests/common/broker.rs"]
 mod broker;

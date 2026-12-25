@@ -185,6 +185,13 @@ junit = { path = "test-results.xml" }
 # waits out the window and fails.
 leak-timeout = { period = "30s", result = "fail" }
 
+# Container tests of `mqtt/daemon/tests/real` start several containers each, and
+# `just release-check` and `just soak` run one for minutes or hours. Every wait
+# in them has its own limit.
+[[profile.default.overrides]]
+filter = 'binary_id(mqtt-daemon::real)'
+slow-timeout = "60s"
+
 # The sequence-budget end-to-end fixtures spawn real `claudine` sequence
 # workers whose steps sleep (`sleep:3000`, a ten-minute `hang` that the ledger
 # must stop) and then wait on ledgers, pid files, and shared locks. Isolated

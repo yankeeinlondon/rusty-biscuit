@@ -17,7 +17,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::sync::watch;
 
-use crate::broker::{Broker, LIMIT, Peer, Publish};
+use crate::broker::{Broker, LIMIT, Peer, Publish, Sent};
 use crate::corpus::{Corpus, ProfileCase};
 
 pub struct Service {
@@ -92,6 +92,35 @@ impl Service {
 
     pub fn runtime_dir(&self) -> PathBuf {
         self.dir.path().join("run")
+    }
+
+    /// Let a broker deliver one QoS 1 message, a second after the last one, and
+    /// wait until it is stored. A second passes after it, too.
+    #[allow(dead_code)]
+    pub async fn deliver(&mut self, profile: usize, id: u16, topic: &str, payload: &[u8]) {
+        self.now.fetch_add(1_000_000, Ordering::Relaxed);
+        let stored = self.handle.activity().stored;
+        let message = Publish { topic, payload, id, ..Publish::default() };
+        self._brokers[profile].1.as_mut().unwrap().publish(message).await;
+        let started = Instant::now();
+        while self.handle.activity().stored == stored {
+            assert!(started.elapsed() < LIMIT, "the message was not stored");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        self.now.fetch_add(1_000_000, Ordering::Relaxed);
+    }
+
+    /// Everything the collector sent to a broker since it was granted its
+    /// subscriptions, up to the acknowledgment of message `last`.
+    #[allow(dead_code)]
+    pub async fn sent_until_acknowledged(&mut self, profile: usize, last: u16) -> Vec<Sent> {
+        let peer = self._brokers[profile].1.as_mut().unwrap();
+        let mut sent = Vec::new();
+        while sent.last() != Some(&Sent::Puback(last)) {
+            assert_ne!(sent.last(), Some(&Sent::Nothing), "the connection was lost: {sent:?}");
+            sent.push(peer.next().await);
+        }
+        sent
     }
 
     async fn replay(&mut self, corpus: &Corpus) {

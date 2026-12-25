@@ -11,7 +11,7 @@ use mqtt::time::Timestamp;
 use mqtt::topic::TopicFilter;
 use mqtt::wire::{HistoryQuery, LatestQuery};
 
-const CONFIG: &str = include_str!("../tests/fixtures/config/example.toml");
+const CONFIG: &str = include_str!("../../deploy/config.example.toml");
 const START_US: i64 = 1_766_000_000_000_000;
 
 fn at(offset: i64) -> Timestamp {

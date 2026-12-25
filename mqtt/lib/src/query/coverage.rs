@@ -69,14 +69,15 @@ pub(super) struct Observed {
 
 impl Observed {
     /// Load the record of `window`. Nothing is known after `observed`, so an
-    /// interval that is still open counts only up to there.
+    /// interval that is still open counts only up to there, or up to when the
+    /// archive became unable to record its end.
     pub(super) async fn load(
         session: &mut Session,
         window: TimeWindow,
         observed: Timestamp,
     ) -> Result<Self, Error> {
         let (since, until) = (window.since.as_micros(), window.until.as_micros());
-        let observed = observed.as_micros();
+        let observed = observed.as_micros().min(session.blind_since);
         let rows = sqlx::query(
             "SELECT filter, start_us, end_us FROM filter_coverage INDEXED BY coverage_range
              WHERE profile_id = ?1 AND start_us < ?3 AND coalesce(end_us, ?4) > ?2",

@@ -23,6 +23,7 @@ mod private_dir;
 pub mod profile;
 #[cfg(feature = "engine")]
 pub mod query;
+mod schema;
 pub mod secret;
 #[cfg(feature = "engine")]
 pub mod store;

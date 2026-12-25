@@ -5,29 +5,14 @@ use mqtt::wire::{Envelope, Operation};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::answers::{NOW, recorded, settled, text};
 use crate::command::ask;
 use crate::schemas::assert_conforms;
 use crate::service::Service;
 
-/// When every question below is asked. A relative time counts back from it.
-const NOW: &str = "2026-12-24T02:16:00Z";
-
-fn text(value: &Value) -> &str {
-    value.as_str().unwrap()
-}
-
-/// Everything that may differ between two askings of one question.
-fn settled(mut value: Value) -> Value {
-    assert!(text(&value["request_id"]).parse::<Uuid>().is_ok(), "{value:#}");
-    value["request_id"] = json!("-");
-    if value["data"].get("uptime_seconds").is_some() {
-        value["data"]["uptime_seconds"] = json!(0);
-    }
-    value
-}
-
-/// One test per command: the engine's own answer, the local client's, and that of
-/// `mqtt` are the same value, and it fits the schema. `$check` then looks at that
+/// One test per command: the engine's own answer, the local client's, that of
+/// `mqtt`, and the recorded one, which the MCP tools must give as well, are the
+/// same value, and it fits the schema. `$check` then looks at that
 /// value. That the other data formats hold the same is tested beside their code.
 macro_rules! parity {
     ($($name:ident: $arguments:tt, $command:expr, $check:expr;)+) => {
@@ -35,7 +20,10 @@ macro_rules! parity {
         async fn $name() {
             let corpus = include_str!("../../../lib/tests/fixtures/two_profiles.json");
             let service = Service::collecting(corpus, NOW).await;
-            let query = serde_json::from_value(json!($arguments)).unwrap();
+            let answers = include_str!("../../../lib/tests/fixtures/two_profiles_answers.json");
+            let (arguments, answer) = recorded(answers, stringify!($name));
+            assert_eq!(arguments, json!($arguments));
+            let query = serde_json::from_value(arguments).unwrap();
             let direct = service.handle.$name(&query).await;
             let over_ipc = service.client.$name(&query).await;
             let envelope = |answer: Result<mqtt::wire::Answer<_>, mqtt::Error>| {
@@ -46,6 +34,7 @@ macro_rules! parity {
                 settled(serde_json::to_value(Envelope { request_id: Uuid::nil(), outcome, warnings }).unwrap())
             };
             let expected = envelope(direct);
+            assert_eq!(expected, answer);
             assert_eq!(envelope(over_ipc), expected);
 
             let command: &[&str] = &$command;
@@ -192,4 +181,16 @@ async fn an_export_holds_the_records_of_the_history() {
         record("3", "2026-12-24T02:14:10.000000Z", 1, "/wAB"),
     ];
     assert_eq!(records, expected);
+
+    // The file holds the messages of the page that the MCP tool returns.
+    let answers = include_str!("../../../lib/tests/fixtures/two_profiles_answers.json");
+    let (arguments, answer) = recorded(answers, "export");
+    assert_eq!(arguments, json!({ "profile": "london", "topic": "zigbee2mqtt/kitchen" }));
+    let page = answer["data"]["items"].as_array().unwrap();
+    assert_eq!(page.len(), records.len());
+    for (item, record) in page.iter().zip(&records) {
+        for column in ["seq", "topic", "received_at", "qos", "retained", "dup"] {
+            assert_eq!(item[column], record[column], "{column}");
+        }
+    }
 }

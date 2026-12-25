@@ -11,6 +11,7 @@ import "../just/review.just"
 import "../just/notify.just"
 import "../just/ai.just"
 import "../just/devops.just"
+import "../just/skills.just"
 
 BOLD := '\033[1m'
 DIM := '\033[2m'
@@ -63,9 +64,40 @@ test-l3:
 test-browser:
     @echo "test-browser: not applicable for mqtt"
 
-# not applicable: mqtt has no real-resource tier yet
-test-real:
-    @echo "test-real: not applicable for mqtt"
+# `MQTT_CONTAINER_ENGINE` selects the engine; `docs/testing.md` has the rest.
+
+# Test the container image with real brokers (skips without a container engine)
+test-real *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    engine="${MQTT_CONTAINER_ENGINE:-docker}"
+    if "${engine}" version >/dev/null 2>&1; then
+        just image runtime mqtt-history:test
+        just image load mqtt-load:test
+    else
+        echo "test-real: '${engine}' is not running, so the container tests skip"
+    fi
+    just _test_real mqtt-daemon "$@"
+
+# Build a stage of the container image from this checkout
+image target="runtime" tag="mqtt-history:local":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd ..
+    read -r -a options <<< "${MQTT_CONTAINER_BUILD_ARGS:-}"
+    "${MQTT_CONTAINER_ENGINE:-docker}" build ${options[@]+"${options[@]}"} \
+        -f mqtt/deploy/Dockerfile --target "{{ target }}" -t "{{ tag }}" .
+
+# The load that a release must sustain: 100 messages/s for 10 minutes
+release-check:
+    MQTT_CONTAINERS_REQUIRED=1 MQTT_LOAD_MESSAGES=60000 just test-real --no-capture \
+        real_a_steady_load_is_complete_and_quickly_visible
+
+# Collect for `minutes` with nothing else connected and a broker outage
+soak minutes="480":
+    MQTT_CONTAINERS_REQUIRED=1 MQTT_SOAK_RATE=10 MQTT_SOAK_OUTAGE_SECONDS=60 \
+        MQTT_SOAK_MESSAGES=$(( {{ minutes }} * 600 )) just test-real --no-capture \
+        real_an_outage_of_the_broker_is_accounted_for_message_by_message
 
 # Lint all four packages, then check what the client-only build links
 lint:
@@ -136,6 +168,10 @@ all:
     @just test-browser
 
 # ----------------------------------------------------------------------------
+
+# Publish the caller skill `use-mqtt` into `~/.claude/skills`, or into `dest`
+publish-skills dest="":
+    @just _publish_use_skills "{{ dest }}"
 
 # install the mqtt, mqttd, and mqtt-mcp executables
 install *args="":

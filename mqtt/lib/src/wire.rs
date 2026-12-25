@@ -33,6 +33,7 @@ use crate::model::{
     Stats, Status, TopicPage, WatchBatch,
 };
 use crate::profile::{ProfileId, Qos};
+use crate::schema::{Properties, Schema};
 use crate::secret::{ControlToken, Redacted};
 use crate::strict::{decode, parse, present};
 use crate::time::{QueryDuration, TimeBound};
@@ -152,21 +153,34 @@ impl From<WatchTimeout> for QueryDuration {
 
 /// Defines request arguments. An optional argument may be left out but not
 /// `null`, and an unknown one is refused.
+///
+/// The comment on an argument is also its description in the schema that
+/// callers read, after the description of its type.
 macro_rules! arguments {
     ($($(#[$doc:meta])* $name:ident {
-        $($(#[$required_doc:meta])* $required:ident: $required_type:ty,)*
-        $(; $($(#[$optional_doc:meta])* $optional:ident: $optional_type:ty,)*)?
+        $($(#[doc = $required_doc:literal])* $required:ident: $required_type:ty,)*
+        $(; $($(#[doc = $optional_doc:literal])* $optional:ident: $optional_type:ty,)*)?
     })+) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct $name {
-            $($(#[$required_doc])* pub $required: $required_type,)*
+            $($(#[doc = $required_doc])* pub $required: $required_type,)*
             $($(
-                $(#[$optional_doc])*
+                $(#[doc = $optional_doc])*
                 #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 pub $optional: Option<$optional_type>,
             )*)?
+        }
+
+        impl Schema for $name {
+            fn schema() -> Value {
+                #[allow(unused_mut)]
+                let mut properties = Properties::default();
+                $(properties.add::<$required_type>(stringify!($required), true, &[$($required_doc),*]);)*
+                $($(properties.add::<$optional_type>(stringify!($optional), false, &[$($optional_doc),*]);)*)?
+                properties.finish()
+            }
         }
     )+};
 }
@@ -174,19 +188,25 @@ macro_rules! arguments {
 arguments! {
     StatusQuery {
         ;
-        /// Also look up the receipt of this earlier mutation.
+        /// Also look up the receipt of this earlier mutation. The answer holds
+        /// none when no such mutation was recorded.
         request_id: Uuid,
     }
     ConnectionsQuery {
         ;
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
     TopicsQuery {
         profile: ProfileId,
         ;
+        /// Every topic unless given.
         prefix: TopicPrefix,
+        /// Also total the topics by this many levels below the prefix: 1 unless
+        /// given.
         depth: TopicDepth,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
@@ -194,19 +214,25 @@ arguments! {
         profile: ProfileId,
         filter: TopicFilter,
         ;
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
     /// A literal, ASCII-case-insensitive search of topics and payload starts.
     SearchQuery {
         profile: ProfileId,
+        /// Literal text to find. The case of ASCII letters is ignored.
         query: String,
         ;
-        /// `latest` unless given.
+        /// `latest` reads the latest message of each topic, and `history` every
+        /// message in the time range. `latest` unless given.
         scope: SearchScope,
-        /// Only with scope `history`; the last hour unless given.
+        /// The start of the time range, only with scope `history`: the last hour
+        /// unless given.
         since: TimeBound,
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
@@ -215,9 +241,11 @@ arguments! {
         profile: ProfileId,
         topic: TopicName,
         ;
-        /// The last hour unless given.
+        /// The start of the time range: the last hour unless given.
         since: TimeBound,
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
@@ -226,14 +254,18 @@ arguments! {
         profile: ProfileId,
         id: Seq,
         ;
+        /// The first payload byte to return: 0 unless given.
         offset: u64,
+        /// How many payload bytes to return: 131072 unless given.
         length: RangeLength,
     }
     WatchQuery {
         profile: ProfileId,
         filter: TopicFilter,
         ;
+        /// Return after this many messages: 5 unless given.
         count: WatchCount,
+        /// Return after this long: `15s` unless given.
         timeout: WatchTimeout,
         /// Catch up on stored messages after this one before waiting.
         after_seq: Seq,
@@ -242,26 +274,32 @@ arguments! {
         profile: ProfileId,
         filter: TopicFilter,
         ;
-        /// The last hour unless given.
+        /// The start of the time range: the last hour unless given.
         since: TimeBound,
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
         cursor: Cursor,
     }
     SilentQuery {
         profile: ProfileId,
         filter: TopicFilter,
+        /// Topics with a live message since then are left out.
         since: TimeBound,
         ;
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
     GapsQuery {
         profile: ProfileId,
         ;
-        /// The last day unless given.
+        /// The start of the time range: the last day unless given.
         since: TimeBound,
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
@@ -270,9 +308,11 @@ arguments! {
         profile: ProfileId,
         topic: TopicName,
         ;
-        /// The last hour unless given.
+        /// The start of the time range: the last hour unless given.
         since: TimeBound,
+        /// The end of the time range, itself excluded: now unless given.
         until: TimeBound,
+        /// Items per page: 50 unless given.
         limit: PageLimit,
         cursor: Cursor,
     }
@@ -430,6 +470,13 @@ macro_rules! operations {
             pub const fn is_control(self) -> bool {
                 match self { $(Operation::$variant => $control),+ }
             }
+
+            /// The JSON Schema of the operation's arguments. It accepts
+            /// everything [`Request::from_arguments`] does, and a little more.
+            #[must_use]
+            pub fn argument_schema(self) -> Value {
+                match self { $(Operation::$variant => <$arguments>::schema()),+ }
+            }
         }
 
         /// A request with its typed arguments.
@@ -537,6 +584,19 @@ calls! {
 }
 
 impl Request {
+    /// Decode and validate the arguments of one operation: a JSON object whose
+    /// keys the caller has already found to be unique.
+    ///
+    /// ## Errors
+    ///
+    /// Names the argument as `args.limit` and the rule it broke, and never
+    /// repeats its value.
+    pub fn from_arguments(operation: Operation, args: Value) -> Result<Self, Error> {
+        let request = Self::decode(operation, args).map_err(refuse)?;
+        request.validate()?;
+        Ok(request)
+    }
+
     /// How long the daemon works on this request before it gives up.
     #[must_use]
     pub fn time_limit(&self) -> Duration {
@@ -630,8 +690,7 @@ impl RequestFrame {
     fn from_value(value: Value) -> Result<Self, Error> {
         check_version(&value)?;
         let frame: FrameIn = decode(value, "").map_err(refuse)?;
-        let request = Request::decode(frame.op, frame.args).map_err(refuse)?;
-        request.validate()?;
+        let request = Request::from_arguments(frame.op, frame.args)?;
         Ok(Self {
             request_id: frame.request_id,
             request,

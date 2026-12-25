@@ -3,11 +3,12 @@
 use mqtt::error::{ConnectionProblem, ErrorDetail};
 use mqtt::model::{ConnectionState, Coverage, GapReason};
 use mqtt::profile::Qos;
+use mqtt::time::Timestamp;
 use serde_json::json;
 use sqlx::Executor as _;
 
 use crate::broker::{Broker, Publish, Sent, qos0, qos1};
-use crate::rig::{Rig, payloads, profile, request, venice};
+use crate::rig::{Rig, Running, payloads, profile, request, venice};
 
 fn is_problem(connection: &mqtt::model::Connection, expected: ConnectionProblem) -> bool {
     matches!(
@@ -79,15 +80,20 @@ async fn a_full_disk_halts_collection_until_there_is_room() {
     let engine = rig.start(&[venice(&broker)]).await;
     let mut peer = broker.serve().await;
     engine.ready("venice").await;
+    let since = Timestamp::now();
     rig.free.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(coverage(&engine, since).await, Coverage::Complete);
     peer.publish(qos1(1, "home/a", b"waiting")).await;
     assert_eq!(peer.next().await, Sent::Nothing);
     let connection = engine.until("venice", |found| found.last_error.is_some()).await;
     assert!(is_problem(&connection, ConnectionProblem::Storage), "{connection:?}");
     let status = engine.status().await;
     assert!(!status.ready && !status.storage.writable);
-    // Reading goes on.
-    assert!(engine.gaps("venice", GapReason::StorageFailure).await.is_empty());
+    // Nobody is listening now, and reading, which goes on, says so.
+    engine.until_status(|status| status.active_gaps == 1).await;
+    let gaps = engine.gaps("venice", GapReason::StorageFailure).await;
+    assert!(gaps.len() == 1 && gaps[0].end.is_none(), "{gaps:?}");
+    assert_eq!(coverage(&engine, since).await, Coverage::Partial);
 
     rig.free.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
     let mut peer = broker.serve().await;
@@ -98,6 +104,37 @@ async fn a_full_disk_halts_collection_until_there_is_room() {
     peer.publish(qos1(2, "home/a", b"next")).await;
     assert_eq!(peer.next().await, Sent::Puback(2));
     assert!(!engine.until_gaps("venice", GapReason::StorageFailure, 1).await.is_empty());
+}
+
+async fn coverage(engine: &Running, since: Timestamp) -> Coverage {
+    let window = json!({ "profile": "venice", "topic": "home/a", "since": since });
+    engine.handle.history(&request(window)).await.unwrap().data.coverage
+}
+
+/// The interruption itself cannot be recorded either, but no answer may claim
+/// that somebody was listening.
+#[tokio::test]
+async fn an_archive_that_refuses_every_write_does_not_vouch_for_the_present() {
+    let broker = Broker::new().await;
+    let mut rig = Rig::new();
+    rig.options.store.busy_timeout = std::time::Duration::from_millis(20);
+    let engine = rig.start(&[venice(&broker)]).await;
+    let mut peer = broker.serve().await;
+    engine.ready("venice").await;
+    let since = Timestamp::now();
+    let pause = engine.pause_writer().await;
+    peer.publish(qos1(1, "home/a", b"waiting")).await;
+    engine.until("venice", |found| found.last_error.is_some()).await;
+    assert!(engine.gaps("venice", GapReason::StorageFailure).await.is_empty());
+    assert_eq!(coverage(&engine, since).await, Coverage::Partial);
+
+    pause.release().await;
+    let _peer = broker.serve().await;
+    engine.ready("venice").await;
+    assert_eq!(payloads(&engine.stored("venice", 1).await), ["waiting"]);
+    let gaps = engine.until_gaps("venice", GapReason::StorageFailure, 1).await;
+    assert!(gaps[0].end.is_some(), "{gaps:?}");
+    assert_eq!(coverage(&engine, since).await, Coverage::Partial);
 }
 
 /// A message committed just before a crash was never acknowledged, so the
@@ -257,6 +294,26 @@ async fn a_packet_that_cannot_be_read_ends_the_connection_and_is_recorded() {
         let _peer = broker.serve().await;
         let connection = engine.ready("venice").await;
         assert_eq!(connection.state, ConnectionState::Ready);
+    }
+}
+
+/// The clients report a failed read as one of a packet they cannot decode. It is
+/// an outage, and no fault of the broker.
+#[tokio::test]
+async fn a_connection_that_is_reset_is_an_outage_and_not_a_broken_packet() {
+    for protocol in ["3.1.1", "5"] {
+        let broker = Broker::new().await;
+        let engine = Rig::new().start(&[profile("venice", &broker.url(), protocol, &[("#", 1)])]).await;
+        let mut peer = broker.serve().await;
+        engine.ready("venice").await;
+        peer.publish(qos1(1, "home/a", b"x")).await;
+        peer.reset().await;
+        let connection = engine.until("venice", |found| found.reconnects > 0).await;
+        assert!(is_problem(&connection, ConnectionProblem::Closed), "{protocol} {connection:?}");
+        let _peer = broker.serve().await;
+        engine.ready("venice").await;
+        engine.until_gaps("venice", GapReason::TransportOutage, 1).await;
+        assert!(engine.gaps("venice", GapReason::Malformed).await.is_empty(), "{protocol}");
     }
 }
 

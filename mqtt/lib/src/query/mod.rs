@@ -26,6 +26,8 @@ pub(crate) use connections::page_connections;
 pub(crate) use tail::{Advance, Tail};
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt as _;
@@ -69,11 +71,20 @@ pub struct Reader {
     pool: SqlitePool,
     data_dir: PathBuf,
     options: Options,
+    /// When the archive stopped recording interruptions, in microseconds.
+    /// `i64::MAX` while it can.
+    blind_since: Arc<AtomicI64>,
 }
 
 impl Reader {
     pub(crate) fn new(pool: SqlitePool, data_dir: PathBuf, options: Options) -> Self {
-        Self { pool, data_dir, options }
+        Self { pool, data_dir, options, blind_since: Arc::new(AtomicI64::new(i64::MAX)) }
+    }
+
+    /// Vouch for nothing after `at`, because interruptions from then on may be
+    /// missing from the archive. `None` once they are recorded again.
+    pub(crate) fn set_blind(&self, at: Option<Timestamp>) {
+        self.blind_since.store(at.map_or(i64::MAX, Timestamp::as_micros), Ordering::SeqCst);
     }
 
     pub(crate) async fn close(&self) {
@@ -130,6 +141,9 @@ impl Reader {
     /// Start a call: one snapshot of one profile, with the clock running.
     async fn session(&self, profile: &ProfileId) -> Result<Session, Error> {
         let started = Instant::now();
+        // Read on both sides of the snapshot: one from before the gap was
+        // recorded must not be judged by the flag that recovery has cleared.
+        let blind_before = self.blind_since.load(Ordering::SeqCst);
         let mut db = self.pool.begin().await.map_err(failure)?;
         let budget = self.options.query_budget;
         interrupt_at(&mut db, started + budget).await?;
@@ -147,6 +161,7 @@ impl Reader {
             epoch: row.try_get("prune_epoch").map_err(failure)?,
             lost_us: row.try_get("lost_us").map_err(failure)?,
             pruned_us: row.try_get("max_pruned_us").map_err(failure)?,
+            blind_since: blind_before.min(self.blind_since.load(Ordering::SeqCst)),
             profile: profile.clone(),
             started,
             budget,
@@ -173,6 +188,8 @@ struct Session {
     lost_us: Option<i64>,
     /// The latest receive time that retention has removed.
     pruned_us: Option<i64>,
+    /// See [`Reader::set_blind`].
+    blind_since: i64,
     started: Instant,
     budget: Duration,
 }

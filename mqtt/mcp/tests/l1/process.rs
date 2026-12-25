@@ -1,7 +1,11 @@
-use std::process::{Command, Output};
+//! The command line, and starting without a session.
 
-fn run(args: &[&str]) -> Output {
-    Command::new(biscuit_test_harness::bin_exe!("mqtt-mcp")).args(args).output().expect("run mqtt-mcp")
+use std::process::{Command, Output, Stdio};
+
+fn run(arguments: &[&str]) -> Output {
+    let mut command = Command::new(biscuit_test_harness::bin_exe!("mqtt-mcp"));
+    command.args(arguments).env_remove("MQTT_RUNTIME_DIR").stdin(Stdio::null());
+    command.output().expect("run mqtt-mcp")
 }
 
 #[test]
@@ -12,12 +16,19 @@ fn it_identifies_itself() {
     assert_eq!(version.trim_end(), concat!("mqtt-mcp ", env!("CARGO_PKG_VERSION")));
 }
 
-/// A host reads standard output as protocol frames, so a refusal must not
+#[test]
+fn a_host_that_closes_the_input_at_once_ends_it_quietly() {
+    let output = run(&[]);
+    assert_eq!((output.status.code(), output.stdout.len()), (Some(0), 0), "{output:?}");
+}
+
+/// A host reads standard output as protocol frames, so a usage error must not
 /// write there.
 #[test]
-fn it_refuses_to_serve_without_touching_the_protocol_stream() {
-    let output = run(&[]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(!output.stderr.is_empty());
+fn an_unknown_option_is_refused_on_standard_error() {
+    for arguments in [&["--allow-control"][..], &["--log-level", "trace"], &["serve"]] {
+        let output = run(arguments);
+        assert_eq!((output.status.code(), output.stdout.len()), (Some(2), 0), "{output:?}");
+        assert!(!output.stderr.is_empty());
+    }
 }

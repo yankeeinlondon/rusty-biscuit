@@ -1,0 +1,34 @@
+# Cargo needs the manifest and the sources of every workspace member, so this
+# lists what no build reads. `rust-toolchain.toml` is left out too: it would
+# make rustup download the lint tools into the pinned builder.
+.git
+.claude
+.gitnexus
+rust-toolchain.toml
+# Passwords, and files the building user may not be allowed to read.
+mqtt/deploy/config.toml
+mqtt/deploy/secrets
+mqtt/deploy/exports
+assets
+docs
+features
+fixes
+prompts
+*/docs
+*/features
+*/fixes
+*/prompts
+**/target
+**/node_modules
+**/fixtures
+**/snapshots
+**/.env*
+**/*.sqlite*
+**/*.png
+**/*.jpg
+**/*.mp4
+**/*.pdf
+**/*.woff2
+**/*.ttf
+**/*.md
+!sniff/lib/README.md

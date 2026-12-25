@@ -12,7 +12,7 @@ use mqtt::profile::{Protocol, Qos};
 use mqtt::{Config, ConfigError, Error, ErrorCode, ErrorDetail, Violation};
 use tempfile::TempDir;
 
-const EXAMPLE: &str = include_str!("../fixtures/config/example.toml");
+const EXAMPLE: &str = include_str!("../../../deploy/config.example.toml");
 
 struct Workspace(TempDir);
 

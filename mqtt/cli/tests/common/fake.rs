@@ -23,15 +23,27 @@ pub enum Reply {
 }
 
 pub struct Fake {
-    pub dir: TempDir,
+    pub dir: Arc<TempDir>,
     asked: Arc<Mutex<Vec<Value>>>,
     server: JoinHandle<()>,
 }
 
 impl Fake {
-    pub async fn new(mut answer: impl FnMut(&Value) -> Reply + Send + 'static) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let claim = Endpoint::new(&dir.path().join("run")).unwrap().claim().unwrap();
+    pub async fn new(answer: impl FnMut(&Value) -> Reply + Send + 'static) -> Self {
+        Self::at(Arc::new(tempfile::tempdir().unwrap()), answer).await
+    }
+
+    /// Serve in the directory of a daemon that may only just have stopped.
+    pub async fn at(dir: Arc<TempDir>, mut answer: impl FnMut(&Value) -> Reply + Send + 'static) -> Self {
+        let endpoint = Endpoint::new(&dir.path().join("run")).unwrap();
+        let started = Instant::now();
+        let claim = loop {
+            match endpoint.claim() {
+                Ok(claim) => break claim,
+                Err(error) => assert!(started.elapsed() < Duration::from_secs(20), "{error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
         let mut listener = claim.listen().unwrap();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();

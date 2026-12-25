@@ -354,6 +354,12 @@ impl Peer {
         }
     }
 
+    /// Reset the connection, as an operating system does when a program closes
+    /// one without having read everything: here, the rest of the next packet.
+    pub async fn reset(mut self) {
+        within("a packet to leave unread", self.stream.read_u8()).await.unwrap();
+    }
+
     /// What the subscriber sends next, other than keep-alives.
     pub async fn next(&mut self) -> Sent {
         loop {

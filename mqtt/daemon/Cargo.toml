@@ -33,14 +33,21 @@ biscuit-test-harness = { path = "../../biscuit-test-harness" }
 futures-util = { version = "0.3", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 serde_json = "1.0"
+serde_yaml_ng = "0.10"
 sqlx = { version = "=0.8.0", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3"
+toml = "1.0"
 test-toolkit = { path = "../../tools/test-toolkit" }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [[test]]
 name = "l1"
 path = "tests/l1/main.rs"
+
+# The container image. Needs a container engine, so `just test-real` runs it.
+[[test]]
+name = "real"
+path = "tests/real/main.rs"
 
 [package.metadata.benchmarks]
 required = false

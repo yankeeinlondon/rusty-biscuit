@@ -1,20 +1,77 @@
 //! `mqtt-mcp`: give an agent the history a running `mqttd` has collected.
 //!
-//! The tools arrive with the daemon's private endpoint. Until then this binary
-//! refuses to start a session, so a host never sees a server without tools.
-//! Standard output is reserved for protocol frames.
+//! An MCP host starts this program and speaks to it over standard input and
+//! output. It reads only: it starts no daemon, contacts no broker, and opens
+//! neither the archive nor any other file.
+//!
+//! Standard output carries protocol frames and nothing else. Diagnostics go to
+//! standard error, without topics, payloads, or argument values.
 
+mod results;
+mod server;
+mod tools;
+
+use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::builder::{PossibleValuesParser, TypedValueParser as _};
+use clap::{Parser, ValueHint};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::layer::SubscriberExt as _;
 
-/// Serve MQTT history to an MCP host over stdio
+/// Serve MQTT history to an MCP host over standard input and output
+///
+/// An MCP host starts this program. The tools read what a running mqttd has
+/// collected, and change nothing.
 #[derive(Parser)]
 #[command(name = "mqtt-mcp", bin_name = "mqtt-mcp", version)]
-struct Cli {}
+struct Cli {
+    /// The `runtime_dir` of the mqttd to ask
+    ///
+    /// Defaults to rusty-biscuit/mqtt/run in your local data directory.
+    #[arg(long, value_name = "DIR", env = "MQTT_RUNTIME_DIR", value_hint = ValueHint::DirPath)]
+    runtime_dir: Option<PathBuf>,
+
+    /// What to log on standard error. Topics and payloads are never logged
+    #[arg(
+        long, value_name = "LEVEL", default_value = "warn",
+        value_parser = PossibleValuesParser::new(["off", "error", "warn", "info", "debug"])
+            .try_map(|level| level.parse::<LevelFilter>())
+    )]
+    log_level: LevelFilter,
+}
 
 fn main() -> ExitCode {
-    Cli::parse();
-    eprintln!("mqtt-mcp: serving tools is not available in this version");
-    ExitCode::FAILURE
+    let cli = Cli::parse();
+    start_logging(cli.log_level);
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("mqtt-mcp: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let outcome = runtime.block_on(server::serve(cli.runtime_dir));
+    // A read of standard input cannot be interrupted, so do not wait for one.
+    runtime.shutdown_background();
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            eprintln!("mqtt-mcp: {reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Log only what this program and its library say. The MCP library puts whole
+/// requests and results in its messages.
+fn start_logging(level: LevelFilter) {
+    let filter = Targets::new().with_target("mqtt", level).with_target("mqtt_mcp", level);
+    let lines = tracing_subscriber::fmt::layer().with_ansi(false).with_writer(io::stderr);
+    // Installed without `init`, which would also collect the `log` crate's
+    // messages wherever another package enables that.
+    let subscriber = tracing_subscriber::registry().with(filter).with(lines);
+    tracing::subscriber::set_global_default(subscriber).expect("logging starts once");
 }
