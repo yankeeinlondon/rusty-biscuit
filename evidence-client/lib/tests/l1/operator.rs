@@ -279,8 +279,9 @@ fn answer(world: &mut World, request: &Request) -> (u16, String) {
     }
 }
 
+/// As the live API answers it: `conditions` carries no `prefix`.
 fn default_abort_rule() -> Value {
-    json!({"id": "Default Multipart Abort Rule", "enabled": true, "conditions": {"prefix": ""},
+    json!({"id": "Default Multipart Abort Rule", "enabled": true, "conditions": {},
            "abortMultipartUploadsTransition": {"condition": {"maxAge": 604800, "type": "Age"}}})
 }
 

@@ -487,7 +487,11 @@ fn read_rule(at: &At<'_>, pointer: &str, rule: &Object) -> Result<Rule, Evidence
     let id = at.text(rule, pointer, "id")?;
     let enabled = at.flag(rule, pointer, "enabled")?;
     let conditions = at.object(rule, pointer, "conditions")?;
-    let prefix = at.string(conditions, &format!("{pointer}/conditions"), "prefix")?;
+    // Cloudflare omits the prefix from a rule that covers the whole bucket.
+    let prefix = match conditions.get("prefix") {
+        None => String::new(),
+        Some(_) => at.string(conditions, &format!("{pointer}/conditions"), "prefix")?,
+    };
     let optional_object = |name: &str| -> Result<Option<&Object>, EvidenceError> {
         match rule.get(name) {
             None => Ok(None),
